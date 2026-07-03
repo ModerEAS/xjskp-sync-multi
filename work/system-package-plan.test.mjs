@@ -28,8 +28,6 @@ test("buildPackagePlan keeps the portable package focused on runtime files", () 
   assert(destinations.includes("启动系统.cmd"));
   assert(destinations.includes("work/system/server.mjs"));
   assert(destinations.includes("work/inspect-garden-dryrun.mjs"));
-  assert(destinations.includes("work/system-package-plan.test.mjs"));
-  assert(destinations.includes("work/system-server.test.mjs"));
   assert(destinations.includes("work/g-data.fe15e.text"));
   assert(destinations.includes("work/game-pkg-latest/Manifest.xml"));
   assert(destinations.includes("work/game-pkg-latest/tar/game.js"));
@@ -38,6 +36,8 @@ test("buildPackagePlan keeps the portable package focused on runtime files", () 
 
   assert.equal(destinations.some((item) => item.startsWith("outputs/")), false);
   assert.equal(destinations.some((item) => item.includes("site-inspect/")), false);
+  assert.equal(destinations.some((item) => item.endsWith(".test.mjs")), false);
+  assert.equal(destinations.some((item) => item.includes("generate-flower")), false);
 });
 
 test("createGreenPackage writes a portable marker and readable Chinese run guide", async () => {

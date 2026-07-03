@@ -80,9 +80,6 @@ export function buildPackagePlan({ rootDir, outputDir, nodeExe }) {
   for (const file of WORK_FILES) {
     addEntry({ from: path.join(rootDir, "work", file), to: path.join("work", file), optional: true });
   }
-  for (const file of discoverTopLevelWorkFiles(rootDir)) {
-    addEntry({ from: path.join(rootDir, "work", file), to: path.join("work", file), optional: true });
-  }
   for (const file of discoverWorkDataFiles(rootDir)) {
     addEntry({ from: path.join(rootDir, "work", file), to: path.join("work", file), optional: true });
   }
@@ -139,24 +136,6 @@ export async function createGreenPackage({ rootDir, outputDir, nodeExe }) {
 
 export function defaultPackageOutputDir(rootDir) {
   return path.join(rootDir, "release", "xjskp-auto-system");
-}
-
-function discoverTopLevelWorkFiles(rootDir) {
-  try {
-    return Array.from(fsSync.readdirSync(path.join(rootDir, "work"), { withFileTypes: true }))
-      .filter((entry) => entry.isFile())
-      .map((entry) => entry.name)
-      .filter(shouldIncludeTopLevelWorkFile);
-  } catch {
-    return [];
-  }
-}
-
-function shouldIncludeTopLevelWorkFile(name) {
-  if (name === "game-secrets.json") return false;
-  if (name.startsWith(".tmp-")) return false;
-  if (DATA_PATTERNS.some((pattern) => pattern.test(name))) return true;
-  return /\.(mjs|json|ps1)$/i.test(name);
 }
 
 function discoverWorkDataFiles(rootDir) {

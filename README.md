@@ -1,16 +1,21 @@
-# 鲜花小镇自动化项目
+# 鲜花小镇自动化绿色包
 
 项目路径：`E:\00__company_code\Codex\xjskp`
 
 ## 双击启动
 
+- `打包绿色版.cmd`：重新生成绿色包到 `release\xjskp-auto-system`。
+- `启动系统.cmd` / `start-system.cmd`：启动本地控制台。
+- `停止系统.cmd` / `stop-system.cmd`：停止本地控制台和托管任务。
 - `run-auto-plant.cmd`：持续循环自动化。
-- `run-auto-plant-once.cmd`：只执行一轮。
-- `reset-auto-plant-secrets.cmd`：重置并重新录入凭据。
+- `run-auto-plant-once.cmd`：只执行一轮自动化。
+- `重置账号凭据.cmd` / `reset-auto-plant-secrets.cmd`：清空并重新录入账号凭据。
 
 ## 命令启动
 
 ```powershell
+npm run package-system
+npm run system
 npm run auto
 npm run once
 npm run orders
@@ -24,17 +29,13 @@ npm run reset-secrets
 - `outputs/garden-status.html`：主要查看页面。
 - `outputs/garden-status.md`：Markdown 状态文档。
 - `outputs/garden-status.json`：原始状态数据。
-- `outputs/auto-plant-*.log`：运行日志，默认只保留最近 10 个旧日志；如需调整可用 `work\run-auto-plant.ps1 -KeepLogs 20`，设为 `0` 可临时关闭清理。
+- `outputs/auto-plant-*.log`：运行日志，默认只保留最近 10 个旧日志。
 
 手动清理旧自动日志：
 
 ```powershell
 npm run prune-logs
 ```
-
-## 项目进程对话
-
-当前 Codex 线程的可见对话和历史事件归档在 `docs/process-dialogue`。归档文件已对登录态 token、ctoken、openid、userId 等敏感信息做脱敏处理。
 
 ## 凭据
 
