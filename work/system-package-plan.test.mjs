@@ -1,0 +1,84 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+import { buildPackagePlan, createGreenPackage } from "./system/package-green.mjs";
+
+const repoRoot = path.resolve(import.meta.dirname, "..");
+
+test("buildPackagePlan defaults to the canonical release package directory", () => {
+  const rootDir = repoRoot;
+  const plan = buildPackagePlan({ rootDir, nodeExe: "C:\\node\\node.exe" });
+
+  assert.equal(
+    path.normalize(plan.outputDir),
+    path.join(rootDir, "release", "xjskp-auto-system"),
+  );
+});
+
+test("buildPackagePlan keeps the portable package focused on runtime files", () => {
+  const rootDir = repoRoot;
+  const outputDir = path.join(rootDir, "release", "xjskp-auto-system");
+  const plan = buildPackagePlan({ rootDir, outputDir, nodeExe: "C:\\node\\node.exe" });
+  const destinations = plan.entries.map((entry) => entry.to.replace(/\\/g, "/"));
+
+  assert(destinations.includes("package.json"));
+  assert(destinations.includes("启动系统.cmd"));
+  assert(destinations.includes("work/system/server.mjs"));
+  assert(destinations.includes("work/inspect-garden-dryrun.mjs"));
+  assert(destinations.includes("work/system-package-plan.test.mjs"));
+  assert(destinations.includes("work/system-server.test.mjs"));
+  assert(destinations.includes("work/g-data.fe15e.text"));
+  assert(destinations.includes("work/game-pkg-latest/Manifest.xml"));
+  assert(destinations.includes("work/game-pkg-latest/tar/game.js"));
+  assert(destinations.includes("work/game-pkg-latest/tar/modules.json"));
+  assert(destinations.includes("bin/node/node.exe"));
+
+  assert.equal(destinations.some((item) => item.startsWith("outputs/")), false);
+  assert.equal(destinations.some((item) => item.includes("site-inspect/")), false);
+});
+
+test("createGreenPackage writes a portable marker and readable Chinese run guide", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "xjskp-package-"));
+  const outputDir = path.join(tempRoot, "release", "xjskp-auto-system");
+  const nodeExe = path.join(tempRoot, "node.exe");
+  const legacyTimestampFile = path.join(tempRoot, "work", "game-pkg", "tar", "_fileList");
+  await fs.writeFile(path.join(tempRoot, "package.json"), "{}\n", "utf8");
+  await fs.writeFile(path.join(tempRoot, "启动系统.cmd"), "@echo off\n", "utf8");
+  await fs.mkdir(path.dirname(legacyTimestampFile), { recursive: true });
+  await fs.writeFile(legacyTimestampFile, "legacy package file list\n", "utf8");
+  const legacyDate = new Date("1970-01-01T00:00:00.000Z");
+  await fs.utimes(legacyTimestampFile, legacyDate, legacyDate);
+  await fs.writeFile(nodeExe, "fake node\n", "utf8");
+
+  await createGreenPackage({ rootDir: tempRoot, outputDir, nodeExe });
+
+  const marker = await fs.readFile(path.join(outputDir, "PORTABLE-RUNTIME.txt"), "utf8");
+  const readme = await fs.readFile(path.join(outputDir, "README-RUN.txt"), "utf8");
+
+  assert.match(marker, /xjskp-auto-system/);
+  assert.match(readme, /鲜花小镇自动化控制台/);
+  const packagedLegacyTimestampFile = await fs.stat(path.join(outputDir, "work", "game-pkg", "tar", "_fileList"));
+  assert.equal(packagedLegacyTimestampFile.mtime.getFullYear(), 1980);
+  await assert.doesNotReject(() => fs.access(path.join(outputDir, "runtime", "accounts")));
+});
+
+test("createGreenPackage preserves runtime settings when overwriting an existing package", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "xjskp-package-"));
+  const outputDir = path.join(tempRoot, "release", "xjskp-auto-system");
+  const nodeExe = path.join(tempRoot, "node.exe");
+  const settingsPath = path.join(outputDir, "runtime", "settings", "main.json");
+  await fs.mkdir(path.dirname(settingsPath), { recursive: true });
+  await fs.writeFile(path.join(tempRoot, "package.json"), "{}\n", "utf8");
+  await fs.writeFile(path.join(tempRoot, "鍚姩绯荤粺.cmd"), "@echo off\n", "utf8");
+  await fs.writeFile(nodeExe, "fake node\n", "utf8");
+  await fs.writeFile(settingsPath, JSON.stringify({ flowerRackTargetArtId: 305101 }), "utf8");
+
+  await createGreenPackage({ rootDir: tempRoot, outputDir, nodeExe });
+
+  assert.deepEqual(JSON.parse(await fs.readFile(settingsPath, "utf8")), {
+    flowerRackTargetArtId: 305101,
+  });
+});

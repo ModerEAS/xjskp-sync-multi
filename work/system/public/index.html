@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>鲜花小镇自动化控制台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="title-block">
+        <h1>鲜花小镇自动化控制台</h1>
+      </div>
+      <div class="topbar-actions">
+        <span class="meta-pill">端口 <strong id="servicePort">-</strong></span>
+        <span class="meta-pill">服务 PID <strong id="servicePid">-</strong></span>
+        <span class="meta-pill">刷新 <strong id="refreshTime">-</strong></span>
+        <span class="meta-pill" id="lockState">运行锁 -</span>
+        <button id="refreshButton" title="重新读取账号、任务和监控状态">刷新</button>
+        <button id="closeSystemButton" class="danger">关闭系统</button>
+      </div>
+    </header>
+
+    <section id="legacyBanner" class="legacy-banner" hidden>
+      <div>
+        <strong>检测到旧自动化进程</strong>
+        <p>为避免重复循环，控制台不会启动第二个任务。请先停止旧进程，再由绿色包接管。</p>
+      </div>
+      <div class="legacy-actions">
+        <button id="stopLegacyButton">停止旧进程</button>
+        <button id="takeoverButton" class="primary">停止并启动当前账号</button>
+      </div>
+      <div id="legacyList" class="legacy-list"></div>
+    </section>
+
+    <section class="dashboard-grid">
+      <aside class="panel account-panel">
+        <div class="panel-header">
+          <div>
+            <h2>账号启动向导</h2>
+          </div>
+          <button id="reloadProfilesButton">刷新账号</button>
+        </div>
+
+        <section id="wizardPanel" class="wizard-panel">
+          <div class="wizard-heading">
+            <span id="wizardBadge" class="status-badge neutral">检查中</span>
+            <div>
+              <h3 id="wizardTitle">正在检查账号凭据</h3>
+              <p id="wizardText">控制台会优先检查绿色包账号；若发现旧 work/game-secrets.json，会引导一键迁移。</p>
+            </div>
+          </div>
+          <div id="wizardMissing" class="missing-fields" hidden></div>
+          <div class="wizard-actions">
+            <button id="migrateLegacyButton" class="primary">一键迁移旧账号</button>
+            <button id="validateProfileButton">验证账号</button>
+            <button id="openImportButton">粘贴 cURL / HAR / 请求头</button>
+          </div>
+        </section>
+
+        <div class="profile-toolbar">
+          <p class="eyebrow">ACCOUNTS</p>
+          <span id="profileCount">0 个账号</span>
+        </div>
+        <div id="profiles" class="profile-list"></div>
+        <div class="account-actions">
+          <button id="resetCredentialsButton">重置当前账号凭据</button>
+        </div>
+      </aside>
+
+      <section class="right-workspace">
+        <section class="top-workspace">
+        <section class="panel task-panel">
+          <div class="panel-header">
+            <div>
+              <h2>任务控制</h2>
+            </div>
+            <span id="selectedProfileLabel" class="profile-chip">未选择账号</span>
+          </div>
+
+          <div class="task-grid">
+            <div>
+              <span class="label">当前模式</span>
+              <strong id="taskMode">待命</strong>
+            </div>
+            <div>
+              <span class="label">当前 PID</span>
+              <strong id="taskPid">-</strong>
+            </div>
+            <div>
+              <span class="label">启动时间</span>
+              <strong id="taskStartedAt">-</strong>
+            </div>
+            <div>
+              <span class="label">双倍金币剩余</span>
+              <strong id="nextRunText">-</strong>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <button id="startButton" class="primary">启动循环</button>
+            <button id="stopButton">停止任务</button>
+            <button id="onceButton">执行一轮</button>
+            <button id="ordersButton">只查订单</button>
+          </div>
+
+          <div id="accountLevelSummary" class="account-level-summary"></div>
+          <div id="artifactLinks" class="artifact-links task-artifact-links"></div>
+        </section>
+
+        <aside class="panel summary-panel">
+          <div class="panel-header">
+            <div>
+              <h2>状态摘要</h2>
+            </div>
+            <span id="statusAge" class="status-dot muted">暂无状态</span>
+          </div>
+
+          <div class="summary-columns">
+            <section class="summary-section land-section">
+              <h3>土地</h3>
+              <div class="metric-grid">
+                <div><span>总数</span><strong id="landTotal">-</strong></div>
+                <div><span>空地</span><strong id="landEmpty">-</strong></div>
+                <div><span>成长中</span><strong id="landGrowing">-</strong></div>
+                <div><span>可收获</span><strong id="landMature">-</strong></div>
+              </div>
+              <p class="countdown">下一批成熟：<strong id="nextMatureText">-</strong></p>
+            </section>
+
+            <section class="summary-section water-section">
+              <h3>水滴</h3>
+              <div class="water-line">
+                <strong id="waterDropText">-</strong>
+                <span>下一滴 <em id="waterNextText">-</em></span>
+                <span id="waterNeedText">-</span>
+              </div>
+            </section>
+
+            <section class="summary-section resource-section">
+              <h3>资源</h3>
+              <div id="resourceGrid" class="resource-grid"></div>
+            </section>
+
+            <section class="summary-section risk-section risk">
+              <h3>风险</h3>
+              <div id="riskGrid" class="risk-grid"></div>
+            </section>
+          </div>
+        </aside>
+        </section>
+
+        <section class="monitor-panel">
+      <div class="monitor-header">
+        <div>
+          <h2>自动化监控</h2>
+          <div id="queueTabs" class="queue-tabs" role="tablist" aria-label="自动化监控分类">
+            <button type="button" class="active" data-queue-tab="common" role="tab" aria-selected="true">常用</button>
+            <button type="button" data-queue-tab="secondary" role="tab" aria-selected="false">不常用</button>
+          </div>
+        </div>
+        <span id="cycleLine">周期 - / 步骤 -</span>
+      </div>
+
+      <div id="automationStopBanner" class="automation-stop-banner" hidden></div>
+      <div id="queueMatrix" class="queue-matrix"></div>
+
+        </section>
+      </section>
+    </section>
+  </main>
+
+  <dialog id="importDialog" class="import-dialog">
+    <form method="dialog">
+      <div class="panel-header">
+        <div>
+          <p class="eyebrow">IMPORT ACCOUNT</p>
+          <h2>导入 / 更新账号</h2>
+        </div>
+        <button id="closeImportButton" value="cancel">关闭</button>
+      </div>
+    </form>
+    <div class="import-body">
+      <label>
+        账号名称
+        <input id="profileLabel" placeholder="例如：主号">
+      </label>
+      <label>
+        请求文本 / cURL / HAR
+        <textarea id="credentialText" spellcheck="false" placeholder="粘贴 Chrome/Edge 复制为 cURL、HAR 请求片段，或请求头文本"></textarea>
+      </label>
+      <div class="field-grid">
+        <label>PC_USER_ID<input id="manualPcUserId"></label>
+        <label>OPEN_ID<input id="manualOpenId"></label>
+        <label>CTOKEN<input id="manualCtoken"></label>
+        <label>PC_TOKEN<input id="manualPcToken"></label>
+        <label>BABI_TOKEN<input id="manualBabiToken"></label>
+      </div>
+      <button id="importButton" class="primary">导入 / 更新账号</button>
+      <p class="hint">凭据保存到绿色包 runtime/accounts，并使用当前 Windows 用户 DPAPI 加密；换电脑后需要重新导入。</p>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="./app.js" type="module"></script>
+</body>
+</html>

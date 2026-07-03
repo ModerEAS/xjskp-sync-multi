@@ -1,0 +1,2 @@
+(("undefined"!=typeof globalThis?globalThis:self)["makoChunk_gameplay-pc"]=("undefined"!=typeof globalThis?globalThis:self)["makoChunk_gameplay-pc"]||[]).push([["aec481dc"],{aec481dc:function(e,t,l){"use strict";l.d(t,"__esModule",{value:!0}),l.d(t,"default",{enumerable:!0,get:function(){return n;}});var u=l("3c217fc2"),a=l("4e83e1a1");function n(){let e=(0,a.useOutletContext)();return(0,u.jsx)(a.Outlet,{context:e});}}}]);
+//# sourceMappingURL=aec481dc-async.ca49206b.js.map

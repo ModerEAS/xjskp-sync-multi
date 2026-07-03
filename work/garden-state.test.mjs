@@ -1,0 +1,1289 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  getCultivatedFlowerInventory,
+  getBag,
+  getDoubleGoldStatus,
+  getFlowerInventory,
+  getGardenResourceStatus,
+  getWaterDropCount,
+  getWaterDropStatus,
+  ITEM_IDS,
+  mergeGameSync,
+  removeCustomerOrder,
+  summarizeLand,
+  summarizePlantCandidates,
+} from "./garden-state.mjs";
+import { createFlowerLevelConfig } from "./flower-level-config.mjs";
+import { summarizeOrderPalaceStatus } from "./order-state.mjs";
+
+test("mergeGameSync applies harvested itemAddChg into the user bag", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          23001: 0,
+          23002: 5,
+        },
+      },
+    },
+    usrLandTot: {
+      usrLand: {
+        landMap: {
+          1001: { state: 3, flowerId: 23001 },
+        },
+      },
+    },
+  };
+  const update = {
+    $usrTot: {
+      itemAddChg: {
+        itemMap: {
+          23001: 52,
+        },
+      },
+    },
+    usrLandTot: {
+      chgLandMap: {
+        1001: {},
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[23001], 52);
+  assert.equal(getBag(merged)[23002], 5);
+  assert.deepEqual(merged.usrLandTot.usrLand.landMap[1001], {});
+});
+
+test("mergeGameSync also applies itemAddChg itemAddRcdList item maps", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          23001: 2,
+          23002: 3,
+        },
+      },
+    },
+  };
+  const update = {
+    $usrTot: {
+      itemAddChg: {
+        itemAddRcdList: [
+          { itemMap: { 23001: 4 } },
+          { itemMap: { 23002: -1, 23003: 6 } },
+        ],
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[23001], 6);
+  assert.equal(getBag(merged)[23002], 2);
+  assert.equal(getBag(merged)[23003], 6);
+});
+
+test("mergeGameSync applies itemAddChg when an update bag still contains the old count", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          [ITEM_IDS.WATER_DROP]: 1,
+          23001: 2,
+        },
+      },
+    },
+  };
+  const update = {
+    $usrTot: {
+      data: {
+        bag: {
+          [ITEM_IDS.WATER_DROP]: 1,
+          23001: 2,
+        },
+      },
+      itemAddChg: {
+        itemAddRcdList: [
+          { itemMap: { [ITEM_IDS.WATER_DROP]: 5 } },
+        ],
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[ITEM_IDS.WATER_DROP], 6);
+  assert.equal(getBag(merged)[23001], 2);
+});
+
+test("mergeGameSync does not double apply itemAddChg when an update bag already has the new count", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          [ITEM_IDS.WATER_DROP]: 1,
+        },
+      },
+    },
+  };
+  const update = {
+    $usrTot: {
+      data: {
+        bag: {
+          [ITEM_IDS.WATER_DROP]: 6,
+        },
+      },
+      itemAddChg: {
+        itemAddRcdList: [
+          { itemMap: { [ITEM_IDS.WATER_DROP]: 5 } },
+        ],
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[ITEM_IDS.WATER_DROP], 6);
+});
+
+test("mergeGameSync preserves main task state when sparse taskTot update omits main", () => {
+  const base = {
+    taskTot: {
+      main: {
+        curTaskId: 3440001,
+        curValue: 72,
+        recvMap: {},
+      },
+    },
+  };
+  const update = {
+    taskTot: {
+      dly: {
+        score: 10,
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.deepEqual(merged.taskTot.main, base.taskTot.main);
+  assert.equal(merged.taskTot.dly.score, 10);
+});
+
+test("mergeGameSync merges sparse main task updates without dropping current task id", () => {
+  const base = {
+    taskTot: {
+      main: {
+        curTaskId: 3440001,
+        curValue: 72,
+        recvMap: { 3430001: 1 },
+      },
+    },
+  };
+  const update = {
+    taskTot: {
+      main: {
+        curValue: 80,
+        uTime: "2026-06-22T06:39:13.674Z",
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.deepEqual(merged.taskTot.main, {
+    curTaskId: 3440001,
+    curValue: 80,
+    recvMap: { 3430001: 1 },
+    uTime: "2026-06-22T06:39:13.674Z",
+  });
+});
+
+test("mergeGameSync merges sparse palace order updates without dropping order detail", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          23070: 197,
+        },
+      },
+    },
+    videoDouble: {
+      eTime: "2026-06-22T08:00:00.000Z",
+    },
+    orderPalaceTot: {
+      orderPalace: {
+        flowerId: 23070,
+        num: 500,
+        isFinish: false,
+        cTime: "2026-05-21T23:58:32.444Z",
+      },
+    },
+  };
+  const update = {
+    orderPalaceTot: {
+      orderPalace: {
+        isFinish: 1,
+        uTime: "2026-06-22T06:04:46.854Z",
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+  const status = summarizeOrderPalaceStatus(merged, {
+    nowMs: Date.parse("2026-06-22T07:00:00.000Z"),
+    nameMap: { 23070: "浅橘乒乓菊" },
+  });
+
+  assert.equal(merged.orderPalaceTot.orderPalace.flowerId, 23070);
+  assert.equal(merged.orderPalaceTot.orderPalace.num, 500);
+  assert.equal(status.status, "completed");
+  assert.equal(status.flowerLabel, "浅橘乒乓菊 (23070)");
+  assert.equal(status.need, 500);
+  assert.equal(status.have, 197);
+});
+
+test("mergeGameSync replaces flower rack rows and applies rack item deltas", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          305101: 72,
+        },
+      },
+    },
+    flowerRackTot: {
+      flowerRackMap: {
+        1: {
+          rackId: 1,
+          iid: 300101,
+          num: 12,
+          sellStartTime: "2026-06-16T00:00:00.000Z",
+        },
+        2: {
+          rackId: 2,
+          iid: 300102,
+          num: 12,
+          sellStartTime: "2026-06-16T00:00:00.000Z",
+        },
+        3: {
+          rackId: 3,
+          iid: 300103,
+          num: 12,
+          sellStartTime: "2026-06-16T01:00:00.000Z",
+        },
+      },
+    },
+  };
+  const update = {
+    $usrTot: {
+      itemAddChg: {
+        itemMap: {
+          305101: -12,
+        },
+      },
+    },
+    flowerRackTot: {
+      flowerRackMap: {
+        1: {
+          rackId: 1,
+        },
+        2: {
+          rackId: 2,
+          iid: 305101,
+          num: 12,
+          sellStartTime: "2026-06-16T02:00:00.000Z",
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.deepEqual(merged.flowerRackTot.flowerRackMap[1], { rackId: 1 });
+  assert.deepEqual(merged.flowerRackTot.flowerRackMap[2], {
+    rackId: 2,
+    iid: 305101,
+    num: 12,
+    sellStartTime: "2026-06-16T02:00:00.000Z",
+  });
+  assert.deepEqual(merged.flowerRackTot.flowerRackMap[3], {
+    rackId: 3,
+    iid: 300103,
+    num: 12,
+    sellStartTime: "2026-06-16T01:00:00.000Z",
+  });
+  assert.equal(getBag(merged)[305101], 60);
+});
+
+test("mergeGameSync merges guild land rows without dropping unchanged guild lands", () => {
+  const base = {
+    fmlTot: {
+      fmlLand: {
+        landMap: {
+          501: { flwId: 23001, lvl: 2, matureFlwCnt: 2 },
+          502: { flwId: 23002, lvl: 2, matureFlwCnt: 0 },
+        },
+      },
+    },
+  };
+  const update = {
+    fmlTot: {
+      fmlLand: {
+        landMap: {
+          501: { flwId: 23001, lvl: 2, matureFlwCnt: 0 },
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.deepEqual(merged.fmlTot.fmlLand.landMap[501], { flwId: 23001, lvl: 2, matureFlwCnt: 0 });
+  assert.deepEqual(merged.fmlTot.fmlLand.landMap[502], { flwId: 23002, lvl: 2, matureFlwCnt: 0 });
+});
+
+test("getWaterDropCount reads water drops from item id 7 in the user bag", () => {
+  const sync = {
+    $usrTot: {
+      data: {
+        bag: {
+          7: 1234,
+        },
+      },
+    },
+  };
+
+  assert.equal(getWaterDropCount(sync), 1234);
+});
+
+test("getGardenResourceStatus reads top garden currencies from the user bag", () => {
+  const sync = {
+    $usrTot: {
+      data: {
+        bag: {
+          [ITEM_IDS.PEARL]: 12,
+          [ITEM_IDS.FLOWER_SHOP_COIN]: 34,
+          [ITEM_IDS.SATIN_SILK]: 45,
+          [ITEM_IDS.BUILDING_MATERIAL]: 67,
+          [ITEM_IDS.YUANBAO]: 56,
+          [ITEM_IDS.GOLD]: 7890,
+        },
+      },
+    },
+  };
+
+  const status = getGardenResourceStatus(sync);
+
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(status).map(([key, value]) => [key, value.count])),
+    {
+      pearl: 12,
+      flowerShopCoin: 34,
+      satinSilk: 45,
+      buildingMaterial: 67,
+      yuanbao: 56,
+      gold: 7890,
+    },
+  );
+  assert.equal(status.pearl.label, "珍珠");
+  assert.equal(status.flowerShopCoin.label, "花坊币");
+  assert.equal(status.satinSilk.label, "丝绸/绸缎");
+  assert.equal(status.satinSilk.itemId, 1106);
+  assert.equal(status.buildingMaterial.label, "建材");
+  assert.equal(status.buildingMaterial.itemId, 1340);
+  assert.equal(status.yuanbao.itemId, 1);
+  assert.equal(status.gold.itemId, 11);
+});
+
+test("getGardenResourceStatus reads resource-backed currencies from user properties", () => {
+  const sync = {
+    $usrTot: {
+      data: {
+        dmd: 98,
+        gld: 12345,
+        bag: {
+          [ITEM_IDS.PEARL]: 12,
+          [ITEM_IDS.FLOWER_SHOP_COIN]: 34,
+          [ITEM_IDS.SATIN_SILK]: 45,
+          [ITEM_IDS.BUILDING_MATERIAL]: 67,
+          [ITEM_IDS.YUANBAO]: 1,
+          [ITEM_IDS.GOLD]: 2,
+        },
+      },
+    },
+  };
+
+  const status = getGardenResourceStatus(sync);
+
+  assert.equal(status.yuanbao.count, 98);
+  assert.equal(status.yuanbao.sourcePath, "$usrTot.data.dmd");
+  assert.equal(status.gold.count, 12345);
+  assert.equal(status.gold.sourcePath, "$usrTot.data.gld");
+  assert.equal(status.pearl.count, 12);
+  assert.equal(status.flowerShopCoin.count, 34);
+  assert.equal(status.satinSilk.count, 45);
+  assert.equal(status.buildingMaterial.count, 67);
+});
+
+test("getGardenResourceStatus keeps bag-backed resources bag-backed", () => {
+  const sync = {
+    $usrTot: {
+      data: {
+        pearl: 999,
+        flowerShopCoin: 888,
+        satinSilk: 777,
+        buildingMaterial: 666,
+        bag: {
+          [ITEM_IDS.PEARL]: 12,
+          [ITEM_IDS.FLOWER_SHOP_COIN]: 34,
+          [ITEM_IDS.SATIN_SILK]: 45,
+          [ITEM_IDS.BUILDING_MATERIAL]: 67,
+        },
+      },
+    },
+  };
+
+  const status = getGardenResourceStatus(sync);
+
+  assert.equal(status.pearl.count, 12);
+  assert.equal(status.pearl.sourcePath, "$usrTot.data.bag[1006]");
+  assert.equal(status.flowerShopCoin.count, 34);
+  assert.equal(status.flowerShopCoin.sourcePath, "$usrTot.data.bag[1002]");
+  assert.equal(status.satinSilk.count, 45);
+  assert.equal(status.satinSilk.sourcePath, "$usrTot.data.bag[1106]");
+  assert.equal(status.buildingMaterial.count, 67);
+  assert.equal(status.buildingMaterial.sourcePath, "$usrTot.data.bag[1340]");
+});
+
+test("getWaterDropStatus includes naturally restored top water drops", () => {
+  const nowMs = Date.parse("2026-06-16T10:05:00.000Z");
+  const sync = {
+    $usrTot: {
+      data: {
+        cTime: "2026-06-16T09:00:00.000Z",
+        bag: {
+          7: 33,
+        },
+        itemExtMap: {
+          7: {
+            lems: Date.parse("2026-06-16T10:00:00.000Z"),
+            cd: 120000,
+            resetNum: 65,
+          },
+        },
+      },
+    },
+  };
+
+  const status = getWaterDropStatus(sync, nowMs);
+
+  assert.equal(status.baseCount, 33);
+  assert.equal(status.count, 35);
+  assert.equal(status.restoredCount, 2);
+  assert.equal(status.displayLimit, 65);
+  assert.equal(status.nextRestoreInSeconds, 60);
+  assert.equal(getWaterDropCount(sync, nowMs), 35);
+});
+
+test("getWaterDropStatus caps natural restoration at the top water limit", () => {
+  const nowMs = Date.parse("2026-06-16T10:10:00.000Z");
+  const sync = {
+    $usrTot: {
+      data: {
+        cTime: "2026-06-16T09:00:00.000Z",
+        bag: {
+          7: 64,
+        },
+        itemExtMap: {
+          7: {
+            lems: Date.parse("2026-06-16T10:00:00.000Z"),
+            cd: 120000,
+            resetNum: 65,
+          },
+        },
+      },
+    },
+  };
+
+  const status = getWaterDropStatus(sync, nowMs);
+
+  assert.equal(status.count, 65);
+  assert.equal(status.restoredCount, 1);
+});
+
+test("getWaterDropStatus does not naturally grow water at or above the restore limit", () => {
+  const nowMs = Date.parse("2026-06-16T10:10:00.000Z");
+  const sync = {
+    $usrTot: {
+      data: {
+        cTime: "2026-06-16T09:00:00.000Z",
+        bag: {
+          7: 122,
+        },
+        itemExtMap: {
+          7: {
+            lems: Date.parse("2026-06-16T10:00:00.000Z"),
+            cd: 120000,
+            resetNum: 65,
+          },
+        },
+      },
+    },
+  };
+
+  const status = getWaterDropStatus(sync, nowMs);
+
+  assert.equal(status.count, 122);
+  assert.equal(status.restoredCount, 0);
+  assert.equal(status.nextRestoreInSeconds, null);
+});
+
+test("getDoubleGoldStatus reads active double gold end time", () => {
+  const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
+  const sync = {
+    videoDouble: {
+      videoCnt: 2,
+      eTime: "2026-06-16T02:30:00.000Z",
+    },
+  };
+
+  const status = getDoubleGoldStatus(sync, nowMs);
+
+  assert.equal(status.sourcePath, "videoDouble.eTime");
+  assert.equal(status.exists, true);
+  assert.equal(status.active, true);
+  assert.equal(status.videoCnt, 2);
+  assert.equal(status.eTime, "2026-06-16T02:30:00.000Z");
+  assert.equal(status.remainingMs, 30 * 60 * 1000);
+});
+
+test("getDoubleGoldStatus reports inactive when missing or expired", () => {
+  const nowMs = Date.parse("2026-06-16T03:00:00.000Z");
+
+  assert.deepEqual(getDoubleGoldStatus({}, nowMs), {
+    sourcePath: "videoDouble.eTime",
+    exists: false,
+    active: false,
+    videoCnt: null,
+    eTime: null,
+    eTimeMs: null,
+    remainingMs: 0,
+  });
+
+  assert.equal(getDoubleGoldStatus({ videoDouble: { eTime: "2026-06-16T02:30:00.000Z" } }, nowMs).active, false);
+});
+
+test("summarizePlantCandidates chooses flowers by owned inventory count first", () => {
+  const sync = {
+    $usrTot: {
+      data: {
+        bag: {
+          23001: 52,
+          23002: 1,
+          23003: 0,
+        },
+      },
+    },
+    cultivateTot: {
+      cultivateMap: {
+        23001: { flowerId: 23001, lvl: 11, cTime: "2026-01-01T00:00:00.000Z" },
+        23002: { flowerId: 23002, lvl: 12, cTime: "2026-01-02T00:00:00.000Z" },
+        23003: { flowerId: 23003, lvl: 12, cTime: "2026-01-03T00:00:00.000Z" },
+      },
+    },
+  };
+
+  assert.deepEqual(
+    summarizePlantCandidates(sync).map((item) => item.flowerId),
+    [23003, 23002, 23001],
+  );
+});
+
+test("summarizePlantCandidates prioritizes palace order flower shortages", () => {
+  const sync = {
+    $usrTot: {
+      data: {
+        bag: {
+          23001: 0,
+          23002: 20,
+          23003: 5,
+        },
+      },
+    },
+    cultivateTot: {
+      cultivateMap: {
+        23001: { flowerId: 23001, lvl: 11, cTime: "2026-01-01T00:00:00.000Z" },
+        23002: { flowerId: 23002, lvl: 12, cTime: "2026-01-02T00:00:00.000Z" },
+        23003: { flowerId: 23003, lvl: 12, cTime: "2026-01-03T00:00:00.000Z" },
+      },
+    },
+    orderPalaceTot: {
+      orderPalace: {
+        orderMap: {
+          1: { flowerId: 23002, num: 40, isFinish: false },
+          2: { flowerId: 23003, num: 3, isFinish: false },
+        },
+      },
+    },
+  };
+
+  const candidates = summarizePlantCandidates(sync);
+
+  assert.deepEqual(
+    candidates.map((item) => item.flowerId),
+    [23002, 23001, 23003],
+  );
+  assert.equal(candidates[0].palaceOrderNeed, 40);
+  assert.equal(candidates[0].palaceOrderHave, 20);
+  assert.equal(candidates[0].palaceOrderMissing, 20);
+  assert.equal(candidates[0].plantPriorityReason, "palace-order-shortage");
+  assert.equal(candidates[1].plantPriorityReason, "inventory-low");
+});
+
+test("summarizePlantCandidates tie-breaks by flowerId, not cultivate time", () => {
+  const sync = {
+    $usrTot: {
+      data: {
+        bag: {
+          23001: 10,
+          23002: 10,
+          23003: 10,
+        },
+      },
+    },
+    cultivateTot: {
+      cultivateMap: {
+        23003: { flowerId: 23003, lvl: 12, cTime: "2026-01-01T00:00:00.000Z" },
+        23001: { flowerId: 23001, lvl: 12, cTime: "2026-01-03T00:00:00.000Z" },
+        23002: { flowerId: 23002, lvl: 12, cTime: "2026-01-02T00:00:00.000Z" },
+      },
+    },
+  };
+
+  assert.deepEqual(
+    summarizePlantCandidates(sync).map((item) => item.flowerId),
+    [23001, 23002, 23003],
+  );
+});
+
+test("bag-only and level-one flowers are visible in inventory but not plant candidates", () => {
+  const flowerLevelConfig = createFlowerLevelConfig({
+    flowerLvlRows: [
+      { id: 23002, cd: 840 },
+      { id: 2300303, cd: 333 },
+    ],
+    flowerLvlCfgRows: [
+      { id: 1, cd: 84 },
+      { id: 2, cd: 85 },
+      { id: 3, cd: 100 },
+    ],
+  });
+  const sync = {
+    $usrTot: {
+      data: {
+        bag: {
+          23001: 0,
+          23002: 1,
+          23003: 2,
+          23333: 0,
+        },
+      },
+    },
+    cultivateTot: {
+      cultivateMap: {
+        23001: { flowerId: 23001, lvl: 1, cTime: "2026-01-01T00:00:00.000Z" },
+        23002: { flowerId: 23002, lvl: 2, cTime: "2026-01-02T00:00:00.000Z" },
+        23003: { flowerId: 23003, lvl: 3, cTime: "2026-01-03T00:00:00.000Z" },
+      },
+    },
+  };
+
+  assert.deepEqual(
+    getFlowerInventory(sync, flowerLevelConfig).slice(0, 4).map((item) => [item.flowerId, item.count, item.lvl]),
+    [
+      [23001, 0, 1],
+      [23333, 0, ""],
+      [23002, 1, 2],
+      [23003, 2, 3],
+    ],
+  );
+  assert.deepEqual(
+    getCultivatedFlowerInventory(sync, flowerLevelConfig).map((item) => [item.flowerId, item.count, item.lvl]),
+    [
+      [23002, 1, 2],
+      [23003, 2, 3],
+    ],
+  );
+  assert.deepEqual(
+    getCultivatedFlowerInventory(sync, flowerLevelConfig).map((item) => [
+      item.flowerId,
+      item.maturitySeconds,
+      item.maturityRawCd,
+      item.maturityTimeStep,
+      item.maturitySource,
+    ]),
+    [
+      [23002, 850, 850, 1, "formula"],
+      [23003, 333, 333, 1, "exact"],
+    ],
+  );
+  assert.deepEqual(
+    getFlowerInventory(sync, flowerLevelConfig)
+      .filter((item) => item.flowerId === 23333)
+      .map((item) => [item.maturitySeconds, item.maturityRawCd, item.maturityTimeStep, item.maturitySource]),
+    [[null, null, null, "missing"]],
+  );
+  assert.deepEqual(
+    summarizePlantCandidates(sync).map((item) => item.flowerId),
+    [23002, 23003],
+  );
+});
+
+test("getFlowerInventory subtracts harvest interval reduction from advance slots", () => {
+  const flowerLevelConfig = createFlowerLevelConfig({
+    flowerLvlRows: [
+      { id: 2300111, cd: 104 },
+    ],
+    flowerAdvanceSkillRows: [
+      { id: 5001, skillType: 5, valueType: 1, value1: 63, value2: 64, value3: 65 },
+    ],
+  });
+  const sync = {
+    $usrTot: {
+      data: {
+        bag: {
+          23001: 10,
+        },
+      },
+    },
+    cultivateTot: {
+      cultivateMap: {
+        23001: {
+          flowerId: 23001,
+          lvl: 11,
+          cTime: "2026-01-01T00:00:00.000Z",
+          advanceSlotMap: {
+            1: { slotId: 1, skillId: 5001 },
+          },
+        },
+      },
+    },
+  };
+
+  const [item] = getCultivatedFlowerInventory(sync, flowerLevelConfig);
+
+  assert.equal(item.maturitySeconds, 41);
+  assert.equal(item.maturityRawCd, 104);
+  assert.equal(item.advanceHarvestIntervalReductionSeconds, 63);
+  assert.equal(item.advanceEffects[5], 63);
+  assert.deepEqual(item.advanceSlots.map((slot) => [slot.slotId, slot.skillId, slot.skillType, slot.effectValue]), [
+    [1, 5001, 5, 63],
+  ]);
+});
+
+test("mergeGameSync uses lazySync bag values before choosing candidates", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          23001: 100,
+          23002: 1,
+        },
+      },
+    },
+    cultivateTot: {
+      cultivateMap: {
+        23001: { flowerId: 23001, lvl: 12 },
+        23002: { flowerId: 23002, lvl: 12 },
+      },
+    },
+  };
+  const afterLazySync = mergeGameSync(base, {
+    $usrTot: {
+      data: {
+        bag: {
+          23001: 0,
+          23002: 50,
+        },
+      },
+    },
+  });
+
+  assert.equal(summarizePlantCandidates(afterLazySync)[0].flowerId, 23001);
+});
+
+test("mergeGameSync preserves cultivated flowers when sparse sync sends an empty cultivate map", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          23001: 5,
+        },
+      },
+    },
+    cultivateTot: {
+      cultivateMap: {
+        23001: { flowerId: 23001, lvl: 12, cTime: "2026-06-24T01:00:00.000Z" },
+      },
+    },
+  };
+  const afterSparseSync = mergeGameSync(base, {
+    cultivateTot: {
+      cultivateMap: {},
+    },
+  });
+
+  assert.deepEqual(
+    getCultivatedFlowerInventory(afterSparseSync).map((item) => [item.flowerId, item.count, item.lvl]),
+    [[23001, 5, 12]],
+  );
+  assert.equal(summarizePlantCandidates(afterSparseSync)[0].flowerId, 23001);
+});
+
+test("mergeGameSync preserves existing satin/decorate order when partial order sync omits or empties it", () => {
+  const base = {
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: {
+          flowers: [[23001, 1]],
+          finishCnt: 10,
+          isVideo: 0,
+          cdTime: "2026-06-16T02:00:00.000Z",
+        },
+        orderDecorate: {
+          flowers: [[23002, 2]],
+          finishCnt: 11,
+          isVideo: 1,
+          cdTime: "2026-06-16T02:35:44.621Z",
+        },
+      },
+    },
+  };
+  const update = {
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: {
+          flowers: [[23003, 3]],
+          finishCnt: 11,
+          isVideo: 1,
+          cdTime: "2026-06-16T02:35:44.621Z",
+        },
+        orderDecorate: {},
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.deepEqual(merged.orderFlowerTot.orderFlower.orderSatin.flowers, [[23003, 3]]);
+  assert.equal(merged.orderFlowerTot.orderFlower.orderSatin.finishCnt, 11);
+  assert.deepEqual(merged.orderFlowerTot.orderFlower.orderDecorate.flowers, [[23002, 2]]);
+  assert.equal(merged.orderFlowerTot.orderFlower.orderDecorate.finishCnt, 11);
+  assert.equal(merged.orderFlowerTot.orderFlower.orderDecorate.isVideo, 1);
+});
+
+test("mergeGameSync preserves higher same-day user counts when later order sync omits or resets them", () => {
+  const base = {
+    $usrTot: {
+      cntMap: {
+        109: { type: 109, tdyCnt: 40, totCnt: 3025, rTime: "2026-06-16T05:19:34.280Z" },
+        116: { type: 116, tdyCnt: 39, totCnt: 1902, rTime: "2026-06-16T05:19:35.133Z" },
+      },
+    },
+  };
+
+  const omitted = mergeGameSync(base, {
+    $usrTot: {
+      cntMap: {
+        116: { type: 116, tdyCnt: 40, totCnt: 1903, rTime: "2026-06-16T05:24:00.821Z" },
+      },
+    },
+  });
+
+  assert.equal(omitted.$usrTot.cntMap[109].tdyCnt, 40);
+  assert.equal(omitted.$usrTot.cntMap[116].tdyCnt, 40);
+
+  const reset = mergeGameSync(omitted, {
+    $usrTot: {
+      cntMap: {
+        109: { type: 109, tdyCnt: 0, totCnt: 3025, rTime: "2026-06-16T05:24:00.770Z" },
+      },
+    },
+  });
+
+  assert.equal(reset.$usrTot.cntMap[109].tdyCnt, 40);
+  assert.equal(reset.$usrTot.cntMap[109].totCnt, 3025);
+});
+
+test("mergeGameSync merges customer order maps independently from resident orders", () => {
+  const base = {
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          8: { artId: 300101, num: 1 },
+        },
+      },
+    },
+  };
+  const update = {
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          9: { artId: 300102, num: 2 },
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.deepEqual(merged.orderCustomerTot.orderCustomer.orderMap, {
+    8: { artId: 300101, num: 1 },
+    9: { artId: 300102, num: 2 },
+  });
+});
+
+test("mergeGameSync clears customer orders when server sends an empty customer order map", () => {
+  const base = {
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          6: { artId: 301603, num: 2 },
+        },
+      },
+    },
+  };
+  const update = {
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {},
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.deepEqual(merged.orderCustomerTot.orderCustomer.orderMap, {});
+});
+
+test("removeCustomerOrder drops a handled customer order from local sync state", () => {
+  const sync = {
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          3: { artId: 300622, num: 3 },
+          5: { artId: 302923, num: 3 },
+        },
+      },
+    },
+  };
+
+  const next = removeCustomerOrder(sync, 3);
+
+  assert.deepEqual(next.orderCustomerTot.orderCustomer.orderMap, {
+    5: { artId: 302923, num: 3 },
+  });
+  assert.deepEqual(sync.orderCustomerTot.orderCustomer.orderMap, {
+    3: { artId: 300622, num: 3 },
+    5: { artId: 302923, num: 3 },
+  });
+});
+
+test("mergeGameSync merges activity map batches and nested cyclic story fields", () => {
+  const base = {
+    actTot: {
+      map: {
+        90001: {
+          batchId: 90001,
+          tmpType: 4003,
+          score: 1,
+          ext: { cyclicStory: { expOrderNum: 1 } },
+        },
+        80001: { batchId: 80001, tmpType: 4002 },
+      },
+    },
+  };
+  const update = {
+    actTot: {
+      map: {
+        90001: {
+          batchId: 90001,
+          tmpType: 4003,
+          ext: {
+            cyclicStory: {
+              orderInfo: {
+                0: { orderId: 1, flowerId: 23001 },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(merged.actTot.map[80001].tmpType, 4002);
+  assert.equal(merged.actTot.map[90001].score, 1);
+  assert.equal(merged.actTot.map[90001].ext.cyclicStory.expOrderNum, 1);
+  assert.equal(merged.actTot.map[90001].ext.cyclicStory.orderInfo[0].flowerId, 23001);
+});
+
+test("mergeGameSync clears cyclic story orders when update explicitly sends empty orderInfo", () => {
+  const base = {
+    actTot: {
+      map: {
+        90001: {
+          batchId: 90001,
+          tmpType: 4003,
+          ext: {
+            cyclicStory: {
+              expOrderNum: 1,
+              orderInfo: {
+                0: { orderId: 1, flowerId: 23001 },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const update = {
+    actTot: {
+      map: {
+        90001: {
+          batchId: 90001,
+          tmpType: 4003,
+          ext: {
+            cyclicStory: {
+              orderInfo: {},
+            },
+          },
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.deepEqual(merged.actTot.map[90001].ext.cyclicStory.orderInfo, {});
+  assert.equal(merged.actTot.map[90001].ext.cyclicStory.expOrderNum, 1);
+});
+
+test("mergeGameSync merges pearl place and recommendation maps without dropping existing places", () => {
+  const base = {
+    pearlTot: {
+      pearl: {
+        recvDailyDate: "2026-06-15T00:00:00.000Z",
+      },
+      placeMap: {
+        1: {
+          placeId: 1,
+          laborUid: 7001,
+          laborEndTime: "2026-06-16T03:00:00.000Z",
+        },
+      },
+      otherHireMap: {
+        7002: "2026-06-16T02:00:00.000Z",
+      },
+      recommendUserMap: {
+        7001: { nickName: "小花匠" },
+      },
+      recommendList: [7001, 7002],
+    },
+  };
+  const update = {
+    pearlTot: {
+      placeMap: {
+        2: {
+          placeId: 2,
+        },
+      },
+      otherHireMap: {
+        7003: "2026-06-16T04:00:00.000Z",
+      },
+      recommendUserMap: {
+        7003: { nickName: "采珠人" },
+      },
+      recommendList: [7003],
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.deepEqual(Object.keys(merged.pearlTot.placeMap).sort(), ["1", "2"]);
+  assert.equal(merged.pearlTot.pearl.recvDailyDate, "2026-06-15T00:00:00.000Z");
+  assert.deepEqual(merged.pearlTot.otherHireMap, {
+    7002: "2026-06-16T02:00:00.000Z",
+    7003: "2026-06-16T04:00:00.000Z",
+  });
+  assert.deepEqual(merged.pearlTot.recommendUserMap, {
+    7001: { nickName: "小花匠" },
+    7003: { nickName: "采珠人" },
+  });
+  assert.deepEqual(merged.pearlTot.recommendList, [7003]);
+});
+
+test("mergeGameSync keeps active pearl labor fields when sparse place sync arrives", () => {
+  const base = {
+    pearlTot: {
+      placeMap: {
+        3: {
+          placeId: 3,
+          laborUid: 7003,
+          laborEndTime: "2026-06-17T06:06:54.568Z",
+          everyMakeNum: 3,
+          recvCnt: 0,
+          surplusRecvNum: 0,
+        },
+      },
+    },
+  };
+  const update = {
+    pearlTot: {
+      placeMap: {
+        3: {
+          placeId: 3,
+          laborUid: 0,
+          laborEndTime: null,
+          recvCnt: 4,
+          surplusRecvNum: 12,
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(merged.pearlTot.placeMap[3].laborUid, 7003);
+  assert.equal(merged.pearlTot.placeMap[3].laborEndTime, "2026-06-17T06:06:54.568Z");
+  assert.equal(merged.pearlTot.placeMap[3].everyMakeNum, 3);
+  assert.equal(merged.pearlTot.placeMap[3].recvCnt, 4);
+  assert.equal(merged.pearlTot.placeMap[3].surplusRecvNum, 12);
+});
+
+test("mergeGameSync clears pearl labor fields when sync marks a completed place empty", () => {
+  const base = {
+    pearlTot: {
+      placeMap: {
+        1: {
+          placeId: 1,
+          laborUid: 7001,
+          laborEndTime: "2026-06-17T06:06:54.568Z",
+          everyMakeNum: 5,
+          recvCnt: 38,
+          surplusRecvNum: 0,
+          eventId: 2,
+        },
+      },
+    },
+  };
+  const update = {
+    pearlTot: {
+      placeMap: {
+        1: {
+          placeId: 1,
+          laborUid: 0,
+          laborEndTime: null,
+          everyMakeNum: 0,
+          recvCnt: 0,
+          surplusRecvNum: 0,
+          eventId: 0,
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(merged.pearlTot.placeMap[1].laborUid, 0);
+  assert.equal(merged.pearlTot.placeMap[1].laborEndTime, null);
+  assert.equal(merged.pearlTot.placeMap[1].everyMakeNum, 0);
+  assert.equal(merged.pearlTot.placeMap[1].eventId, 0);
+});
+
+test("mergeGameSync replaces visible material shop rows and purchase records from shopCultivate sync", () => {
+  const base = {
+    shopCultivate: {
+      infoMap: {
+        10001: [11, 3200],
+        10002: [11, 4200],
+      },
+      bRecord: {
+        10001: 1,
+      },
+      larTime: "2026-06-17T00:00:00.000Z",
+    },
+  };
+  const refresh = mergeGameSync(base, {
+    shopCultivate: {
+      infoMap: {
+        10003: [11, 5000],
+      },
+      bRecord: {},
+      larTime: "2026-06-17T01:00:00.000Z",
+    },
+  });
+
+  assert.deepEqual(refresh.shopCultivate.infoMap, {
+    10003: [11, 5000],
+  });
+  assert.deepEqual(refresh.shopCultivate.bRecord, {});
+  assert.equal(refresh.shopCultivate.larTime, "2026-06-17T01:00:00.000Z");
+});
+
+test("summarizeLand separates empty, mature, and growing land", () => {
+  const past = new Date(Date.now() - 1000).toISOString();
+  const future = new Date(Date.now() + 100000).toISOString();
+  const land = summarizeLand({
+    usrLandTot: {
+      usrLand: {
+        landMap: {
+          1001: {},
+          1002: { state: 2, flowerId: 23001, nextTime: past },
+          1003: { state: 2, flowerId: 23002, nextTime: future },
+          1004: { state: 3, flowerId: 23003 },
+        },
+      },
+    },
+  });
+
+  assert.deepEqual(land.empty, [1001]);
+  assert.deepEqual(land.mature.map((item) => item.landId), [1002, 1004]);
+  assert.deepEqual(land.growing.map((item) => item.landId), [1003]);
+});
+
+test("harvested flower is not repeatedly selected after its inventory increases", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          23001: 0,
+          23002: 0,
+        },
+      },
+    },
+    cultivateTot: {
+      cultivateMap: {
+        23001: { flowerId: 23001, lvl: 11, cTime: "2026-01-01T00:00:00.000Z" },
+        23002: { flowerId: 23002, lvl: 12, cTime: "2026-01-02T00:00:00.000Z" },
+      },
+    },
+  };
+  const afterHarvest = mergeGameSync(base, {
+    $usrTot: {
+      itemAddChg: {
+        itemMap: {
+          23001: 52,
+        },
+      },
+    },
+  });
+
+  assert.equal(summarizePlantCandidates(afterHarvest)[0].flowerId, 23002);
+});

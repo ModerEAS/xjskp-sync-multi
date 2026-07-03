@@ -1,0 +1,9 @@
+node_modules/
+outputs/
+runtime/
+dist/
+release/
+work/game-secrets.json
+work/.tmp-*
+*.log
+docs/process-dialogue/raw/

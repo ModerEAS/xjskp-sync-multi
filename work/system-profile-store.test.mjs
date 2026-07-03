@@ -1,0 +1,246 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import { createProfileStore } from "./system/profile-store.mjs";
+
+test("profile store encrypts sensitive fields and lists profiles without secrets", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-profiles-"));
+  const protectedValues = [];
+  try {
+    const store = createProfileStore({
+      accountsDir: dir,
+      protect: (value) => {
+        protectedValues.push(value);
+        return `protected:${value}`;
+      },
+      unprotect: (value) => value.replace(/^protected:/, ""),
+      now: () => new Date("2026-06-29T08:00:00.000Z"),
+    });
+
+    const profile = await store.importProfile({
+      id: "main account!",
+      label: "主号",
+      credentials: {
+        CTOKEN: "ctoken-1",
+        PC_USER_ID: "2088123456789012",
+        PC_TOKEN: "pc-token-1",
+        BABI_TOKEN: "babi-token-1",
+        OPEN_ID: "open-id-1",
+      },
+    });
+
+    assert.equal(profile.id, "main-account");
+    assert.equal(profile.label, "主号");
+    assert.deepEqual(protectedValues.sort(), [
+      "babi-token-1",
+      "ctoken-1",
+      "open-id-1",
+      "pc-token-1",
+    ].sort());
+
+    const profiles = await store.listProfiles();
+    assert.deepEqual(profiles, [
+      {
+        id: "main-account",
+        label: "主号",
+        pcUserId: "2088123456789012",
+        settings: {
+          autoSubmitOrdinaryResidentOrdersForLevelUp: false,
+          autoSubmitOrdinaryResidentOrders: false,
+          flowerRackTargetArtId: null,
+        },
+        createdAt: "2026-06-29T08:00:00.000Z",
+        updatedAt: "2026-06-29T08:00:00.000Z",
+        lastValidatedAt: null,
+        serverIdx: null,
+        serverText: null,
+        hasCredentials: true,
+        missingFields: [],
+      },
+    ]);
+    assert.equal(JSON.stringify(profiles).includes("pc-token-1"), false);
+
+    assert.deepEqual(await store.loadProfileEnv("main-account"), {
+      CTOKEN: "ctoken-1",
+      PC_USER_ID: "2088123456789012",
+      PC_TOKEN: "pc-token-1",
+      BABI_TOKEN: "babi-token-1",
+      OPEN_ID: "open-id-1",
+    });
+  }
+  finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("profile store persists level-up ordinary resident order auto-submit setting", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-profiles-"));
+  try {
+    const store = createProfileStore({
+      accountsDir: dir,
+      protect: (value) => `p:${value}`,
+      unprotect: (value) => value.slice(2),
+      now: () => new Date("2026-07-01T04:00:00.000Z"),
+    });
+
+    await store.importProfile({
+      id: "main",
+      label: "主号",
+      credentials: {
+        CTOKEN: "ct",
+        PC_USER_ID: "2088",
+        PC_TOKEN: "pc",
+        BABI_TOKEN: "babi",
+        OPEN_ID: "open",
+      },
+    });
+
+    assert.deepEqual(await store.getProfileSettings("main"), {
+      autoSubmitOrdinaryResidentOrdersForLevelUp: false,
+      autoSubmitOrdinaryResidentOrders: false,
+      flowerRackTargetArtId: null,
+    });
+
+    const updated = await store.updateProfileSettings("main", {
+      autoSubmitOrdinaryResidentOrdersForLevelUp: true,
+    });
+
+    assert.deepEqual(updated.settings, {
+      autoSubmitOrdinaryResidentOrdersForLevelUp: true,
+      autoSubmitOrdinaryResidentOrders: true,
+      flowerRackTargetArtId: null,
+    });
+    assert.deepEqual(await store.getProfileSettings("main"), {
+      autoSubmitOrdinaryResidentOrdersForLevelUp: true,
+      autoSubmitOrdinaryResidentOrders: true,
+      flowerRackTargetArtId: null,
+    });
+    assert.equal((await store.listProfiles())[0].settings.autoSubmitOrdinaryResidentOrdersForLevelUp, true);
+
+    const legacyUpdated = await store.updateProfileSettings("main", {
+      autoSubmitOrdinaryResidentOrders: false,
+    });
+    assert.deepEqual(legacyUpdated.settings, {
+      autoSubmitOrdinaryResidentOrdersForLevelUp: false,
+      autoSubmitOrdinaryResidentOrders: false,
+      flowerRackTargetArtId: null,
+    });
+  }
+  finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("profile store persists flower rack target per account and reset keeps settings", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-profiles-"));
+  try {
+    const store = createProfileStore({
+      accountsDir: dir,
+      protect: (value) => `p:${value}`,
+      unprotect: (value) => value.slice(2),
+      now: () => new Date("2026-07-03T02:00:00.000Z"),
+    });
+
+    for (const id of ["a", "b"]) {
+      await store.importProfile({
+        id,
+        credentials: {
+          CTOKEN: "ct",
+          PC_USER_ID: id,
+          PC_TOKEN: "pc",
+          BABI_TOKEN: "babi",
+          OPEN_ID: "open",
+        },
+      });
+    }
+
+    assert.equal((await store.getProfileSettings("a")).flowerRackTargetArtId, null);
+    assert.equal((await store.getProfileSettings("b")).flowerRackTargetArtId, null);
+
+    await store.updateProfileSettings("a", { flowerRackTargetArtId: 305101 });
+    await store.updateProfileSettings("b", { flowerRackTargetArtId: 302003 });
+
+    assert.equal((await store.getProfileSettings("a")).flowerRackTargetArtId, 305101);
+    assert.equal((await store.getProfileSettings("b")).flowerRackTargetArtId, 302003);
+
+    const reset = await store.resetCredentials("a");
+    assert.equal(reset.settings.flowerRackTargetArtId, 305101);
+    await assert.rejects(
+      () => store.updateProfileSettings("a", { flowerRackTargetArtId: 123456 }),
+      /Invalid flowerRackTargetArtId/,
+    );
+  }
+  finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("profile store saves account server after validation and clears it when credentials reset", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-profiles-"));
+  try {
+    const store = createProfileStore({
+      accountsDir: dir,
+      protect: (value) => `p:${value}`,
+      unprotect: (value) => value.slice(2),
+      now: () => new Date("2026-07-03T06:00:00.000Z"),
+    });
+
+    await store.importProfile({
+      id: "main",
+      credentials: {
+        CTOKEN: "ct",
+        PC_USER_ID: "2088",
+        PC_TOKEN: "pc",
+        BABI_TOKEN: "babi",
+        OPEN_ID: "open",
+      },
+    });
+
+    const validated = await store.markValidated("main", undefined, { serverIdx: 726 });
+    assert.equal(validated.serverIdx, 726);
+    assert.equal(validated.serverText, "区服 726");
+
+    const listed = await store.listProfiles();
+    assert.equal(listed[0].serverIdx, 726);
+    assert.equal(listed[0].serverText, "区服 726");
+
+    const reset = await store.resetCredentials("main");
+    assert.equal(reset.serverIdx, null);
+    assert.equal(reset.serverText, null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("profile store merges parsed credential text with manually provided fields", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-profiles-"));
+  try {
+    const store = createProfileStore({
+      accountsDir: dir,
+      protect: (value) => `p:${value}`,
+      unprotect: (value) => value.slice(2),
+      now: () => new Date("2026-06-29T09:00:00.000Z"),
+    });
+
+    await store.importProfile({
+      label: "副号",
+      credentialText: "Cookie: bigfish_ctoken_a=ct; _openid=open\nx-game-token-pcweb: pc",
+      credentials: {
+        PC_USER_ID: "2088999999999999",
+        BABI_TOKEN: "babi",
+      },
+    });
+
+    const [profile] = await store.listProfiles();
+    assert.equal(profile.id, "2088999999999999");
+    assert.equal(profile.label, "副号");
+    assert.deepEqual(profile.missingFields, []);
+    assert.equal((await store.loadProfileEnv(profile.id)).OPEN_ID, "open");
+  }
+  finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
