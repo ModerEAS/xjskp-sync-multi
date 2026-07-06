@@ -319,6 +319,14 @@ experienceGuard: {
 ## 状态与日志
 
 - `garden-status.json` 是控制台状态主事实来源。
+- 控制台多账号运行时，账号状态文件在对应绿色包的 `runtime/status/<profileId>/` 下：
+  - `runtime/status/<profileId>/garden-status.json`
+  - `runtime/status/<profileId>/garden-status.html`
+  - `runtime/status/<profileId>/garden-status.md`
+  - `runtime/status/<profileId>/order-status.json`
+- 控制台日志文件在 `runtime/logs/<profileId>/auto-plant-YYYYMMDD-HHMMSS.log`。
+- 运行锁和最近退出原因辅助文件在 `runtime/active-tasks/<profileId>.json`、`runtime/last-task-exits/<profileId>.json`。
+- `outputs/` 只适用于直接运行脚本且未设置 `STATUS_DOC_DIR` 的默认输出；控制台启动账号的状态以 `runtime/status/<profileId>/` 为准。
 - `summary` 必须透传 `experienceGuard`、土地组阻断、水滴流转、订单计数、运行停止原因。
 - `/api/profiles/:id/status` 必须透传 `experienceGuard` 和最近退出原因。
 - 保护停止时，runtime last-exit 原因使用 `experience-guard`。
