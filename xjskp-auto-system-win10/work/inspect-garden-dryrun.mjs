@@ -1,4 +1,4 @@
-import crypto from "node:crypto";
+﻿import crypto from "node:crypto";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { getDefaultStaticConfigPath } from "./static-config-path.mjs";
@@ -101,6 +101,7 @@ const PLANT_SELECTION_RULE_TEXT = "palace order flower shortages first, then own
 const DEFAULT_PROFILE_SETTINGS = {
   autoSubmitOrdinaryResidentOrdersForLevelUp: false,
 };
+const WATER_DROP_AUTHORITY_FIELD = "__xjskpWaterDropAuthority";
 
 function formatConsoleArgForLog(arg) {
   if (typeof arg === "string") return arg;
@@ -1051,6 +1052,121 @@ function setLocalBagItemCount(syncValue, itemId, count) {
   return out;
 }
 
+function normalizeWaterDropAuthority(authority = {}) {
+  const trust = authority.trust === "authoritative"
+    ? "authoritative"
+    : authority.trust === "unknown"
+      ? "unknown"
+      : "partial";
+  const serverWaterDropCount = authority.serverWaterDropCount == null
+    ? null
+    : Math.max(0, Math.floor(Number(authority.serverWaterDropCount) || 0));
+  return {
+    trust,
+    serverWaterDropCount: trust === "authoritative" ? serverWaterDropCount : null,
+    serverWaterDropReason: authority.serverWaterDropReason || (
+      trust === "authoritative" ? "authoritative-water-drop" : trust === "unknown" ? "missing-authoritative-water-drop" : "partial-or-merged-water-drop"
+    ),
+    sourcePath: authority.sourcePath || null,
+    label: authority.label || null,
+    atMs: authority.atMs || Date.now(),
+  };
+}
+
+function setWaterDropAuthority(syncValue, authority) {
+  if (!syncValue || typeof syncValue !== "object") return syncValue;
+  return {
+    ...syncValue,
+    [WATER_DROP_AUTHORITY_FIELD]: normalizeWaterDropAuthority(authority),
+  };
+}
+
+function getWaterDropAuthority(syncValue) {
+  return normalizeWaterDropAuthority(syncValue?.[WATER_DROP_AUTHORITY_FIELD] || { trust: "partial" });
+}
+
+function getAuthoritativeWaterDropCount(plantWaterRefill) {
+  if (plantWaterRefill?.waterDropTrust !== "authoritative") return null;
+  const count = Number(plantWaterRefill.serverWaterDropCount);
+  return Number.isFinite(count) ? count : null;
+}
+
+function extractAuthoritativeWaterDropFromSync(value) {
+  const waterItemId = ITEM_IDS.WATER_DROP;
+  const usrTot = value?.$usrTot || {};
+  const data = usrTot.data || {};
+  const usr = usrTot.usr || {};
+  const candidates = [
+    { map: data.bag, sourcePath: "$usrTot.data.bag[7]" },
+    { map: data.itemMap, sourcePath: "$usrTot.data.itemMap[7]" },
+    { map: usr.bag, sourcePath: "$usrTot.usr.bag[7]" },
+    { map: usr.itemMap, sourcePath: "$usrTot.usr.itemMap[7]" },
+    { map: usrTot.bag, sourcePath: "$usrTot.bag[7]" },
+    { map: usrTot.itemMap, sourcePath: "$usrTot.itemMap[7]" },
+    { map: usrTot.oi?.bd, sourcePath: "$usrTot.oi.bd[7]" },
+    { map: value?.oi?.bd, sourcePath: "oi.bd[7]" },
+  ];
+
+  for (const candidate of candidates) {
+    const count = readOwnItemValue(candidate.map, waterItemId);
+    if (count != null) {
+      return {
+        count: Math.max(0, Math.floor(count)),
+        sourcePath: candidate.sourcePath,
+        reason: candidate.sourcePath,
+      };
+    }
+  }
+
+  return null;
+}
+
+function mergeAuthoritativeWaterDropSync(syncValue, updateValue, label = "authoritativeWaterDropRefresh") {
+  const merged = updateValue ? mergeLandSync(syncValue, updateValue) : syncValue;
+  const authoritative = extractAuthoritativeWaterDropFromSync(updateValue);
+  if (!authoritative) {
+    return setWaterDropAuthority(merged, {
+      trust: "unknown",
+      serverWaterDropReason: "missing-authoritative-water-drop",
+      label,
+    });
+  }
+
+  const next = setWaterDropCount(merged, authoritative.count, Date.now());
+  return setWaterDropAuthority(next, {
+    trust: "authoritative",
+    serverWaterDropCount: authoritative.count,
+    serverWaterDropReason: authoritative.reason,
+    sourcePath: authoritative.sourcePath,
+    label,
+  });
+}
+
+async function refreshAuthoritativeWaterDrop(ws, gsToken, syncValue, label = "authoritativeWaterDropRefresh", options = {}) {
+  const beforeWaterDrop = getWaterDropStatus(syncValue);
+  const lazy = await requestSync(ws, gsToken, "gs.usr.lazySync", {}, `${label} failed`);
+  const next = mergeAuthoritativeWaterDropSync(syncValue, lazy.value, label);
+  const afterWaterDrop = getWaterDropStatus(next);
+  const authority = getWaterDropAuthority(next);
+  if (options.log !== false) {
+    console.log(JSON.stringify({
+      step: label,
+      iface: "gs.usr.lazySync",
+      dsName: lazy.dsName,
+      waterDropTrust: authority.trust,
+      serverWaterDropCount: authority.serverWaterDropCount,
+      serverWaterDropReason: authority.serverWaterDropReason,
+      serverWaterDropSourcePath: authority.sourcePath,
+      beforeLocalWaterDropCount: beforeWaterDrop.count,
+      afterLocalWaterDropCount: afterWaterDrop.count,
+      beforeWaterDropText: `${beforeWaterDrop.count}/${beforeWaterDrop.displayLimit}`,
+      afterWaterDropText: `${afterWaterDrop.count}/${afterWaterDrop.displayLimit}`,
+      err: null,
+    }));
+  }
+  return next;
+}
+
 async function refreshLand(ws, gsToken, syncValue, label = "usrLandRefresh", options = {}) {
   const refresh = await requestSync(ws, gsToken, "gs.usrLand.refresh", {}, "Land refresh failed");
   const next = mergeLandSync(syncValue, refresh.value);
@@ -1065,10 +1181,11 @@ async function refreshInventoryBeforePlant(ws, gsToken, syncValue, label = "inve
   const beforeFlowerCount = Object.keys(beforeBag).filter((id) => Number(id) >= 23000 && Number(id) < 24000).length;
   const beforeWaterDrop = getWaterDropStatus(syncValue);
   const lazy = await requestSync(ws, gsToken, "gs.usr.lazySync", {}, "Inventory refresh before plant failed");
-  const next = mergeLandSync(syncValue, lazy.value);
+  const next = mergeAuthoritativeWaterDropSync(syncValue, lazy.value, label);
   const afterBag = getBag(next);
   const afterFlowerCount = Object.keys(afterBag).filter((id) => Number(id) >= 23000 && Number(id) < 24000).length;
   const afterWaterDrop = getWaterDropStatus(next);
+  const authority = getWaterDropAuthority(next);
   console.log(JSON.stringify({
     step: label,
     iface: "gs.usr.lazySync",
@@ -1080,7 +1197,13 @@ async function refreshInventoryBeforePlant(ws, gsToken, syncValue, label = "inve
     afterWaterDropCount: afterWaterDrop.count,
     beforeWaterDropText: `${beforeWaterDrop.count}/${beforeWaterDrop.displayLimit}`,
     afterWaterDropText: `${afterWaterDrop.count}/${afterWaterDrop.displayLimit}`,
-    waterDropCountSource: afterWaterDrop.count < beforeWaterDrop.count ? "lazySync-lower" : "lazySync",
+    waterDropTrust: authority.trust,
+    serverWaterDropCount: authority.serverWaterDropCount,
+    serverWaterDropReason: authority.serverWaterDropReason,
+    serverWaterDropSourcePath: authority.sourcePath,
+    waterDropCountSource: authority.trust === "authoritative"
+      ? "lazySync-authoritative"
+      : afterWaterDrop.count < beforeWaterDrop.count ? "lazySync-lower" : "lazySync",
   }));
   return next;
 }
@@ -1544,15 +1667,20 @@ async function refreshWaterwheelState(ws, gsToken, syncValue, label = "waterwhee
 async function refreshWaterwheelInventoryState(ws, gsToken, syncValue, label = "waterwheelInventorySync", options = {}) {
   const beforeStatus = summarizeCurrentWaterwheel(syncValue, options.plantWaterRefill);
   const lazy = await requestSync(ws, gsToken, "gs.usr.lazySync", {}, "Waterwheel inventory sync failed");
-  const next = lazy.value ? mergeLandSync(syncValue, lazy.value) : syncValue;
+  const next = mergeAuthoritativeWaterDropSync(syncValue, lazy.value, label);
   const plantWaterRefill = getPlantWaterRefillContext(next);
   const status = summarizeCurrentWaterwheel(next, plantWaterRefill);
+  const authority = getWaterDropAuthority(next);
   console.log(JSON.stringify({
     step: label,
     iface: "gs.usr.lazySync",
     dsName: lazy.dsName,
     beforeWaterDropCount: beforeStatus.waterDropCount,
     afterWaterDropCount: status.waterDropCount,
+    waterDropTrust: authority.trust,
+    serverWaterDropCount: authority.serverWaterDropCount,
+    serverWaterDropReason: authority.serverWaterDropReason,
+    serverWaterDropSourcePath: authority.sourcePath,
     threshold: status.threshold,
     err: null,
   }));
@@ -1564,7 +1692,7 @@ function getWaterwheelConservativeCreditCount(status) {
 }
 
 function isUsableWaterwheelReceiveSyncState(syncState) {
-  return syncState === "synced" || syncState === "estimated-min";
+  return syncState === "synced";
 }
 
 function applyWaterwheelConservativeCredit(syncValue, beforeStatus, afterStatus, cycle, bucketNo) {
@@ -1691,16 +1819,20 @@ async function waitForWaterwheelReceiveSync(ws, gsToken, syncValue, beforeStatus
 }
 
 function isPlantWaterEnoughForRefill(plantWaterRefill) {
+  const authoritativeWaterDropCount = getAuthoritativeWaterDropCount(plantWaterRefill);
   return Boolean(
     plantWaterRefill?.needsPlanting
-    && Number(plantWaterRefill.waterDropCount) >= Number(plantWaterRefill.threshold),
+    && authoritativeWaterDropCount != null
+    && authoritativeWaterDropCount >= Number(plantWaterRefill.threshold),
   );
 }
 
 function buildWaterDecision(plantWaterRefill, extra = {}) {
+  const authoritativeWaterDropCount = getAuthoritativeWaterDropCount(plantWaterRefill);
   const refillNeeded = Boolean(
     plantWaterRefill?.needsPlanting
-    && Number(plantWaterRefill.waterDropCount) < Number(plantWaterRefill.threshold),
+    && authoritativeWaterDropCount != null
+    && authoritativeWaterDropCount < Number(plantWaterRefill.threshold),
   );
   return {
     ...(plantWaterRefill || {}),
@@ -1708,8 +1840,32 @@ function buildWaterDecision(plantWaterRefill, extra = {}) {
     canReceiveWater: refillNeeded && !extra.blockedReason,
     blockedReason: extra.blockedReason || null,
     blockedReasonText: extra.blockedReasonText || null,
-    trusted: !extra.blockedReason,
+    trusted: plantWaterRefill?.waterDropTrust === "authoritative" && !extra.blockedReason,
   };
+}
+
+function logWaterRefillSkip(source, cycle, reason, reasonText, plantWaterRefill, status = null) {
+  console.log(JSON.stringify({
+    step: "waterRefillSkip",
+    source,
+    cycle,
+    reason,
+    reasonText,
+    waterDropTrust: plantWaterRefill?.waterDropTrust || "partial",
+    serverWaterDropCount: plantWaterRefill?.serverWaterDropCount ?? null,
+    serverWaterDropReason: plantWaterRefill?.serverWaterDropReason || null,
+    localWaterDropCount: plantWaterRefill?.waterDropCount ?? status?.waterDropCount ?? null,
+    waterDropText: status?.waterDropText || plantWaterRefill?.waterDropText || null,
+    threshold: plantWaterRefill?.threshold ?? status?.threshold ?? null,
+    requiredWaterCount: plantWaterRefill?.requiredWaterCount || plantWaterRefill?.threshold || status?.threshold || null,
+    refillTarget: plantWaterRefill?.refillTarget || null,
+    groupKey: plantWaterRefill?.groupKey ?? null,
+    groupIndex: plantWaterRefill?.groupIndex ?? null,
+    groupStartId: plantWaterRefill?.groupStartId ?? null,
+    groupEndId: plantWaterRefill?.groupEndId ?? null,
+    emptyLandIds: plantWaterRefill?.emptyLandIds || [],
+    seededLandIds: plantWaterRefill?.seededLandIds || [],
+  }));
 }
 
 function logWaterEnoughNoReceive(source, cycle, status, plantWaterRefill) {
@@ -1759,9 +1915,10 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
     };
   }
 
-  let plantWaterRefill = getPlantWaterRefillContext(syncValue);
-  if (!plantWaterRefill.needsPlanting || plantWaterRefill.waterDropCount >= plantWaterRefill.threshold) {
-    const status = summarizeCurrentWaterwheel(syncValue, plantWaterRefill);
+  let next = syncValue;
+  let plantWaterRefill = getPlantWaterRefillContext(next);
+  if (!plantWaterRefill.needsPlanting) {
+    const status = summarizeCurrentWaterwheel(next, plantWaterRefill);
     logWaterEnoughNoReceive("waterwheel", cycle, status, plantWaterRefill);
     console.log(JSON.stringify({
       step: "waterwheelReceiveSkip",
@@ -1777,7 +1934,52 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
       nextBucketIsVideo: status.nextBucketIsVideo,
     }));
     return {
-      syncValue,
+      syncValue: next,
+      actionCount: 0,
+      receivedCount: 0,
+      actions: [],
+      status,
+      waterDecision: buildWaterDecision(plantWaterRefill),
+    };
+  }
+
+  next = await refreshAuthoritativeWaterDrop(ws, gsToken, next, "waterwheelAuthoritativeWaterDropBeforeReceive");
+  plantWaterRefill = getPlantWaterRefillContext(next);
+  if (plantWaterRefill.waterDropTrust !== "authoritative") {
+    const status = summarizeCurrentWaterwheel(next, plantWaterRefill);
+    const reason = "waiting-authoritative-water-drop-before-refill";
+    const reasonText = "waiting authoritative water drop before waterwheel refill";
+    logWaterRefillSkip("waterwheel", cycle, reason, reasonText, plantWaterRefill, status);
+    return {
+      syncValue: next,
+      actionCount: 0,
+      receivedCount: 0,
+      actions: [],
+      status,
+      blockedReason: reason,
+      blockedReasonText: reasonText,
+      waterDecision: buildWaterDecision(plantWaterRefill, { blockedReason: reason, blockedReasonText: reasonText }),
+    };
+  }
+
+  if (isPlantWaterEnoughForRefill(plantWaterRefill)) {
+    const status = summarizeCurrentWaterwheel(next, plantWaterRefill);
+    logWaterEnoughNoReceive("waterwheel", cycle, status, plantWaterRefill);
+    console.log(JSON.stringify({
+      step: "waterwheelReceiveSkip",
+      cycle,
+      reason: status.reason,
+      reasonText: status.reasonText,
+      waterDropText: status.waterDropText,
+      threshold: status.threshold,
+      plantWaterRefill,
+      remainingBucketCount: status.remainingBucketCount,
+      maxBucketCount: status.maxBucketCount,
+      nextBucketNo: status.nextBucketNo,
+      nextBucketIsVideo: status.nextBucketIsVideo,
+    }));
+    return {
+      syncValue: next,
       actionCount: 0,
       receivedCount: 0,
       actions: [],
@@ -1787,7 +1989,7 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
   }
 
   const maxReceives = getWaterwheelMaxReceivesPerCycle();
-  let next = await refreshWaterwheelState(ws, gsToken, syncValue, "waterwheelEnterBeforeReceive", { plantWaterRefill });
+  next = await refreshWaterwheelState(ws, gsToken, next, "waterwheelEnterBeforeReceive", { plantWaterRefill });
   plantWaterRefill = getPlantWaterRefillContext(next);
   let status = summarizeCurrentWaterwheel(next, plantWaterRefill);
   const actions = [];
@@ -1860,25 +2062,38 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
         syncState = waited.syncState;
         plantWaterRefill = getPlantWaterRefillContext(next);
       }
-      if (syncState === "pending-water-sync") {
-        const credited = applyWaterwheelConservativeCredit(
-          next,
-          beforeStatus,
-          afterStatus,
-          cycle,
-          planned.nextBucketNo,
-        );
-        if (credited) {
-          next = credited.syncValue;
-          afterStatus = credited.status;
-          syncState = "estimated-min";
-          plantWaterRefill = getPlantWaterRefillContext(next);
-          action.creditSource = "estimated-min";
-          action.creditedWaterDropCount = credited.creditedWaterDropCount;
-          action.stopReceivingReason = "estimated-water-credit";
-          action.stopReceivingReasonText = "Waterwheel bucket advanced but bag sync stayed stale; credited the configured minimum water and stopped receiving more buckets this cycle.";
-          if (credited.localItemDeltaPatch) localItemDeltaPatches.push(credited.localItemDeltaPatch);
+      next = await refreshAuthoritativeWaterDrop(ws, gsToken, next, "waterwheelAuthoritativeWaterDropAfterReceive");
+      plantWaterRefill = getPlantWaterRefillContext(next);
+      const postReceiveAuthority = getWaterDropAuthority(next);
+      if (postReceiveAuthority.trust === "authoritative") {
+        afterStatus = summarizeCurrentWaterwheel(next, plantWaterRefill);
+        syncState = getWaterwheelReceiveSyncState(beforeStatus, afterStatus);
+      } else {
+        const reason = "waiting-authoritative-water-drop-after-refill";
+        const reasonText = "waiting authoritative water drop after waterwheel refill";
+        afterStatus = summarizeCurrentWaterwheel(next, plantWaterRefill);
+        action.stoppedReason = reason;
+        action.stoppedReasonText = reasonText;
+        logWaterRefillSkip("waterwheel", cycle, reason, reasonText, plantWaterRefill, afterStatus);
+      }
+      if (syncState === "untrusted-water-sync") {
+        if (!action.stoppedReason) {
+          action.stoppedReason = "waterwheel-water-sync-untrusted";
+          action.stoppedReasonText = "waterwheel water delta exceeded configured bucket maximum; wait for authoritative refresh";
         }
+        console.log(JSON.stringify({
+          step: "waterwheelWaterSyncUntrusted",
+          cycle,
+          bucketNo: planned.nextBucketNo,
+          beforeWaterDropCount: beforeStatus.waterDropCount,
+          afterWaterDropCount: afterStatus.waterDropCount,
+          receivedWaterDropCount: Math.max(0, afterStatus.waterDropCount - beforeStatus.waterDropCount),
+          bucketWaterMin: beforeStatus.bucketWaterMin ?? afterStatus.bucketWaterMin ?? null,
+          bucketWaterMax: beforeStatus.bucketWaterMax ?? afterStatus.bucketWaterMax ?? null,
+          waterDropTrust: plantWaterRefill.waterDropTrust,
+          serverWaterDropCount: plantWaterRefill.serverWaterDropCount,
+          serverWaterDropReason: plantWaterRefill.serverWaterDropReason,
+        }));
       }
       action.afterWaterDropCount = afterStatus.waterDropCount;
       action.afterRemainingBucketCount = afterStatus.remainingBucketCount;
@@ -1886,13 +2101,17 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
       action.afterNextBucketNo = afterStatus.nextBucketNo;
       action.afterNextBucketIsVideo = afterStatus.nextBucketIsVideo;
       action.syncState = syncState;
-      if (!isUsableWaterwheelReceiveSyncState(syncState)) {
+      if (!action.stoppedReason && !isUsableWaterwheelReceiveSyncState(syncState)) {
         action.stoppedReason = syncState === "pending-water-sync"
           ? "water-drop-sync-pending"
-          : "waterwheel-recv-not-applied";
+          : syncState === "untrusted-water-sync"
+            ? "waterwheel-water-sync-untrusted"
+            : "waterwheel-recv-not-applied";
         action.stoppedReasonText = syncState === "pending-water-sync"
           ? "水车领取后桶数已变化但水滴暂未同步，停止本轮水车领取，等待下一轮刷新"
-          : "水车领取后桶数和水滴都没有有效变化，停止本轮水车领取";
+          : syncState === "untrusted-water-sync"
+            ? "waterwheel water delta exceeded configured bucket maximum; wait for authoritative refresh"
+            : "水车领取后桶数和水滴都没有有效变化，停止本轮水车领取";
       }
       if (action.stoppedReason === "water-drop-sync-pending") {
         console.log(JSON.stringify({
@@ -2004,9 +2223,10 @@ async function autoReceiveFreeWaterDrops(ws, gsToken, syncValue, cycle) {
     return { syncValue, actionCount: 0, receivedCount: 0, actions: [], waterDecision: buildWaterDecision(getPlantWaterRefillContext(syncValue)) };
   }
 
-  let plantWaterRefill = getPlantWaterRefillContext(syncValue);
-  if (!plantWaterRefill.needsPlanting || plantWaterRefill.waterDropCount >= plantWaterRefill.threshold) {
-    const status = summarizeFreeWaterStatus(syncValue, {
+  let next = syncValue;
+  let plantWaterRefill = getPlantWaterRefillContext(next);
+  if (!plantWaterRefill.needsPlanting) {
+    const status = summarizeFreeWaterStatus(next, {
       waterDropThreshold: plantWaterRefill.threshold,
       plantWaterRefill,
     });
@@ -2022,11 +2242,52 @@ async function autoReceiveFreeWaterDrops(ws, gsToken, syncValue, cycle) {
       receivedCountToday: status.receivedCountToday,
       maxDailyCount: status.maxDailyCount,
     }));
-    return { syncValue, actionCount: 0, receivedCount: 0, actions: [], status, waterDecision: buildWaterDecision(plantWaterRefill) };
+    return { syncValue: next, actionCount: 0, receivedCount: 0, actions: [], status, waterDecision: buildWaterDecision(plantWaterRefill) };
+  }
+
+  next = await refreshAuthoritativeWaterDrop(ws, gsToken, next, "freeWaterAuthoritativeWaterDropBeforeReceive");
+  plantWaterRefill = getPlantWaterRefillContext(next);
+  if (plantWaterRefill.waterDropTrust !== "authoritative") {
+    const status = summarizeFreeWaterStatus(next, {
+      waterDropThreshold: plantWaterRefill.threshold,
+      plantWaterRefill,
+    });
+    const reason = "waiting-authoritative-water-drop-before-refill";
+    const reasonText = "waiting authoritative water drop before free water refill";
+    logWaterRefillSkip("freeWater", cycle, reason, reasonText, plantWaterRefill, status);
+    return {
+      syncValue: next,
+      actionCount: 0,
+      receivedCount: 0,
+      actions: [],
+      status,
+      blockedReason: reason,
+      blockedReasonText: reasonText,
+      waterDecision: buildWaterDecision(plantWaterRefill, { blockedReason: reason, blockedReasonText: reasonText }),
+    };
+  }
+
+  if (isPlantWaterEnoughForRefill(plantWaterRefill)) {
+    const status = summarizeFreeWaterStatus(next, {
+      waterDropThreshold: plantWaterRefill.threshold,
+      plantWaterRefill,
+    });
+    logWaterEnoughNoReceive("freeWater", cycle, status, plantWaterRefill);
+    console.log(JSON.stringify({
+      step: "freeWaterReceiveSkip",
+      cycle,
+      reason: plantWaterRefill.reason,
+      reasonText: status.reasonText,
+      waterDropText: status.waterDropText,
+      threshold: status.threshold,
+      plantWaterRefill,
+      receivedCountToday: status.receivedCountToday,
+      maxDailyCount: status.maxDailyCount,
+    }));
+    return { syncValue: next, actionCount: 0, receivedCount: 0, actions: [], status, waterDecision: buildWaterDecision(plantWaterRefill) };
   }
 
   const threshold = plantWaterRefill.threshold;
-  let next = syncValue;
   let status = summarizeFreeWaterStatus(next, {
     waterDropThreshold: threshold,
     plantWaterRefill,
@@ -2066,15 +2327,35 @@ async function autoReceiveFreeWaterDrops(ws, gsToken, syncValue, cycle) {
       const recv = await requestSync(ws, gsToken, FREE_WATER_IFACES.recv, planned.args, "Free water receive failed");
       next = recv.value ? mergeLandSync(next, recv.value) : next;
       plantWaterRefill = getPlantWaterRefillContext(next);
-      const afterStatus = summarizeFreeWaterStatus(next, {
+      let afterStatus = summarizeFreeWaterStatus(next, {
         waterDropThreshold: plantWaterRefill.threshold,
         plantWaterRefill,
       });
-      const syncState = getFreeWaterReceiveSyncState(status, afterStatus, planned);
+      let syncState = getFreeWaterReceiveSyncState(status, afterStatus, planned);
+      next = await refreshAuthoritativeWaterDrop(ws, gsToken, next, "freeWaterAuthoritativeWaterDropAfterReceive");
+      plantWaterRefill = getPlantWaterRefillContext(next);
+      const postReceiveAuthority = getWaterDropAuthority(next);
+      if (postReceiveAuthority.trust === "authoritative") {
+        afterStatus = summarizeFreeWaterStatus(next, {
+          waterDropThreshold: plantWaterRefill.threshold,
+          plantWaterRefill,
+        });
+        syncState = getFreeWaterReceiveSyncState(status, afterStatus, planned);
+      } else {
+        const reason = "waiting-authoritative-water-drop-after-refill";
+        const reasonText = "waiting authoritative water drop after free water refill";
+        afterStatus = summarizeFreeWaterStatus(next, {
+          waterDropThreshold: plantWaterRefill.threshold,
+          plantWaterRefill,
+        });
+        action.stoppedReason = reason;
+        action.stoppedReasonText = reasonText;
+        logWaterRefillSkip("freeWater", cycle, reason, reasonText, plantWaterRefill, afterStatus);
+      }
       action.afterWaterDropCount = afterStatus.waterDropCount;
       action.receivedWaterDropCount = Math.max(0, afterStatus.waterDropCount - status.waterDropCount);
       action.syncState = syncState;
-      if (syncState !== "synced") {
+      if (!action.stoppedReason && syncState !== "synced") {
         action.stoppedReason = syncState === "pending-water-sync"
           ? "water-drop-sync-pending"
           : "free-water-recv-not-applied";
@@ -4486,16 +4767,25 @@ function getPlantLandGroupWindowDecision(syncValue, groupSelection, groupStarted
 function getPlantWaterRefillContext(syncValue) {
   const threshold = getPlantWaterRefillThreshold();
   const waterDrop = getWaterDropStatus(syncValue);
+  const authority = getWaterDropAuthority(syncValue);
   const state = getState(syncValue);
   const waterDropCount = waterDrop.count;
+  const serverWaterDropCount = authority.trust === "authoritative" ? authority.serverWaterDropCount : null;
+  const decisionWaterDropCount = serverWaterDropCount ?? waterDropCount;
   const seededBacklogCount = state.land.rows.filter((row) => row.state === 1).length;
   const emptyLandCount = state.recommendation.emptyLandIds.length;
 
   const base = {
     threshold,
     waterDropCount,
+    decisionWaterDropCount,
     waterDropText: `${waterDrop.count}/${waterDrop.displayLimit}`,
-    waterDropLow: waterDropCount < threshold,
+    waterDropLow: decisionWaterDropCount < threshold,
+    waterDropTrust: authority.trust,
+    waterDropAuthoritative: authority.trust === "authoritative",
+    serverWaterDropCount,
+    serverWaterDropReason: authority.serverWaterDropReason,
+    serverWaterDropSourcePath: authority.sourcePath,
     seededBacklogCount,
     emptyLandCount,
     needsPlanting: false,
@@ -4504,15 +4794,18 @@ function getPlantWaterRefillContext(syncValue) {
   if (seededBacklogCount) {
     const seededGroup = getFirstSeededLandGroup(syncValue);
     const seededThreshold = Math.max(1, Number(seededGroup?.requiredWaterCount) || seededBacklogCount);
-    const waterEnough = waterDropCount >= seededThreshold;
+    const waterKnown = authority.trust === "authoritative";
+    const seededDecisionWaterDropCount = waterKnown ? Number(serverWaterDropCount) : waterDropCount;
+    const waterEnough = waterKnown && seededDecisionWaterDropCount >= seededThreshold;
     return {
       ...base,
       threshold: seededThreshold,
-      waterDropLow: waterDropCount < seededThreshold,
+      decisionWaterDropCount: seededDecisionWaterDropCount,
+      waterDropLow: seededDecisionWaterDropCount < seededThreshold,
       needsPlanting: true,
       needsWater: !waterEnough,
       refillTarget: "seeded-land-group",
-      reason: waterEnough ? "seeded-water-enough" : "seeded-water-refill-needed",
+      reason: !waterKnown ? "waiting-authoritative-water-drop" : waterEnough ? "seeded-water-enough" : "seeded-water-refill-needed",
       reasonText: waterEnough
         ? `已种未浇土地组水滴足够，先浇完整组 ${waterDropCount} >= ${seededThreshold}`
         : `已种未浇土地组需要补水，当前水滴 ${waterDropCount} < ${seededThreshold}`,
@@ -4594,12 +4887,16 @@ function getPlantWaterRefillContext(syncValue) {
     return {
       ...base,
       threshold: candidateThreshold,
-      waterDropLow: waterDropCount < candidateThreshold,
+      waterDropLow: decisionWaterDropCount < candidateThreshold,
       needsPlanting: true,
-      reason: waterDropCount < candidateThreshold ? "plant-water-refill-needed" : "plant-water-enough",
-      reasonText: waterDropCount < candidateThreshold
-        ? `需要种植土地组，当前水滴 ${waterDropCount} < ${candidateThreshold}`
-        : `种植前水滴 ${waterDropCount} >= ${candidateThreshold}`,
+      reason: authority.trust !== "authoritative"
+        ? "waiting-authoritative-water-drop"
+        : decisionWaterDropCount < candidateThreshold ? "plant-water-refill-needed" : "plant-water-enough",
+      reasonText: authority.trust !== "authoritative"
+        ? "waiting authoritative water drop before planting"
+        : decisionWaterDropCount < candidateThreshold
+          ? `plant group needs water: ${decisionWaterDropCount} < ${candidateThreshold}`
+          : `plant group water ready: ${decisionWaterDropCount} >= ${candidateThreshold}`,
       groupKey: candidate.groupKey,
       groupIndex: candidate.groupIndex,
       groupStartId: candidate.groupStartId,
@@ -4781,9 +5078,33 @@ async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, options
     return { syncValue, wateredCount: 0, waterDropTargetCount: getWaterDropStatus(syncValue).count, waterDropConsumedAtMs: Date.now(), stopped: true };
   }
 
-  const waterBefore = getWaterDropStatus(syncValue);
+  let next = await refreshAuthoritativeWaterDrop(ws, gsToken, syncValue, `${phase}AuthoritativeWaterDropBeforeWater`);
+  let waterBefore = getWaterDropStatus(next);
+  let plantWaterRefill = getPlantWaterRefillContext(next);
   const consumedAtMs = Date.now();
   const requiredWaterCount = Math.max(1, Number(seededGroup?.requiredWaterCount) || targetLandIds.length);
+  if (plantWaterRefill.waterDropTrust !== "authoritative") {
+    console.log(JSON.stringify({
+      step: "waterSeededGroupSkip",
+      phase,
+      reason: "waiting-authoritative-water-drop-before-water-seeded",
+      reasonText: "waiting authoritative water drop before watering seeded land group",
+      groupKey: seededGroup?.groupKey ?? null,
+      groupIndex: seededGroup?.groupIndex ?? null,
+      groupStartId: seededGroup?.groupStartId ?? null,
+      groupEndId: seededGroup?.groupEndId ?? null,
+      actualGroupSize: seededGroup?.actualGroupSize ?? null,
+      maxGroupSize: PLANT_LAND_GROUP_SIZE,
+      seededLandIds: targetLandIds,
+      seededLandCount: targetLandIds.length,
+      requiredWaterCount,
+      waterDropTrust: plantWaterRefill.waterDropTrust,
+      serverWaterDropCount: plantWaterRefill.serverWaterDropCount,
+      serverWaterDropReason: plantWaterRefill.serverWaterDropReason,
+      waterDropCount: waterBefore.count,
+    }));
+    return { syncValue: next, wateredCount: 0, waterDropTargetCount: waterBefore.count, waterDropConsumedAtMs: consumedAtMs, stopped: true };
+  }
   if (waterBefore.count < requiredWaterCount) {
     console.log(JSON.stringify({
       step: "waterSeededGroupSkip",
@@ -4801,10 +5122,9 @@ async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, options
       requiredWaterCount,
       waterDropCount: waterBefore.count,
     }));
-    return { syncValue, wateredCount: 0, waterDropTargetCount: waterBefore.count, waterDropConsumedAtMs: consumedAtMs, stopped: true };
+    return { syncValue: next, wateredCount: 0, waterDropTargetCount: waterBefore.count, waterDropConsumedAtMs: consumedAtMs, stopped: true };
   }
 
-  let next = syncValue;
   let actualWateredCount = 0;
   let waterDropTargetCount = waterBefore.count;
   let lastServerWaterDropCount = null;
@@ -6597,12 +6917,14 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle) {
   if (waterRefillBlockedReason) {
     const seededBacklogAfterRefill = getState(syncValue).land.rows.filter((row) => row.state === 1).length;
     const waterDropAfterRefill = getWaterDropStatus(syncValue);
+    const authoritativeWaterAfterRefill = getAuthoritativeWaterDropCount(plantWaterRefillAfterRefill);
     const canPlantGroupAfterRefill = isPlantWaterEnoughForRefill(plantWaterRefillAfterRefill);
     const seededGroupAfterRefill = getFirstSeededLandGroup(syncValue);
     const canWaterSeededAfterRefill = Boolean(
       seededGroupAfterRefill
       && seededGroupAfterRefill.requiredWaterCount > 0
-      && waterDropAfterRefill.count >= seededGroupAfterRefill.requiredWaterCount,
+      && authoritativeWaterAfterRefill != null
+      && authoritativeWaterAfterRefill >= seededGroupAfterRefill.requiredWaterCount,
     );
     if (canPlantGroupAfterRefill || canWaterSeededAfterRefill) {
       console.log(JSON.stringify({
@@ -6700,9 +7022,9 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle) {
         return !attemptedGroupKeys.has(group.groupKey);
       });
       const passWaterDrop = getWaterDropStatus(next);
-      if (!seeded || passWaterDrop.count <= 0) break;
+      if (!seeded) break;
       const seededGroup = getSeededLandGroup(next, seeded.landId);
-      if (seededGroup.requiredWaterCount > 0 && passWaterDrop.count < seededGroup.requiredWaterCount) {
+      if (false && seededGroup.requiredWaterCount > 0 && passWaterDrop.count < seededGroup.requiredWaterCount) {
         console.log(JSON.stringify({
           step: "waterSeededGroupSkip",
           phase,
@@ -6765,7 +7087,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle) {
   let state = getState(syncValue);
   let plantWaterDrop = getWaterDropStatus(syncValue);
   let seededBacklogCount = state.land.rows.filter((row) => row.state === 1).length;
-  if (!waterRefillBlockedReason && !seededBacklogCount && state.recommendation.emptyLandIds.length && plantWaterDrop.count > 0) {
+  if (!waterRefillBlockedReason && !seededBacklogCount && state.recommendation.emptyLandIds.length) {
     const beforeInventoryRefreshForPlant = syncValue;
     syncValue = await refreshCycleState(
       "cycleInventoryRefreshBeforePlantError",
@@ -6801,6 +7123,12 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle) {
     }
     state = getState(syncValue);
     plantWaterDrop = getWaterDropStatus(syncValue);
+    const plantWaterRefillBeforePlant = getPlantWaterRefillContext(syncValue);
+    if (plantWaterRefillBeforePlant.waterDropTrust !== "authoritative") {
+      waterRefillBlockedReason = "waiting-authoritative-water-drop-before-plant";
+      waterRefillBlockedReasonText = "waiting authoritative water drop before planting";
+      logWaterRefillSkip("planting", cycle, waterRefillBlockedReason, waterRefillBlockedReasonText, plantWaterRefillBeforePlant);
+    }
     logPlantSelectionParsed(syncValue, {
       cycle,
       mode: "auto-loop",

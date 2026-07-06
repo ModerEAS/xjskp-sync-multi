@@ -193,7 +193,12 @@ export function getAutoWaterwheelActions(status) {
 export function getWaterwheelReceiveSyncState(beforeStatus, afterStatus) {
   const beforeWater = toNumber(beforeStatus?.waterDropCount, 0);
   const afterWater = toNumber(afterStatus?.waterDropCount, 0);
-  if (afterWater > beforeWater) return "synced";
+  if (afterWater > beforeWater) {
+    const delta = afterWater - beforeWater;
+    const bucketWaterMax = toNumber(beforeStatus?.bucketWaterMax ?? afterStatus?.bucketWaterMax, 0);
+    if (bucketWaterMax > 0 && delta > bucketWaterMax) return "untrusted-water-sync";
+    return "synced";
+  }
 
   const beforeClaimed = toNumber(beforeStatus?.claimedBucketCount, 0);
   const afterClaimed = toNumber(afterStatus?.claimedBucketCount, 0);
