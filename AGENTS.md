@@ -128,10 +128,10 @@ experienceGuard: {
 | 自动浇水开关 | 开启 | `AUTO_WATER=0` | 关闭后不浇水。 |
 
 - 自动补种只能选择整组空地；同组存在已种、成长、成熟或混合花种时，不允许补一部分空地。
-- 种植、已种未浇整组浇水、水车领取、免费水/挑水工领取的水滴门禁，只能使用本轮服务器权威绝对水滴字段，例如 `gs.usr.lazySync` 或 `gs.usrLand.refresh` 本次返回的 `$usrTot.data.bag[7]`、`$usrTot.usr.bag[7]`、`$usrTot.oi.bd[7]`。
-- 如果 `gs.usr.lazySync` 返回稀疏同步且不含水滴绝对字段，不能把本轮已有且未被本地扣减改变的服务器绝对水滴快照降级为 `unknown`；可继续使用该快照，并把来源标记为 `merged-authoritative-snapshot`。
-- 本地缓存、自然恢复推算、本地扣减、局部合并增量、`itemAddChg` 增量、`oi.bi/oi.bo` 增量、水车增量和免费水增量都不能单独作为种植、浇水或领取补水的依据。
-- 如果局部同步后水滴不足，但本轮没有服务器权威水滴确认不足，必须记录等待并跳过收益动作；局部同步不足不能领水，必须等待服务器权威水滴确认不足后才可领取水车或免费水。
+- 种植、已种未浇整组浇水、水车领取、免费水/挑水工领取的水滴门禁，只能使用本轮服务器快照当前可用水滴：服务器返回的 `$usrTot.data.bag[7]`、`$usrTot.usr.bag[7]`、`$usrTot.oi.bd[7]` 等绝对基数，加同一服务器快照中的 `$usrTot.data.itemExtMap[7]` 恢复参数计算出的当前可用数。
+- 如果 `gs.usr.lazySync` 返回稀疏同步且不含水滴字段，不能把本轮已有服务器水滴快照降级为 `unknown`；可继续使用该快照，并把来源标记为 `merged-authoritative-snapshot`。
+- 本地缓存、脱离服务器 `itemExtMap[7]` 快照的自然恢复推算、本地扣减、局部合并增量、`itemAddChg` 增量、`oi.bi/oi.bo` 增量、水车增量和免费水增量都不能单独作为种植、浇水或领取补水的依据。
+- 如果局部同步后水滴不足，但本轮没有服务器快照水滴确认不足，必须记录等待并跳过收益动作；局部同步不足不能领水，必须等待服务器快照水滴确认不足后才可领取水车或免费水。
 - 补种一组前，水滴数量必须大于等于该组实际土地数；不足则整组跳过，记录 `plantLandGroupSkip` 或 `plantEmptySkip`，原因 `waiting-water-for-land-group`。
 - 已种未浇土地也按组处理；水滴必须足够浇完该组全部 seeded 土地，不足则记录 `waterSeededGroupSkip`，原因 `waiting-water-for-seeded-land-group`。
 - 自动化不得主动半组种植或半组浇水。
@@ -152,11 +152,11 @@ experienceGuard: {
 | 同步轮询 | `5` 次，每次 `1000` ms | `WATERWHEEL_SYNC_POLL_ATTEMPTS`、`WATERWHEEL_SYNC_POLL_INTERVAL_MS` | 领取后等待水滴/桶状态同步。 |
 | 背包同步轮询 | `2` 次，每次 `500` ms | `WATERWHEEL_INVENTORY_SYNC_POLL_ATTEMPTS`、`WATERWHEEL_INVENTORY_SYNC_POLL_INTERVAL_MS` | 防止背包旧快照覆盖新水滴。 |
 
-- 只有存在可补种或已种未浇土地组，且服务器权威水滴 `waterDropTrust === "authoritative"` 并确认 `serverWaterDropCount < requiredWaterCount` 时，才考虑领取水车。
-- 权威水滴未知时记录 `waterRefillSkip`，原因 `waiting-authoritative-water-drop-before-refill`，不领水桶、不种植、不浇水。
+- 只有存在可补种或已种未浇土地组，且服务器快照水滴 `waterDropTrust === "authoritative"` 并确认 `serverWaterDropCount < requiredWaterCount` 时，才考虑领取水车。
+- 服务器快照水滴未知时记录 `waterRefillSkip`，原因 `waiting-authoritative-water-drop-before-refill`，不领水桶、不种植、不浇水。
 - 下一桶是视频桶时不调用跳过或领取，保留视频桶。
 - 领取后如果水滴未同步但桶计数已变化，记录 `waterDropSyncPending`，本轮不依赖这笔未确认水滴继续种植。
-- 领取后必须再次刷新并确认权威水滴；稀疏 `gs.usr.lazySync` 只能保留未改变的本轮权威快照，不能用水车增量推算补足，未确认权威水滴足够前不能进入种植或浇水。
+- 领取后必须再次刷新并确认服务器快照水滴；稀疏 `gs.usr.lazySync` 只能保留本轮服务器快照，不能用水车增量推算补足，未确认快照水滴足够前不能进入种植或浇水。
 - 单桶水滴增量超过配置上限时记录 `waterwheelWaterSyncUntrusted`，不得用该异常增量触发任何收益动作。
 
 ## 免费水/挑水工
@@ -170,8 +170,8 @@ experienceGuard: {
 | 每天最多 | `2` 次 | 时间窗口数量 | 每个窗口最多领一次。 |
 
 - 不处理补领、广告、分享或其他消耗元宝的补领逻辑；当前配置补领成本为 `[1,5]`，自动化不使用。
-- 免费水和水车一样，只服务于“需要整组种植/浇水”的补水场景；领取前也必须先确认服务器权威水滴不足。
-- 局部同步不足不能领取免费水，必须等待服务器权威水滴确认不足；领取后也必须再次权威刷新，稀疏同步不能用免费水增量推算补足，未确认足够前不种植、不浇水。
+- 免费水和水车一样，只服务于“需要整组种植/浇水”的补水场景；领取前也必须先确认服务器快照水滴不足。
+- 局部同步不足不能领取免费水，必须等待服务器快照水滴确认不足；领取后也必须再次刷新确认，稀疏同步不能用免费水增量推算补足，未确认足够前不种植、不浇水。
 
 ## 丝绸/建材特殊居民订单
 

@@ -1127,25 +1127,66 @@ function extractAuthoritativeWaterDropFromSync(value, options = {}) {
   return null;
 }
 
+function extractWaterDropRestoreSourcePathFromSync(value, options = {}) {
+  const waterItemId = ITEM_IDS.WATER_DROP;
+  const usrTot = value?.$usrTot || {};
+  const data = usrTot.data || {};
+  const usr = usrTot.usr || {};
+  const sourcePrefix = options.sourcePrefix || "";
+  const candidates = [
+    { map: data.itemExtMap, sourcePath: "$usrTot.data.itemExtMap[7]" },
+    { map: data.itemExt, sourcePath: "$usrTot.data.itemExt[7]" },
+    { map: usr.itemExtMap, sourcePath: "$usrTot.usr.itemExtMap[7]" },
+    { map: usr.itemExt, sourcePath: "$usrTot.usr.itemExt[7]" },
+    { map: usrTot.itemExtMap, sourcePath: "$usrTot.itemExtMap[7]" },
+    { map: usrTot.itemExt, sourcePath: "$usrTot.itemExt[7]" },
+  ];
+
+  for (const candidate of candidates) {
+    if (hasOwnItemValue(candidate.map, waterItemId)) {
+      return qualifyWaterDropSourcePath(candidate.sourcePath, sourcePrefix);
+    }
+  }
+
+  return null;
+}
+
+function joinWaterDropSnapshotSourcePath(baseSourcePath, restoreSourcePath) {
+  return restoreSourcePath ? `${baseSourcePath} + ${restoreSourcePath}` : baseSourcePath;
+}
+
+function extractServerSnapshotWaterDropFromSync(value, options = {}) {
+  const authoritative = extractAuthoritativeWaterDropFromSync(value, options);
+  if (!authoritative) return null;
+
+  const snapshotValue = setLocalBagItemCount(value || {}, ITEM_IDS.WATER_DROP, authoritative.count);
+  const waterDrop = getWaterDropStatus(snapshotValue);
+  const restoreSourcePath = extractWaterDropRestoreSourcePathFromSync(snapshotValue, options);
+  return {
+    count: Math.max(0, Math.floor(Number(waterDrop.count) || 0)),
+    baseCount: authoritative.count,
+    sourcePath: joinWaterDropSnapshotSourcePath(authoritative.sourcePath, restoreSourcePath),
+    reason: authoritative.reason,
+  };
+}
+
 function mergeAuthoritativeWaterDropSync(syncValue, updateValue, label = "authoritativeWaterDropRefresh", options = {}) {
   const merged = updateValue ? mergeLandSync(syncValue, updateValue) : syncValue;
-  const authoritative = extractAuthoritativeWaterDropFromSync(updateValue, {
+  const authoritative = extractServerSnapshotWaterDropFromSync(updateValue, {
     sourcePrefix: options.rawSourcePrefix || "lazySync",
     reason: "authoritative-water-drop",
   });
   if (!authoritative) {
     const previousAuthority = getWaterDropAuthority(syncValue);
-    const mergedAuthoritative = extractAuthoritativeWaterDropFromSync(merged, {
+    const mergedAuthoritative = extractServerSnapshotWaterDropFromSync(merged, {
       sourcePrefix: options.mergedSourcePrefix || "merged",
       reason: "merged-authoritative-snapshot",
     });
     if (
       previousAuthority.trust === "authoritative"
       && mergedAuthoritative
-      && Number(mergedAuthoritative.count) === Number(previousAuthority.serverWaterDropCount)
     ) {
-      const next = setLocalBagItemCount(merged, ITEM_IDS.WATER_DROP, mergedAuthoritative.count);
-      return setWaterDropAuthority(next, {
+      return setWaterDropAuthority(merged, {
         trust: "authoritative",
         serverWaterDropCount: mergedAuthoritative.count,
         serverWaterDropReason: mergedAuthoritative.reason,
@@ -1160,8 +1201,7 @@ function mergeAuthoritativeWaterDropSync(syncValue, updateValue, label = "author
     });
   }
 
-  const next = setLocalBagItemCount(merged, ITEM_IDS.WATER_DROP, authoritative.count);
-  return setWaterDropAuthority(next, {
+  return setWaterDropAuthority(merged, {
     trust: "authoritative",
     serverWaterDropCount: authoritative.count,
     serverWaterDropReason: authoritative.reason,
@@ -2110,10 +2150,25 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
         logWaterRefillSkip("waterwheel", cycle, reason, reasonText, plantWaterRefill, afterStatus);
       }
       if (syncState === "untrusted-water-sync") {
+        next = setWaterDropAuthority(next, {
+          trust: "unknown",
+          serverWaterDropReason: "waterwheel-water-sync-untrusted",
+          label: "waterwheelAuthoritativeWaterDropAfterReceive",
+        });
+        plantWaterRefill = getPlantWaterRefillContext(next);
+        afterStatus = summarizeCurrentWaterwheel(next, plantWaterRefill);
         if (!action.stoppedReason) {
           action.stoppedReason = "waterwheel-water-sync-untrusted";
           action.stoppedReasonText = "waterwheel water delta exceeded configured bucket maximum; wait for authoritative refresh";
         }
+        logWaterRefillSkip(
+          "waterwheel",
+          cycle,
+          "waiting-authoritative-water-drop-after-refill",
+          "waiting authoritative water drop after waterwheel refill",
+          plantWaterRefill,
+          afterStatus,
+        );
         console.log(JSON.stringify({
           step: "waterwheelWaterSyncUntrusted",
           cycle,
@@ -6993,7 +7048,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle) {
       waterRefillBlockClearedForPlanting = true;
     }
   }
-  const cycleWaterDecision = buildWaterDecision(
+  let cycleWaterDecision = buildWaterDecision(
     waterRefillBlockClearedForPlanting
       ? plantWaterRefillAfterRefill
       : freeWater.waterDecision || waterwheel.waterDecision || plantWaterRefillAfterRefill,
@@ -7492,6 +7547,12 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle) {
   });
 
   if (syncRef.current) syncValue = mergeExperienceSync(syncValue, syncRef.current);
+  if (getState(syncValue).land.rows.some((row) => row.state === 1)) {
+    cycleWaterDecision = buildWaterDecision(getPlantWaterRefillContext(syncValue), {
+      blockedReason: waterRefillBlockedReason,
+      blockedReasonText: waterRefillBlockedReasonText,
+    });
+  }
   printSummary("cycleSummary", cycle, syncValue, {
     cycleErrors,
     speedUpFree: speed.speedUp || postWaterSpeed.speedUp,
@@ -7567,8 +7628,14 @@ async function openGameWsSession(gsInfo, gsLoginArg, previousSyncValue = null, o
   const gsLoginValue = gsLoginRsp.value;
   debugLandRaw(debugLabel, gsLoginRaw, gsLoginValue);
   const gsToken = gsLoginValue?.$other?.token || gsLoginArg.token;
-  const syncValue = previousSyncValue && gsLoginValue
-    ? mergeLandSync(previousSyncValue, gsLoginValue)
+  const loginSyncValue = previousSyncValue && gsLoginValue
+    ? previousSyncValue
+    : null;
+  const syncValue = gsLoginValue
+    ? mergeAuthoritativeWaterDropSync(loginSyncValue, gsLoginValue, loginStep, {
+      rawSourcePrefix: loginStep,
+      mergedSourcePrefix: "merged",
+    })
     : gsLoginValue;
   console.log(JSON.stringify({
     step: loginStep,
