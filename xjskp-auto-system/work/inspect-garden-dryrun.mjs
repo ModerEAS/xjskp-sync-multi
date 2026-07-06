@@ -1063,10 +1063,12 @@ async function refreshLand(ws, gsToken, syncValue, label = "usrLandRefresh", opt
 async function refreshInventoryBeforePlant(ws, gsToken, syncValue, label = "inventoryRefreshBeforePlant") {
   const beforeBag = getBag(syncValue);
   const beforeFlowerCount = Object.keys(beforeBag).filter((id) => Number(id) >= 23000 && Number(id) < 24000).length;
+  const beforeWaterDrop = getWaterDropStatus(syncValue);
   const lazy = await requestSync(ws, gsToken, "gs.usr.lazySync", {}, "Inventory refresh before plant failed");
   const next = mergeLandSync(syncValue, lazy.value);
   const afterBag = getBag(next);
   const afterFlowerCount = Object.keys(afterBag).filter((id) => Number(id) >= 23000 && Number(id) < 24000).length;
+  const afterWaterDrop = getWaterDropStatus(next);
   console.log(JSON.stringify({
     step: label,
     iface: "gs.usr.lazySync",
@@ -1074,6 +1076,11 @@ async function refreshInventoryBeforePlant(ws, gsToken, syncValue, label = "inve
     bagPath: "$usrTot.data.bag",
     beforeFlowerItemCount: beforeFlowerCount,
     afterFlowerItemCount: afterFlowerCount,
+    beforeWaterDropCount: beforeWaterDrop.count,
+    afterWaterDropCount: afterWaterDrop.count,
+    beforeWaterDropText: `${beforeWaterDrop.count}/${beforeWaterDrop.displayLimit}`,
+    afterWaterDropText: `${afterWaterDrop.count}/${afterWaterDrop.displayLimit}`,
+    waterDropCountSource: afterWaterDrop.count < beforeWaterDrop.count ? "lazySync-lower" : "lazySync",
   }));
   return next;
 }
@@ -2545,21 +2552,12 @@ function applyLocalItemDeltaPatchesForUnchanged(syncValue, patches = []) {
 function preserveWaterDropCountAfterRefillSync(beforeSync, afterSync) {
   const beforeWater = getWaterDropStatus(beforeSync);
   const afterWater = getWaterDropStatus(afterSync);
-  if (afterWater.count >= beforeWater.count) {
-    return {
-      syncValue: afterSync,
-      preserved: false,
-      beforeWaterDropCount: beforeWater.count,
-      afterWaterDropCount: afterWater.count,
-    };
-  }
-
   return {
-    syncValue: setWaterDropCount(afterSync, beforeWater.count),
-    preserved: true,
+    syncValue: afterSync,
+    preserved: false,
     beforeWaterDropCount: beforeWater.count,
     afterWaterDropCount: afterWater.count,
-    preservedWaterDropCount: beforeWater.count,
+    lowerAfterWaterDropCount: afterWater.count < beforeWater.count ? afterWater.count : null,
   };
 }
 
@@ -4504,6 +4502,33 @@ function getPlantWaterRefillContext(syncValue) {
   };
 
   if (seededBacklogCount) {
+    const seededGroup = getFirstSeededLandGroup(syncValue);
+    const seededThreshold = Math.max(1, Number(seededGroup?.requiredWaterCount) || seededBacklogCount);
+    const waterEnough = waterDropCount >= seededThreshold;
+    return {
+      ...base,
+      threshold: seededThreshold,
+      waterDropLow: waterDropCount < seededThreshold,
+      needsPlanting: true,
+      needsWater: !waterEnough,
+      refillTarget: "seeded-land-group",
+      reason: waterEnough ? "seeded-water-enough" : "seeded-water-refill-needed",
+      reasonText: waterEnough
+        ? `已种未浇土地组水滴足够，先浇完整组 ${waterDropCount} >= ${seededThreshold}`
+        : `已种未浇土地组需要补水，当前水滴 ${waterDropCount} < ${seededThreshold}`,
+      groupKey: seededGroup?.groupKey ?? null,
+      groupIndex: seededGroup?.groupIndex ?? null,
+      groupStartId: seededGroup?.groupStartId ?? null,
+      groupEndId: seededGroup?.groupEndId ?? null,
+      actualGroupSize: seededGroup?.actualGroupSize ?? seededBacklogCount,
+      maxGroupSize: PLANT_LAND_GROUP_SIZE,
+      requiredWaterCount: seededThreshold,
+      seededLandIds: seededGroup?.seededLandIds || [],
+      seededLandCount: seededGroup?.seededLandIds?.length ?? seededBacklogCount,
+    };
+  }
+
+  if (seededBacklogCount) {
     return {
       ...base,
       reason: "seeded-backlog-before-plant",
@@ -4618,6 +4643,36 @@ function countActuallyWateredLands(beforeSync, afterSync, targetLandIds) {
     if (before?.state === 1 && after && after.state !== 1) return count + 1;
     return count;
   }, 0);
+}
+
+function hasOwnItemValue(map, itemId) {
+  if (!map || typeof map !== "object") return false;
+  return Object.prototype.hasOwnProperty.call(map, itemId)
+    || Object.prototype.hasOwnProperty.call(map, String(itemId));
+}
+
+function readOwnItemValue(map, itemId) {
+  if (!hasOwnItemValue(map, itemId)) return null;
+  const raw = Object.prototype.hasOwnProperty.call(map, itemId) ? map[itemId] : map[String(itemId)];
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
+function getExplicitWaterDropCountFromResponse(value) {
+  const usrTot = value?.$usrTot || {};
+  const data = usrTot.data || usrTot.usr || {};
+  const waterItemId = ITEM_IDS.WATER_DROP;
+  const hasRestoreExt = hasOwnItemValue(data.itemExtMap, waterItemId)
+    || hasOwnItemValue(data.itemExt, waterItemId)
+    || hasOwnItemValue(usrTot.itemExtMap, waterItemId)
+    || hasOwnItemValue(usrTot.itemExt, waterItemId);
+  if (hasRestoreExt) return null;
+
+  for (const map of [data.bag, data.itemMap, usrTot.bag, usrTot.itemMap, usrTot.oi?.bd]) {
+    const count = readOwnItemValue(map, waterItemId);
+    if (count != null) return Math.max(0, Math.floor(count));
+  }
+  return null;
 }
 
 async function waterSeededLands(ws, gsToken, syncValue) {
@@ -4751,6 +4806,9 @@ async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, options
 
   let next = syncValue;
   let actualWateredCount = 0;
+  let waterDropTargetCount = waterBefore.count;
+  let lastServerWaterDropCount = null;
+  let usedServerWaterDropCount = false;
   for (const landId of targetLandIds) {
     const oneRaw = await ws.request("gs.usrLand.water", { landId }, gsToken);
     const one = washResponse(oneRaw);
@@ -4764,8 +4822,15 @@ async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, options
         phase,
         reason: "water-drop-shortage",
         groupKey: seededGroup?.groupKey ?? null,
+        groupIndex: seededGroup?.groupIndex ?? null,
+        groupStartId: seededGroup?.groupStartId ?? null,
+        groupEndId: seededGroup?.groupEndId ?? null,
+        seededLandIds: targetLandIds,
         requestedCount: targetLandIds.length,
         wateredCount: actualWateredCount,
+        beforeWaterDropCount: waterBefore.count,
+        waterDropTargetCount,
+        requiredWaterCount,
         err: one.errMsg,
       }));
       return { syncValue: clamped, wateredCount: actualWateredCount, waterDropTargetCount: 0, waterDropConsumedAtMs: consumedAtMs, stopped: true };
@@ -4775,25 +4840,42 @@ async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, options
         step: "waterSeededGroupError",
         phase,
         groupKey: seededGroup?.groupKey ?? null,
+        groupIndex: seededGroup?.groupIndex ?? null,
+        groupStartId: seededGroup?.groupStartId ?? null,
+        groupEndId: seededGroup?.groupEndId ?? null,
         landId,
         requestedCount: targetLandIds.length,
         wateredCount: actualWateredCount,
+        beforeWaterDropCount: waterBefore.count,
+        waterDropTargetCount,
+        requiredWaterCount,
         err: one.errMsg,
       }));
       return {
         syncValue: next,
         wateredCount: actualWateredCount,
-        waterDropTargetCount: Math.max(0, waterBefore.count - actualWateredCount),
+        waterDropTargetCount,
         waterDropConsumedAtMs: consumedAtMs,
         stopped: true,
       };
     }
     const beforeOne = next;
+    const beforeOneWater = getWaterDropStatus(beforeOne);
     next = mergeLandSync(next, one.value);
     const changedCount = countActuallyWateredLands(beforeOne, next, [landId]);
-    actualWateredCount += changedCount || 1;
+    const wateredIncrement = changedCount || 1;
+    actualWateredCount += wateredIncrement;
+    const responseWaterDropCount = getExplicitWaterDropCountFromResponse(one.value);
+    if (responseWaterDropCount != null && responseWaterDropCount < beforeOneWater.count) {
+      waterDropTargetCount = responseWaterDropCount;
+      lastServerWaterDropCount = responseWaterDropCount;
+      usedServerWaterDropCount = true;
+    } else {
+      waterDropTargetCount = Math.max(0, waterDropTargetCount - wateredIncrement);
+    }
+    next = setWaterDropCount(next, waterDropTargetCount, consumedAtMs);
   }
-  next = setWaterDropCount(next, Math.max(0, waterBefore.count - actualWateredCount), consumedAtMs);
+  next = setWaterDropCount(next, waterDropTargetCount, consumedAtMs);
   console.log(JSON.stringify({
     step: "waterSeededGroup",
     phase,
@@ -4806,12 +4888,15 @@ async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, options
     requestedCount: targetLandIds.length,
     wateredCount: actualWateredCount,
     partial: actualWateredCount !== targetLandIds.length,
-    waterDropTargetCount: Math.max(0, waterBefore.count - actualWateredCount),
+    beforeWaterDropCount: waterBefore.count,
+    waterDropTargetCount,
+    serverWaterDropCount: lastServerWaterDropCount,
+    usedServerWaterDropCount,
   }));
   return {
     syncValue: next,
     wateredCount: actualWateredCount,
-    waterDropTargetCount: Math.max(0, waterBefore.count - actualWateredCount),
+    waterDropTargetCount,
     waterDropConsumedAtMs: consumedAtMs,
     stopped: actualWateredCount !== targetLandIds.length,
   };

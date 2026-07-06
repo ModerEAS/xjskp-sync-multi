@@ -407,6 +407,178 @@ test("runGardenCycle leaves video waterwheel bucket untouched below threshold", 
   }
 });
 
+test("runGardenCycle receives waterwheel drops to finish seeded backlog before planting", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-seeded-backlog-"));
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_WATERWHEEL: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?waterwheel-seeded-backlog-cycle-test=${Date.now()}`);
+    const seeded = { state: 1, flowerId: 23034, lvl: 11, nextTime: "2099-07-06T10:28:00.000Z", harvestCnt: 0 };
+    const growing = { ...seeded, state: 2 };
+    let waterDrops = 1;
+    let waterwheel = { count: 2, advList: [] };
+    let landMap = Object.fromEntries([
+      ...makeLandEntries(1017, 14, growing),
+      [1031, seeded],
+      [1032, seeded],
+      ...makeLandEntries(1033, 16, {}),
+    ]);
+    const makeCurrentSync = () => {
+      const sync = makeSync({ ...landMap }, 100);
+      sync.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = waterDrops;
+      sync.$usrTot.data.bag[23034] = 100;
+      sync.cultivateTot.cultivateMap[23034] = {
+        flowerId: 23034,
+        lvl: 11,
+        cTime: "2026-07-06T00:00:00.000Z",
+      };
+      sync.waterwheel = waterwheel;
+      return sync;
+    };
+    let currentSync = makeCurrentSync();
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(currentSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({});
+        if (iface === "gs.waterwheel.enter") return raw({ waterwheel });
+        if (iface === "gs.waterwheel.recv") {
+          waterDrops += 3;
+          waterwheel = { count: 3, advList: [] };
+          currentSync = makeCurrentSync();
+          return raw({
+            $usrTot: {
+              itemAddChg: {
+                itemMap: {
+                  [ITEM_IDS.WATER_DROP]: 3,
+                },
+              },
+            },
+            waterwheel,
+          });
+        }
+        if (iface === "gs.usrLand.water") {
+          if (landMap[args.landId]?.state === 1) landMap[args.landId] = growing;
+          waterDrops = Math.max(0, waterDrops - 1);
+          currentSync = makeCurrentSync();
+          return raw(currentSync);
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", currentSync, 1);
+
+    assert.equal(requestLog.filter((item) => item.iface === "gs.waterwheel.recv").length, 1);
+    assert.deepEqual(
+      requestLog
+        .filter((item) => item.iface === "gs.usrLand.water")
+        .map((item) => item.args),
+      [{ landId: 1031 }, { landId: 1032 }],
+    );
+    assert.equal(requestLog.some((item) => item.iface === "gs.usrLand.plant"), false);
+    assert.equal(result.usrLandTot.usrLand.landMap[1031].state, 2);
+    assert.equal(result.usrLandTot.usrLand.landMap[1032].state, 2);
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.waterwheelReceivedCount, 1);
+    assert.equal(statusJson.summary.plantedCount, 0);
+    assert.equal(statusJson.summary.wateredCount, 2);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle keeps video waterwheel bucket untouched when seeded backlog needs water", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-seeded-video-"));
+  const oldEnv = { ...process.env };
+  const oldLog = console.log;
+  const logs = [];
+  console.log = (line = "") => {
+    logs.push(String(line));
+  };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_WATERWHEEL: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?waterwheel-seeded-video-cycle-test=${Date.now()}`);
+    const seeded = { state: 1, flowerId: 23034, lvl: 11, nextTime: "2099-07-06T10:28:00.000Z", harvestCnt: 0 };
+    const growing = { ...seeded, state: 2 };
+    const waterwheel = { count: 2, advList: [3] };
+    const landMap = Object.fromEntries([
+      ...makeLandEntries(1017, 14, growing),
+      [1031, seeded],
+      [1032, seeded],
+      ...makeLandEntries(1033, 16, {}),
+    ]);
+    const sync = makeSync(landMap, 100);
+    sync.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = 1;
+    sync.$usrTot.data.bag[23034] = 100;
+    sync.cultivateTot.cultivateMap[23034] = {
+      flowerId: 23034,
+      lvl: 11,
+      cTime: "2026-07-06T00:00:00.000Z",
+    };
+    sync.waterwheel = waterwheel;
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({});
+        if (iface === "gs.waterwheel.enter") return raw({ waterwheel });
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+    assert.equal(requestLog.some((item) => item.iface === "gs.waterwheel.enter"), true);
+    assert.equal(requestLog.some((item) => item.iface === "gs.waterwheel.recv"), false);
+    assert.equal(requestLog.some((item) => item.iface === "gs.usrLand.water"), false);
+    assert.equal(requestLog.some((item) => item.iface === "gs.usrLand.plant"), false);
+    const parsedLogs = logs
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+    const seededSkip = parsedLogs.find((entry) => entry.step === "waterSeededGroupSkip");
+    assert.equal(seededSkip?.reason, "waiting-water-for-seeded-land-group");
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.waterwheel.reason, "next-bucket-video");
+    assert.equal(statusJson.summary.waterwheelReceivedCount, 0);
+    assert.equal(statusJson.summary.plantedCount, 0);
+    assert.equal(statusJson.summary.wateredCount, 0);
+  } finally {
+    console.log = oldLog;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
 test("runGardenCycle never receives water sources when water already covers a plant group", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-water-enough-no-recv-"));
   const oldEnv = { ...process.env };
@@ -495,7 +667,126 @@ test("runGardenCycle never receives water sources when water already covers a pl
   }
 });
 
-test("runGardenCycle receives non-video waterwheel bucket with stale bag when planting needs a sixteen-water group", async () => {
+test("runGardenCycle trusts pre-plant lazySync water below group requirement after refill", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-refill-lower-lazysync-"));
+  const oldEnv = { ...process.env };
+  const oldLog = console.log;
+  const logs = [];
+  console.log = (line = "") => {
+    logs.push(String(line));
+  };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_WATERWHEEL: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?refill-lower-lazysync-cycle-test=${Date.now()}`);
+    const seeded = { state: 1, flowerId: 23001, lvl: 2, nextTime: "2099-06-16T10:40:00.000Z", harvestCnt: 0 };
+    const growing = { ...seeded, state: 2 };
+    let landMap = Object.fromEntries(makeLandEntries(1001, 16, {}));
+    let waterDrops = 15;
+    let waterwheel = { count: 2, advList: [] };
+    const makeCurrentSync = () => {
+      const sync = makeSync({ ...landMap }, 100);
+      sync.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = waterDrops;
+      sync.waterwheel = waterwheel;
+      return sync;
+    };
+    let currentSync = makeCurrentSync();
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(currentSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") {
+          return raw({
+            $usrTot: {
+              data: {
+                bag: {
+                  [ITEM_IDS.WATER_DROP]: 14,
+                },
+              },
+            },
+          });
+        }
+        if (iface === "gs.waterwheel.enter") return raw({ waterwheel });
+        if (iface === "gs.waterwheel.recv") {
+          const oldWaterDrops = waterDrops;
+          waterDrops += 5;
+          waterwheel = { count: 3, advList: [] };
+          currentSync = makeCurrentSync();
+          return raw({
+            $usrTot: {
+              data: {
+                bag: {
+                  [ITEM_IDS.WATER_DROP]: oldWaterDrops,
+                },
+              },
+              itemAddChg: {
+                itemMap: {
+                  [ITEM_IDS.WATER_DROP]: 5,
+                },
+              },
+            },
+            waterwheel,
+          });
+        }
+        if (iface === "gs.usrLand.plant") {
+          landMap[args.landId] = { ...seeded, flowerId: args.flowerId };
+          currentSync = makeCurrentSync();
+          return raw(currentSync);
+        }
+        if (iface === "gs.usrLand.water") {
+          const flowerId = landMap[args.landId]?.flowerId;
+          if (flowerId) landMap[args.landId] = { ...growing, flowerId };
+          waterDrops = Math.max(0, waterDrops - 1);
+          currentSync = makeCurrentSync();
+          return raw(currentSync);
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", currentSync, 1);
+
+    assert.equal(requestLog.filter((item) => item.iface === "gs.waterwheel.recv").length, 1);
+    assert.equal(requestLog.some((item) => item.iface === "gs.usrLand.plant"), false);
+    assert.equal(requestLog.some((item) => item.iface === "gs.usrLand.water"), false);
+    const parsedLogs = logs
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+    const inventoryRefresh = parsedLogs.find((entry) => entry.step === "cycleInventoryRefreshBeforePlant");
+    assert.equal(inventoryRefresh?.beforeWaterDropCount, 20);
+    assert.equal(inventoryRefresh?.afterWaterDropCount, 14);
+    const emptySkip = parsedLogs.find((entry) => entry.step === "plantEmptySkip");
+    assert.equal(emptySkip?.reason, "waiting-water-for-land-group");
+    assert.equal(emptySkip?.waterDropCount, 14);
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.waterwheelReceivedCount, 1);
+    assert.equal(statusJson.summary.plantedCount, 0);
+    assert.equal(statusJson.summary.wateredCount, 0);
+    assert.equal(statusJson.summary.waterDropText, "14/65");
+  } finally {
+    console.log = oldLog;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle receives non-video waterwheel bucket item delta when planting needs a sixteen-water group", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-plant-need-"));
   const oldEnv = { ...process.env };
   assignCycleEnv({
@@ -528,17 +819,7 @@ test("runGardenCycle receives non-video waterwheel bucket with stale bag when pl
         requestLog.push({ iface, args });
         if (iface === "gs.usrLand.refresh") return raw(currentSync);
         if (iface === "gs.usr.heartTick") return raw({});
-        if (iface === "gs.usr.lazySync") {
-          return raw({
-            $usrTot: {
-              data: {
-                bag: {
-                  [ITEM_IDS.WATER_DROP]: 12,
-                },
-              },
-            },
-          });
-        }
+        if (iface === "gs.usr.lazySync") return raw({});
         if (iface === "gs.waterwheel.enter") return raw({ waterwheel });
         if (iface === "gs.waterwheel.recv") {
           const oldWaterDrops = waterDrops;
@@ -4668,6 +4949,73 @@ test("runGardenCycle locally deducts logged water drops when water response keep
     assert.equal(result.$usrTot.data.bag[7], 179);
     assert.equal(statusJson.summary.waterDropText, "179/65");
     assert.equal(statusJson.summary.waterDropFlowText, "浇水前 181/65，自然恢复 0；本轮自动浇水消耗 2；结束 179/65");
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle follows lower server water count from watering responses", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-water-server-count-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const nowMs = Date.parse("2026-06-17T00:45:00.000Z");
+  Date.now = () => nowMs;
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?water-server-count-cycle-test=${Date.now()}`);
+    const seeded = { state: 1, flowerId: 23001, lvl: 2, nextTime: "2026-06-17T01:10:00.000Z", harvestCnt: 0 };
+    const growing = { ...seeded, state: 2 };
+    let waterDrops = 10;
+    let landMap = {
+      1001: seeded,
+      1002: seeded,
+    };
+    const makeCurrentSync = () => {
+      const sync = makeSync({ ...landMap }, 2);
+      sync.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = waterDrops;
+      return sync;
+    };
+    let currentSync = makeCurrentSync();
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(currentSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({});
+        if (iface === "gs.usrLand.water") {
+          landMap[args.landId] = growing;
+          waterDrops = args.landId === 1001 ? 6 : 5;
+          currentSync = makeCurrentSync();
+          return raw(currentSync);
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", currentSync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((entry) => entry.iface === "gs.usrLand.water")
+        .map((entry) => entry.args),
+      [{ landId: 1001 }, { landId: 1002 }],
+    );
+    assert.equal(result.$usrTot.data.bag[ITEM_IDS.WATER_DROP], 5);
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.waterDropText, "5/65");
+    assert.equal(statusJson.summary.waterDropWateredCount, 2);
   } finally {
     Date.now = oldNow;
     process.env = oldEnv;
