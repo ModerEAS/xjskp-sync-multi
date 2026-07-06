@@ -882,6 +882,227 @@ test("runGardenCycle does not plant from over-max waterwheel local sync without 
   }
 });
 
+test("runGardenCycle plants from authoritative snapshot after over-max waterwheel delta", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-over-max-authority-"));
+  const oldEnv = { ...process.env };
+  const oldLog = console.log;
+  const oldNow = Date.now;
+  const logs = [];
+  const nowMs = Date.parse("2026-07-07T00:10:00.000Z");
+  Date.now = () => nowMs;
+  console.log = (line = "") => {
+    logs.push(String(line));
+  };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_WATERWHEEL: "1",
+    AUTO_HANDLE_FREE_WATER: "0",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?waterwheel-over-max-authority-cycle-test=${Date.now()}`);
+    const seeded = { state: 1, flowerId: 23001, lvl: 2, nextTime: "2099-06-16T10:40:00.000Z", harvestCnt: 0 };
+    const growing = { ...seeded, state: 2 };
+    let landMap = Object.fromEntries(makeLandEntries(1001, 16, {}));
+    let waterDrops = 15;
+    let waterwheel = { count: 0, advList: [] };
+    let refreshCount = 0;
+    const makeCurrentSync = () => {
+      const next = makeSync({ ...landMap }, 100);
+      next.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = waterDrops;
+      next.$usrTot.data.itemExtMap = {
+        [ITEM_IDS.WATER_DROP]: {
+          lems: new Date(nowMs).toISOString(),
+          resetNum: 65,
+          restoreNum: 1,
+          cd: 120 * 1000,
+        },
+      };
+      next.waterwheel = waterwheel;
+      return next;
+    };
+    let currentSync = makeCurrentSync();
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") {
+          refreshCount += 1;
+          return raw(currentSync);
+        }
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({});
+        if (iface === "gs.waterwheel.enter") return raw({ waterwheel });
+        if (iface === "gs.waterwheel.recv") {
+          const oldWaterDrops = waterDrops;
+          waterDrops = 29;
+          waterwheel = { count: 1, advList: [] };
+          currentSync = makeCurrentSync();
+          return raw({
+            $usrTot: {
+              data: {
+                bag: {
+                  [ITEM_IDS.WATER_DROP]: oldWaterDrops,
+                },
+              },
+              itemAddChg: {
+                itemMap: {
+                  [ITEM_IDS.WATER_DROP]: waterDrops - oldWaterDrops,
+                },
+              },
+            },
+            waterwheel,
+          });
+        }
+        if (iface === "gs.usrLand.plant") {
+          landMap[args.landId] = { ...seeded, flowerId: args.flowerId };
+          currentSync = makeCurrentSync();
+          return raw(currentSync);
+        }
+        if (iface === "gs.usrLand.water") {
+          const flowerId = landMap[args.landId]?.flowerId;
+          if (flowerId) landMap[args.landId] = { ...growing, flowerId };
+          waterDrops = Math.max(0, waterDrops - 1);
+          currentSync = makeCurrentSync();
+          return raw(currentSync);
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws, { allowUnknownWater: true }), "test-token", currentSync, 1);
+
+    assert.equal(requestLog.filter((item) => item.iface === "gs.waterwheel.recv").length, 1);
+    assert.ok(refreshCount >= 2, "expected an extra read-only land refresh after the unexpected waterwheel delta");
+    assert.equal(requestLog.filter((item) => item.iface === "gs.usrLand.plant").length, 16);
+    assert.equal(requestLog.filter((item) => item.iface === "gs.usrLand.water").length, 16);
+    const parsedLogs = logs
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+    const untrustedLog = parsedLogs.find((entry) => entry.step === "waterwheelWaterSyncUntrusted");
+    assert.equal(untrustedLog?.receivedWaterDropCount, 14);
+    assert.equal(untrustedLog?.deltaTrustedForPlanting, true);
+    assert.match(untrustedLog?.serverWaterDropSourcePath, /itemExtMap\[7\]/);
+    assert.equal(
+      parsedLogs.some((entry) => entry.step === "waterRefillBlockClearedForPlanting" && entry.originalReason === "authoritative-snapshot-after-unexpected-waterwheel-delta"),
+      true,
+    );
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.waterDecision.waterDropTrust, "authoritative");
+    assert.equal(statusJson.summary.waterwheelReceivedCount, 0);
+    assert.equal(statusJson.summary.plantedCount, 16);
+    assert.equal(statusJson.summary.wateredCount, 16);
+  } finally {
+    Date.now = oldNow;
+    console.log = oldLog;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle restores water authority from merged server snapshot after prior waterwheel downgrade", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-downgrade-restore-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const nowMs = Date.parse("2026-07-07T00:20:00.000Z");
+  Date.now = () => nowMs;
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_WATERWHEEL: "1",
+    AUTO_HANDLE_FREE_WATER: "0",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?waterwheel-downgrade-restore-cycle-test=${Date.now()}`);
+    const seeded = { state: 1, flowerId: 23001, lvl: 2, nextTime: "2099-06-16T10:40:00.000Z", harvestCnt: 0 };
+    const growing = { ...seeded, state: 2 };
+    let landMap = Object.fromEntries(makeLandEntries(1001, 16, {}));
+    let waterDrops = 29;
+    const waterwheel = { count: 1, advList: [] };
+    const makeCurrentSync = () => {
+      const next = makeSync({ ...landMap }, 100);
+      next.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = waterDrops;
+      next.$usrTot.data.itemExtMap = {
+        [ITEM_IDS.WATER_DROP]: {
+          lems: new Date(nowMs).toISOString(),
+          resetNum: 65,
+          restoreNum: 1,
+          cd: 120 * 1000,
+        },
+      };
+      next.waterwheel = waterwheel;
+      next.__xjskpWaterDropAuthority = {
+        trust: "unknown",
+        serverWaterDropReason: "waterwheel-water-sync-untrusted",
+      };
+      return next;
+    };
+    let currentSync = makeCurrentSync();
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") {
+          return raw({
+            usrLandTot: {
+              usrLand: {
+                landMap: { ...landMap },
+              },
+            },
+          });
+        }
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({});
+        if (iface === "gs.waterwheel.enter") return raw({ waterwheel });
+        if (iface === "gs.waterwheel.recv") throw new Error("waterwheel should not be received");
+        if (iface === "gs.usrLand.plant") {
+          landMap[args.landId] = { ...seeded, flowerId: args.flowerId };
+          currentSync = makeCurrentSync();
+          return raw(currentSync);
+        }
+        if (iface === "gs.usrLand.water") {
+          const flowerId = landMap[args.landId]?.flowerId;
+          if (flowerId) landMap[args.landId] = { ...growing, flowerId };
+          waterDrops = Math.max(0, waterDrops - 1);
+          currentSync = makeCurrentSync();
+          return raw(currentSync);
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws, { allowUnknownWater: true }), "test-token", currentSync, 1);
+
+    assert.equal(requestLog.some((item) => item.iface === "gs.waterwheel.recv"), false);
+    assert.equal(requestLog.filter((item) => item.iface === "gs.usrLand.plant").length, 16);
+    assert.equal(requestLog.filter((item) => item.iface === "gs.usrLand.water").length, 16);
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.waterDecision.waterDropTrust, "authoritative");
+    assert.equal(statusJson.waterDecision.serverWaterDropReason, "merged-authoritative-snapshot");
+    assert.match(statusJson.waterDecision.serverWaterDropSourcePath, /itemExtMap\[7\]/);
+    assert.equal(statusJson.summary.plantedCount, 16);
+    assert.equal(statusJson.summary.wateredCount, 16);
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
 test("runGardenCycle never receives water sources when water already covers a plant group", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-water-enough-no-recv-"));
   const oldEnv = { ...process.env };

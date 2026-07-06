@@ -1155,6 +1155,10 @@ function joinWaterDropSnapshotSourcePath(baseSourcePath, restoreSourcePath) {
   return restoreSourcePath ? `${baseSourcePath} + ${restoreSourcePath}` : baseSourcePath;
 }
 
+function hasWaterDropRestoreSnapshotSource(sourcePath) {
+  return /\bitemExt(?:Map)?\[7\]/.test(String(sourcePath || ""));
+}
+
 function extractServerSnapshotWaterDropFromSync(value, options = {}) {
   const authoritative = extractAuthoritativeWaterDropFromSync(value, options);
   if (!authoritative) return null;
@@ -1166,8 +1170,22 @@ function extractServerSnapshotWaterDropFromSync(value, options = {}) {
     count: Math.max(0, Math.floor(Number(waterDrop.count) || 0)),
     baseCount: authoritative.count,
     sourcePath: joinWaterDropSnapshotSourcePath(authoritative.sourcePath, restoreSourcePath),
+    restoreSourcePath,
     reason: authoritative.reason,
   };
+}
+
+function canRecoverMergedWaterDropAuthority(previousAuthority, mergedAuthoritative, options = {}) {
+  if (previousAuthority.trust === "authoritative") return true;
+  if (!options.allowMergedAuthoritativeSnapshotFromUnknown) return false;
+  if (previousAuthority.trust !== "unknown") return false;
+  if (previousAuthority.serverWaterDropReason !== "waterwheel-water-sync-untrusted") return false;
+  return Boolean(mergedAuthoritative?.restoreSourcePath);
+}
+
+function isWaterDropAuthorityUsableAfterUnexpectedWaterwheelDelta(authority) {
+  if (authority?.trust !== "authoritative") return false;
+  return hasWaterDropRestoreSnapshotSource(authority.sourcePath);
 }
 
 function mergeAuthoritativeWaterDropSync(syncValue, updateValue, label = "authoritativeWaterDropRefresh", options = {}) {
@@ -1183,7 +1201,7 @@ function mergeAuthoritativeWaterDropSync(syncValue, updateValue, label = "author
       reason: "merged-authoritative-snapshot",
     });
     if (
-      previousAuthority.trust === "authoritative"
+      canRecoverMergedWaterDropAuthority(previousAuthority, mergedAuthoritative, options)
       && mergedAuthoritative
     ) {
       return setWaterDropAuthority(merged, {
@@ -1240,6 +1258,7 @@ async function refreshLand(ws, gsToken, syncValue, label = "usrLandRefresh", opt
   const next = mergeAuthoritativeWaterDropSync(syncValue, refresh.value, label, {
     rawSourcePrefix: "usrLandRefresh",
     mergedSourcePrefix: "merged",
+    allowMergedAuthoritativeSnapshotFromUnknown: true,
   });
   if (options.log !== false) {
     console.log(JSON.stringify({ step: label, dsName: refresh.dsName, err: null }));
@@ -1252,7 +1271,9 @@ async function refreshInventoryBeforePlant(ws, gsToken, syncValue, label = "inve
   const beforeFlowerCount = Object.keys(beforeBag).filter((id) => Number(id) >= 23000 && Number(id) < 24000).length;
   const beforeWaterDrop = getWaterDropStatus(syncValue);
   const lazy = await requestSync(ws, gsToken, "gs.usr.lazySync", {}, "Inventory refresh before plant failed");
-  const next = mergeAuthoritativeWaterDropSync(syncValue, lazy.value, label);
+  const next = mergeAuthoritativeWaterDropSync(syncValue, lazy.value, label, {
+    allowMergedAuthoritativeSnapshotFromUnknown: true,
+  });
   const afterBag = getBag(next);
   const afterFlowerCount = Object.keys(afterBag).filter((id) => Number(id) >= 23000 && Number(id) < 24000).length;
   const afterWaterDrop = getWaterDropStatus(next);
@@ -2150,25 +2171,64 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
         logWaterRefillSkip("waterwheel", cycle, reason, reasonText, plantWaterRefill, afterStatus);
       }
       if (syncState === "untrusted-water-sync") {
-        next = setWaterDropAuthority(next, {
-          trust: "unknown",
-          serverWaterDropReason: "waterwheel-water-sync-untrusted",
-          label: "waterwheelAuthoritativeWaterDropAfterReceive",
-        });
+        let unexpectedDeltaAuthority = postReceiveAuthority;
+        if (!isWaterDropAuthorityUsableAfterUnexpectedWaterwheelDelta(unexpectedDeltaAuthority)) {
+          try {
+            next = await refreshLand(
+              ws,
+              gsToken,
+              next,
+              "waterwheelAuthoritativeLandRefreshAfterUnexpectedDelta",
+            );
+            plantWaterRefill = getPlantWaterRefillContext(next);
+            afterStatus = summarizeCurrentWaterwheel(next, plantWaterRefill);
+            unexpectedDeltaAuthority = getWaterDropAuthority(next);
+          } catch (err) {
+            if (isSessionExpiredError(err) || isWsRequestTimeoutError(err)) throw err;
+            console.log(JSON.stringify({
+              step: "waterwheelAuthoritativeLandRefreshAfterUnexpectedDeltaError",
+              cycle,
+              bucketNo: planned.nextBucketNo,
+              message: err.message,
+            }));
+          }
+        }
+        const deltaTrustedForPlanting = isWaterDropAuthorityUsableAfterUnexpectedWaterwheelDelta(unexpectedDeltaAuthority);
+        if (deltaTrustedForPlanting) {
+          next = setWaterDropAuthority(next, {
+            trust: "authoritative",
+            serverWaterDropCount: unexpectedDeltaAuthority.serverWaterDropCount,
+            serverWaterDropReason: "authoritative-snapshot-after-unexpected-waterwheel-delta",
+            sourcePath: unexpectedDeltaAuthority.sourcePath,
+            label: "waterwheelAuthoritativeWaterDropAfterReceive",
+          });
+        } else {
+          next = setWaterDropAuthority(next, {
+            trust: "unknown",
+            serverWaterDropReason: "waterwheel-water-sync-untrusted",
+            label: "waterwheelAuthoritativeWaterDropAfterReceive",
+          });
+        }
         plantWaterRefill = getPlantWaterRefillContext(next);
         afterStatus = summarizeCurrentWaterwheel(next, plantWaterRefill);
         if (!action.stoppedReason) {
-          action.stoppedReason = "waterwheel-water-sync-untrusted";
-          action.stoppedReasonText = "waterwheel water delta exceeded configured bucket maximum; wait for authoritative refresh";
+          action.stoppedReason = deltaTrustedForPlanting
+            ? "authoritative-snapshot-after-unexpected-waterwheel-delta"
+            : "waterwheel-water-sync-untrusted";
+          action.stoppedReasonText = deltaTrustedForPlanting
+            ? "waterwheel water delta exceeded configured bucket maximum; stop receiving more buckets and continue with server snapshot"
+            : "waterwheel water delta exceeded configured bucket maximum; wait for authoritative refresh";
         }
-        logWaterRefillSkip(
-          "waterwheel",
-          cycle,
-          "waiting-authoritative-water-drop-after-refill",
-          "waiting authoritative water drop after waterwheel refill",
-          plantWaterRefill,
-          afterStatus,
-        );
+        if (!deltaTrustedForPlanting) {
+          logWaterRefillSkip(
+            "waterwheel",
+            cycle,
+            "waiting-authoritative-water-drop-after-refill",
+            "waiting authoritative water drop after waterwheel refill",
+            plantWaterRefill,
+            afterStatus,
+          );
+        }
         console.log(JSON.stringify({
           step: "waterwheelWaterSyncUntrusted",
           cycle,
@@ -2178,9 +2238,11 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
           receivedWaterDropCount: Math.max(0, afterStatus.waterDropCount - beforeStatus.waterDropCount),
           bucketWaterMin: beforeStatus.bucketWaterMin ?? afterStatus.bucketWaterMin ?? null,
           bucketWaterMax: beforeStatus.bucketWaterMax ?? afterStatus.bucketWaterMax ?? null,
+          deltaTrustedForPlanting,
           waterDropTrust: plantWaterRefill.waterDropTrust,
           serverWaterDropCount: plantWaterRefill.serverWaterDropCount,
           serverWaterDropReason: plantWaterRefill.serverWaterDropReason,
+          serverWaterDropSourcePath: plantWaterRefill.serverWaterDropSourcePath,
         }));
       }
       action.afterWaterDropCount = afterStatus.waterDropCount;
