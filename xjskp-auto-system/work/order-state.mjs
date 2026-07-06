@@ -1,0 +1,1446 @@
+import fs from "node:fs";
+import {
+  decodeConfigRows as decodeStaticConfigRows,
+  findConfigTable as findStaticConfigTable,
+} from "./flower-level-config.mjs";
+import { getBag, getDoubleGoldStatus } from "./garden-state.mjs";
+import {
+  flowerName,
+  formatDateTime,
+  formatDuration,
+  formatFlowerLabel,
+} from "./status-format.mjs";
+import { getDefaultStaticConfigPath } from "./static-config-path.mjs";
+
+export const SPECIAL_ORDER_DEFS = {
+  satin: {
+    label: "丝绸订单",
+    iface: "gs.orderFlower.finishSatinOrder",
+    sourcePath: "orderFlowerTot.orderFlower.orderSatin",
+  },
+  decorate: {
+    label: "建材订单",
+    iface: "gs.orderFlower.finishDecorateOrder",
+    sourcePath: "orderFlowerTot.orderFlower.orderDecorate",
+  },
+};
+
+export const ORDER_FLOWER_IFACES = {
+  finishOrder: "gs.orderFlower.finishOrder",
+};
+
+export const ORDER_CUSTOMER_IFACES = {
+  genOrder: "gs.orderCustomer.genOrder",
+  makeFlowerArt: "gs.flowerArt.makeFlowerArt",
+  finishOrder: "gs.orderCustomer.finishOrder",
+  rejectOrder: "gs.orderCustomer.rejectOrder",
+};
+
+export const ORDER_PALACE_IFACES = {
+  enter: "gs.orderPalace.enter",
+  finishOrder: "gs.orderPalace.finishOrder",
+  refreshOrder: "gs.orderPalace.refreshOrder",
+};
+
+const DEFAULT_GAME_CONFIG_PATH = getDefaultStaticConfigPath();
+const ORDER_CUSTOMER_KIND_TEXT = "顾客订单";
+const CUSTOMER_DOUBLE_GOLD_MIN_REMAINING_MS = 60_000;
+const ORDER_PALACE_KIND_TEXT = "宫廷订单";
+const PALACE_DOUBLE_GOLD_MIN_REMAINING_MS = 60_000;
+const RESIDENT_BOARD_COUNT_TYPE = 105;
+const RESIDENT_BOARD_TEAM_TRIGGER_COUNTS = [50, 100];
+const RESIDENT_BOARD_SPECIAL_ORDER_STOP_COUNTS = RESIDENT_BOARD_TEAM_TRIGGER_COUNTS.map((count) => count - 1);
+const SPECIAL_ORDER_COUNT_TYPES = {
+  satin: 109,
+  decorate: 116,
+};
+const SPECIAL_ORDER_DAILY_LIMITS = {
+  satin: 120,
+  decorate: 120,
+};
+const SPECIAL_ORDER_STAT_FIELDS = {
+  satin: "orderSatinFinishNum",
+  decorate: "orderDecorateFinishNum",
+};
+const ORDINARY_ORDER_STAT_FIELD = "orderFlowerFinishNum";
+const FLOWER_ART_MAKE_LIST_PATHS = [
+  ["flowerArtTot", "flowerArt", "makeList"],
+  ["flowerArtTot", "makeList"],
+  ["flowerArt", "makeList"],
+];
+const flowerArtConfigCache = new Map();
+const itemNameMapCache = new Map();
+const orderCustomerNpcConfigCache = new Map();
+const DEFAULT_ITEM_NAMES = {
+  1: "元宝",
+  11: "金币",
+  1002: "花坊币",
+  1006: "珍珠",
+};
+
+function toNumber(value, fallback = 0) {
+  if (value == null || value === "") return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function isEmptyObject(value) {
+  return !value || typeof value !== "object" || Object.keys(value).length === 0;
+}
+
+function parseTimeMs(value) {
+  if (value == null || value === "") return 0;
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function sameLocalDay(leftMs, rightMs) {
+  if (!leftMs || !rightMs) return false;
+  const left = new Date(leftMs);
+  const right = new Date(rightMs);
+  return left.getFullYear() === right.getFullYear()
+    && left.getMonth() === right.getMonth()
+    && left.getDate() === right.getDate();
+}
+
+function getMapValue(map, key) {
+  return map?.[key] ?? map?.[String(key)] ?? null;
+}
+
+function getUsrCountInfo(sync, countType, nowMs = Date.now()) {
+  const cntMap = sync?.$usrTot?.cntMap || sync?.usrTot?.cntMap || {};
+  const info = getMapValue(cntMap, countType);
+  const rTimeMs = parseTimeMs(info?.rTime);
+  const isFreshToday = info ? (!rTimeMs || sameLocalDay(rTimeMs, nowMs)) : false;
+  return {
+    type: countType,
+    exists: Boolean(info),
+    rawTdyCnt: info?.tdyCnt ?? null,
+    tdyCnt: info && isFreshToday ? toNumber(info.tdyCnt) : 0,
+    totalCount: info ? toNumber(info.totCnt) : null,
+    rTime: info?.rTime ?? null,
+    rTimeText: formatDateTime(info?.rTime),
+    isFreshToday,
+  };
+}
+
+function getTodayStatistics(sync, nowMs = Date.now()) {
+  const statisticsMap = sync?.statisticsTot?.statisticsMap || sync?.statisticsMap || {};
+  const rows = Object.entries(statisticsMap)
+    .map(([key, row]) => {
+      const dayId = toNumber(row?.dayId ?? key, null);
+      return {
+        key,
+        dayId,
+        dayText: dayId ? formatDateTime(dayId) : "-",
+        sameDay: dayId ? sameLocalDay(dayId, nowMs) : false,
+        row,
+      };
+    })
+    .filter((entry) => entry.row && typeof entry.row === "object")
+    .sort((a, b) => (b.dayId || 0) - (a.dayId || 0));
+  return rows.find((entry) => entry.sameDay) || rows[0] || null;
+}
+
+export function getSpecialOrderCompletionCounts(sync, options = {}) {
+  const nowMs = options.nowMs ?? Date.now();
+  const statistics = getTodayStatistics(sync, nowMs);
+  const out = {
+    sourceRule: "home-popup cntMap count first, business-statistics fallback only; never fallback to order finishCnt and never self-increment",
+    homePopupSourcePath: "$usrTot.cntMap[105].tdyCnt + max($usrTot.cntMap[109].tdyCnt - 1, 0) + max($usrTot.cntMap[116].tdyCnt - 1, 0)",
+    businessStatsSourcePath: "statisticsTot.statisticsMap[today].orderFlowerFinishNum/orderSatinFinishNum/orderDecorateFinishNum",
+    statisticsDayId: statistics?.dayId ?? null,
+    statisticsDayText: statistics?.dayText ?? "-",
+  };
+
+  for (const kind of ["satin", "decorate"]) {
+    const userCount = getUsrCountInfo(sync, SPECIAL_ORDER_COUNT_TYPES[kind], nowMs);
+    const homePopupCompletedCount = userCount.exists
+      ? Math.max(0, userCount.tdyCnt - 1)
+      : null;
+    const statField = SPECIAL_ORDER_STAT_FIELDS[kind];
+    const businessStatsCompletedCount = statistics?.row
+      ? toNumber(statistics.row[statField], null)
+      : null;
+    const completedCount = homePopupCompletedCount ?? businessStatsCompletedCount ?? null;
+    const completedCountSource = homePopupCompletedCount != null
+      ? "home-popup"
+      : businessStatsCompletedCount != null
+        ? "business-statistics"
+        : "panel-missing";
+
+    out[kind] = {
+      completedCount,
+      completedCountSource,
+      completedCountSourceText: completedCountSource === "home-popup"
+          ? "右下角弹窗"
+          : completedCountSource === "business-statistics"
+            ? "经营状况"
+            : "等待面板数据",
+      countType: SPECIAL_ORDER_COUNT_TYPES[kind],
+      statField,
+      homePopupCompletedCount,
+      businessStatsCompletedCount,
+      userCount,
+    };
+  }
+
+  const flowerOrderUserCount = getUsrCountInfo(sync, RESIDENT_BOARD_COUNT_TYPE, nowMs);
+  const homePopupFlowerOrderCount = flowerOrderUserCount.exists
+    ? flowerOrderUserCount.tdyCnt
+    : null;
+  const businessStatsFlowerOrderCount = statistics?.row
+    ? toNumber(statistics.row[ORDINARY_ORDER_STAT_FIELD], null)
+    : null;
+  const ordinaryCompletedCount = homePopupFlowerOrderCount ?? businessStatsFlowerOrderCount ?? null;
+  const ordinaryCompletedCountSource = homePopupFlowerOrderCount != null
+    ? "home-popup"
+    : businessStatsFlowerOrderCount != null
+      ? "business-statistics"
+      : "panel-missing";
+  out.ordinary = {
+    completedCount: ordinaryCompletedCount,
+    completedCountSource: ordinaryCompletedCountSource,
+    completedCountSourceText: ordinaryCompletedCountSource === "home-popup"
+      ? "右下角弹窗"
+      : ordinaryCompletedCountSource === "business-statistics"
+        ? "经营状况"
+        : "等待面板数据",
+    countType: RESIDENT_BOARD_COUNT_TYPE,
+    statField: ORDINARY_ORDER_STAT_FIELD,
+    homePopupCompletedCount: homePopupFlowerOrderCount,
+    businessStatsCompletedCount: businessStatsFlowerOrderCount,
+    userCount: flowerOrderUserCount,
+  };
+  const homePopupResidentBoardCount = homePopupFlowerOrderCount != null
+    && out.satin.homePopupCompletedCount != null
+    && out.decorate.homePopupCompletedCount != null
+      ? homePopupFlowerOrderCount + out.satin.homePopupCompletedCount + out.decorate.homePopupCompletedCount
+      : null;
+  const businessStatsResidentBoardCount = businessStatsFlowerOrderCount != null
+    && out.satin.businessStatsCompletedCount != null
+    && out.decorate.businessStatsCompletedCount != null
+      ? businessStatsFlowerOrderCount + out.satin.businessStatsCompletedCount + out.decorate.businessStatsCompletedCount
+      : null;
+  const residentBoardCompletedCount = homePopupResidentBoardCount ?? businessStatsResidentBoardCount ?? null;
+  const residentBoardCompletedCountSource = homePopupResidentBoardCount != null
+    ? "home-popup"
+    : businessStatsResidentBoardCount != null
+      ? "business-statistics"
+      : "panel-missing";
+  const pauseSpecialOrders = residentBoardCompletedCount != null
+    && RESIDENT_BOARD_SPECIAL_ORDER_STOP_COUNTS.includes(residentBoardCompletedCount);
+  out.residentBoard = {
+    completedCount: residentBoardCompletedCount,
+    completedCountSource: residentBoardCompletedCountSource,
+    completedCountSourceText: residentBoardCompletedCountSource === "home-popup"
+      ? "右下角弹窗"
+      : residentBoardCompletedCountSource === "business-statistics"
+        ? "经营状况"
+        : "等待面板数据",
+    homePopupCompletedCount: homePopupResidentBoardCount,
+    businessStatsCompletedCount: businessStatsResidentBoardCount,
+    flowerOrderCount: homePopupFlowerOrderCount ?? businessStatsFlowerOrderCount ?? null,
+    flowerOrderHomePopupCount: homePopupFlowerOrderCount,
+    flowerOrderBusinessStatsCount: businessStatsFlowerOrderCount,
+    flowerOrderUserCount,
+    stopCounts: RESIDENT_BOARD_SPECIAL_ORDER_STOP_COUNTS,
+    pauseSpecialOrders,
+    pauseReasonText: pauseSpecialOrders
+      ? `居民订单板总数 ${residentBoardCompletedCount}，暂停丝绸/建材订单`
+      : null,
+  };
+
+  return out;
+}
+
+function normalizeCountPair(value) {
+  if (Array.isArray(value)) {
+    return {
+      itemId: toNumber(value[0], null),
+      count: toNumber(value[1]),
+      raw: value,
+    };
+  }
+  if (value && typeof value === "object") {
+    return {
+      itemId: toNumber(value.itemId ?? value.iid ?? value.id, null),
+      count: toNumber(value.count ?? value.num),
+      raw: value,
+    };
+  }
+  return { itemId: null, count: 0, raw: value ?? null };
+}
+
+export function loadFlowerArtConfig(filePath = DEFAULT_GAME_CONFIG_PATH) {
+  const cacheKey = filePath;
+  if (flowerArtConfigCache.has(cacheKey)) return flowerArtConfigCache.get(cacheKey);
+
+  const config = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  const table = findStaticConfigTable(config, "c_flowerArt");
+  const rows = decodeStaticConfigRows(table, "c_flowerArt");
+  const arts = {};
+  let globals = {};
+
+  for (const row of rows) {
+    const artId = toNumber(row.id, null);
+    if (artId > 0) {
+      arts[artId] = {
+        id: artId,
+        lvl: toNumber(row.lvl, null),
+        cOrder: toNumber(row.cOrder, null),
+        wgt: toNumber(row.wgt, null),
+        vaseId: toNumber(row.vase, null),
+        flowerIds: Array.isArray(row.flowers)
+          ? row.flowers.map((id) => toNumber(id, null)).filter(Boolean)
+          : [],
+        sPrice: row.sPrice || null,
+        cPrice: row.cPrice || null,
+        createRwd: row.createRwd || null,
+        artExpAdd: toNumber(row.artExpAdd, null),
+      };
+    } else if (artId === -1) {
+      globals = row;
+    }
+  }
+
+  const loaded = {
+    sourcePath: filePath,
+    arts,
+    customerNeedNum: toNumber(globals.$cusNeedNum, null),
+    customerMax: toNumber(globals.$cusMax, null),
+    customerCreateCd: toNumber(globals.$cusCreateCd, null),
+    customerCreateNum: toNumber(globals.$cusCreateNum, null),
+  };
+
+  flowerArtConfigCache.set(cacheKey, loaded);
+  return loaded;
+}
+
+export function loadItemNameMap(filePath = DEFAULT_GAME_CONFIG_PATH) {
+  const cacheKey = filePath;
+  if (itemNameMapCache.has(cacheKey)) return itemNameMapCache.get(cacheKey);
+
+  const config = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  const table = findStaticConfigTable(config, "c_item");
+  const rows = decodeStaticConfigRows(table, "c_item");
+  const names = {};
+  for (const row of rows) {
+    const itemId = toNumber(row.id, null);
+    if (itemId > 0 && row.name) names[itemId] = row.name;
+  }
+
+  itemNameMapCache.set(cacheKey, names);
+  return names;
+}
+
+export function loadOrderCustomerNpcConfig(filePath = DEFAULT_GAME_CONFIG_PATH) {
+  const cacheKey = filePath;
+  if (orderCustomerNpcConfigCache.has(cacheKey)) return orderCustomerNpcConfigCache.get(cacheKey);
+
+  const config = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  const table = findStaticConfigTable(config, "c_orderCustomerNpc");
+  const rows = decodeStaticConfigRows(table, "c_orderCustomerNpc");
+  const npcs = {};
+  let globals = {};
+
+  for (const row of rows) {
+    const npcId = toNumber(row.id, null);
+    if (npcId > 0) {
+      npcs[npcId] = {
+        id: npcId,
+        name: row.name || null,
+        maintaskId: toNumber(row.maintaskId, null),
+        pathId: toNumber(row.pathId, null),
+        raw: row,
+      };
+    } else if (npcId === -1) {
+      globals = row;
+    }
+  }
+
+  const loaded = {
+    sourcePath: `${filePath}: c_orderCustomerNpc`,
+    npcs,
+    npcIds: Array.isArray(globals.$npcId)
+      ? globals.$npcId.map((id) => toNumber(id, null)).filter((id) => id != null)
+      : Object.keys(npcs).map((id) => Number(id)).filter((id) => Number.isFinite(id)),
+    createCdSeconds: Array.isArray(globals.$createCd) ? globals.$createCd : null,
+    createNum: Array.isArray(globals.$createNum) ? globals.$createNum : null,
+    npcMax: toNumber(globals.$npcMax, null),
+    firstNpcId: toNumber(globals.$firstNPC, null),
+    globals,
+  };
+
+  orderCustomerNpcConfigCache.set(cacheKey, loaded);
+  return loaded;
+}
+
+function safeLoadFlowerArtConfig(options = {}) {
+  if (Object.hasOwn(options, "flowerArtConfig")) return options.flowerArtConfig || {};
+  try {
+    return loadFlowerArtConfig(options.flowerArtConfigPath || DEFAULT_GAME_CONFIG_PATH);
+  } catch {
+    return {};
+  }
+}
+
+function safeLoadItemNameMap(options = {}) {
+  if (Object.hasOwn(options, "itemNameMap")) return options.itemNameMap || {};
+  try {
+    return loadItemNameMap(options.itemNameMapPath || DEFAULT_GAME_CONFIG_PATH);
+  } catch {
+    return {};
+  }
+}
+
+function itemName(itemId, itemNameMap = {}) {
+  if (!itemId) return "-";
+  const key = String(itemId);
+  return itemNameMap[key] || itemNameMap[itemId] || DEFAULT_ITEM_NAMES[itemId] || `物品-${key}`;
+}
+
+function formatItemLabel(itemId, itemNameMap = {}) {
+  if (!itemId) return "-";
+  return `${itemName(itemId, itemNameMap)} (${itemId})`;
+}
+
+function summarizeFlowerIdCounts(flowerIds = []) {
+  const counts = new Map();
+  for (const flowerIdRaw of flowerIds || []) {
+    const flowerId = toNumber(flowerIdRaw, null);
+    if (!flowerId) continue;
+    counts.set(flowerId, (counts.get(flowerId) || 0) + 1);
+  }
+  return [...counts.entries()].map(([flowerId, need]) => ({ flowerId, need }));
+}
+
+function composeFlowerArtName({ artId, vaseId, itemNameMap = {}, vaseName = "", flowers = [] } = {}) {
+  const rawArtName = itemName(artId, itemNameMap);
+  const rawVaseName = vaseName || itemName(vaseId, itemNameMap);
+  if (rawArtName && rawArtName !== rawVaseName && rawArtName !== `${rawVaseName}花艺品`) {
+    return rawArtName;
+  }
+
+  const flowerPart = flowers
+    .map((item) => item.need > 1 ? `${item.flowerName}x${item.need}` : item.flowerName)
+    .filter(Boolean)
+    .join(" + ");
+  return flowerPart ? `${rawVaseName}：${flowerPart}` : rawArtName;
+}
+
+export function summarizeFlowerArtInventory(sync, options = {}) {
+  const bag = options.bag || getBag(sync);
+  const cultivateMap = options.cultivateMap || getCultivateMap(sync);
+  const flowerArtConfig = safeLoadFlowerArtConfig(options);
+  const itemNameMap = safeLoadItemNameMap(options);
+  const nameMap = options.nameMap || {};
+
+  return Object.values(flowerArtConfig.arts || {})
+    .map((art) => {
+      const artId = toNumber(art?.id, null);
+      const artCount = artId ? toNumber(bag[artId] ?? bag[String(artId)]) : 0;
+      if (!artId || artCount <= 0) return null;
+
+      const sale = normalizeCountPair(art.sPrice);
+      const vaseId = toNumber(art.vaseId, null);
+      const flowers = summarizeFlowerIdCounts(art.flowerIds).map((item) => ({
+        ...item,
+        flowerName: flowerName(item.flowerId, nameMap),
+        flowerLabel: formatFlowerLabel(item.flowerId, nameMap),
+      }));
+      const salePriceItemId = sale.itemId;
+      const salePrice = sale.count;
+      const vaseName = itemName(vaseId, itemNameMap);
+      const artName = composeFlowerArtName({ artId, vaseId, itemNameMap, vaseName, flowers });
+
+      return {
+        artId,
+        artName,
+        artLabel: formatItemLabel(artId, itemNameMap),
+        artCount,
+        vaseId,
+        vaseName,
+        vaseLabel: formatItemLabel(vaseId, itemNameMap),
+        vaseNeed: vaseId ? 1 : 0,
+        vaseText: vaseId ? `${formatItemLabel(vaseId, itemNameMap)} x1` : "-",
+        flowers,
+        flowersText: flowers.length
+          ? flowers.map((item) => `${item.flowerLabel} x${item.need}`).join("；")
+          : "-",
+        salePriceItemId,
+        salePriceCurrencyName: itemName(salePriceItemId, itemNameMap),
+        salePrice,
+        salePriceText: salePriceItemId ? `${salePrice} ${itemName(salePriceItemId, itemNameMap)}` : "-",
+        sourcePath: `flowerArtTot/c_flowerArt + $usrTot.data.bag[${artId}]`,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => (b.salePrice - a.salePrice) || (a.artId - b.artId));
+}
+
+function normalizeFlowerRequirement(entry) {
+  if (Array.isArray(entry)) {
+    return {
+      itemId: Number(entry[0]),
+      need: toNumber(entry[1]),
+    };
+  }
+  if (entry && typeof entry === "object") {
+    return {
+      itemId: Number(entry.itemId ?? entry.iid ?? entry.id ?? entry.flowerId),
+      need: toNumber(entry.num ?? entry.need ?? entry.count),
+    };
+  }
+  return { itemId: 0, need: 0 };
+}
+
+function summarizeSpecialOrder(order, kind, options = {}) {
+  const nowMs = options.nowMs ?? Date.now();
+  const nameMap = options.nameMap || {};
+  const bag = options.bag || {};
+  const completion = options.completion || {};
+  const residentBoard = options.residentBoard || {};
+  const dailyLimit = SPECIAL_ORDER_DAILY_LIMITS[kind] ?? null;
+  const dailyLimitReached = dailyLimit != null
+    && completion.completedCount != null
+    && completion.completedCount >= dailyLimit;
+  const residentBoardStop = Boolean(residentBoard.pauseSpecialOrders);
+
+  if (isEmptyObject(order)) {
+    return {
+      kind,
+      kindText: SPECIAL_ORDER_DEFS[kind]?.label || kind,
+      exists: false,
+      status: "missing",
+      statusText: "未生成/未开启",
+      canFinish: false,
+      isVideo: false,
+      npcId: null,
+      dialogId: null,
+      finishCnt: null,
+      dailyLimit,
+      dailyLimitReached,
+      completedCount: completion.completedCount ?? null,
+      completedCountSource: completion.completedCountSource || "panel-missing",
+      completedCountSourceText: completion.completedCountSourceText || "等待面板数据",
+      homePopupCompletedCount: completion.homePopupCompletedCount ?? null,
+      businessStatsCompletedCount: completion.businessStatsCompletedCount ?? null,
+      userCount: completion.userCount || null,
+      residentBoardTotalCount: residentBoard.completedCount ?? null,
+      residentBoardPauseSpecialOrders: residentBoardStop,
+      residentBoardStopCounts: residentBoard.stopCounts || RESIDENT_BOARD_SPECIAL_ORDER_STOP_COUNTS,
+      cdTime: null,
+      cdTimeText: "-",
+      remainingMs: null,
+      remainingText: "-",
+      cTime: null,
+      cTimeText: "-",
+      requirements: [],
+      videoRwd: {},
+    };
+  }
+
+  const cdMs = parseTimeMs(order.cdTime);
+  const remainingMs = cdMs > nowMs ? cdMs - nowMs : 0;
+  const requirements = (order.flowers || [])
+    .map(normalizeFlowerRequirement)
+    .filter((item) => item.itemId && item.need)
+    .map((item) => {
+      const have = toNumber(bag[item.itemId] ?? bag[String(item.itemId)]);
+      return {
+        itemId: item.itemId,
+        name: flowerName(item.itemId, nameMap),
+        label: formatFlowerLabel(item.itemId, nameMap),
+        need: item.need,
+        have,
+        missing: Math.max(0, item.need - have),
+        enough: have >= item.need,
+      };
+    });
+  const isVideo = toNumber(order.isVideo) !== 0;
+  const hasEnoughItems = requirements.every((item) => item.enough);
+
+  let status = "ready";
+  let statusText = "可完成";
+  let canFinish = hasEnoughItems && !isVideo && remainingMs <= 0;
+
+  if (dailyLimitReached) {
+    status = "daily-limit";
+    statusText = "已达上限";
+    canFinish = false;
+  } else if (residentBoardStop) {
+    status = "resident-board-stop";
+    statusText = "居民订单板停单";
+    canFinish = false;
+  } else if (remainingMs > 0) {
+    status = "cooldown";
+    statusText = "冷却中";
+    canFinish = false;
+  } else if (isVideo) {
+    status = "video";
+    statusText = "视频订单";
+    canFinish = false;
+  } else if (!hasEnoughItems) {
+    status = "missing-items";
+    statusText = "缺少材料";
+    canFinish = false;
+  }
+
+  return {
+    kind,
+    kindText: SPECIAL_ORDER_DEFS[kind]?.label || kind,
+    exists: true,
+    status,
+    statusText,
+    canFinish,
+    isVideo,
+    npcId: order.npcId ?? null,
+    dialogId: order.dialogId ?? null,
+    finishCnt: order.finishCnt ?? null,
+    dailyLimit,
+    dailyLimitReached,
+    completedCount: completion.completedCount ?? null,
+    completedCountSource: completion.completedCountSource || "panel-missing",
+    completedCountSourceText: completion.completedCountSourceText || "等待面板数据",
+    homePopupCompletedCount: completion.homePopupCompletedCount ?? null,
+    businessStatsCompletedCount: completion.businessStatsCompletedCount ?? null,
+    userCount: completion.userCount || null,
+    residentBoardTotalCount: residentBoard.completedCount ?? null,
+    residentBoardPauseSpecialOrders: residentBoardStop,
+    residentBoardStopCounts: residentBoard.stopCounts || RESIDENT_BOARD_SPECIAL_ORDER_STOP_COUNTS,
+    cdTime: order.cdTime ?? null,
+    cdTimeText: formatDateTime(order.cdTime),
+    remainingMs,
+    remainingText: formatDuration(remainingMs),
+    cTime: order.cTime ?? null,
+    cTimeText: formatDateTime(order.cTime),
+    requirements,
+    videoRwd: order.videoRwd || {},
+  };
+}
+
+function collectOrdinaryResidentOrders(orderMap) {
+  if (!orderMap || typeof orderMap !== "object") return [];
+  const entries = orderMap instanceof Map
+    ? [...orderMap.entries()]
+    : Array.isArray(orderMap)
+      ? orderMap.map((order, index) => [index, order])
+      : Object.entries(orderMap);
+
+  return entries
+    .map(([key, order]) => {
+      if (!order || typeof order !== "object") return null;
+      return {
+        boxId: toNumber(order.boxId ?? order.box ?? order.id ?? key, null),
+        sourceKey: key,
+        order,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => (a.boxId ?? Number.MAX_SAFE_INTEGER) - (b.boxId ?? Number.MAX_SAFE_INTEGER));
+}
+
+function summarizeOrdinaryResidentOrder(entry, options = {}) {
+  const nowMs = options.nowMs ?? Date.now();
+  const nameMap = options.nameMap || {};
+  const bag = options.bag || {};
+  const order = entry.order || {};
+  const cdMs = parseTimeMs(order.cdTime);
+  const remainingMs = cdMs > nowMs ? cdMs - nowMs : 0;
+  const requirements = (order.flowers || [])
+    .map(normalizeFlowerRequirement)
+    .filter((item) => item.itemId && item.need)
+    .map((item) => {
+      const have = toNumber(bag[item.itemId] ?? bag[String(item.itemId)]);
+      return {
+        itemId: item.itemId,
+        name: flowerName(item.itemId, nameMap),
+        label: formatFlowerLabel(item.itemId, nameMap),
+        need: item.need,
+        have,
+        missing: Math.max(0, item.need - have),
+        enough: have >= item.need,
+      };
+    });
+  const isVideo = toNumber(order.isVideo) !== 0;
+  const hasEnoughItems = requirements.length > 0 && requirements.every((item) => item.enough);
+  let status = "ready";
+  let statusText = "可完成";
+  let canFinish = Boolean(entry.boxId) && hasEnoughItems && !isVideo && remainingMs <= 0;
+
+  if (!entry.boxId || !requirements.length) {
+    status = "invalid";
+    statusText = "数据不完整";
+    canFinish = false;
+  } else if (remainingMs > 0) {
+    status = "cooldown";
+    statusText = "冷却中";
+    canFinish = false;
+  } else if (isVideo) {
+    status = "video";
+    statusText = "视频订单";
+    canFinish = false;
+  } else if (!hasEnoughItems) {
+    status = "missing-items";
+    statusText = "缺少材料";
+    canFinish = false;
+  }
+
+  return {
+    kind: "ordinary",
+    kindText: "普通居民订单",
+    exists: true,
+    boxId: entry.boxId,
+    sourceKey: entry.sourceKey,
+    status,
+    statusText,
+    canFinish,
+    isVideo,
+    npcId: order.npcId ?? null,
+    dialogId: order.dialogId ?? null,
+    cdTime: order.cdTime ?? null,
+    cdTimeText: formatDateTime(order.cdTime),
+    remainingMs,
+    remainingText: formatDuration(remainingMs),
+    cTime: order.cTime ?? null,
+    cTimeText: formatDateTime(order.cTime),
+    requirements,
+    videoRwd: order.videoRwd || {},
+  };
+}
+
+function summarizeOrdinaryResidentOrders(orderMap, options = {}) {
+  const orders = collectOrdinaryResidentOrders(orderMap)
+    .map((entry) => summarizeOrdinaryResidentOrder(entry, options));
+  const readyOrders = orders.filter((order) => order.canFinish && !order.isVideo);
+  const completion = options.completion || {};
+  return {
+    kind: "ordinary",
+    kindText: "普通居民订单",
+    sourcePath: "orderFlowerTot.orderFlower.orderMap",
+    exists: orders.length > 0,
+    total: orders.length,
+    readyCount: readyOrders.length,
+    blockedCount: orders.length - readyOrders.length,
+    completedCount: completion.completedCount ?? null,
+    completedCountSource: completion.completedCountSource ?? "panel-missing",
+    completedCountSourceText: completion.completedCountSourceText ?? "等待面板数据",
+    homePopupCompletedCount: completion.homePopupCompletedCount ?? null,
+    businessStatsCompletedCount: completion.businessStatsCompletedCount ?? null,
+    countType: completion.countType ?? RESIDENT_BOARD_COUNT_TYPE,
+    statField: completion.statField ?? ORDINARY_ORDER_STAT_FIELD,
+    orders,
+  };
+}
+
+export function summarizeOrderFlowerStatus(sync, options = {}) {
+  const orderFlower = sync?.orderFlowerTot?.orderFlower || sync?.orderFlower || {};
+  const bag = options.bag || getBag(sync);
+  const shared = { ...options, bag };
+  const completionCounts = getSpecialOrderCompletionCounts(sync, options);
+
+  return {
+    sourcePath: "orderFlowerTot.orderFlower",
+    completionCounts,
+    residentBoard: completionCounts.residentBoard,
+    satin: summarizeSpecialOrder(orderFlower.orderSatin, "satin", {
+      ...shared,
+      completion: completionCounts.satin,
+      residentBoard: completionCounts.residentBoard,
+    }),
+    decorate: summarizeSpecialOrder(orderFlower.orderDecorate, "decorate", {
+      ...shared,
+      completion: completionCounts.decorate,
+      residentBoard: completionCounts.residentBoard,
+    }),
+    ordinary: summarizeOrdinaryResidentOrders(orderFlower.orderMap, {
+      ...shared,
+      completion: completionCounts.ordinary,
+    }),
+  };
+}
+
+function firstPositiveNumber(values) {
+  for (const value of values) {
+    const n = toNumber(value, null);
+    if (n != null && n > 0) return n;
+  }
+  return null;
+}
+
+function getPalaceOrderFlowerId(row) {
+  return firstPositiveNumber([
+    row?.flowerId,
+    row?.flwId,
+    row?.itemId,
+    row?.id,
+  ]);
+}
+
+function getPalaceOrderNeed(row) {
+  return firstPositiveNumber([
+    row?.num,
+    row?.need,
+    row?.needNum,
+    row?.flowerNum,
+    row?.targetNum,
+    row?.orderNum,
+    row?.total,
+  ]);
+}
+
+function isPalaceOrderFinished(row) {
+  return row?.isFinish === true
+    || row?.isFinish === 1
+    || row?.isFinish === "1"
+    || row?.isFinish === "true"
+    || row?.finished === true
+    || row?.finish === true
+    || row?.isFinished === true;
+}
+
+function collectPalaceOrderEntries(sync) {
+  const roots = [
+    { value: sync?.orderPalaceTot?.orderPalace, sourcePath: "orderPalaceTot.orderPalace" },
+    { value: sync?.orderPalaceTot?.orderPalace?.orderMap, sourcePath: "orderPalaceTot.orderPalace.orderMap" },
+    { value: sync?.orderPalace, sourcePath: "orderPalace" },
+    { value: sync?.orderPalace?.orderMap, sourcePath: "orderPalace.orderMap" },
+  ];
+  const entries = [];
+  const seen = new Set();
+
+  function addRow(row, sourcePath) {
+    if (!row || typeof row !== "object" || seen.has(row)) return;
+    if (!getPalaceOrderFlowerId(row) || !getPalaceOrderNeed(row)) return;
+    seen.add(row);
+    entries.push({ row, sourcePath });
+  }
+
+  function visitContainer(container, sourcePath) {
+    if (!container || typeof container !== "object") return;
+    if (Array.isArray(container)) {
+      container.forEach((item, index) => addRow(item, `${sourcePath}[${index}]`));
+      return;
+    }
+
+    addRow(container, sourcePath);
+    for (const key of ["orderMap", "map", "orderList", "orders", "list"]) {
+      const child = container[key];
+      if (!child || child === container) continue;
+      visitContainer(child, `${sourcePath}.${key}`);
+    }
+
+    for (const [key, value] of Object.entries(container)) {
+      if (!value || typeof value !== "object") continue;
+      if (Array.isArray(value)) {
+        visitContainer(value, `${sourcePath}.${key}`);
+      } else {
+        addRow(value, `${sourcePath}.${key}`);
+      }
+    }
+  }
+
+  for (const root of roots) visitContainer(root.value, root.sourcePath);
+  return entries;
+}
+
+export function summarizeOrderPalaceStatus(sync, options = {}) {
+  const nowMs = options.nowMs ?? Date.now();
+  const nameMap = options.nameMap || {};
+  const bag = options.bag || getBag(sync);
+  const doubleGoldGate = customerDoubleGoldGate(sync, {
+    ...options,
+    nowMs,
+    doubleGoldMinRemainingMs: PALACE_DOUBLE_GOLD_MIN_REMAINING_MS,
+  });
+  const entries = collectPalaceOrderEntries(sync);
+  const unfinishedEntries = entries.filter((entry) => !isPalaceOrderFinished(entry.row));
+  const entry = unfinishedEntries[0] || entries[0] || null;
+  const base = {
+    kind: "palace",
+    kindText: ORDER_PALACE_KIND_TEXT,
+    sourcePath: entry?.sourcePath || "orderPalaceTot.orderPalace",
+    exists: Boolean(entry),
+    total: entries.length,
+    unfinishedCount: unfinishedEntries.length,
+    doubleGoldGate,
+  };
+
+  if (!entry) {
+    return {
+      ...base,
+      status: "missing-order",
+      statusText: "暂无宫廷订单",
+      actionText: "跳过：暂无宫廷订单",
+      canFinish: false,
+      flowerId: null,
+      flowerName: "-",
+      flowerLabel: "-",
+      need: null,
+      have: null,
+      missing: null,
+      cTime: null,
+      cTimeText: "-",
+    };
+  }
+
+  const row = entry.row;
+  const flowerId = getPalaceOrderFlowerId(row);
+  const need = getPalaceOrderNeed(row);
+  const have = flowerId != null ? toNumber(bag[flowerId] ?? bag[String(flowerId)], 0) : null;
+  const missing = need != null && have != null ? Math.max(0, need - have) : null;
+  const finished = isPalaceOrderFinished(row);
+  let status = "ready";
+  let statusText = "可提交";
+  let actionText = "会提交";
+  let canFinish = true;
+
+  if (!flowerId || !need) {
+    status = "invalid";
+    statusText = "数据不完整";
+    actionText = "跳过：宫廷订单数据不完整";
+    canFinish = false;
+  } else if (finished) {
+    status = "completed";
+    statusText = "已完成";
+    actionText = "跳过：宫廷订单已完成";
+    canFinish = false;
+  } else if (missing > 0) {
+    status = "missing-flowers";
+    statusText = "缺少花朵";
+    actionText = "跳过：花朵库存不足";
+    canFinish = false;
+  } else if (!doubleGoldGate.ready) {
+    status = "waiting-double-gold";
+    statusText = "等待双倍金币";
+    actionText = `跳过：${doubleGoldGate.reasonText}`;
+    canFinish = false;
+  }
+
+  return {
+    ...base,
+    status,
+    statusText,
+    actionText,
+    canFinish,
+    flowerId,
+    flowerName: flowerName(flowerId, nameMap),
+    flowerLabel: formatFlowerLabel(flowerId, nameMap),
+    need,
+    have,
+    missing,
+    finished,
+    cTime: row?.cTime ?? null,
+    cTimeText: formatDateTime(row?.cTime),
+    raw: row,
+  };
+}
+
+export function getAutoSubmitPalaceOrderActions(palaceStatus) {
+  if (!palaceStatus?.canFinish) return [];
+  return [
+    {
+      kind: "palace",
+      iface: ORDER_PALACE_IFACES.finishOrder,
+      args: {},
+      reason: "double-gold-flower-stock-ready",
+      flowerId: palaceStatus.flowerId,
+      need: palaceStatus.need,
+      have: palaceStatus.have,
+    },
+  ];
+}
+
+function getCustomerOrderMap(sync) {
+  return sync?.orderCustomerTot?.orderCustomer?.orderMap || sync?.orderCustomer?.orderMap || {};
+}
+
+function getCultivateMap(sync) {
+  return sync?.cultivateTot?.cultivateMap
+    || sync?.cultivate?.cultivateMap
+    || sync?.cultivateMap
+    || {};
+}
+
+function getCultivateLevel(cultivateMap, flowerId) {
+  const row = cultivateMap?.[flowerId] || cultivateMap?.[String(flowerId)];
+  return toNumber(row?.lvl ?? row?.level ?? row?.lv, 0);
+}
+
+function getPlantableFlowerIds(cultivateMap) {
+  const out = new Set();
+  for (const [key, row] of Object.entries(cultivateMap || {})) {
+    const flowerId = toNumber(row?.flowerId ?? key, null);
+    if (flowerId == null) continue;
+    if (toNumber(row?.lvl ?? row?.level ?? row?.lv, 0) >= 2) out.add(flowerId);
+  }
+  return out;
+}
+
+function readOwnedPath(root, path) {
+  let current = root;
+  for (const segment of path) {
+    if (!current || typeof current !== "object" || !Object.hasOwn(current, segment)) {
+      return { exists: false, value: null };
+    }
+    current = current[segment];
+  }
+  return { exists: true, value: current };
+}
+
+function normalizeIdSet(value) {
+  const out = new Set();
+  const add = (id) => {
+    const n = toNumber(id, null);
+    if (n != null) out.add(n);
+  };
+
+  if (value == null) return out;
+  if (Array.isArray(value)) {
+    for (const id of value) add(id);
+    return out;
+  }
+  if (value instanceof Set) {
+    for (const id of value) add(id);
+    return out;
+  }
+  if (typeof value === "object") {
+    for (const [key, row] of Object.entries(value)) {
+      if (row === false || row == null || row === 0) continue;
+      if (row && typeof row === "object") add(row.artId ?? row.id ?? key);
+      else add(key);
+    }
+    return out;
+  }
+
+  add(value);
+  return out;
+}
+
+function getFlowerArtActivation(sync) {
+  for (const path of FLOWER_ART_MAKE_LIST_PATHS) {
+    const found = readOwnedPath(sync, path);
+    if (!found.exists) continue;
+    const activeArtIds = normalizeIdSet(found.value);
+    return {
+      known: true,
+      sourcePath: path.join("."),
+      activeArtIds,
+      activeCount: activeArtIds.size,
+    };
+  }
+
+  return {
+    known: false,
+    sourcePath: null,
+    activeArtIds: new Set(),
+    activeCount: null,
+  };
+}
+
+function customerDoubleGoldGate(sync, options = {}) {
+  const minRemainingMs = options.doubleGoldMinRemainingMs ?? CUSTOMER_DOUBLE_GOLD_MIN_REMAINING_MS;
+  const doubleGold = options.doubleGold || getDoubleGoldStatus(sync, options.nowMs ?? Date.now());
+  const ready = Boolean(doubleGold.active && doubleGold.remainingMs >= minRemainingMs);
+  let reasonText = "双倍金币有效";
+  if (!doubleGold.active) reasonText = "双倍金币未开启";
+  else if (doubleGold.remainingMs < minRemainingMs) reasonText = "双倍金币剩余不足1分钟";
+
+  return {
+    minRemainingMs,
+    ready,
+    reasonText,
+    active: Boolean(doubleGold.active),
+    remainingMs: doubleGold.remainingMs ?? 0,
+    remainingText: formatDuration(doubleGold.remainingMs ?? 0),
+    eTime: doubleGold.eTime ?? null,
+    eTimeText: formatDateTime(doubleGold.eTime),
+    sourcePath: doubleGold.sourcePath || "videoDouble.eTime",
+  };
+}
+
+function normalizeCustomerOrder(entry, npcId, options = {}) {
+  const nameMap = options.nameMap || {};
+  const bag = options.bag || {};
+  const gate = options.doubleGoldGate || {};
+  const cultivateMap = options.cultivateMap || {};
+  const flowerArtConfig = options.flowerArtConfig || {};
+  const flowerArtActivation = options.flowerArtActivation || { known: false, activeArtIds: new Set(), sourcePath: null };
+  const npcIdNum = toNumber(npcId, null);
+  const artId = toNumber(entry?.artId, null);
+  const needArt = toNumber(entry?.num, null);
+  const haveArt = artId != null ? toNumber(bag[artId] ?? bag[String(artId)]) : null;
+  const missingArt = needArt != null && haveArt != null ? Math.max(0, needArt - haveArt) : null;
+  const artConfig = artId != null ? flowerArtConfig.arts?.[artId] || flowerArtConfig.arts?.[String(artId)] : null;
+  const artActivationKnown = Boolean(flowerArtActivation.known && artId != null);
+  const artActivated = artActivationKnown ? flowerArtActivation.activeArtIds.has(artId) : true;
+  const flowerRequirements = missingArt && artConfig?.flowerIds?.length
+    ? artConfig.flowerIds.map((flowerId) => {
+      const have = toNumber(bag[flowerId] ?? bag[String(flowerId)]);
+      const need = missingArt;
+      return {
+        itemId: flowerId,
+        flowerId,
+        name: flowerName(flowerId, nameMap),
+        label: formatFlowerLabel(flowerId, nameMap),
+        need,
+        have,
+        missing: Math.max(0, need - have),
+        enough: have >= need,
+      };
+    })
+    : [];
+  const hasEnoughArt = needArt != null && haveArt != null && haveArt >= needArt;
+  const hasRecipe = Boolean(artConfig?.flowerIds?.length && artConfig?.vaseId != null);
+  const needVase = hasRecipe && missingArt > 0 ? missingArt : 0;
+  const haveVase = hasRecipe ? toNumber(bag[artConfig.vaseId] ?? bag[String(artConfig.vaseId)], 0) : null;
+  const missingVase = haveVase != null ? Math.max(0, needVase - haveVase) : null;
+  const hasEnoughFlowers = missingArt === 0 || (hasRecipe && flowerRequirements.every((item) => item.enough));
+  const hasEnoughVase = missingArt === 0 || (hasRecipe && haveVase >= needVase);
+  const cultivateKnown = Object.keys(cultivateMap || {}).length > 0;
+  const plantableFlowerIds = cultivateKnown ? getPlantableFlowerIds(cultivateMap) : new Set();
+  const recipeFlowerStocks = hasRecipe
+    ? [...new Set(artConfig.flowerIds || [])].map((flowerId) => ({
+      flowerId,
+      have: toNumber(bag[flowerId] ?? bag[String(flowerId)], 0),
+    }))
+    : [];
+  const inactiveArtHasZeroRecipeFlower = !artActivated && hasRecipe && recipeFlowerStocks.some((item) => item.have === 0);
+  const uncultivatedFlowers = cultivateKnown && hasRecipe && missingArt > 0
+    ? [...new Set(artConfig.flowerIds || [])]
+      .map((flowerId) => {
+        const lvl = getCultivateLevel(cultivateMap, flowerId);
+        const have = toNumber(bag[flowerId] ?? bag[String(flowerId)], 0);
+        return {
+          flowerId,
+          name: flowerName(flowerId, nameMap),
+          label: formatFlowerLabel(flowerId, nameMap),
+          lvl,
+          have,
+          plantable: plantableFlowerIds.has(flowerId),
+        };
+      })
+      .filter((item) => item.have === 0 && !item.plantable)
+    : [];
+  const hasUncultivatedFlowers = uncultivatedFlowers.length > 0;
+  const canMakeArt = artActivated && !hasEnoughArt && missingArt > 0 && hasRecipe && hasEnoughFlowers;
+
+  let status = "ready";
+  let statusText = "可提交";
+  let actionText = "会提交";
+  let canFinish = hasEnoughArt;
+
+  if (artId == null || needArt == null) {
+    status = "invalid";
+    statusText = "数据不完整";
+    actionText = "跳过：订单数据不完整";
+    canFinish = false;
+  } else if (inactiveArtHasZeroRecipeFlower) {
+    status = "temporary-out-of-stock";
+    statusText = "暂时没货";
+    actionText = "会执行暂时没货：花艺未激活且配方花库存为0";
+    canFinish = false;
+  } else if (!artActivated) {
+    status = "inactive-art";
+    statusText = "花艺未激活";
+    actionText = "跳过：花艺未激活";
+    canFinish = false;
+  } else if (hasEnoughArt) {
+    status = "ready";
+    statusText = "可提交";
+    actionText = "会提交";
+    canFinish = true;
+  } else if (hasUncultivatedFlowers) {
+    status = "temporary-out-of-stock";
+    statusText = "暂时没货";
+    actionText = "会执行暂时没货：所需花朵未培育";
+    canFinish = false;
+  } else if (!hasRecipe) {
+    status = "missing-recipe";
+    statusText = "未知花艺配方";
+    actionText = "跳过：未知花艺配方";
+    canFinish = false;
+  } else if (!hasEnoughFlowers) {
+    status = "temporary-out-of-stock";
+    statusText = "暂时没货";
+    actionText = "会执行暂时没货";
+    canFinish = false;
+  } else if (canMakeArt) {
+    status = "make-art-ready";
+    statusText = "可制作并提交";
+    actionText = "会先制作花艺再完成订单";
+    canFinish = true;
+  } else {
+    status = "temporary-out-of-stock";
+    statusText = "暂时没货";
+    actionText = "会执行暂时没货";
+    canFinish = false;
+  }
+
+  return {
+    kind: "customer",
+    kindText: ORDER_CUSTOMER_KIND_TEXT,
+    npcId: npcIdNum,
+    dialogId: entry?.dialogId ?? null,
+    pathId: entry?.pathId ?? null,
+    artId,
+    artLabel: artId != null ? `花艺-${artId}` : "-",
+    needArt,
+    haveArt,
+    missingArt,
+    vaseId: artConfig?.vaseId ?? null,
+    needVase,
+    haveVase,
+    missingVase,
+    artActivated,
+    artActivationKnown,
+    artActivationSource: flowerArtActivation.sourcePath || null,
+    flowerIds: artConfig?.flowerIds || [],
+    status,
+    statusText,
+    actionText,
+    canFinish,
+    hasEnoughArt,
+    canMakeArt,
+    hasEnoughFlowers,
+    hasEnoughVase,
+    cultivateKnown,
+    hasUncultivatedFlowers,
+    uncultivatedFlowerCount: uncultivatedFlowers.length,
+    uncultivatedFlowers,
+    cTime: entry?.cTime ?? null,
+    cTimeText: formatDateTime(entry?.cTime),
+    flowerRequirements,
+  };
+}
+
+export function summarizeOrderCustomerStatus(sync, options = {}) {
+  const nowMs = options.nowMs ?? Date.now();
+  const nameMap = options.nameMap || {};
+  const bag = options.bag || getBag(sync);
+  const cultivateMap = options.cultivateMap || getCultivateMap(sync);
+  const flowerArtConfig = safeLoadFlowerArtConfig(options);
+  const orderMap = getCustomerOrderMap(sync);
+  const doubleGoldGate = customerDoubleGoldGate(sync, { ...options, nowMs });
+  const flowerArtActivation = getFlowerArtActivation(sync);
+  const orders = Object.entries(orderMap || {})
+    .filter(([, order]) => order && typeof order === "object" && Object.keys(order).length > 0)
+    .map(([npcId, order]) => normalizeCustomerOrder(order, npcId, {
+      nameMap,
+      bag,
+      cultivateMap,
+      flowerArtConfig,
+      flowerArtActivation,
+      doubleGoldGate,
+    }))
+    .sort((a, b) => {
+      const priority = {
+        ready: 1,
+        "make-art-ready": 2,
+        "temporary-out-of-stock": 3,
+        "inactive-art": 4,
+        "waiting-double-gold": 5,
+      };
+      return (priority[a.status] || 9) - (priority[b.status] || 9) || a.npcId - b.npcId;
+    });
+  const actionableStatuses = new Set(["ready", "make-art-ready", "temporary-out-of-stock"]);
+  const pendingWaitCount = orders.filter((order) => !actionableStatuses.has(order.status)).length;
+
+  return {
+    kind: "customer",
+    kindText: ORDER_CUSTOMER_KIND_TEXT,
+    sourcePath: "orderCustomerTot.orderCustomer.orderMap",
+    exists: orders.length > 0,
+    doubleGoldGate,
+    total: orders.length,
+    readyCount: orders.filter((order) => order.status === "ready").length,
+    makeArtReadyCount: orders.filter((order) => order.status === "make-art-ready").length,
+    temporaryOutOfStockCount: orders.filter((order) => order.status === "temporary-out-of-stock").length,
+    inactiveArtCount: orders.filter((order) => order.status === "inactive-art").length,
+    pendingWaitCount,
+    skippedCount: orders.filter((order) => !order.canFinish).length,
+    config: {
+      sourcePath: flowerArtConfig.sourcePath || null,
+      customerNeedNum: flowerArtConfig.customerNeedNum ?? null,
+      customerMax: flowerArtConfig.customerMax ?? null,
+      customerCreateCd: flowerArtConfig.customerCreateCd ?? null,
+      customerCreateNum: flowerArtConfig.customerCreateNum ?? null,
+      artActivationKnown: flowerArtActivation.known,
+      artActivationSource: flowerArtActivation.sourcePath,
+      activeArtCount: flowerArtActivation.activeCount,
+    },
+    orders,
+  };
+}
+
+export function getAutoSubmitOrderActions(orderStatus, options = {}) {
+  const excludeKinds = new Set(options.excludeKinds || []);
+  const readyActions = ["satin", "decorate"]
+    .filter((kind) => !excludeKinds.has(kind))
+    .map((kind) => {
+      const status = orderStatus?.[kind];
+      const def = SPECIAL_ORDER_DEFS[kind];
+      if (!status?.canFinish || status.isVideo || !def?.iface) return null;
+      return {
+        kind,
+        iface: def.iface,
+        reason: "ready-non-video",
+      };
+    })
+    .filter(Boolean);
+
+  const residentBoardCount = orderStatus?.residentBoard?.completedCount;
+  if (residentBoardCount == null || !Number.isFinite(Number(residentBoardCount))) {
+    return [
+      ...readyActions,
+      ...getAutoSubmitOrdinaryResidentOrderActions(orderStatus, options.mainTaskStatus, options),
+    ];
+  }
+
+  const currentCount = Number(residentBoardCount);
+  const nextTriggerCount = RESIDENT_BOARD_TEAM_TRIGGER_COUNTS.find((count) => currentCount < count);
+  if (nextTriggerCount == null) {
+    return [
+      ...readyActions.map((action, index) => ({
+      ...action,
+      residentBoardTotalBefore: currentCount + index,
+      residentBoardTotalAfter: currentCount + index + 1,
+      residentBoardNextTeamTriggerCount: null,
+      teamTriggerAvoided: false,
+      })),
+      ...getAutoSubmitOrdinaryResidentOrderActions(orderStatus, options.mainTaskStatus, options),
+    ];
+  }
+
+  const allowedCount = Math.max(0, nextTriggerCount - currentCount - 1);
+  const cappedActions = readyActions.slice(0, allowedCount);
+  const teamTriggerAvoided = readyActions.length > cappedActions.length;
+  const specialActions = cappedActions.map((action, index) => ({
+    ...action,
+    residentBoardTotalBefore: currentCount + index,
+    residentBoardTotalAfter: currentCount + index + 1,
+    residentBoardNextTeamTriggerCount: nextTriggerCount,
+    teamTriggerAvoided,
+  }));
+  return [
+    ...specialActions,
+    ...getAutoSubmitOrdinaryResidentOrderActions(orderStatus, options.mainTaskStatus, options),
+  ];
+}
+
+export function getAutoSubmitOrdinaryResidentOrderActions(orderStatus, mainTaskStatus, options = {}) {
+  const canProgressResidentOrderMainTask = Boolean(mainTaskStatus?.canProgressResidentOrderMainTask);
+  const allowLevelUp = Boolean(options.allowLevelUpOrdinaryResidentOrders || options.allowLevelUp);
+  const canProgressLevelUpMainTask = Boolean(mainTaskStatus?.canProgressLevelUpMainTask && allowLevelUp);
+  const canSubmitForMainTask = canProgressResidentOrderMainTask || canProgressLevelUpMainTask;
+  if (!canSubmitForMainTask) return [];
+  if (!orderStatus?.satin?.dailyLimitReached || !orderStatus?.decorate?.dailyLimitReached) return [];
+
+  const readyOrders = (orderStatus?.ordinary?.orders || [])
+    .filter((order) => order.canFinish && !order.isVideo && order.boxId);
+  const gateReason = mainTaskStatus.ordinaryResidentOrderGateReason || (
+    canProgressResidentOrderMainTask
+      ? "resident-order-main-task"
+      : canProgressLevelUpMainTask
+        ? "level-up-main-task"
+        : null
+  );
+
+  if (gateReason === "resident-order-main-task") {
+    const remaining = Math.max(0, Math.floor(Number(mainTaskStatus.remainingValue) || 0));
+    if (remaining <= 0) return [];
+
+    return readyOrders
+      .slice(0, remaining)
+      .map((order, index) => ({
+        kind: "ordinary",
+        kindText: "普通居民订单",
+        iface: ORDER_FLOWER_IFACES.finishOrder,
+        args: { boxId: order.boxId },
+        reason: "resident-main-task-ready-non-video",
+        boxId: order.boxId,
+        taskId: mainTaskStatus.taskId,
+        curValue: mainTaskStatus.curValue + index,
+        targetValue: mainTaskStatus.targetValue,
+        residentMainTaskRemainingBefore: remaining - index,
+        residentMainTaskRemainingAfter: remaining - index - 1,
+      }));
+  }
+
+  if (gateReason === "level-up-main-task") {
+    return readyOrders.map((order) => ({
+      kind: "ordinary",
+      kindText: "普通居民订单",
+      iface: ORDER_FLOWER_IFACES.finishOrder,
+      args: { boxId: order.boxId },
+      reason: "level-up-main-task-ready-non-video",
+      boxId: order.boxId,
+      taskId: mainTaskStatus.taskId,
+      taskType: mainTaskStatus.taskType,
+      curValue: mainTaskStatus.curValue,
+      targetValue: mainTaskStatus.targetValue,
+    }));
+  }
+
+  return [];
+}
+
+export function getAutoSubmitCustomerOrderActions(customerStatus) {
+  return (customerStatus?.orders || [])
+    .filter((order) => order.canFinish || order.status === "temporary-out-of-stock")
+    .map((order) => {
+      if (order.status === "temporary-out-of-stock") {
+        return {
+          kind: "customer",
+          npcId: order.npcId,
+          artId: order.artId,
+          reason: "customer-temporary-out-of-stock-reject",
+          steps: [
+            {
+              type: "rejectCustomerOrder",
+              iface: ORDER_CUSTOMER_IFACES.rejectOrder,
+              args: { npcId: order.npcId },
+            },
+          ],
+        };
+      }
+
+      const steps = [];
+      if (order.status === "make-art-ready") {
+        return {
+          kind: "customer",
+          npcId: order.npcId,
+          artId: order.artId,
+          reason: "customer-flowers-ready-make-art",
+          finalizesOrder: false,
+          steps: [
+            {
+              type: "makeFlowerArt",
+              iface: ORDER_CUSTOMER_IFACES.makeFlowerArt,
+              args: {
+                vaseId: order.vaseId,
+                flowersIds: order.flowerIds,
+                num: order.missingArt,
+              },
+            },
+          ],
+        };
+      }
+      steps.push({
+        type: "finishCustomerOrder",
+        iface: ORDER_CUSTOMER_IFACES.finishOrder,
+        args: { npcId: order.npcId },
+      });
+      return {
+        kind: "customer",
+        npcId: order.npcId,
+        artId: order.artId,
+        reason: order.status === "make-art-ready"
+          ? "customer-flowers-ready-make-art"
+          : "customer-art-stock-ready",
+        steps,
+      };
+    });
+}

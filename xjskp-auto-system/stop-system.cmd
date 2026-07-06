@@ -1,0 +1,29 @@
+@echo off
+title stop xjskp automation console
+setlocal
+set "BASE_DIR=%~dp0"
+set "PORTABLE_MARKER=%BASE_DIR%PORTABLE-RUNTIME.txt"
+if exist "%PORTABLE_MARKER%" goto runLocal
+
+set "RELEASE_CMD=%BASE_DIR%release\xjskp-auto-system\stop-system.cmd"
+if exist "%RELEASE_CMD%" (
+  echo Redirecting to portable package:
+  echo %RELEASE_CMD%
+  call "%RELEASE_CMD%" %*
+  exit /b %ERRORLEVEL%
+)
+
+echo Portable package not found:
+echo %BASE_DIR%release\xjskp-auto-system
+echo Nothing was stopped from the portable package.
+echo.
+pause
+exit /b 1
+
+:runLocal
+cd /d "%BASE_DIR%"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%BASE_DIR%work\stop-system.ps1"
+set "exitCode=%ERRORLEVEL%"
+echo.
+pause
+exit /b %exitCode%

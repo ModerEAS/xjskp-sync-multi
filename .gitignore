@@ -1,9 +1,11 @@
-node_modules/
-outputs/
-runtime/
-dist/
+**/node_modules/
+**/outputs/
+**/runtime/
+**/dist/
+**/work/game-secrets.json
+**/work/.tmp-*
+xjskp-auto-system/bin/
+xjskp-auto-system-win10/bin/
 release/
-work/game-secrets.json
-work/.tmp-*
 *.log
 docs/process-dialogue/raw/

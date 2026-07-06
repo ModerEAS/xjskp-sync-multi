@@ -1,0 +1,22 @@
+{
+  "name": "xjskp-garden-automation",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "auto": "powershell -NoProfile -ExecutionPolicy Bypass -File ./work/run-auto-plant.ps1 -Loop",
+    "once": "powershell -NoProfile -ExecutionPolicy Bypass -File ./work/run-auto-plant.ps1",
+    "orders": "powershell -NoProfile -ExecutionPolicy Bypass -File ./work/run-auto-plant.ps1 -OrderStatus",
+    "reset-secrets": "powershell -NoProfile -ExecutionPolicy Bypass -File ./work/run-auto-plant.ps1 -ResetSecrets",
+    "system": "powershell -NoProfile -ExecutionPolicy Bypass -File ./work/start-system.ps1",
+    "package-system": "powershell -NoProfile -ExecutionPolicy Bypass -File ./work/package-system.ps1",
+    "prune-logs": "node ./work/log-retention.mjs outputs 10",
+    "sync-config": "powershell -NoProfile -ExecutionPolicy Bypass -File ./work/sync-latest-static-config.ps1",
+    "refresh-flower-names": "npm run sync-config && node ./work/extract-flower-names.mjs",
+    "check": "node --check work/inspect-garden-dryrun.mjs && node --check work/order-state.mjs && node --check work/pearl-state.mjs && node --check work/flower-rack-state.mjs && node --check work/material-shop-state.mjs && node --check work/fml-land-state.mjs && node --check work/free-water-state.mjs && node --check work/waterwheel-state.mjs && node --check work/flower-source-state.mjs && node --check work/main-task-state.mjs && node --check work/run-history.mjs && node --check work/log-retention.mjs && node --check work/static-config-path.mjs && node --check work/sync-latest-static-config.mjs && node --check work/extract-flower-names.mjs && node --check work/system/credentials.mjs && node --check work/system/dpapi.mjs && node --check work/system/profile-store.mjs && node --check work/system/legacy-credentials.mjs && node --check work/system/process-manager.mjs && node --check work/system/runtime-lock.mjs && node --check work/system/status-store.mjs && node --check work/system/status-summary.mjs && node --check work/system/package-green.mjs && node --check work/system/server.mjs && node --check work/system/public/app.js",
+    "test": "node --test work/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
