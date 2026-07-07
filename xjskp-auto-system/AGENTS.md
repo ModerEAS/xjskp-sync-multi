@@ -147,7 +147,7 @@ experienceGuard: {
 | 单轮最多领取 | `8` 桶 | `WATERWHEEL_MAX_RECEIVES_PER_CYCLE` | 防止一轮无限领取。 |
 | 每天最多领取 | `60` 桶 | 游戏配置 `$bucketGetMax` | 当前配置为 60。 |
 | 水桶存在上限 | `8` 桶 | 游戏配置 `$bucketExistMax` | 当前配置为 8。 |
-| 每桶水滴 | `3-7` 滴 | 游戏配置 `$bucketWaterNum` | 当前配置范围 3-7。 |
+| 每桶水滴预期范围 | `3-7` 滴 | 游戏配置 `$bucketWaterNum` | 当前静态配置普通桶范围为 3-7；只用于展示和差值诊断，不作为服务器快照失信依据。 |
 | 生成间隔 | `30` 秒 | 游戏配置 `$bucketCreateCd` | 当前配置为 30 秒。 |
 | 同步轮询 | `5` 次，每次 `1000` ms | `WATERWHEEL_SYNC_POLL_ATTEMPTS`、`WATERWHEEL_SYNC_POLL_INTERVAL_MS` | 领取后等待水滴/桶状态同步。 |
 | 背包同步轮询 | `2` 次，每次 `500` ms | `WATERWHEEL_INVENTORY_SYNC_POLL_ATTEMPTS`、`WATERWHEEL_INVENTORY_SYNC_POLL_INTERVAL_MS` | 防止背包旧快照覆盖新水滴。 |
@@ -157,8 +157,8 @@ experienceGuard: {
 - 下一桶是视频桶时不调用跳过或领取，保留视频桶。
 - 领取后如果水滴未同步但桶计数已变化，记录 `waterDropSyncPending`，本轮不依赖这笔未确认水滴继续种植。
 - 领取后必须再次刷新并确认服务器快照水滴；稀疏 `gs.usr.lazySync` 只能保留本轮服务器快照，不能用水车增量推算补足，未确认快照水滴足够前不能进入种植或浇水。
-- 单桶水滴增量超过配置上限时记录 `waterwheelWaterSyncUntrusted`，该异常增量本身不得触发任何收益动作，并停止继续领取本轮后续水桶。
-- 发现水车异常增量后，可在同一已登录会话内额外调用一次只读 `gs.usrLand.refresh` 复核服务器快照；只有复核得到 `bag[7] + itemExtMap[7]` 服务器快照水滴时，才可用该快照继续整组种植/浇水，否则继续等待权威快照。
+- 水车领取后若服务器快照水滴差值超出当前静态配置预期范围，记录 `waterwheelWaterDeltaOutOfExpectedRange`；该日志只表示差值超出预期，不能否定 `lazySync` 或 `usrLand.refresh` 返回的服务器快照。
+- 水车领取后如果 `lazySync` 稀疏或只有 `itemAddChg`/本地合并增量，必须在同一已登录会话内额外调用一次只读 `gs.usrLand.refresh` 复核服务器快照；只有复核得到服务器快照水滴时，才可继续领取、种植或浇水，否则继续等待权威快照。
 
 ## 免费水/挑水工
 
@@ -338,7 +338,7 @@ experienceGuard: {
   - `plantLandGroupSkip`
   - `plantEmptySkip`
   - `waterRefillSkip`
-  - `waterwheelWaterSyncUntrusted`
+  - `waterwheelWaterDeltaOutOfExpectedRange`
   - `waterDropSyncPending`
   - `waterwheelStatusRefresh`
   - `loopStatusRefresh`

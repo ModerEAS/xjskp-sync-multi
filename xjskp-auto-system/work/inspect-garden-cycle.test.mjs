@@ -761,7 +761,7 @@ test("runGardenCycle waits for authoritative water before receiving waterwheel",
   }
 });
 
-test("runGardenCycle does not plant from over-max waterwheel local sync without authoritative water", async () => {
+test("runGardenCycle does not plant from waterwheel local delta when post-refill server snapshot is missing", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-over-max-no-authority-"));
   const oldEnv = { ...process.env };
   const oldLog = console.log;
@@ -786,6 +786,7 @@ test("runGardenCycle does not plant from over-max waterwheel local sync without 
     let waterDrops = 5;
     let waterwheel = { count: 2, advList: [] };
     let lazySyncCount = 0;
+    let landRefreshCount = 0;
     const makeCurrentSync = () => {
       const next = makeSync({ ...landMap }, 100);
       next.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = waterDrops;
@@ -797,7 +798,11 @@ test("runGardenCycle does not plant from over-max waterwheel local sync without 
     const ws = {
       async request(iface, args) {
         requestLog.push({ iface, args });
-        if (iface === "gs.usrLand.refresh") return raw(currentSync);
+        if (iface === "gs.usrLand.refresh") {
+          landRefreshCount += 1;
+          if (landRefreshCount === 1) return raw(currentSync);
+          return raw({ waterwheel });
+        }
         if (iface === "gs.usr.heartTick") return raw({});
         if (iface === "gs.usr.lazySync") {
           lazySyncCount += 1;
@@ -854,7 +859,12 @@ test("runGardenCycle does not plant from over-max waterwheel local sync without 
 
     await runGardenCycle(withDefaultExperienceLazySync(ws, { allowUnknownWater: true }), "test-token", currentSync, 1);
 
-    assert.equal(requestLog.filter((item) => item.iface === "gs.waterwheel.recv").length, 1);
+    assert.equal(
+      requestLog.filter((item) => item.iface === "gs.waterwheel.recv").length,
+      1,
+      "expected one waterwheel receive before waiting for an authoritative post-refill snapshot",
+    );
+    assert.ok(landRefreshCount >= 2, "expected an extra read-only land refresh before trusting post-refill water");
     assert.equal(requestLog.some((item) => item.iface === "gs.usrLand.plant"), false);
     assert.equal(requestLog.some((item) => item.iface === "gs.usrLand.water"), false);
     const parsedLogs = logs
@@ -866,7 +876,7 @@ test("runGardenCycle does not plant from over-max waterwheel local sync without 
         }
       })
       .filter(Boolean);
-    assert.equal(parsedLogs.some((entry) => entry.step === "waterwheelWaterSyncUntrusted"), true);
+    assert.equal(parsedLogs.some((entry) => entry.step === "waterwheelWaterSyncUntrusted"), false);
     assert.equal(
       parsedLogs.some((entry) => entry.step === "waterRefillSkip" && entry.reason === "waiting-authoritative-water-drop-after-refill"),
       true,
@@ -882,7 +892,7 @@ test("runGardenCycle does not plant from over-max waterwheel local sync without 
   }
 });
 
-test("runGardenCycle plants from authoritative snapshot after over-max waterwheel delta", async () => {
+test("runGardenCycle plants from authoritative snapshot after over-range waterwheel delta", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-over-max-authority-"));
   const oldEnv = { ...process.env };
   const oldLog = console.log;
@@ -989,17 +999,14 @@ test("runGardenCycle plants from authoritative snapshot after over-max waterwhee
         }
       })
       .filter(Boolean);
-    const untrustedLog = parsedLogs.find((entry) => entry.step === "waterwheelWaterSyncUntrusted");
-    assert.equal(untrustedLog?.receivedWaterDropCount, 14);
-    assert.equal(untrustedLog?.deltaTrustedForPlanting, true);
-    assert.match(untrustedLog?.serverWaterDropSourcePath, /itemExtMap\[7\]/);
-    assert.equal(
-      parsedLogs.some((entry) => entry.step === "waterRefillBlockClearedForPlanting" && entry.originalReason === "authoritative-snapshot-after-unexpected-waterwheel-delta"),
-      true,
-    );
+    assert.equal(parsedLogs.some((entry) => entry.step === "waterwheelWaterSyncUntrusted"), false);
+    const rangeLog = parsedLogs.find((entry) => entry.step === "waterwheelWaterDeltaOutOfExpectedRange");
+    assert.equal(rangeLog?.receivedWaterDropCount, 14);
+    assert.equal(rangeLog?.snapshotTrustedForPlanting, true);
+    assert.match(rangeLog?.serverWaterDropSourcePath, /itemExtMap\[7\]/);
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
     assert.equal(statusJson.waterDecision.waterDropTrust, "authoritative");
-    assert.equal(statusJson.summary.waterwheelReceivedCount, 0);
+    assert.equal(statusJson.summary.waterwheelReceivedCount, 1);
     assert.equal(statusJson.summary.plantedCount, 16);
     assert.equal(statusJson.summary.wateredCount, 16);
   } finally {

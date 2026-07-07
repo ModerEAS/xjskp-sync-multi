@@ -194,9 +194,6 @@ export function getWaterwheelReceiveSyncState(beforeStatus, afterStatus) {
   const beforeWater = toNumber(beforeStatus?.waterDropCount, 0);
   const afterWater = toNumber(afterStatus?.waterDropCount, 0);
   if (afterWater > beforeWater) {
-    const delta = afterWater - beforeWater;
-    const bucketWaterMax = toNumber(beforeStatus?.bucketWaterMax ?? afterStatus?.bucketWaterMax, 0);
-    if (bucketWaterMax > 0 && delta > bucketWaterMax) return "untrusted-water-sync";
     return "synced";
   }
 
@@ -209,4 +206,14 @@ export function getWaterwheelReceiveSyncState(beforeStatus, afterStatus) {
   }
 
   return "unchanged";
+}
+
+export function isWaterwheelDeltaOutOfExpectedRange(beforeStatus, afterStatus) {
+  const beforeWater = toNumber(beforeStatus?.waterDropCount, 0);
+  const afterWater = toNumber(afterStatus?.waterDropCount, 0);
+  const delta = afterWater - beforeWater;
+  if (delta <= 0) return false;
+
+  const bucketWaterMax = toNumber(beforeStatus?.bucketWaterMax ?? afterStatus?.bucketWaterMax, 0);
+  return bucketWaterMax > 0 && delta > bucketWaterMax;
 }

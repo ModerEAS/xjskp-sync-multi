@@ -4,6 +4,7 @@ import {
   DEFAULT_WATERWHEEL_THRESHOLD,
   WATERWHEEL_IFACES,
   getWaterwheelReceiveSyncState,
+  isWaterwheelDeltaOutOfExpectedRange,
   getAutoWaterwheelActions,
   summarizeWaterwheelStatus,
 } from "./waterwheel-state.mjs";
@@ -100,6 +101,24 @@ test("detects synced waterwheel receive when water drop count increases", () => 
     ),
     "synced",
   );
+});
+
+test("treats over-range waterwheel server snapshot delta as synced with a diagnostic flag", () => {
+  const beforeStatus = {
+    waterDropCount: 15,
+    claimedBucketCount: 0,
+    remainingBucketCount: 60,
+    bucketWaterMax: 7,
+  };
+  const afterStatus = {
+    waterDropCount: 29,
+    claimedBucketCount: 1,
+    remainingBucketCount: 59,
+    bucketWaterMax: 7,
+  };
+
+  assert.equal(getWaterwheelReceiveSyncState(beforeStatus, afterStatus), "synced");
+  assert.equal(isWaterwheelDeltaOutOfExpectedRange(beforeStatus, afterStatus), true);
 });
 
 test("summarizes minimum normal bucket reward for conservative water credit", () => {
