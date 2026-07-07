@@ -2,12 +2,12 @@
 
 ## 目录与绿色包规则
 
-- 顶层只保留两套自动化绿色包：`xjskp-auto-system` 和 `xjskp-auto-system-win10`。
-- `xjskp-auto-system` 是当前本地开发、调试、运行根目录；所有代码修改先在这里完成。
-- `xjskp-auto-system-win10` 是同一套逻辑的 Win10 运行绿色包；同步时必须从开发包复制同套逻辑。
-- 外层目录只保留必要元文件、原游戏代码/游戏数据、`AGENTS.md`、`冯安雁.txt`、`肖寻菡.txt`。
+- 顶层保留三套自动化绿色包：`xjskp-auto-system`、`xjskp-auto-system-win10` 和 `xjskp-sync-multi`。
+- `xjskp-sync-multi` 是 node+worker/multi-account 正式包，允许独立开发、调试、运行和进入 `master`；不得覆盖同步到另外两套包，除非用户明确要求。
+- `xjskp-auto-system` 和 `xjskp-auto-system-win10` 保持原有开发包/Win10 包配对关系；只有任务明确指向这两套包时，才在它们之间同步同套逻辑。
+- 外层目录只保留必要元文件、原游戏代码/游戏数据、`AGENTS.md`、`冯安雁.txt`、`肖寻菡.txt` 和三套正式绿色包。
 - `冯安雁.txt`、`肖寻菡.txt` 只确认存在并保留，不读取、不改写、不复制进 Win10 包，除非用户明确要求。
-- 清理目录前必须解析绝对路径，确认删除目标仍在预期目录内；不得删除 `.git`、`.gitignore`、`AGENTS.md`、两套绿色包、保留 txt 或明确的原游戏代码。
+- 清理目录前必须解析绝对路径，确认删除目标仍在预期目录内；不得删除 `.git`、`.gitignore`、`AGENTS.md`、三套正式绿色包、保留 txt 或明确的原游戏代码。
 
 ## 启动与控制台入口
 

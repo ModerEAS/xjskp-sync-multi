@@ -1,0 +1,627 @@
+import http from "node:http";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+import { createLegacyCredentialMigrator } from "./legacy-credentials.mjs";
+import { createAutomationRunner } from "./process-manager.mjs";
+import { createProfileStore, normalizeProfileSettings } from "./profile-store.mjs";
+import {
+  clearServerLock,
+  readServerLock,
+  serverLockPath,
+  writeServerLock,
+} from "./runtime-lock.mjs";
+import { listLogFiles, readJsonFileSafe, readLogFile } from "./status-store.mjs";
+import { buildProfileStatusSummary } from "./status-summary.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_PORT = 43721;
+
+export function createSystemServer(options = {}) {
+  const rootDir = options.rootDir || path.resolve(__dirname, "..", "..");
+  const runtimeDir = options.runtimeDir || path.join(rootDir, "runtime");
+  const publicDir = options.publicDir || path.join(__dirname, "public");
+  const profileStore = options.profileStore || createProfileStore({
+    accountsDir: path.join(runtimeDir, "accounts"),
+  });
+  const runner = options.runner || createAutomationRunner({ rootDir, runtimeDir });
+  const legacyMigrator = options.legacyMigrator || createLegacyCredentialMigrator({
+    rootDir,
+    profileStore,
+    legacySecretPath: options.legacySecretPath,
+    unprotect: options.legacyUnprotect,
+  });
+  let httpServer = null;
+  let port = null;
+  let closing = false;
+  let shutdownRunnerStopped = false;
+
+  async function handle(req, res) {
+    try {
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname.startsWith("/api/")) {
+        await handleApi(req, res, url);
+        return;
+      }
+      if (url.pathname.startsWith("/artifacts/")) {
+        await serveArtifact(req, res, url);
+        return;
+      }
+      await serveStatic(req, res, url);
+    } catch (err) {
+      sendJson(res, err.statusCode || 500, {
+        error: err.code || "SERVER_ERROR",
+        message: err.message,
+        legacyProcesses: err.legacyProcesses || undefined,
+        active: err.active || undefined,
+      });
+    }
+  }
+
+  async function handleApi(req, res, url) {
+    if (req.method === "GET" && url.pathname === "/api/health") {
+      sendJson(res, 200, {
+        ok: true,
+        rootDir,
+        runtimeDir,
+        port,
+        pid: process.pid,
+        lockPath: serverLockPath(runtimeDir),
+      });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/runtime") {
+      sendJson(res, 200, {
+        rootDir,
+        runtimeDir,
+        port,
+        server: {
+          pid: process.pid,
+          port,
+          lockPath: serverLockPath(runtimeDir),
+          lock: await readServerLock(runtimeDir),
+        },
+        ...(await runner.runtime()),
+      });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/system/stop") {
+      const result = await runner.stop(null);
+      shutdownRunnerStopped = true;
+      sendJson(res, 200, result);
+      setTimeout(() => close({ stopRunner: false }).catch(() => {}), 50);
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/system/stop-legacy") {
+      const result = runner.stopLegacy
+        ? await runner.stopLegacy()
+        : { stopped: false, reason: "unsupported" };
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/migration/legacy-credentials") {
+      sendJson(res, 200, await legacyMigrator.inspect());
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/migration/legacy-credentials") {
+      sendJson(res, 200, await legacyMigrator.migrate());
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/profiles") {
+      sendJson(res, 200, await listProfilesWithLegacyMigration());
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/profiles/import") {
+      const body = await readJsonBody(req);
+      const profile = await profileStore.importProfile(body);
+      sendJson(res, 200, { profile });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/profiles/bulk/start") {
+      const body = await readJsonBody(req);
+      const result = await bulkStartProfiles(body?.profileIds);
+      sendJson(res, result.error ? 409 : 200, result);
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/profiles/bulk/stop") {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, await bulkStopProfiles(body?.profileIds));
+      return;
+    }
+
+    const profileRoute = url.pathname.match(/^\/api\/profiles\/([^/]+)\/(start|stop|once|orders|status|logs|reset|validate|settings)\/?$/);
+    if (!profileRoute) {
+      sendJson(res, 404, { error: "NOT_FOUND", message: "Unknown API route" });
+      return;
+    }
+
+    const profileId = decodeURIComponent(profileRoute[1]);
+    const action = profileRoute[2];
+
+    if (req.method === "GET" && action === "settings") {
+      if (!profileStore.getProfileSettings) {
+        sendJson(res, 501, { error: "NOT_SUPPORTED", message: "Profile settings are not supported by this store" });
+        return;
+      }
+      sendJson(res, 200, { settings: await profileStore.getProfileSettings(profileId) });
+      return;
+    }
+
+    if (req.method === "POST" && action === "settings") {
+      if (!profileStore.updateProfileSettings) {
+        sendJson(res, 501, { error: "NOT_SUPPORTED", message: "Profile settings are not supported by this store" });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (!Object.hasOwn(body || {}, "flowerRackTargetArtId")) {
+        sendJson(res, 400, { error: "INVALID_PROFILE_SETTINGS", message: "Missing flowerRackTargetArtId" });
+        return;
+      }
+      const profile = await profileStore.updateProfileSettings(profileId, body || {});
+      const settings = normalizeProfileSettings(profile.settings);
+      await writeRuntimeProfileSettings(profileId, settings);
+      sendJson(res, 200, { profile, settings });
+      return;
+    }
+
+    if (req.method === "POST" && action === "start") {
+      const profile = await loadExecutableProfile(profileId, { requireServer: true });
+      sendJson(res, 200, await runner.startLoop(profile));
+      return;
+    }
+
+    if (req.method === "POST" && action === "stop") {
+      sendJson(res, 200, await runner.stop(profileId));
+      return;
+    }
+
+    if (req.method === "POST" && action === "once") {
+      const profile = await loadExecutableProfile(profileId, { requireServer: true });
+      sendJson(res, 200, await runner.runOnce(profile, "once"));
+      return;
+    }
+
+    if (req.method === "POST" && action === "orders") {
+      const profile = await loadExecutableProfile(profileId, { requireServer: true });
+      sendJson(res, 200, await runner.runOnce(profile, "orders"));
+      return;
+    }
+
+    if (req.method === "POST" && action === "validate") {
+      const profile = await loadExecutableProfile(profileId, { requireServer: false });
+      const result = await runner.runOnce(profile, "orders");
+      const serverInfo = Number(result?.exitCode ?? 0) === 0 ? await readValidatedServerInfo(profileId) : null;
+      const valid = Number(result?.exitCode ?? 0) === 0 && serverInfo?.serverIdx != null;
+      const updatedProfile = valid && profileStore.markValidated
+        ? await profileStore.markValidated(profileId, undefined, serverInfo)
+        : await profileStore.getProfile(profileId);
+      sendJson(res, valid ? 200 : 422, {
+        valid,
+        profile: updatedProfile,
+        result,
+        ...(valid ? {} : { error: "MISSING_ACCOUNT_SERVER", message: "账号信息缺少区服，请重新导入或验证账号。" }),
+      });
+      return;
+    }
+
+    if (req.method === "POST" && action === "reset") {
+      if (!profileStore.resetCredentials) {
+        sendJson(res, 501, { error: "NOT_SUPPORTED", message: "Profile reset is not supported by this store" });
+        return;
+      }
+      sendJson(res, 200, { profile: await profileStore.resetCredentials(profileId) });
+      return;
+    }
+
+    if (req.method === "GET" && action === "status") {
+      const statusDir = path.join(runtimeDir, "status", profileId);
+      const logDir = path.join(runtimeDir, "logs", profileId);
+      const [gardenStatus, orderStatus] = await Promise.all([
+        readJsonFileSafe(path.join(statusDir, "garden-status.json")),
+        readJsonFileSafe(path.join(statusDir, "order-status.json")),
+      ]);
+      const logs = await listLogFiles(logDir, { limit: 8 });
+      const summary = buildProfileStatusSummary({
+        profileId,
+        statusDir,
+        logDir,
+        gardenStatus,
+        orderStatus,
+        logs,
+      });
+      sendJson(res, 200, { summary, gardenStatus, orderStatus, logs });
+      return;
+    }
+
+    if (req.method === "GET" && action === "logs") {
+      const logDir = path.join(runtimeDir, "logs", profileId);
+      const name = url.searchParams.get("name");
+      if (name) {
+        sendJson(res, 200, { log: await readLogFile(logDir, name) });
+      } else {
+        sendJson(res, 200, { logs: await listLogFiles(logDir) });
+      }
+      return;
+    }
+
+    sendJson(res, 405, { error: "METHOD_NOT_ALLOWED", message: "Unsupported method" });
+  }
+
+  async function loadExecutableProfile(profileId, options = {}) {
+    const [profile, env] = await Promise.all([
+      profileStore.getProfile(profileId),
+      profileStore.loadProfileEnv(profileId),
+    ]);
+    if (options.requireServer && !profile.serverIdx) {
+      const err = new Error("账号信息缺少区服，请先验证账号。");
+      err.code = "MISSING_ACCOUNT_SERVER";
+      err.statusCode = 422;
+      throw err;
+    }
+    return { ...profile, env };
+  }
+
+  async function bulkStartProfiles(profileIds = []) {
+    const ids = uniqueProfileIds(profileIds);
+    const runtimeBefore = await runner.runtime();
+    const activeByProfile = runtimeBefore.activeByProfile || {};
+    const lastTaskExits = runtimeBefore.lastTaskExits || {};
+    const skipped = [];
+    const candidates = [];
+
+    for (const profileId of ids) {
+      if (activeByProfile[profileId]) {
+        skipped.push({ profileId, reason: "already-running", message: "账号已在运行中" });
+        continue;
+      }
+      if (lastTaskExits[profileId]?.reason === "session-expired") {
+        skipped.push({ profileId, reason: "session-expired", message: "账号会话失效，请先验证账号" });
+        continue;
+      }
+      let profile = null;
+      try {
+        profile = await profileStore.getProfile(profileId);
+      } catch {
+        skipped.push({ profileId, reason: "not-found", message: "账号不存在" });
+        continue;
+      }
+      if (!profile.hasCredentials) {
+        skipped.push({ profileId, reason: "missing-credentials", message: "账号凭据缺失" });
+        continue;
+      }
+      if (!profile.serverIdx) {
+        skipped.push({ profileId, reason: "missing-account-server", message: "账号未验证区服" });
+        continue;
+      }
+      try {
+        candidates.push({ ...profile, env: await profileStore.loadProfileEnv(profileId) });
+      } catch (err) {
+        skipped.push({ profileId, reason: "missing-credentials", message: err.message || "账号凭据缺失" });
+      }
+    }
+
+    const runningCount = Number(runtimeBefore.runningCount ?? Object.keys(activeByProfile).length);
+    const maxParallelTasks = Number(runtimeBefore.maxParallelTasks || 3);
+    if (runningCount + candidates.length > maxParallelTasks) {
+      return {
+        error: "MAX_PARALLEL_TASKS_REACHED",
+        message: `最多只能同时运行 ${maxParallelTasks} 个账号`,
+        started: [],
+        skipped,
+        runningCount,
+        maxParallelTasks,
+      };
+    }
+
+    const started = [];
+    for (const profile of candidates) {
+      try {
+        started.push(await runner.startLoop(profile));
+      } catch (err) {
+        skipped.push({
+          profileId: profile.id,
+          reason: err.code || "start-failed",
+          message: err.message || "启动失败",
+        });
+      }
+    }
+    const runtimeAfter = await runner.runtime();
+    return {
+      started,
+      skipped,
+      runningCount: runtimeAfter.runningCount ?? started.length,
+      maxParallelTasks: runtimeAfter.maxParallelTasks ?? maxParallelTasks,
+    };
+  }
+
+  async function bulkStopProfiles(profileIds = null) {
+    const runtimeBefore = await runner.runtime();
+    const ids = Array.isArray(profileIds) ? uniqueProfileIds(profileIds) : [];
+    if (!Array.isArray(profileIds)) {
+      const activeTasks = runtimeBefore.activeTasks || [];
+      const result = await runner.stop(null);
+      const runtimeAfter = await runner.runtime();
+      return {
+        stopped: result.stoppedTasks || (result.stopped ? activeTasks : []),
+        skipped: [],
+        runningCount: runtimeAfter.runningCount ?? 0,
+        maxParallelTasks: runtimeAfter.maxParallelTasks ?? runtimeBefore.maxParallelTasks ?? 3,
+      };
+    }
+
+    const stopped = [];
+    const skipped = [];
+    for (const profileId of ids) {
+      const result = await runner.stop(profileId);
+      if (result.stopped) {
+        stopped.push(result);
+      } else {
+        skipped.push({ profileId, reason: result.reason || "not-running", message: "账号未运行" });
+      }
+    }
+    const runtimeAfter = await runner.runtime();
+    return {
+      stopped,
+      skipped,
+      runningCount: runtimeAfter.runningCount ?? 0,
+      maxParallelTasks: runtimeAfter.maxParallelTasks ?? runtimeBefore.maxParallelTasks ?? 3,
+    };
+  }
+
+  async function readValidatedServerInfo(profileId) {
+    const status = await readJsonFileSafe(path.join(runtimeDir, "status", profileId, "garden-status.json"));
+    const accountLevel = status.ok
+      ? (status.data?.summary?.accountLevel || status.data?.accountLevel || null)
+      : null;
+    const serverIdx = Number(accountLevel?.serverIdx ?? accountLevel?.lastGsIdx);
+    if (!Number.isFinite(serverIdx) || serverIdx <= 0) return null;
+    return { serverIdx };
+  }
+
+  async function writeRuntimeProfileSettings(profileId, settings) {
+    const settingsDir = path.join(runtimeDir, "settings");
+    const settingsPath = path.join(settingsDir, `${profileId}.json`);
+    await fs.mkdir(settingsDir, { recursive: true });
+    const tmpPath = `${settingsPath}.tmp`;
+    await fs.writeFile(tmpPath, `${JSON.stringify(normalizeProfileSettings(settings), null, 2)}\n`, "utf8");
+    await fs.rename(tmpPath, settingsPath);
+  }
+
+  async function listProfilesWithLegacyMigration() {
+    const profiles = await profileStore.listProfiles();
+    if (profiles.some((profile) => profile.hasCredentials)) {
+      return { profiles, legacyMigration: { attempted: false, migrated: false } };
+    }
+
+    const status = await legacyMigrator.inspect();
+    if (!status.complete) {
+      return { profiles, legacyMigration: { attempted: false, migrated: false, status } };
+    }
+
+    const migrated = await legacyMigrator.migrate();
+    return {
+      profiles: await profileStore.listProfiles(),
+      legacyMigration: { attempted: true, migrated: true, profileId: migrated.profile.id },
+    };
+  }
+
+  async function listen(preferredPort = DEFAULT_PORT) {
+    if (httpServer) return;
+    httpServer = http.createServer(handle);
+    port = await listenWithFallback(httpServer, preferredPort);
+    await writeServerLock({ runtimeDir, rootDir, port });
+  }
+
+  async function close(options = {}) {
+    if (closing) return;
+    closing = true;
+    try {
+      if (options.stopRunner !== false && !shutdownRunnerStopped && runner?.stop) {
+        await runner.stop(null);
+        shutdownRunnerStopped = true;
+      }
+      if (httpServer) {
+        await new Promise((resolve, reject) => {
+          httpServer.close((err) => (err ? reject(err) : resolve()));
+        });
+      }
+      await clearServerLock(runtimeDir);
+      httpServer = null;
+      port = null;
+    } finally {
+      closing = false;
+    }
+  }
+
+  return {
+    listen,
+    close,
+    get port() {
+      return port;
+    },
+  };
+
+  async function serveStatic(req, res, url) {
+    if (req.method !== "GET") {
+      sendText(res, 405, "Method not allowed", "text/plain; charset=utf-8");
+      return;
+    }
+    const rel = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname.slice(1));
+    const safeRel = path.normalize(rel).replace(/^(\.\.[/\\])+/, "");
+    const filePath = path.join(publicDir, safeRel);
+    if (!filePath.startsWith(publicDir)) {
+      sendText(res, 403, "Forbidden", "text/plain; charset=utf-8");
+      return;
+    }
+    try {
+      const content = await fs.readFile(filePath);
+      sendBuffer(res, 200, content, contentType(filePath));
+    } catch (err) {
+      if (err.code === "ENOENT") {
+        sendText(res, 404, "Not found", "text/plain; charset=utf-8");
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  async function serveArtifact(req, res, url) {
+    if (req.method !== "GET") {
+      sendText(res, 405, "Method not allowed", "text/plain; charset=utf-8");
+      return;
+    }
+    const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    const [, profileId, kind, name] = parts;
+    if (!isSafeSegment(profileId)) {
+      sendText(res, 400, "Bad profile id", "text/plain; charset=utf-8");
+      return;
+    }
+    let filePath = null;
+    if (kind === "garden-status.html") filePath = path.join(runtimeDir, "status", profileId, "garden-status.html");
+    if (kind === "garden-status.json") filePath = path.join(runtimeDir, "status", profileId, "garden-status.json");
+    if (kind === "order-status.json") filePath = path.join(runtimeDir, "status", profileId, "order-status.json");
+    if (kind === "logs" && isSafeLogName(name)) filePath = path.join(runtimeDir, "logs", profileId, name);
+    if (!filePath) {
+      sendText(res, 404, "Not found", "text/plain; charset=utf-8");
+      return;
+    }
+    try {
+      const content = await fs.readFile(filePath);
+      sendBuffer(res, 200, content, contentType(filePath));
+    } catch (err) {
+      if (err.code === "ENOENT") {
+        sendText(res, 404, "Not found", "text/plain; charset=utf-8");
+      } else {
+        throw err;
+      }
+    }
+  }
+}
+
+async function readJsonBody(req) {
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  return raw ? JSON.parse(raw) : {};
+}
+
+function sendJson(res, statusCode, data) {
+  sendText(res, statusCode, JSON.stringify(data), "application/json; charset=utf-8");
+}
+
+function sendText(res, statusCode, text, type) {
+  res.writeHead(statusCode, {
+    "content-type": type,
+    "cache-control": "no-store",
+  });
+  res.end(text);
+}
+
+function sendBuffer(res, statusCode, content, type) {
+  res.writeHead(statusCode, {
+    "content-type": type,
+    "cache-control": "no-store",
+  });
+  res.end(content);
+}
+
+function contentType(filePath) {
+  if (filePath.endsWith(".html")) return "text/html; charset=utf-8";
+  if (filePath.endsWith(".css")) return "text/css; charset=utf-8";
+  if (filePath.endsWith(".js")) return "text/javascript; charset=utf-8";
+  if (filePath.endsWith(".svg")) return "image/svg+xml";
+  if (filePath.endsWith(".json")) return "application/json; charset=utf-8";
+  if (filePath.endsWith(".log")) return "text/plain; charset=utf-8";
+  return "application/octet-stream";
+}
+
+function isSafeSegment(value) {
+  return /^[A-Za-z0-9_-]+$/.test(String(value || ""));
+}
+
+function isSafeLogName(value) {
+  return /^auto-plant-[A-Za-z0-9_.-]+\.log(?:\.gz)?$/i.test(String(value || ""));
+}
+
+function uniqueProfileIds(profileIds = []) {
+  if (!Array.isArray(profileIds)) return [];
+  return Array.from(new Set(profileIds.map((id) => String(id || "").trim()).filter(Boolean)));
+}
+
+function listenWithFallback(server, preferredPort) {
+  return new Promise((resolve, reject) => {
+    let candidate = Number(preferredPort) || DEFAULT_PORT;
+    const maxPort = candidate + 30;
+    const tryListen = () => {
+      server.once("error", onError);
+      server.listen(candidate, "127.0.0.1", () => {
+        server.off("error", onError);
+        resolve(candidate);
+      });
+    };
+    const onError = (err) => {
+      server.off("error", onError);
+      if (err.code === "EADDRINUSE" && candidate < maxPort) {
+        candidate += 1;
+        tryListen();
+        return;
+      }
+      reject(err);
+    };
+    tryListen();
+  });
+}
+
+function openBrowser(url) {
+  if (process.platform === "win32") {
+    spawn("cmd", ["/c", "start", "", url], {
+      detached: true,
+      stdio: "ignore",
+    }).unref();
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  const open = process.argv.includes("--open");
+  const portArg = process.argv.find((arg) => arg.startsWith("--port="));
+  const preferredPort = portArg ? Number(portArg.slice("--port=".length)) : Number(process.env.XJSKP_SYSTEM_PORT || DEFAULT_PORT);
+  const server = createSystemServer();
+  let shuttingDown = false;
+  async function shutdown(signal) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try {
+      await server.close();
+    } catch (err) {
+      console.error(err?.message || err);
+      process.exitCode = 1;
+    } finally {
+      if (signal) process.exit(process.exitCode || 0);
+    }
+  }
+  for (const signal of ["SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP"]) {
+    process.once(signal, () => {
+      shutdown(signal).catch((err) => {
+        console.error(err?.message || err);
+        process.exit(1);
+      });
+    });
+  }
+  await server.listen(preferredPort);
+  const url = `http://127.0.0.1:${server.port}/`;
+  console.log(`xjskp automation system: ${url}`);
+  if (open) openBrowser(url);
+}

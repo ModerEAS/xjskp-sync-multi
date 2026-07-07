@@ -1,0 +1,809 @@
+import { spawn, spawnSync } from "node:child_process";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { Worker } from "node:worker_threads";
+import {
+  clearLastTaskExit,
+  clearActiveTask,
+  evaluateActiveTask,
+  readActiveTask,
+  readActiveTasks,
+  readLastTaskExit,
+  readLastTaskExits,
+  writeLastTaskExit,
+  writeActiveTask,
+} from "./runtime-lock.mjs";
+import { createRotatingLogWriter } from "./status-store.mjs";
+import { normalizeFlowerRackTargetArtId } from "../flower-rack-state.mjs";
+
+const SESSION_EXPIRED_EXIT_CODE = 42;
+const EXPERIENCE_GUARD_EXIT_CODE = 43;
+const SESSION_EXPIRED_STOP_MESSAGE = "检测到账号在其他设备登录或会话已失效，自动化循环已自动停止。";
+const EXPERIENCE_GUARD_STOP_MESSAGE = "经验保护已停止收益任务。";
+const DEFAULT_MAX_PARALLEL_TASKS = 3;
+const DEFAULT_PROFILE_SETTINGS = {
+  autoSubmitOrdinaryResidentOrdersForLevelUp: false,
+  flowerRackTargetArtId: null,
+};
+
+export function getActionForMode(mode) {
+  if (mode === "loop") return "auto-loop";
+  if (mode === "once") return "auto-loop";
+  if (mode === "orders") return "orders-status";
+  throw new Error(`Unsupported automation mode: ${mode}`);
+}
+
+export function getMaxParallelTasks(env = process.env) {
+  return normalizeMaxParallelTasks(env.XJSKP_MAX_PARALLEL_TASKS);
+}
+
+export function buildAutomationEnv({
+  profileEnv,
+  profileId,
+  settingsPath,
+  mode,
+  statusDir,
+  logPath,
+  baseEnv = process.env,
+  loopMinIntervalSeconds = 30,
+  loopMaxIntervalSeconds = 58,
+}) {
+  const action = getActionForMode(mode);
+  const env = {
+    ...baseEnv,
+    ...profileEnv,
+    ACTION: action,
+    SUMMARY_ONLY: "1",
+    XJSKP_MANAGED_LOGGING: "1",
+    STATUS_DOC_DIR: statusDir,
+    STATUS_HTML_PATH: path.join(statusDir, "garden-status.html"),
+    STATUS_MD_PATH: pathDirJoin(statusDir, "garden-status.md"),
+    STATUS_JSON_PATH: path.join(statusDir, "garden-status.json"),
+    ORDER_STATUS_JSON_PATH: path.join(statusDir, "order-status.json"),
+    ...(profileId ? { PROFILE_ID: profileId } : {}),
+    ...(settingsPath ? { PROFILE_SETTINGS_PATH: settingsPath, FLOWER_RACK_SETTINGS_PATH: settingsPath } : {}),
+    LOOP_INTERVAL_MIN_SECONDS: String(loopMinIntervalSeconds),
+    LOOP_INTERVAL_MAX_SECONDS: String(loopMaxIntervalSeconds),
+    ...(mode === "once" ? { MAX_CYCLES: "1" } : {}),
+  };
+  delete env.AUTO_PLANT_LOG_PATH;
+  return env;
+}
+
+function pathDirJoin(...parts) {
+  return path.join(...parts);
+}
+
+export function detectLegacyAutomationProcesses({
+  processes,
+  selfPid = process.pid,
+  managedPids = new Set(),
+  nodeScriptPath,
+  runScriptPath,
+}) {
+  const nodeNeedle = normalizeForMatch(nodeScriptPath);
+  const runNeedle = normalizeForMatch(runScriptPath);
+  return processes
+    .filter((item) => {
+      const pid = Number(item.ProcessId ?? item.pid);
+      if (!pid || pid === selfPid || managedPids.has(pid)) return false;
+      const commandLine = normalizeForMatch(item.CommandLine ?? item.commandLine ?? "");
+      if (!commandLine) return false;
+      const isLoopScript = commandLine.includes(runNeedle) && /(^|\s)-loop(\s|$)/i.test(commandLine);
+      const isNodeAutomation = commandLine.includes(nodeNeedle);
+      return isLoopScript || isNodeAutomation;
+    })
+    .map((item) => ({
+      pid: Number(item.ProcessId ?? item.pid),
+      name: item.Name ?? item.name ?? "",
+      commandLine: item.CommandLine ?? item.commandLine ?? "",
+    }));
+}
+
+export async function getWindowsProcessSnapshot() {
+  const result = spawnSync("powershell", [
+    "-NoProfile",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-Command",
+    "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Depth 3",
+  ], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  if (result.status !== 0) {
+    throw new Error((result.stderr || result.stdout || "Unable to inspect Windows processes").trim());
+  }
+  const text = String(result.stdout || "").trim();
+  if (!text) return [];
+  const json = JSON.parse(text);
+  return Array.isArray(json) ? json : [json];
+}
+
+export function createAutomationRunner(options = {}) {
+  const rootDir = options.rootDir || process.cwd();
+  const runtimeDir = options.runtimeDir || path.join(rootDir, "runtime");
+  const nodeExe = options.nodeExe || process.execPath;
+  const nodeScriptPath = options.nodeScriptPath || path.join(rootDir, "work", "inspect-garden-dryrun.mjs");
+  const runScriptPath = options.runScriptPath || path.join(rootDir, "work", "run-auto-plant.ps1");
+  const processProvider = options.processProvider || getWindowsProcessSnapshot;
+  const spawnFn = options.spawnFn || spawn;
+  const runtimeMode = normalizeRuntimeMode(
+    options.runtimeMode ?? process.env.XJSKP_RUNTIME_MODE ?? (options.spawnFn ? "process" : "worker"),
+  );
+  const workerFactory = options.workerFactory || ((workerData) => new Worker(new URL("./automation-worker.mjs", import.meta.url), {
+    workerData,
+  }));
+  const killProcessFn = options.killProcessFn || defaultKillProcess;
+  const writeLastTaskExitFn = options.writeLastTaskExitFn || writeLastTaskExit;
+  const clearActiveTaskFn = options.clearActiveTaskFn || clearActiveTask;
+  const warnFn = options.warnFn || defaultWarn;
+  const now = options.now || (() => new Date());
+  const maxParallelTasks = normalizeMaxParallelTasks(options.maxParallelTasks ?? process.env.XJSKP_MAX_PARALLEL_TASKS);
+  const activeRuns = new Map();
+  const recentExits = new Map();
+  const pendingExits = new Map();
+
+  async function runtime() {
+    await settlePendingExits();
+    const processes = await processProvider();
+    await reconcileSessionExpiredActiveRuns();
+    const statuses = await getPersistedActiveStatuses(processes);
+    const reconciledStatuses = [];
+    for (const status of statuses) {
+      let nextStatus = await reconcileSessionExpiredPersistedTask(status);
+      nextStatus = await reconcileDeadPersistedTask(nextStatus);
+      reconciledStatuses.push(nextStatus);
+    }
+    const activeStatuses = reconciledStatuses.filter((status) => status.healthy);
+    const activeTasks = activeStatuses.map(summarizePersistedTask);
+    const activeByProfile = Object.fromEntries(activeTasks.map((task) => [task.profileId, task]));
+    const managedPids = getManagedPids(activeStatuses, processes);
+    const legacyProcesses = detectLegacy(processes, managedPids);
+    const lastTaskExits = {
+      ...(await readLastTaskExits(runtimeDir)),
+      ...Object.fromEntries(recentExits),
+    };
+    const lastExit = mostRecentExit(lastTaskExits) || await readLastTaskExit(runtimeDir);
+    return {
+      active: activeTasks[0] || null,
+      activeTasks,
+      activeByProfile,
+      activeTask: reconciledStatuses[0] || { exists: false, healthy: false, reason: "not-found", task: null },
+      lastExit,
+      lastTaskExits,
+      runningCount: activeTasks.length,
+      maxParallelTasks,
+      legacyProcesses,
+    };
+  }
+
+  async function startLoop(profile) {
+    const processes = await processProvider();
+    await assertCanStart(profile.id, processes);
+    const stoppedLegacyProcesses = await stopLegacyProcesses(processes);
+    const run = await spawnAutomation(profile, "loop");
+    return {
+      ...summarizeActive(run),
+      ...(stoppedLegacyProcesses.length ? { stoppedLegacyProcesses } : {}),
+    };
+  }
+
+  async function runOnce(profile, mode) {
+    const processes = await processProvider();
+    await assertCanStart(profile.id, processes);
+    await stopLegacyProcesses(processes);
+    const run = await spawnAutomation(profile, mode);
+    return await waitForExit(run);
+  }
+
+  async function stop(profileId = null) {
+    if (profileId == null) {
+      const statuses = await getPersistedActiveStatuses(await processProvider());
+      const ids = new Set([
+        ...Array.from(activeRuns.keys()),
+        ...statuses.filter((status) => status.exists && status.task?.profileId).map((status) => status.task.profileId),
+      ]);
+      const stoppedTasks = [];
+      for (const id of ids) {
+        const result = await stopOne(id);
+        if (result.stopped) stoppedTasks.push(result);
+      }
+      return {
+        stopped: stoppedTasks.length > 0,
+        count: stoppedTasks.length,
+        stoppedTasks,
+      };
+    }
+    return await stopOne(profileId);
+  }
+
+  async function stopLegacy() {
+    const processes = await processProvider();
+    const stoppedProcesses = await stopLegacyProcesses(processes);
+    return {
+      stopped: stoppedProcesses.length > 0,
+      count: stoppedProcesses.length,
+      stoppedProcesses,
+    };
+  }
+
+  async function stopLegacyProcesses(processes) {
+    const statuses = await getPersistedActiveStatuses(processes);
+    const legacyProcesses = detectLegacy(processes, getManagedPids(statuses, processes));
+    const stoppedProcesses = [];
+    for (const item of legacyProcesses) {
+      await killProcessFn(item.pid);
+      stoppedProcesses.push(item);
+    }
+    return stoppedProcesses;
+  }
+
+  async function stopOne(profileId) {
+    const run = activeRuns.get(profileId);
+    if (run) {
+      const wait = waitForExit(run, { stopping: true });
+      await stopActiveRun(run);
+      const result = await wait;
+      activeRuns.delete(profileId);
+      await safeClearActiveTask(profileId, run);
+      return { stopped: true, ...result };
+    }
+
+    const persisted = await getPersistedActive(await processProvider(), profileId);
+    if (!persisted.exists) return { stopped: false, reason: "not-running", profileId };
+    if (persisted.healthy) {
+      await killProcessFn(Number(persisted.task.pid));
+    }
+    await safeClearActiveTask(profileId, persisted.task);
+    return { stopped: true, ...summarizePersistedTask(persisted) };
+  }
+
+  async function spawnAutomation(profile, mode) {
+    const profileId = profile.id;
+    const statusDir = path.join(runtimeDir, "status", profileId);
+    const logDir = path.join(runtimeDir, "logs", profileId);
+    await fsp.mkdir(statusDir, { recursive: true });
+    await fsp.mkdir(logDir, { recursive: true });
+    const timestamp = formatTimestamp(now());
+    const logPath = path.join(logDir, `auto-plant-${timestamp}.log`);
+    const settingsPath = path.join(runtimeDir, "settings", `${profileId}.json`);
+    await writeProfileSettingsFile(settingsPath, profile.settings);
+    const env = buildAutomationEnv({
+      profileEnv: profile.env,
+      profileId,
+      settingsPath,
+      mode,
+      statusDir,
+      logPath,
+      baseEnv: process.env,
+    });
+    recentExits.delete(profileId);
+    await clearLastTaskExit(runtimeDir, profileId);
+    await fsp.writeFile(logPath, "", "utf8");
+    const logWriter = createRotatingLogWriter(logPath);
+    const run = runtimeMode === "process"
+      ? startProcessAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter })
+      : startWorkerAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter });
+    activeRuns.set(profileId, run);
+    await writeActiveTask(runtimeDir, {
+      profileId,
+      mode,
+      runtimeMode: run.runtimeMode,
+      pid: run.pid,
+      threadId: run.threadId ?? undefined,
+      rootDir,
+      statusDir,
+      logDir,
+      logPath,
+      startedAt: run.startedAt,
+    });
+    return run;
+  }
+
+  function startProcessAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter }) {
+    const child = spawnFn(nodeExe, [nodeScriptPath], {
+      cwd: rootDir,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    child.stdout?.on("data", (chunk) => logWriter.write(chunk));
+    child.stderr?.on("data", (chunk) => logWriter.write(chunk));
+    const run = {
+      profileId,
+      mode,
+      runtimeMode: "process",
+      pid: child.pid,
+      statusDir,
+      logDir,
+      logPath,
+      startedAt: now().toISOString(),
+      handle: child,
+      child,
+      logWriter,
+    };
+    child.once("exit", (exitCode, signal) => {
+      const forcedStop = run.forcedStop || null;
+      run.exitPromise = finalizeRunExit(
+        run,
+        forcedStop ? SESSION_EXPIRED_EXIT_CODE : exitCode,
+        forcedStop ? null : signal,
+        forcedStop,
+      )
+        .finally(() => pendingExits.delete(profileId));
+      pendingExits.set(profileId, run.exitPromise);
+    });
+    return run;
+  }
+
+  function startWorkerAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter }) {
+    const workerData = { rootDir, env, profileId, mode };
+    const worker = workerFactory(workerData);
+    const run = {
+      profileId,
+      mode,
+      runtimeMode: "worker",
+      pid: worker.pid || process.pid,
+      threadId: worker.threadId ?? null,
+      statusDir,
+      logDir,
+      logPath,
+      startedAt: now().toISOString(),
+      handle: worker,
+      worker,
+      logWriter,
+    };
+    worker.on("message", (message) => {
+      if (message?.type === "log") {
+        logWriter.write(message.text || "");
+      }
+    });
+    worker.once("error", (err) => {
+      logWriter.write(`${JSON.stringify({
+        step: "workerError",
+        profileId,
+        message: err?.message || String(err),
+      })}\n`);
+    });
+    worker.once("exit", (exitCode) => {
+      const forcedStop = run.forcedStop || null;
+      run.exitPromise = finalizeRunExit(
+        run,
+        forcedStop ? SESSION_EXPIRED_EXIT_CODE : exitCode,
+        null,
+        forcedStop,
+      )
+        .finally(() => pendingExits.delete(profileId));
+      pendingExits.set(profileId, run.exitPromise);
+    });
+    return run;
+  }
+
+  async function finalizeRunExit(run, exitCode, signal, stopped = null) {
+    if (run.finalized) return run.exitRecord || null;
+    run.finalized = true;
+    run.exitCode = exitCode;
+    run.signal = signal;
+    run.exitedAt = now().toISOString();
+    await run.logWriter?.settle();
+    activeRuns.delete(run.profileId);
+    const statusStopped = stopped || await readAutomationStopped(run.statusDir);
+    const exit = buildLastTaskExit(run, statusStopped);
+    run.exitRecord = exit;
+    recentExits.set(run.profileId, exit);
+    await safeWriteLastTaskExit(exit, run);
+    await safeClearActiveTask(run.profileId, run);
+    return exit;
+  }
+
+  function detectLegacy(processes, managedPids = getManagedPids([], processes)) {
+    return detectLegacyAutomationProcesses({
+      processes,
+      selfPid: process.pid,
+      managedPids,
+      nodeScriptPath,
+      runScriptPath,
+    });
+  }
+
+  async function assertCanStart(profileId, processes) {
+    if (activeRuns.has(profileId)) {
+      const err = new Error(`Automation is already running for ${profileId}`);
+      err.code = "ACTIVE_AUTOMATION_RUNNING";
+      err.active = summarizeActive(activeRuns.get(profileId));
+      throw err;
+    }
+
+    const statuses = await getPersistedActiveStatuses(processes);
+    const sameProfile = statuses.find((status) => status.task?.profileId === profileId);
+    if (sameProfile?.healthy) {
+      const err = new Error(`Automation is already running for ${profileId}`);
+      err.code = "ACTIVE_AUTOMATION_RUNNING";
+      err.active = summarizePersistedTask(sameProfile);
+      throw err;
+    }
+    if (sameProfile?.exists && !sameProfile.healthy) {
+      await safeClearActiveTask(profileId, sameProfile.task);
+    }
+
+    const runningProfiles = new Set(statuses.filter((status) => status.healthy).map((status) => status.task.profileId));
+    for (const id of activeRuns.keys()) runningProfiles.add(id);
+    if (!runningProfiles.has(profileId) && runningProfiles.size >= maxParallelTasks) {
+      const err = new Error(`Maximum parallel automation tasks reached (${maxParallelTasks})`);
+      err.code = "MAX_PARALLEL_TASKS_REACHED";
+      err.runningCount = runningProfiles.size;
+      err.maxParallelTasks = maxParallelTasks;
+      throw err;
+    }
+  }
+
+  async function getPersistedActive(processes, profileId) {
+    const task = await readActiveTask(runtimeDir, profileId);
+    return evaluateRunnerActiveTask(task, processes);
+  }
+
+  async function getPersistedActiveStatuses(processes) {
+    const tasks = await readActiveTasks(runtimeDir);
+    return tasks.map((task) => evaluateRunnerActiveTask(task, processes));
+  }
+
+  function evaluateRunnerActiveTask(task, processes) {
+    const status = evaluateActiveTask(task, { processes, rootDir });
+    if (
+      task?.runtimeMode === "worker"
+      && task.profileId
+      && !activeRuns.has(task.profileId)
+      && status.exists
+      && status.healthy
+    ) {
+      return { ...status, healthy: false, reason: "worker-handle-not-found" };
+    }
+    return status;
+  }
+
+  async function reconcileSessionExpiredActiveRuns() {
+    for (const run of Array.from(activeRuns.values())) {
+      const stopped = await readSessionExpiredStop(run.statusDir);
+      if (!stopped) continue;
+      run.forcedStop = stopped;
+      try {
+        await stopActiveRun(run);
+      } catch {}
+      await finalizeRunExit(run, SESSION_EXPIRED_EXIT_CODE, null, stopped);
+    }
+  }
+
+  async function reconcileSessionExpiredPersistedTask(activeTask) {
+    if (!activeTask?.exists || !activeTask.task) return activeTask;
+    const stopped = await readSessionExpiredStop(activeTask.task.statusDir);
+    if (!stopped) return activeTask;
+    if (activeTask.healthy && activeTask.task.pid) {
+      await killProcessFn(Number(activeTask.task.pid));
+    }
+    const exit = buildLastTaskExit({
+      ...activeTask.task,
+      exitCode: SESSION_EXPIRED_EXIT_CODE,
+      signal: null,
+      exitedAt: now().toISOString(),
+    }, stopped);
+    recentExits.set(activeTask.task.profileId, exit);
+    await safeWriteLastTaskExit(exit, activeTask.task);
+    await safeClearActiveTask(activeTask.task.profileId, activeTask.task);
+    return { exists: false, healthy: false, reason: "session-expired", task: activeTask.task };
+  }
+
+  async function reconcileDeadPersistedTask(activeTask) {
+    if (!activeTask?.exists || activeTask.healthy || !activeTask.task) return activeTask;
+    if (!["pid-not-found", "worker-handle-not-found"].includes(activeTask.reason)) return activeTask;
+    const stopped = activeTask.reason === "worker-handle-not-found"
+      ? {
+        reason: "worker-handle-not-found",
+        category: "worker",
+        message: "托管自动化 worker 已不存在，已自动清理运行锁。",
+      }
+      : {
+        reason: "pid-not-found",
+        category: "process",
+        message: "托管自动化进程已不存在，已自动清理运行锁。",
+      };
+    const exit = buildLastTaskExit({
+      ...activeTask.task,
+      exitCode: null,
+      signal: null,
+      exitedAt: now().toISOString(),
+    }, stopped);
+    recentExits.set(activeTask.task.profileId, exit);
+    await safeWriteLastTaskExit(exit, activeTask.task);
+    await safeClearActiveTask(activeTask.task.profileId, activeTask.task);
+    return { exists: false, healthy: false, reason: "pid-not-found", task: activeTask.task };
+  }
+
+  async function safeWriteLastTaskExit(exit, run = {}) {
+    try {
+      await writeLastTaskExitFn(runtimeDir, exit);
+    } catch (err) {
+      await reportRuntimePersistenceWarning("write last task exit", exit.profileId, err, run);
+    }
+  }
+
+  async function safeClearActiveTask(profileId, run = {}) {
+    try {
+      await clearActiveTaskFn(runtimeDir, profileId);
+    } catch (err) {
+      await reportRuntimePersistenceWarning("clear active task", profileId, err, run);
+    }
+  }
+
+  async function reportRuntimePersistenceWarning(action, profileId, err, run = {}) {
+    const message = `[runtime-warning] ${action} failed for profile ${profileId || "-"}: ${err?.code || ""} ${err?.message || err}`;
+    warnFn(message);
+    if (!run?.logPath) return;
+    try {
+      await run.logWriter?.write?.(`${JSON.stringify({
+        step: "runtimePersistenceWarning",
+        action,
+        profileId,
+        code: err?.code || null,
+        message: err?.message || String(err),
+      })}\n`);
+    } catch {}
+  }
+
+  function getManagedPids(statuses = [], processes = []) {
+    const managedPids = new Set();
+    for (const run of activeRuns.values()) {
+      if (run.pid) managedPids.add(Number(run.pid));
+    }
+    for (const status of statuses) {
+      if (status?.healthy && status.task?.pid) managedPids.add(Number(status.task.pid));
+    }
+    addDescendantPids(managedPids, processes);
+    return managedPids;
+  }
+
+  async function settlePendingExits() {
+    if (!pendingExits.size) return;
+    await Promise.allSettled(Array.from(pendingExits.values()));
+  }
+
+  async function stopActiveRun(run) {
+    if (run.runtimeMode === "worker" && run.worker?.terminate) {
+      await run.worker.terminate();
+      return;
+    }
+    await killProcessFn(Number(run.pid));
+  }
+
+  return {
+    runtime,
+    startLoop,
+    runOnce,
+    stop,
+    stopLegacy,
+  };
+}
+
+function normalizeProfileSettings(settings = {}) {
+  const hasNewSetting = Object.hasOwn(settings || {}, "autoSubmitOrdinaryResidentOrdersForLevelUp");
+  const levelUpEnabled = hasNewSetting
+    ? settings.autoSubmitOrdinaryResidentOrdersForLevelUp === true
+    : settings?.autoSubmitOrdinaryResidentOrders === true;
+  return {
+    ...DEFAULT_PROFILE_SETTINGS,
+    autoSubmitOrdinaryResidentOrdersForLevelUp: levelUpEnabled,
+    autoSubmitOrdinaryResidentOrders: levelUpEnabled,
+    flowerRackTargetArtId: normalizeFlowerRackTargetArtId(settings?.flowerRackTargetArtId),
+  };
+}
+
+async function writeProfileSettingsFile(filePath, settings = {}) {
+  await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp`;
+  await fsp.writeFile(tmpPath, `${JSON.stringify(normalizeProfileSettings(settings), null, 2)}\n`, "utf8");
+  await fsp.rename(tmpPath, filePath);
+}
+
+function waitForExit(run) {
+  if (run.exitPromise || run.exitCode != null || run.signal) {
+    return Promise.resolve(run.exitPromise).then(() => summarizeActive(run));
+  }
+  return new Promise((resolve) => {
+    run.handle.once("exit", () => {
+      Promise.resolve(run.exitPromise).then(() => resolve(summarizeActive(run)));
+    });
+  });
+}
+
+function summarizeActive(run) {
+  return {
+    profileId: run.profileId,
+    mode: run.mode,
+    runtimeMode: run.runtimeMode || "process",
+    pid: run.pid,
+    threadId: run.threadId ?? null,
+    statusDir: run.statusDir,
+    logDir: run.logDir,
+    logPath: run.logPath,
+    startedAt: run.startedAt,
+    exitedAt: run.exitedAt || null,
+    exitCode: run.exitCode ?? null,
+    signal: run.signal || null,
+  };
+}
+
+function summarizePersistedTask(status) {
+  const task = status.task || {};
+  return {
+    profileId: task.profileId,
+    mode: task.mode,
+    runtimeMode: task.runtimeMode || "process",
+    pid: task.pid,
+    threadId: task.threadId ?? null,
+    statusDir: task.statusDir,
+    logDir: task.logDir,
+    logPath: task.logPath,
+    startedAt: task.startedAt,
+    exitedAt: null,
+    exitCode: null,
+    signal: null,
+    lockStatus: status.reason,
+  };
+}
+
+function buildLastTaskExit(run, stopped = null) {
+  const classified = classifyTaskExit(run.exitCode, run.signal);
+  return {
+    profileId: run.profileId,
+    mode: run.mode,
+    runtimeMode: run.runtimeMode || "process",
+    pid: run.pid,
+    threadId: run.threadId ?? null,
+    statusDir: run.statusDir,
+    logDir: run.logDir,
+    logPath: run.logPath,
+    startedAt: run.startedAt,
+    exitedAt: run.exitedAt || null,
+    exitCode: run.exitCode ?? null,
+    signal: run.signal || null,
+    ...classified,
+    ...(stopped?.message ? { message: stopped.message } : {}),
+    ...(stopped?.category ? { category: stopped.category } : {}),
+    ...(stopped?.reason ? { reason: stopped.reason } : {}),
+    ...(stopped?.stoppedAt ? { stoppedAt: stopped.stoppedAt } : {}),
+    ...(stopped?.cycle != null ? { cycle: stopped.cycle } : {}),
+    ...(stopped?.step ? { step: stopped.step } : {}),
+    ...(stopped?.experienceGuard ? { experienceGuard: stopped.experienceGuard } : {}),
+  };
+}
+
+function classifyTaskExit(exitCode, signal) {
+  if (Number(exitCode) === SESSION_EXPIRED_EXIT_CODE) {
+    return {
+      reason: "session-expired",
+      category: "login-state",
+      message: SESSION_EXPIRED_STOP_MESSAGE,
+    };
+  }
+  if (Number(exitCode) === EXPERIENCE_GUARD_EXIT_CODE) {
+    return {
+      reason: "experience-guard",
+      category: "experience-guard",
+      message: EXPERIENCE_GUARD_STOP_MESSAGE,
+    };
+  }
+  if (signal) {
+    return {
+      reason: "stopped",
+      category: "operator",
+      message: "任务已停止。",
+    };
+  }
+  if (Number(exitCode || 0) === 0) {
+    return {
+      reason: "completed",
+      category: "normal",
+      message: "任务已完成。",
+    };
+  }
+  return {
+    reason: "error",
+    category: "runtime",
+    message: `任务异常退出，退出码 ${exitCode ?? "-"}`,
+  };
+}
+
+function mostRecentExit(lastTaskExits = {}) {
+  return Object.values(lastTaskExits)
+    .sort((a, b) => String(b.updatedAt || b.exitedAt || "").localeCompare(String(a.updatedAt || a.exitedAt || "")))[0] || null;
+}
+
+function normalizeMaxParallelTasks(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 1) return DEFAULT_MAX_PARALLEL_TASKS;
+  return Math.floor(number);
+}
+
+function normalizeRuntimeMode(value) {
+  return value === "process" ? "process" : "worker";
+}
+
+function normalizeForMatch(value) {
+  return String(value ?? "").replace(/\//g, "\\").toLowerCase();
+}
+
+function addDescendantPids(managedPids, processes = []) {
+  if (!managedPids?.size || !Array.isArray(processes) || !processes.length) return managedPids;
+  const childrenByParent = new Map();
+  for (const item of processes) {
+    const pid = Number(item.ProcessId ?? item.pid);
+    const parentPid = Number(item.ParentProcessId ?? item.parentProcessId ?? item.ppid);
+    if (!pid || !parentPid) continue;
+    if (!childrenByParent.has(parentPid)) childrenByParent.set(parentPid, []);
+    childrenByParent.get(parentPid).push(pid);
+  }
+
+  const queue = Array.from(managedPids);
+  for (let index = 0; index < queue.length; index++) {
+    const parentPid = queue[index];
+    for (const childPid of childrenByParent.get(parentPid) || []) {
+      if (managedPids.has(childPid)) continue;
+      managedPids.add(childPid);
+      queue.push(childPid);
+    }
+  }
+  return managedPids;
+}
+
+function formatTimestamp(date) {
+  const d = date instanceof Date ? date : new Date(date);
+  const pad = (n) => String(n).padStart(2, "0");
+  return [
+    d.getFullYear(),
+    pad(d.getMonth() + 1),
+    pad(d.getDate()),
+    "-",
+    pad(d.getHours()),
+    pad(d.getMinutes()),
+    pad(d.getSeconds()),
+  ].join("");
+}
+
+async function defaultKillProcess(pid) {
+  if (!pid) return;
+  if (process.platform === "win32") {
+    const result = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    if (result.status === 0) return;
+  }
+  try {
+    process.kill(pid);
+  } catch (err) {
+    if (err.code !== "ESRCH") throw err;
+  }
+}
+
+function defaultWarn(message) {
+  console.warn(message);
+}
+
+async function readSessionExpiredStop(statusDir) {
+  return readAutomationStopped(statusDir, "session-expired");
+}
+
+async function readAutomationStopped(statusDir, expectedReason = null) {
+  if (!statusDir) return null;
+  try {
+    const statusPath = path.join(statusDir, "garden-status.json");
+    const json = JSON.parse(await fsp.readFile(statusPath, "utf8"));
+    const stopped = json?.summary?.automationStopped || json?.automationStopped || null;
+    if (!stopped?.reason) return null;
+    if (expectedReason && stopped.reason !== expectedReason) return null;
+    return stopped;
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    return null;
+  }
+}

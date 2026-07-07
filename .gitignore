@@ -6,6 +6,7 @@
 **/work/.tmp-*
 xjskp-auto-system/bin/
 xjskp-auto-system-win10/bin/
+xjskp-sync-multi/bin/
 release/
 *.log
 docs/process-dialogue/raw/
