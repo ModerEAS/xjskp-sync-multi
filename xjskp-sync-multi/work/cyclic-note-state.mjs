@@ -121,8 +121,13 @@ function normalizeCyclicNoteConfig(config) {
     };
   }
 
-  if (config.actCyclicNote instanceof Map && config.taskType instanceof Map && config.itemNames) {
-    return config;
+  if (config.actCyclicNote instanceof Map && config.taskType instanceof Map) {
+    return {
+      actCyclicNote: config.actCyclicNote,
+      taskType: config.taskType,
+      itemNames: normalizeItemNames(config.itemNames),
+      sourcePath: config.sourcePath || null,
+    };
   }
 
   return {

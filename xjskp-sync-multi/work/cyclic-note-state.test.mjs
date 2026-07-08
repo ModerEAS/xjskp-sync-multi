@@ -194,6 +194,25 @@ test("summarizeCyclicNoteStatus renders rewards from c_actCyclicNote and c_item 
   assert.equal(status.taskSlots[0].rewardText, "集芳笺x2");
 });
 
+test("summarizeCyclicNoteStatus normalizes injected Map item names", () => {
+  const sync = makeSync({
+    taskList: [1002],
+    progress: { 1002: 40 },
+  });
+  const configWithMapNames = {
+    actCyclicNote: new Map(Object.entries(DEFAULT_CYCLIC_NOTE_CONFIG.actCyclicNote).map(([id, row]) => [Number(id), row])),
+    taskType: new Map(Object.entries(DEFAULT_CYCLIC_NOTE_CONFIG.taskType).map(([id, row]) => [Number(id), row])),
+    itemNames: new Map([[CYCLIC_NOTE_SCORE_ITEM_ID, "集芳笺"]]),
+  };
+
+  const status = summarizeCyclicNoteStatus(sync, {
+    cyclicNoteConfig: configWithMapNames,
+  });
+
+  assert.deepEqual(status.taskSlots[0].rewards, [{ itemId: 1107, name: "集芳笺", count: 2 }]);
+  assert.equal(status.taskSlots[0].rewardText, "集芳笺x2");
+});
+
 test("getAutoReceiveCyclicNoteActions returns only current 3 visible ready slots", () => {
   const sync = makeSync({
     taskList: [1001, 1002, 1003, 1004],
