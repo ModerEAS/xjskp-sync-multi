@@ -1143,6 +1143,125 @@ test("mergeGameSync merges activity map batches and nested cyclic story fields",
   assert.equal(merged.actTot.map[90001].ext.cyclicStory.orderInfo[0].flowerId, 23001);
 });
 
+test("mergeGameSync replaces cyclic note taskList with explicit list from update", () => {
+  const base = {
+    actTot: {
+      map: {
+        90001: {
+          batchId: 90001,
+          tmpType: 4003,
+          ext: {
+            cyclicNote: {
+              taskList: [1001, 1002, 1003],
+              phase: "waiting",
+            },
+          },
+        },
+      },
+    },
+  };
+  const update = {
+    actTot: {
+      map: {
+        90001: {
+          batchId: 90001,
+          tmpType: 4003,
+          ext: {
+            cyclicNote: {
+              taskList: [2001, 2002, 2003],
+              phase: "ready",
+            },
+          },
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.deepEqual(merged.actTot.map[90001].ext.cyclicNote.taskList, [2001, 2002, 2003]);
+});
+
+test("mergeGameSync clears cyclic note taskList when update sends an empty list", () => {
+  const base = {
+    actTot: {
+      map: {
+        90001: {
+          batchId: 90001,
+          tmpType: 4003,
+          ext: {
+            cyclicNote: {
+              taskList: [1001, 1002, 1003],
+              phase: "waiting",
+            },
+          },
+        },
+      },
+    },
+  };
+  const update = {
+    actTot: {
+      map: {
+        90001: {
+          batchId: 90001,
+          tmpType: 4003,
+          ext: {
+            cyclicNote: {
+              taskList: [],
+            },
+          },
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.deepEqual(merged.actTot.map[90001].ext.cyclicNote.taskList, []);
+});
+
+test("mergeGameSync preserves cyclic note taskList when update omits it and merges other cyclic note fields", () => {
+  const base = {
+    actTot: {
+      map: {
+        90001: {
+          batchId: 90001,
+          tmpType: 4003,
+          ext: {
+            cyclicNote: {
+              taskList: [1001, 1002, 1003],
+              phase: "waiting",
+              lastUpdated: "old",
+            },
+          },
+        },
+      },
+    },
+  };
+  const update = {
+    actTot: {
+      map: {
+        90001: {
+          batchId: 90001,
+          tmpType: 4003,
+          ext: {
+            cyclicNote: {
+              phase: "ready",
+              cycleCount: 2,
+            },
+          },
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.deepEqual(merged.actTot.map[90001].ext.cyclicNote.taskList, [1001, 1002, 1003]);
+  assert.equal(merged.actTot.map[90001].ext.cyclicNote.phase, "ready");
+  assert.equal(merged.actTot.map[90001].ext.cyclicNote.cycleCount, 2);
+});
+
 test("mergeGameSync clears cyclic story orders when update explicitly sends empty orderInfo", () => {
   const base = {
     actTot: {
