@@ -10,3 +10,4 @@ xjskp-sync-multi/bin/
 release/
 *.log
 docs/process-dialogue/raw/
+.worktrees/
