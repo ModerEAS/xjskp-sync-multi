@@ -474,7 +474,7 @@ function renderQueue() {
     return;
   }
   const byArea = new Map(rows.map((row) => [row.area, row]));
-  const modules = QUEUE_MODULE_GROUPS[activeTab] || QUEUE_MODULE_GROUPS.common;
+  const modules = getQueueModulesForTab(activeTab, byArea);
   $("queueMatrix").innerHTML = modules.map((module, index) => {
     const row = findQueueRow(byArea, module);
     const layoutClass = `queue-layout-${activeTab}-${index + 1}`;
@@ -502,6 +502,21 @@ function updateQueueTabs(activeTab) {
     button.classList.toggle("active", isActive);
     button.setAttribute("aria-selected", isActive ? "true" : "false");
   });
+}
+
+function getQueueModulesForTab(activeTab, byArea) {
+  const modules = QUEUE_MODULE_GROUPS[activeTab] || QUEUE_MODULE_GROUPS.common;
+  if (activeTab !== "secondary" || !shouldShowCyclicNoteQueueCard(byArea)) {
+    return modules;
+  }
+  return [
+    ...modules,
+    { area: "花笺集芳", render: renderCyclicNoteQueueCard },
+  ];
+}
+
+function shouldShowCyclicNoteQueueCard(byArea) {
+  return state.gardenData?.cyclicNote?.active === true || byArea.has("花笺集芳");
 }
 
 function renderAutomationStopBanner() {
@@ -620,7 +635,7 @@ function parseStatusTime(value) {
 }
 
 function findQueueRow(byArea, module) {
-  const keys = [module.label, ...(module.aliases || [])];
+  const keys = [module.label, module.area, ...(module.aliases || [])].filter(Boolean);
   for (const key of keys) {
     const row = byArea.get(key);
     if (row) return row;
@@ -630,6 +645,52 @@ function findQueueRow(byArea, module) {
 
 function isFlowerRackModule(module, row) {
   return module?.label === "花架金币" || row?.area === "花架金币";
+}
+
+function renderCyclicNoteQueueCard(row, layoutClass = "") {
+  const cyclicNote = row?.cyclicNote || state.gardenData?.cyclicNote || {};
+  const taskSlots = Array.isArray(cyclicNote.taskSlots) ? cyclicNote.taskSlots : [];
+  const visibleTasks = taskSlots.slice(0, 3);
+  const pendingCount = row?.pending ?? cyclicNote.pendingReceiveActions?.length ?? 0;
+  const stateClass = pendingCount > 0 ? "pending" : "idle";
+  const phaseText = cyclicNote.phaseText || (cyclicNote.active ? "活动进行中" : "活动未开启");
+  const statusText = row?.status || cyclicNote.reasonText || phaseText;
+  const taskLines = visibleTasks.length
+    ? visibleTasks.map((task) => renderCyclicNoteTaskLine(task)).join("")
+    : `<div class="cyclic-note-task-line"><span>暂无当前任务</span></div>`;
+
+  return `
+    <div class="queue-card ${stateClass} ${layoutClass}">
+      <strong>花笺集芳</strong>
+      <span>${pendingCount} 项可领取</span>
+      ${renderQueueStats([
+        ["阶段", phaseText],
+        ["当前任务", visibleTasks.length],
+        ["集芳笺", cyclicNote.score],
+      ])}
+      <small>${escapeHtml(statusText)}</small>
+      <div class="cyclic-note-task-list">
+        ${taskLines}
+      </div>
+      ${renderQueueNote(row?.rule || cyclicNote.autoReceiveRule)}
+    </div>
+  `;
+}
+
+function renderCyclicNoteTaskLine(task) {
+  const qualityText = task.qualityText || (task.quality ? `${task.quality}星` : `任务 ${valueOrDash(task.taskId)}`);
+  const desc = task.desc || "暂无任务描述";
+  const progressText = task.progressText || formatPair(task.current, task.target) || "-";
+  const rewardText = task.rewardText || "-";
+  const statusText = task.statusText || task.status || "-";
+  return `
+    <div class="cyclic-note-task-line">
+      <strong>${escapeHtml(qualityText)}</strong>
+      <span>${escapeHtml(desc)}</span>
+      <em>${escapeHtml(progressText)}</em>
+      <small>${escapeHtml(`${rewardText} / ${statusText}`)}</small>
+    </div>
+  `;
 }
 
 function renderFlowerRackQueueCard(row, layoutClass = "") {

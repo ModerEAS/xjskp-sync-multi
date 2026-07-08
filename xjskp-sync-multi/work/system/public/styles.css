@@ -901,6 +901,59 @@ pre {
   line-height: 1.35;
 }
 
+.cyclic-note-task-list {
+  display: grid;
+  gap: 6px;
+}
+
+.cyclic-note-task-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  border-top: 1px solid rgba(121, 230, 214, 0.14);
+  padding-top: 6px;
+}
+
+.cyclic-note-task-line:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.cyclic-note-task-line strong,
+.cyclic-note-task-line span,
+.cyclic-note-task-line em,
+.cyclic-note-task-line small {
+  min-width: 0;
+}
+
+.cyclic-note-task-line strong {
+  color: #e8f5f2;
+  font-size: 12px;
+}
+
+.cyclic-note-task-line span {
+  grid-column: 1 / -1;
+  color: #b7d8d3;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.cyclic-note-task-line em {
+  display: block;
+  max-height: none;
+  color: #79e6d6;
+  font-size: 11px;
+  font-style: normal;
+  line-height: 1.35;
+  -webkit-line-clamp: unset;
+}
+
+.cyclic-note-task-line small {
+  color: var(--muted);
+  font-size: 11px;
+  text-align: right;
+}
+
 .queue-stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
