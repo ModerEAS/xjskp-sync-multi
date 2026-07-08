@@ -97,6 +97,11 @@ import {
   getAutoSubmitMainTaskActions,
   summarizeMainTaskStatus,
 } from "./main-task-state.mjs";
+import {
+  CYCLIC_NOTE_IFACES,
+  getAutoReceiveCyclicNoteActions,
+  summarizeCyclicNoteStatus,
+} from "./cyclic-note-state.mjs";
 
 const PLANT_SELECTION_RULE_TEXT = "palace order flower shortages first, then owned flower inventory count ascending, then flowerId ascending";
 const DEFAULT_PROFILE_SETTINGS = {
@@ -326,7 +331,9 @@ const SESSION_EXPIRED_EXIT_CODE = 42;
 const EXPERIENCE_GUARD_EXIT_CODE = 43;
 const EXPERIENCE_GUARD_THRESHOLD_REMAINING_EXP = 2000;
 const SESSION_EXPIRED_STOP_MESSAGE = "检测到账号在其他设备登录或会话已失效，自动化循环已自动停止。";
+const CYCLIC_NOTE_ENTER_IFACE = CYCLIC_NOTE_IFACES.enter;
 const EXPERIENCE_REWARD_IFACES = new Set([
+  CYCLIC_NOTE_IFACES.recvTaskRwd,
   "gs.orderFlower.finishOrder",
   "gs.orderCustomer.genOrder",
   "gs.orderCustomer.finishOrder",
@@ -1846,6 +1853,37 @@ async function refreshLazySync(ws, gsToken, syncValue, label = "lazySyncRefresh"
   if (options.log !== false) {
     console.log(JSON.stringify({ step: label, iface: "gs.usr.lazySync", dsName: lazy.dsName, err: null }));
   }
+  return next;
+}
+
+async function refreshCyclicNoteStatus(
+  ws,
+  gsToken,
+  syncValue,
+  batchId,
+  cycle = null,
+  step = "cyclicNoteStatusRefresh",
+) {
+  const enter = await requestSync(
+    ws,
+    gsToken,
+    CYCLIC_NOTE_ENTER_IFACE,
+    { batchId },
+    "Cyclic note enter failed",
+  );
+  const next = enter.value ? mergeLandSync(syncValue, enter.value) : syncValue;
+  const status = summarizeCyclicNoteStatus(next);
+  console.log(JSON.stringify({
+    step,
+    cycle,
+    iface: CYCLIC_NOTE_ENTER_IFACE,
+    batchId,
+    status: status.reason,
+    active: status.active,
+    phase: status.phase,
+    dsName: enter.dsName,
+    err: null,
+  }));
   return next;
 }
 
@@ -4325,6 +4363,164 @@ async function autoSubmitMainTasks(ws, gsToken, syncValue, cycle = null) {
   };
 }
 
+async function autoHandleCyclicNote(ws, gsToken, syncValue, cycle = null) {
+  const initialStatus = summarizeCyclicNoteStatus(syncValue);
+  if (!initialStatus.exists || initialStatus.reason === "unknown") {
+    console.log(JSON.stringify({
+      step: "cyclicNoteSkip",
+      cycle,
+      reason: initialStatus.reason || "unknown",
+      reasonText: initialStatus.reasonText,
+      phase: initialStatus.phase,
+      batchId: initialStatus.batchId,
+    }));
+    return {
+      syncValue,
+      actionCount: 0,
+      receivedCount: 0,
+      failedCount: 0,
+      actions: [],
+      failedActions: [],
+      status: initialStatus,
+    };
+  }
+
+  if (!initialStatus.active) {
+    console.log(JSON.stringify({
+      step: "cyclicNoteSkip",
+      cycle,
+      reason: "inactive",
+      reasonText: initialStatus.reasonText,
+      phase: initialStatus.phase,
+      batchId: initialStatus.batchId,
+    }));
+    return {
+      syncValue,
+      actionCount: 0,
+      receivedCount: 0,
+      failedCount: 0,
+      actions: [],
+      failedActions: [],
+      status: initialStatus,
+    };
+  }
+
+  if (!initialStatus.batchId) {
+    console.log(JSON.stringify({
+      step: "cyclicNoteSkip",
+      cycle,
+      reason: "missing-batch-id",
+      reasonText: "cyclic note batchId missing",
+      phase: initialStatus.phase,
+      batchId: initialStatus.batchId,
+    }));
+    return {
+      syncValue,
+      actionCount: 0,
+      receivedCount: 0,
+      failedCount: 0,
+      actions: [],
+      failedActions: [],
+      status: initialStatus,
+    };
+  }
+
+  let next = await refreshCyclicNoteStatus(
+    ws,
+    gsToken,
+    syncValue,
+    initialStatus.batchId,
+    cycle,
+    "cyclicNoteStatusRefresh",
+  );
+  let status = summarizeCyclicNoteStatus(next);
+  const actions = getAutoReceiveCyclicNoteActions(status).slice(0, 3);
+  const receivedActions = [];
+  const failedActions = [];
+
+  console.log(JSON.stringify({
+    step: "cyclicNoteActionPlan",
+    cycle,
+    batchId: status.batchId,
+    actionCount: actions.length,
+    taskIds: actions.map((action) => action.taskId),
+  }));
+
+  for (const action of actions) {
+    try {
+      const rsp = await requestSync(
+        ws,
+        gsToken,
+        CYCLIC_NOTE_IFACES.recvTaskRwd,
+        {
+          batchId: action.batchId,
+          taskId: action.taskId,
+        },
+        "Cyclic note task reward failed",
+      );
+      next = rsp.value ? mergeLandSync(next, rsp.value) : next;
+      receivedActions.push(action);
+      console.log(JSON.stringify({
+        step: "cyclicNoteRecvTaskRwdDone",
+        cycle,
+        batchId: action.batchId,
+        taskId: action.taskId,
+        slotIndex: action.slotIndex,
+        iface: CYCLIC_NOTE_IFACES.recvTaskRwd,
+        dsName: rsp.dsName,
+        err: null,
+      }));
+      next = await refreshCyclicNoteStatus(
+        ws,
+        gsToken,
+        next,
+        action.batchId,
+        cycle,
+        "cyclicNoteEnterAfterRecv",
+      );
+      status = summarizeCyclicNoteStatus(next);
+    } catch (err) {
+      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
+      const failedAction = {
+        ...action,
+        iface: CYCLIC_NOTE_IFACES.recvTaskRwd,
+        reason: "recv-task-rwd-failed",
+        message: err.message,
+      };
+      failedActions.push(failedAction);
+      console.log(JSON.stringify({
+        step: "cyclicNoteRecvTaskRwdFailed",
+        cycle,
+        batchId: action.batchId,
+        taskId: action.taskId,
+        slotIndex: action.slotIndex,
+        iface: CYCLIC_NOTE_IFACES.recvTaskRwd,
+        reason: failedAction.reason,
+        message: err.message,
+      }));
+      return {
+        syncValue: next,
+        actionCount: actions.length,
+        receivedCount: receivedActions.length,
+        failedCount: failedActions.length,
+        actions: receivedActions,
+        failedActions,
+        status,
+      };
+    }
+  }
+
+  return {
+    syncValue: next,
+    actionCount: actions.length,
+    receivedCount: receivedActions.length,
+    failedCount: failedActions.length,
+    actions: receivedActions,
+    failedActions,
+    status,
+  };
+}
+
 function parseNumberList(value) {
   if (!value) return [];
   return String(value)
@@ -5958,6 +6154,11 @@ function printSummary(step, cycle, syncValue, extra = {}) {
     ordinaryResidentOrderSubmittedCount: extra.ordinaryResidentOrderSubmittedCount ?? 0,
     palaceOrderSubmittedCount: extra.palaceOrderSubmittedCount ?? 0,
     mainTaskSubmittedCount: extra.mainTaskSubmittedCount ?? 0,
+    cyclicNoteActionCount: extra.cyclicNoteActionCount ?? 0,
+    cyclicNoteReceivedCount: extra.cyclicNoteReceivedCount ?? 0,
+    cyclicNoteFailedCount: extra.cyclicNoteFailedCount ?? 0,
+    cyclicNoteActions: extra.cyclicNoteActions ?? [],
+    cyclicNoteFailedActions: extra.cyclicNoteFailedActions ?? [],
     customerOrderActionCount: extra.customerOrderActionCount ?? 0,
     flowerRackActionCount: extra.flowerRackActionCount ?? 0,
     flowerRackGoldReceivedCount: extra.flowerRackGoldReceivedCount ?? 0,
@@ -6220,6 +6421,8 @@ function writeStatusDocuments(syncValue, context = {}) {
   const customerOrderActions = getAutoSubmitCustomerOrderActions(customerStatus);
   const palaceOrderActions = getAutoSubmitPalaceOrderActions(palaceStatus);
   const mainTaskActions = getAutoSubmitMainTaskActions(mainTaskStatus);
+  const cyclicNoteStatus = summarizeCyclicNoteStatus(syncValue);
+  const cyclicNoteActions = getAutoReceiveCyclicNoteActions(cyclicNoteStatus).slice(0, 3);
   const decoratedCustomerOrderActions = customerOrderActions.map((action) => ({
     ...action,
     ...describeCustomerOrderAction(action),
@@ -6265,6 +6468,18 @@ function writeStatusDocuments(syncValue, context = {}) {
     rule: `距离升级剩余经验 <= ${experienceGuard.thresholdRemainingExp} 时停止收益类自动任务，只保留状态刷新；百分比仅用于显示`,
     state: experienceGuard.blocked ? "blocked" : "idle",
   };
+  const cyclicNoteAutomationRow = cyclicNoteStatus.active
+    ? {
+      area: "花笺集芳",
+      pending: cyclicNoteActions.length,
+      status: cyclicNoteStatus.active
+        ? `可领取 ${cyclicNoteActions.length} / 当前任务 ${cyclicNoteStatus.taskSlots.length}`
+        : cyclicNoteStatus.reasonText,
+      rule: "活动进行期仅领取当前3个槽位中已完成未领取任务；不刷新星级、不解锁、不立即完成",
+      state: cyclicNoteActions.length ? "pending" : "idle",
+      cyclicNote: cyclicNoteStatus,
+    }
+    : null;
   const automationRows = [
     experienceGuardAutomationRow,
     plantingAutomationRow,
@@ -6352,6 +6567,7 @@ function writeStatusDocuments(syncValue, context = {}) {
       rule: "右下角悬浮面板 -> 商城 -> 材料；仅当前可买项全部为金币且金币足够时才全部购买",
     },
   ];
+  if (cyclicNoteAutomationRow) automationRows.push(cyclicNoteAutomationRow);
 
   const cultivatedInventory = decoratedInventory.filter((item) => item.cultivated);
   const uncultivatedInventory = sortUncultivatedFlowerInventory(decoratedInventory.filter((item) => !item.cultivated));
@@ -7115,6 +7331,16 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       pendingMainTaskActions: mainTaskActions,
       ...mainTaskStatus,
     },
+    cyclicNote: {
+      autoReceiveRule: "Active phase only: receive completed-but-unclaimed tasks from the current 3 slots; forbids refresh, unlock, direct finish, gift, box, and shop actions.",
+      pendingReceiveActions: cyclicNoteActions,
+      actionCount: context.summary?.cyclicNoteActionCount ?? 0,
+      receivedCount: context.summary?.cyclicNoteReceivedCount ?? 0,
+      failedCount: context.summary?.cyclicNoteFailedCount ?? 0,
+      actions: context.summary?.cyclicNoteActions ?? [],
+      failedActions: context.summary?.cyclicNoteFailedActions ?? [],
+      ...cyclicNoteStatus,
+    },
     customerOrders: {
       autoSubmitRule: "submit or make customer orders regardless of double gold; temporary out of stock follows flower activation and stock rules",
       pendingCustomerOrderActions: decoratedCustomerOrderActions,
@@ -7230,6 +7456,9 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       ordinaryResidentOrderCompletedCountSourceText: orderStatus.ordinary?.completedCountSourceText ?? null,
       palaceOrderSubmittedCount: context.summary?.palaceOrderSubmittedCount ?? 0,
       mainTaskSubmittedCount: context.summary?.mainTaskSubmittedCount ?? 0,
+      cyclicNoteActionCount: context.summary?.cyclicNoteActionCount ?? 0,
+      cyclicNoteReceivedCount: context.summary?.cyclicNoteReceivedCount ?? 0,
+      cyclicNoteFailedCount: context.summary?.cyclicNoteFailedCount ?? 0,
       customerOrderActionCount: context.summary?.customerOrderActionCount ?? 0,
       flowerRackActionCount: context.summary?.flowerRackActionCount ?? 0,
       flowerRackGoldReceivedCount: context.summary?.flowerRackGoldReceivedCount ?? 0,
@@ -7969,6 +8198,13 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle) {
     return mainTasks;
   });
 
+  let cyclicNote = { actionCount: 0, receivedCount: 0, failedCount: 0, actions: [], failedActions: [] };
+  cyclicNote = await runCycleStep("cyclicNoteHandleError", cyclicNote, async () => {
+    cyclicNote = await autoHandleCyclicNote(ws, gsToken, syncValue, cycle);
+    syncValue = cyclicNote.syncValue;
+    return cyclicNote;
+  });
+
   if (syncRef.current) syncValue = mergeExperienceSync(syncValue, syncRef.current);
   if (getState(syncValue).land.rows.some((row) => row.state === 1)) {
     cycleWaterDecision = buildWaterDecision(getPlantWaterRefillContext(syncValue), {
@@ -7999,6 +8235,11 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle) {
     palaceOrderSubmittedActions: palaceOrders.submittedActions,
     mainTaskSubmittedCount: mainTasks.submittedCount,
     mainTaskSubmittedActions: mainTasks.submittedActions,
+    cyclicNoteActionCount: cyclicNote.actionCount,
+    cyclicNoteReceivedCount: cyclicNote.receivedCount,
+    cyclicNoteFailedCount: cyclicNote.failedCount,
+    cyclicNoteActions: cyclicNote.actions,
+    cyclicNoteFailedActions: cyclicNote.failedActions,
     customerOrderActionCount: customerOrders.actionCount,
     customerOrderActions: customerOrders.actions,
     fmlLandScanned: fmlLand.scanned,

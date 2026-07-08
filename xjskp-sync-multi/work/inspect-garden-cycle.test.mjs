@@ -7,6 +7,10 @@ import test from "node:test";
 import { ITEM_IDS } from "./garden-state.mjs";
 import { TARGET_FLOWER_RACK_ART_ID } from "./flower-rack-state.mjs";
 import {
+  CYCLIC_NOTE_ACTIVITY_TYPE,
+  loadCyclicNoteConfig,
+} from "./cyclic-note-state.mjs";
+import {
   RESIDENT_ORDER_MAIN_TASK_TYPES,
   loadMainTaskConfig,
 } from "./main-task-state.mjs";
@@ -256,6 +260,114 @@ function getLevelUpMainTaskForTest() {
     .find((row) => Number(row.type) === 2 && Number(row.value) >= 4);
   assert.ok(task, "expected bundled c_task_main to contain a level-up task");
   return task;
+}
+
+function getCyclicNoteTasksForTest(count = 2) {
+  const config = loadCyclicNoteConfig();
+  const tasks = [...config.actCyclicNote.values()]
+    .map((row) => ({
+      id: Number(row.id),
+      value: Number(row.value),
+      type: Number(row.type),
+    }))
+    .filter((row) => Number.isFinite(row.id) && Number.isFinite(row.value) && row.value > 0)
+    .sort((a, b) => a.id - b.id);
+  assert.ok(tasks.length >= count, `expected bundled c_actCyclicNote to contain at least ${count} tasks`);
+  return tasks.slice(0, count);
+}
+
+function makeCyclicNoteSync({
+  batchId = 88001,
+  includeBatchId = true,
+  mapKey = null,
+  phase = 2,
+  taskList = [],
+  progress = {},
+  recvMap = {},
+  score = 7,
+} = {}) {
+  const act = {
+    tmpId: CYCLIC_NOTE_ACTIVITY_TYPE,
+    tmpType: CYCLIC_NOTE_ACTIVITY_TYPE,
+    phase,
+    score,
+    ext: {
+      cyclicNote: {
+        taskList,
+        progress,
+        recvMap,
+      },
+    },
+  };
+  if (includeBatchId) {
+    act.batchId = batchId;
+  }
+  return {
+    actTot: {
+      map: {
+        [mapKey ?? (includeBatchId ? batchId : "cyclic-note-test")]: act,
+      },
+    },
+  };
+}
+
+const FORBIDDEN_CYCLIC_NOTE_ACTIONS = new Set([
+  "reRandomTask",
+  "unlockTaskSlot",
+  "directRecvTaskRwd",
+  "giftBuy",
+  "recv",
+  "resetGiftCd",
+]);
+
+function makeCyclicNoteRequestFixture({
+  refreshSync,
+  enterResponses = [],
+  recvTaskRwdResponses = [],
+  lazySyncResponses = [],
+}) {
+  const requestLog = [];
+  const enterQueue = [...enterResponses];
+  const recvQueue = [...recvTaskRwdResponses];
+  const lazySyncQueue = [...lazySyncResponses];
+
+  const takeResponse = (queue, fallback, args) => {
+    if (!queue.length) return fallback;
+    const next = queue.shift();
+    if (typeof next === "function") return next(args);
+    return next;
+  };
+
+  return {
+    requestLog,
+    ws: {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface.startsWith("gs.actCyclicNote.")) {
+          const actionName = iface.slice("gs.actCyclicNote.".length);
+          assert.equal(
+            FORBIDDEN_CYCLIC_NOTE_ACTIONS.has(actionName),
+            false,
+            `forbidden cyclic note iface ${iface}`,
+          );
+        }
+        if (iface === "gs.usrLand.refresh") return raw(refreshSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.actCyclicNote.enter") {
+          return raw(takeResponse(enterQueue, refreshSync, args));
+        }
+        if (iface === "gs.actCyclicNote.recvTaskRwd") {
+          const response = takeResponse(recvQueue, {}, args);
+          if (response instanceof Error) throw response;
+          return raw(response);
+        }
+        if (iface === "gs.usr.lazySync") {
+          return raw(takeResponse(lazySyncQueue, {}, args));
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    },
+  };
 }
 
 test("summarizeAccountLevel reads current exp from usrTot lvlExp", async () => {
@@ -7944,6 +8056,464 @@ test("runGardenCycle does not submit ordinary resident orders for non-resident o
     }
   } finally {
     Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle receives one ready cyclic note task and re-enters after success", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-receive-"));
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-note-receive-cycle-test=${Date.now()}`);
+    const [readyTask] = getCyclicNoteTasksForTest(1);
+    const batchId = 88001;
+    const initialSync = {
+      ...makeSync({}, 0),
+      ...makeCyclicNoteSync({
+        batchId,
+        taskList: [readyTask.id],
+        progress: { [readyTask.id]: readyTask.value },
+        recvMap: {},
+      }),
+    };
+    const afterReceiveEnterSync = {
+      ...makeSync({}, 0),
+      ...makeCyclicNoteSync({
+        batchId,
+        taskList: [readyTask.id],
+        progress: { [readyTask.id]: readyTask.value },
+        recvMap: { [readyTask.id]: 1 },
+      }),
+    };
+    const { requestLog, ws } = makeCyclicNoteRequestFixture({
+      refreshSync: initialSync,
+      enterResponses: [initialSync, afterReceiveEnterSync],
+      recvTaskRwdResponses: [{}],
+      lazySyncResponses: [{}],
+    });
+
+    const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", initialSync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((entry) => entry.iface.startsWith("gs.actCyclicNote."))
+        .map((entry) => [entry.iface, entry.args]),
+      [
+        ["gs.actCyclicNote.enter", { batchId }],
+        ["gs.actCyclicNote.recvTaskRwd", { batchId, taskId: readyTask.id }],
+        ["gs.actCyclicNote.enter", { batchId }],
+      ],
+    );
+    assert.equal(result.actTot.map[batchId].ext.cyclicNote.recvMap[readyTask.id], 1);
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.cyclicNoteReceivedCount, 1);
+    assert.equal(statusJson.cyclicNote.receivedCount, 1);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle does not receive a second cyclic note task in the same cycle after post-receive enter refresh", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-single-receive-"));
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-note-single-receive-cycle-test=${Date.now()}`);
+    const [firstTask, secondTask] = getCyclicNoteTasksForTest(2);
+    const batchId = 88002;
+    const initialSync = {
+      ...makeSync({}, 0),
+      ...makeCyclicNoteSync({
+        batchId,
+        taskList: [firstTask.id],
+        progress: { [firstTask.id]: firstTask.value },
+        recvMap: {},
+      }),
+    };
+    const afterReceiveEnterSync = {
+      ...makeSync({}, 0),
+      ...makeCyclicNoteSync({
+        batchId,
+        taskList: [secondTask.id],
+        progress: { [secondTask.id]: secondTask.value },
+        recvMap: { [firstTask.id]: 1 },
+      }),
+    };
+    const { requestLog, ws } = makeCyclicNoteRequestFixture({
+      refreshSync: initialSync,
+      enterResponses: [initialSync, afterReceiveEnterSync],
+      recvTaskRwdResponses: [{}],
+      lazySyncResponses: [{}],
+    });
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", initialSync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((entry) => entry.iface.startsWith("gs.actCyclicNote."))
+        .map((entry) => [entry.iface, entry.args]),
+      [
+        ["gs.actCyclicNote.enter", { batchId }],
+        ["gs.actCyclicNote.recvTaskRwd", { batchId, taskId: firstTask.id }],
+        ["gs.actCyclicNote.enter", { batchId }],
+      ],
+    );
+    assert.deepEqual(
+      requestLog
+        .filter((entry) => entry.iface === "gs.actCyclicNote.recvTaskRwd")
+        .map((entry) => entry.args),
+      [
+        { batchId, taskId: firstTask.id },
+      ],
+    );
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle records one failed cyclic note receive action and stops further receives for the cycle", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-failed-receive-"));
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-note-failed-receive-cycle-test=${Date.now()}`);
+    const [firstTask, secondTask] = getCyclicNoteTasksForTest(2);
+    const batchId = 88003;
+    const initialSync = {
+      ...makeSync({}, 0),
+      ...makeCyclicNoteSync({
+        batchId,
+        taskList: [firstTask.id, secondTask.id],
+        progress: {
+          [firstTask.id]: firstTask.value,
+          [secondTask.id]: secondTask.value,
+        },
+        recvMap: {},
+      }),
+    };
+    const { requestLog, ws } = makeCyclicNoteRequestFixture({
+      refreshSync: initialSync,
+      enterResponses: [initialSync],
+      recvTaskRwdResponses: [new Error("cyclic note receive failed"), {}],
+      lazySyncResponses: [{}, {}],
+    });
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", initialSync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((entry) => entry.iface === "gs.actCyclicNote.recvTaskRwd")
+        .map((entry) => entry.args),
+      [
+        { batchId, taskId: firstTask.id },
+      ],
+    );
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.cyclicNote.failedActions.length, 1);
+    assert.equal(statusJson.cyclicNote.failedActions[0].taskId, firstTask.id);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle writes active cyclic note status JSON and automation queue details", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-status-json-"));
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-note-status-json-cycle-test=${Date.now()}`);
+    const [firstReadyTask, pendingTask, secondReadyTask] = getCyclicNoteTasksForTest(3);
+    const batchId = 88007;
+    const initialSync = {
+      ...makeSync({}, 0),
+      ...makeCyclicNoteSync({
+        batchId,
+        taskList: [firstReadyTask.id, pendingTask.id, secondReadyTask.id],
+        progress: {
+          [firstReadyTask.id]: firstReadyTask.value,
+          [pendingTask.id]: Math.max(0, pendingTask.value - 1),
+          [secondReadyTask.id]: secondReadyTask.value,
+        },
+        recvMap: {},
+      }),
+    };
+    const { ws } = makeCyclicNoteRequestFixture({
+      refreshSync: initialSync,
+      enterResponses: [initialSync],
+      recvTaskRwdResponses: [new Error("cyclic note receive failed")],
+      lazySyncResponses: [{}],
+    });
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", initialSync, 1);
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.cyclicNote.active, true);
+    assert.equal(typeof statusJson.cyclicNote.autoReceiveRule, "string");
+    assert.match(statusJson.cyclicNote.autoReceiveRule, /active phase only/i);
+    assert.match(statusJson.cyclicNote.autoReceiveRule, /forbid(?:s)? refresh, unlock, direct finish, gift, box, and shop actions/i);
+    assert.equal(Array.isArray(statusJson.cyclicNote.pendingReceiveActions), true);
+    assert.equal(statusJson.cyclicNote.pendingReceiveActions.length <= 3, true);
+    assert.deepEqual(
+      statusJson.cyclicNote.pendingReceiveActions.map((action) => action.taskId),
+      [firstReadyTask.id, secondReadyTask.id],
+    );
+    assert.deepEqual(
+      {
+        cyclicNoteActionCount: statusJson.summary.cyclicNoteActionCount,
+        cyclicNoteReceivedCount: statusJson.summary.cyclicNoteReceivedCount,
+        cyclicNoteFailedCount: statusJson.summary.cyclicNoteFailedCount,
+      },
+      {
+        cyclicNoteActionCount: 2,
+        cyclicNoteReceivedCount: 0,
+        cyclicNoteFailedCount: 1,
+      },
+    );
+
+    const cyclicNoteRows = statusJson.automationQueue.rows.filter((row) => row.area === "花笺集芳");
+    assert.equal(cyclicNoteRows.length, 1);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle does not call cyclic note recvTaskRwd for inactive phase, missing batchId, or missing task config", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-no-recv-"));
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-note-no-recv-cycle-test=${Date.now()}`);
+    const [readyTask] = getCyclicNoteTasksForTest(1);
+    const missingTaskId = readyTask.id + 999999;
+    const cases = [
+      {
+        name: "inactive-phase",
+        sync: {
+          ...makeSync({}, 0),
+          ...makeCyclicNoteSync({
+            batchId: 88004,
+            phase: 1,
+            taskList: [readyTask.id],
+            progress: { [readyTask.id]: readyTask.value },
+            recvMap: {},
+          }),
+        },
+      },
+      {
+        name: "missing-batch-id",
+        sync: {
+          ...makeSync({}, 0),
+          ...makeCyclicNoteSync({
+            includeBatchId: false,
+            mapKey: "missing-batch-id",
+            taskList: [readyTask.id],
+            progress: { [readyTask.id]: readyTask.value },
+            recvMap: {},
+          }),
+        },
+      },
+      {
+        name: "missing-task-config",
+        sync: {
+          ...makeSync({}, 0),
+          ...makeCyclicNoteSync({
+            batchId: 88005,
+            taskList: [missingTaskId],
+            progress: { [missingTaskId]: readyTask.value },
+            recvMap: {},
+          }),
+        },
+      },
+    ];
+
+    for (const entry of cases) {
+      const { requestLog, ws } = makeCyclicNoteRequestFixture({
+        refreshSync: entry.sync,
+        enterResponses: [entry.sync],
+        lazySyncResponses: [{}],
+      });
+      await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", entry.sync, 1);
+      assert.equal(
+        requestLog.some((item) => item.iface === "gs.actCyclicNote.recvTaskRwd"),
+        false,
+        `${entry.name} should not request gs.actCyclicNote.recvTaskRwd`,
+      );
+    }
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle omits cyclic note automation queue rows when the activity is not active", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-inactive-status-json-"));
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-note-inactive-status-json-cycle-test=${Date.now()}`);
+    const [readyTask] = getCyclicNoteTasksForTest(1);
+    const initialSync = {
+      ...makeSync({}, 0),
+      ...makeCyclicNoteSync({
+        batchId: 88008,
+        phase: 1,
+        taskList: [readyTask.id],
+        progress: { [readyTask.id]: readyTask.value },
+        recvMap: {},
+      }),
+    };
+    const { ws } = makeCyclicNoteRequestFixture({
+      refreshSync: initialSync,
+      enterResponses: [initialSync],
+      lazySyncResponses: [{}],
+    });
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", initialSync, 1);
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(
+      statusJson.automationQueue.rows.some((row) => row.area === "花笺集芳"),
+      false,
+    );
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle stops with experience-guard before cyclic note recvTaskRwd", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-experience-guard-"));
+  const oldEnv = { ...process.env };
+  const oldLog = console.log;
+  const logs = [];
+  console.log = (line = "") => {
+    logs.push(String(line));
+  };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const {
+      EXPERIENCE_GUARD_EXIT_CODE,
+      classifyAutomationError,
+      runGardenCycle,
+    } = await import(`./inspect-garden-dryrun.mjs?cyclic-note-experience-guard-cycle-test=${Date.now()}`);
+    const [readyTask] = getCyclicNoteTasksForTest(1);
+    const initialSync = {
+      ...makeSync({}, 0),
+      ...makeCyclicNoteSync({
+        batchId: 88006,
+        taskList: [readyTask.id],
+        progress: { [readyTask.id]: readyTask.value },
+        recvMap: {},
+      }),
+    };
+    initialSync.$usrTot.data.lvlExp = 9998000;
+    initialSync.$usrTot.data.nextExp = 10000000;
+    const { requestLog, ws } = makeCyclicNoteRequestFixture({
+      refreshSync: initialSync,
+      enterResponses: [initialSync],
+      lazySyncResponses: [{
+        $usrTot: {
+          oi: {
+            bi: {
+              [ITEM_IDS.EXPERIENCE]: 1000,
+            },
+          },
+        },
+      }],
+    });
+
+    let caught = null;
+    try {
+      await runGardenCycle(withDefaultExperienceLazySync(ws, { allowUnknownExperience: true }), "test-token", initialSync, 1);
+    } catch (err) {
+      caught = err;
+    }
+
+    assert.ok(caught, "expected experience guard to stop cyclic note reward handling");
+    const classified = classifyAutomationError(caught);
+    assert.equal(classified.reason, "experience-guard");
+    assert.equal(classified.exitCode, EXPERIENCE_GUARD_EXIT_CODE);
+    assert.equal(requestLog.some((entry) => entry.iface === "gs.usr.lazySync"), true);
+    assert.equal(requestLog.some((entry) => entry.iface === "gs.actCyclicNote.recvTaskRwd"), false);
+
+    const parsedLogs = logs.map((line) => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        return null;
+      }
+    }).filter(Boolean);
+    assert.equal(parsedLogs.some((entry) => entry.step === "experienceGuardActionSkip"), true);
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.experienceGuard.blocked, true);
+    assert.equal(statusJson.summary.automationStopped.reason, "experience-guard");
+  } finally {
+    console.log = oldLog;
     process.env = oldEnv;
     fs.rmSync(outDir, { recursive: true, force: true });
   }

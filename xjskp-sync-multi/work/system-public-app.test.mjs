@@ -99,3 +99,53 @@ test("system UI treats old status as stale after a newer task start or exit", as
   assert.match(app, /const staleStatus = getCurrentStatusStaleInfo\(\)/);
   assert.match(app, /!getCurrentStatusStaleInfo\(\)\s*&&\s*stopped\?\.reason === "session-expired"/s);
 });
+
+test("system UI keeps cyclic-note queue label out of fixed module groups", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+
+  assert.doesNotMatch(app, /common:\s*\[[\s\S]*?label:\s*["']花笺集芳["'][\s\S]*?\]/);
+  assert.doesNotMatch(app, /secondary:\s*\[[\s\S]*?label:\s*["']花笺集芳["'][\s\S]*?\]/);
+});
+
+test("system UI selects queue modules through helper function", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+
+  assert.match(app, /function getQueueModulesForTab\(/);
+  assert.ok((app.match(/getQueueModulesForTab\(/g) || []).length >= 2);
+});
+
+test("system UI includes cyclic note queue renderer hook", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+
+  assert.match(app, /function renderCyclicNoteQueueCard\(/);
+  assert.match(app, /renderCyclicNoteQueueCard\(/);
+});
+
+test("system UI gates cyclic-note queue entry by active state or area", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+
+  assert.match(app, /function shouldShowCyclicNoteQueueCard\(/);
+  assert.match(app, /gardenData\?\.cyclicNote\?\.active/);
+  assert.match(app, /(byArea\.has\(\s*["']花笺集芳["']\s*\)|area\s*={1,3}\s*["']花笺集芳["'])/);
+});
+
+test("system UI slices cyclic-note task slots to max three", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+
+  assert.match(app, /taskSlots\.slice\(0,\s*3\)/);
+});
+
+test("system UI does not expose forbidden cyclic-note action names", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+  const index = await readFile("work/system/public/index.html", "utf8");
+  const forbiddenActionNames = [
+    "recvTaskRwd",
+    "cyclicNoteRecvTaskRwd",
+    "cyclicNoteEnter",
+    "autoReceiveCyclic",
+  ];
+
+  for (const action of forbiddenActionNames) {
+    assert.doesNotMatch(app, new RegExp(action));
+  }
+});
