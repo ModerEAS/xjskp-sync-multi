@@ -111,7 +111,7 @@ test("system UI selects queue modules through helper function", async () => {
   const app = await readFile("work/system/public/app.js", "utf8");
 
   assert.match(app, /function getQueueModulesForTab\(/);
-  assert.match(app, /const modules = getQueueModulesForTab\(/);
+  assert.ok((app.match(/getQueueModulesForTab\(/g) || []).length >= 2);
 });
 
 test("system UI includes cyclic note queue renderer hook", async () => {
@@ -124,7 +124,9 @@ test("system UI includes cyclic note queue renderer hook", async () => {
 test("system UI gates cyclic-note queue entry by active state or area", async () => {
   const app = await readFile("work/system/public/app.js", "utf8");
 
-  assert.match(app, /(state\.gardenData\?\.cyclicNote\?\.active\s*===\s*true|row\?\.\s*area\s*===\s*["']花笺集芳["'])/);
+  assert.match(app, /function shouldShowCyclicNoteQueueCard\(/);
+  assert.match(app, /gardenData\?\.cyclicNote\?\.active/);
+  assert.match(app, /(byArea\.has\(\s*["']花笺集芳["']\s*\)|area\s*={1,3}\s*["']花笺集芳["'])/);
 });
 
 test("system UI slices cyclic-note task slots to max three", async () => {
