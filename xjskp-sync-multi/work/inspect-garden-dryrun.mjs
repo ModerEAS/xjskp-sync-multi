@@ -6157,6 +6157,8 @@ function printSummary(step, cycle, syncValue, extra = {}) {
     cyclicNoteActionCount: extra.cyclicNoteActionCount ?? 0,
     cyclicNoteReceivedCount: extra.cyclicNoteReceivedCount ?? 0,
     cyclicNoteFailedCount: extra.cyclicNoteFailedCount ?? 0,
+    cyclicNoteActions: extra.cyclicNoteActions ?? [],
+    cyclicNoteFailedActions: extra.cyclicNoteFailedActions ?? [],
     customerOrderActionCount: extra.customerOrderActionCount ?? 0,
     flowerRackActionCount: extra.flowerRackActionCount ?? 0,
     flowerRackGoldReceivedCount: extra.flowerRackGoldReceivedCount ?? 0,
