@@ -6,6 +6,7 @@ import {
 import { getDefaultStaticConfigPath } from "./static-config-path.mjs";
 
 export const CYCLIC_NOTE_IFACES = {
+  enter: "gs.actCyclicNote.enter",
   recvTaskRwd: "gs.actCyclicNote.recvTaskRwd",
 };
 export const CYCLIC_NOTE_ACTIVITY_TYPE = 4002;
@@ -186,16 +187,30 @@ function normalizePhase(act) {
   return "unknown";
 }
 
+function activityTypeValue(act) {
+  return toFiniteNumberOrNull(act?.tmpType)
+    ?? toFiniteNumberOrNull(act?.tmpId)
+    ?? toFiniteNumberOrNull(act?.d?.tmpType)
+    ?? toFiniteNumberOrNull(act?.d?.tmpId);
+}
+
+function activityBatchId(act) {
+  return toFiniteNumberOrNull(act?.batchId) ?? toFiniteNumberOrNull(act?.d?.batchId);
+}
+
+function activityTmpId(act) {
+  return toFiniteNumberOrNull(act?.tmpId)
+    ?? toFiniteNumberOrNull(act?.tmpType)
+    ?? toFiniteNumberOrNull(act?.d?.tmpId)
+    ?? toFiniteNumberOrNull(act?.d?.tmpType);
+}
+
 function getActivities(syncValue) {
   const map = syncValue?.actTot?.map;
   if (!map || typeof map !== "object") return [];
   return Object.values(map)
     .filter((act) => act && typeof act === "object")
-    .filter((act) => {
-      const tmpType = toFiniteNumberOrNull(act.tmpType);
-      const tmpId = toFiniteNumberOrNull(act.tmpId);
-      return tmpType === CYCLIC_NOTE_ACTIVITY_TYPE || tmpId === CYCLIC_NOTE_ACTIVITY_TYPE;
-    });
+    .filter((act) => activityTypeValue(act) === CYCLIC_NOTE_ACTIVITY_TYPE);
 }
 
 function selectCurrentActivity(syncValue) {
@@ -288,6 +303,22 @@ function buildRewards(rewardValue, itemNameMap) {
   };
 }
 
+function statusTextFor(status) {
+  if (status === "canReceive") return "可领取";
+  if (status === "received") return "已领取";
+  if (status === "inProgress") return "进行中";
+  if (status === "empty") return "空槽";
+  return "状态未知";
+}
+
+function qualityFromTaskConfig(taskCfg) {
+  const quality = toFiniteNumberOrNull(taskCfg?.color) ?? toFiniteNumberOrNull(taskCfg?.group);
+  return {
+    quality,
+    qualityText: quality != null ? `${quality}星` : "",
+  };
+}
+
 function buildTaskSlot(taskIdRaw, slotIndex, progressMap, recvMap, config, itemNameMap) {
   const taskId = toFiniteNumberOrNull(taskIdRaw);
   const taskCfg = taskId != null ? getMapValue(config.actCyclicNote, taskId) : null;
@@ -296,7 +327,10 @@ function buildTaskSlot(taskIdRaw, slotIndex, progressMap, recvMap, config, itemN
       slotIndex,
       taskId,
       status: "unknown",
+      statusText: statusTextFor("unknown"),
       desc: "",
+      quality: null,
+      qualityText: "",
       type: null,
       current: taskId != null && progressMap ? toFiniteNumberOrNull(getMapValue(progressMap, taskId)) : null,
       target: null,
@@ -318,11 +352,15 @@ function buildTaskSlot(taskIdRaw, slotIndex, progressMap, recvMap, config, itemN
   if (received) status = "received";
   else if (canReceive) status = "canReceive";
   const { rewards, rewardText } = buildRewards(taskCfg.reward, itemNameMap);
+  const { quality, qualityText } = qualityFromTaskConfig(taskCfg);
 
   return {
     slotIndex,
     taskId,
     status,
+    statusText: statusTextFor(status),
+    quality,
+    qualityText,
     type: toFiniteNumberOrNull(taskCfg.type),
     group: toFiniteNumberOrNull(taskCfg.group),
     color: toFiniteNumberOrNull(taskCfg.color),
@@ -362,7 +400,7 @@ export function summarizeCyclicNoteStatus(syncValue, options = {}) {
     };
   }
 
-  const batchId = toFiniteNumberOrNull(act.batchId);
+  const batchId = activityBatchId(act);
   const taskList = getTaskList(act);
   const progress = getProgressMap(act);
   const recvMap = getRecvMap(act);
@@ -377,7 +415,7 @@ export function summarizeCyclicNoteStatus(syncValue, options = {}) {
   const active = phase === CYCLIC_NOTE_PHASE_ACTIVE;
   const reason = phase === "unknown" ? "unknown" : active ? "active" : "inactive";
 
-  return {
+  const status = {
     exists: true,
     active,
     phase,
@@ -388,7 +426,7 @@ export function summarizeCyclicNoteStatus(syncValue, options = {}) {
         ? `活动阶段 ${phase}`
         : "活动阶段未知",
     batchId,
-    tmpId: toFiniteNumberOrNull(act.tmpId) ?? toFiniteNumberOrNull(act.tmpType),
+    tmpId: activityTmpId(act),
     score: toNumber(act.score ?? act.d?.score, 0),
     scoreItemId: CYCLIC_NOTE_SCORE_ITEM_ID,
     scoreItemName: itemName(CYCLIC_NOTE_SCORE_ITEM_ID, itemNameMap),
@@ -399,6 +437,8 @@ export function summarizeCyclicNoteStatus(syncValue, options = {}) {
     configSourcePath: config.sourcePath || null,
     activityCount: candidates.length,
   };
+  status.pendingReceiveActions = getAutoReceiveCyclicNoteActions(status);
+  return status;
 }
 
 export function getAutoReceiveCyclicNoteActions(status) {
@@ -417,6 +457,8 @@ export function getAutoReceiveCyclicNoteActions(status) {
       taskId: slot.taskId,
       slotIndex: slot.slotIndex,
       scoreItemId: status.scoreItemId,
+      rewardText: slot.rewardText,
+      statusText: slot.statusText,
       reason: "cyclic-note-task-ready",
     }));
 }

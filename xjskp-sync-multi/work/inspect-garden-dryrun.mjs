@@ -331,7 +331,7 @@ const SESSION_EXPIRED_EXIT_CODE = 42;
 const EXPERIENCE_GUARD_EXIT_CODE = 43;
 const EXPERIENCE_GUARD_THRESHOLD_REMAINING_EXP = 2000;
 const SESSION_EXPIRED_STOP_MESSAGE = "检测到账号在其他设备登录或会话已失效，自动化循环已自动停止。";
-const CYCLIC_NOTE_ENTER_IFACE = CYCLIC_NOTE_IFACES.enter || "gs.actCyclicNote.enter";
+const CYCLIC_NOTE_ENTER_IFACE = CYCLIC_NOTE_IFACES.enter;
 const EXPERIENCE_REWARD_IFACES = new Set([
   CYCLIC_NOTE_IFACES.recvTaskRwd,
   "gs.orderFlower.finishOrder",
