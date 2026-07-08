@@ -661,6 +661,14 @@ function mergeActInfo(baseAct = {}, updateAct = {}) {
         out.ext.cyclicStory.orderInfo = baseAct.ext?.cyclicStory?.orderInfo || {};
       }
     }
+    if (baseAct.ext?.cyclicNote || updateAct.ext?.cyclicNote) {
+      out.ext.cyclicNote = mergePlainObject(baseAct.ext?.cyclicNote, updateAct.ext?.cyclicNote);
+      if (hasOwn(updateAct.ext?.cyclicNote, "taskList")) {
+        out.ext.cyclicNote.taskList = updateAct.ext?.cyclicNote?.taskList || [];
+      } else if (hasOwn(baseAct.ext?.cyclicNote, "taskList")) {
+        out.ext.cyclicNote.taskList = baseAct.ext?.cyclicNote?.taskList || [];
+      }
+    }
   }
   return out;
 }
