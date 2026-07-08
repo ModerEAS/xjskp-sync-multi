@@ -8356,6 +8356,8 @@ test("runGardenCycle stops with experience-guard before cyclic note recvTaskRwd"
         recvMap: {},
       }),
     };
+    initialSync.$usrTot.data.lvlExp = 9998000;
+    initialSync.$usrTot.data.nextExp = 10000000;
     const { requestLog, ws } = makeCyclicNoteRequestFixture({
       refreshSync: initialSync,
       enterResponses: [initialSync],
