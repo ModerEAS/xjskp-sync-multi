@@ -6422,7 +6422,7 @@ function writeStatusDocuments(syncValue, context = {}) {
   const palaceOrderActions = getAutoSubmitPalaceOrderActions(palaceStatus);
   const mainTaskActions = getAutoSubmitMainTaskActions(mainTaskStatus);
   const cyclicNoteStatus = summarizeCyclicNoteStatus(syncValue);
-  const cyclicNotePendingActions = getAutoReceiveCyclicNoteActions(cyclicNoteStatus).slice(0, 3);
+  const cyclicNoteActions = getAutoReceiveCyclicNoteActions(cyclicNoteStatus).slice(0, 3);
   const decoratedCustomerOrderActions = customerOrderActions.map((action) => ({
     ...action,
     ...describeCustomerOrderAction(action),
@@ -6468,6 +6468,18 @@ function writeStatusDocuments(syncValue, context = {}) {
     rule: `距离升级剩余经验 <= ${experienceGuard.thresholdRemainingExp} 时停止收益类自动任务，只保留状态刷新；百分比仅用于显示`,
     state: experienceGuard.blocked ? "blocked" : "idle",
   };
+  const cyclicNoteAutomationRow = cyclicNoteStatus.active
+    ? {
+      area: "花笺集芳",
+      pending: cyclicNoteActions.length,
+      status: cyclicNoteStatus.active
+        ? `可领取 ${cyclicNoteActions.length} / 当前任务 ${cyclicNoteStatus.taskSlots.length}`
+        : cyclicNoteStatus.reasonText,
+      rule: "活动进行期仅领取当前3个槽位中已完成未领取任务；不刷新星级、不解锁、不立即完成",
+      state: cyclicNoteActions.length ? "pending" : "idle",
+      cyclicNote: cyclicNoteStatus,
+    }
+    : null;
   const automationRows = [
     experienceGuardAutomationRow,
     plantingAutomationRow,
@@ -6555,6 +6567,7 @@ function writeStatusDocuments(syncValue, context = {}) {
       rule: "右下角悬浮面板 -> 商城 -> 材料；仅当前可买项全部为金币且金币足够时才全部购买",
     },
   ];
+  if (cyclicNoteAutomationRow) automationRows.push(cyclicNoteAutomationRow);
 
   const cultivatedInventory = decoratedInventory.filter((item) => item.cultivated);
   const uncultivatedInventory = sortUncultivatedFlowerInventory(decoratedInventory.filter((item) => !item.cultivated));
@@ -7319,8 +7332,8 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       ...mainTaskStatus,
     },
     cyclicNote: {
-      autoHandleRule: "only use gs.actCyclicNote.enter and gs.actCyclicNote.recvTaskRwd; refresh active batch status, freeze up to 3 ready task rewards, and re-enter after each successful receive",
-      pendingCyclicNoteActions: cyclicNotePendingActions,
+      autoReceiveRule: "Active phase only: receive completed-but-unclaimed tasks from the current 3 slots; forbids refresh, unlock, direct finish, gift, box, and shop actions.",
+      pendingReceiveActions: cyclicNoteActions,
       actionCount: context.summary?.cyclicNoteActionCount ?? 0,
       receivedCount: context.summary?.cyclicNoteReceivedCount ?? 0,
       failedCount: context.summary?.cyclicNoteFailedCount ?? 0,
