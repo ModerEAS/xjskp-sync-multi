@@ -88,7 +88,7 @@ test("mergeGameSync also applies itemAddChg itemAddRcdList item maps", () => {
   assert.equal(getBag(merged)[23003], 6);
 });
 
-test("mergeGameSync applies itemAddChg when an update bag still contains the old count", () => {
+test("mergeGameSync does not apply water itemAddChg when an update bag still contains the old count", () => {
   const base = {
     $usrTot: {
       data: {
@@ -117,7 +117,7 @@ test("mergeGameSync applies itemAddChg when an update bag still contains the old
 
   const merged = mergeGameSync(base, update);
 
-  assert.equal(getBag(merged)[ITEM_IDS.WATER_DROP], 6);
+  assert.equal(getBag(merged)[ITEM_IDS.WATER_DROP], 1);
   assert.equal(getBag(merged)[23001], 2);
 });
 
@@ -149,6 +149,31 @@ test("mergeGameSync does not double apply itemAddChg when an update bag already 
   const merged = mergeGameSync(base, update);
 
   assert.equal(getBag(merged)[ITEM_IDS.WATER_DROP], 6);
+});
+
+test("mergeGameSync applies oi.bd water as an absolute bag count", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          [ITEM_IDS.WATER_DROP]: 9,
+        },
+      },
+    },
+  };
+  const update = {
+    $usrTot: {
+      oi: {
+        bd: {
+          [ITEM_IDS.WATER_DROP]: 10,
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[ITEM_IDS.WATER_DROP], 10);
 });
 
 test("mergeGameSync maps experience item changes into usr lvlExp", () => {

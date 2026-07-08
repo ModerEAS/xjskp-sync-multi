@@ -105,11 +105,15 @@ function applyAbsoluteUserItem(data, bag, itemId, count) {
   bag[itemId] = count;
 }
 
-function applyDeltaUserItem(data, bag, baseBag, itemId, delta, updateBag = null) {
+function applyDeltaUserItem(data, bag, baseBag, itemId, delta, updateBag = null, options = {}) {
   const propName = userItemPropName(itemId);
   const deltaCount = toNumber(delta);
   if (propName) {
     data[propName] = toNumber(data[propName]) + deltaCount;
+    return;
+  }
+
+  if (options.skipWaterDropBagDelta && Number(itemId) === ITEM_IDS.WATER_DROP) {
     return;
   }
 
@@ -339,7 +343,7 @@ function mergeUsrTot(baseUsr = {}, updateUsr = {}) {
 
   for (const deltaMap of itemDeltaMaps(updateUsr.itemAddChg)) {
     for (const [id, delta] of Object.entries(deltaMap)) {
-      applyDeltaUserItem(mergedData, bag, baseBag, id, delta, updateBag);
+      applyDeltaUserItem(mergedData, bag, baseBag, id, delta, updateBag, { skipWaterDropBagDelta: true });
     }
   }
 
@@ -352,7 +356,7 @@ function mergeUsrTot(baseUsr = {}, updateUsr = {}) {
   for (const deltaMap of [updateUsr.oi?.bi, updateUsr.oi?.bo]) {
     if (!deltaMap || typeof deltaMap !== "object") continue;
     for (const [id, delta] of Object.entries(deltaMap)) {
-      applyDeltaUserItem(mergedData, bag, baseBag, id, delta, updateBag);
+      applyDeltaUserItem(mergedData, bag, baseBag, id, delta, updateBag, { skipWaterDropBagDelta: true });
     }
   }
 
