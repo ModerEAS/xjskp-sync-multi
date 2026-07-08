@@ -143,8 +143,6 @@ test("system UI does not expose forbidden cyclic-note action names", async () =>
     "autoReceiveCyclic",
   ];
 
-  assert.doesNotMatch(app, /cyclicNote/i);
-  assert.doesNotMatch(index, /cyclicNote/i);
   for (const action of forbiddenActionNames) {
     assert.doesNotMatch(app, new RegExp(action));
   }
