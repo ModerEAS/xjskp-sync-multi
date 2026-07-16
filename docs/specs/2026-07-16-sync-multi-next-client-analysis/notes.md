@@ -84,3 +84,9 @@ Date: 2026-07-16
 - `work/game-secrets.json` 必须排除；名称包含 credentials/token 的程序源码不能因为文件名被误排除。
 - 副本根目录在 Task 1 生成本地 `.gitignore`，保护 `/bin/`、`/runtime/`、`/outputs/`、`/work/game-secrets.json`、日志、临时文件和锁文件不被误提交。
 - Task 1 完成后必须停止等待复核，不得进入包名和端口隔离。
+
+## Task 1 实施说明
+
+- `bin/node/node.exe` 已复制并参与 SHA256 验证，但由副本本地 `.gitignore` 保持不提交，延续原包对便携 Node 的本地运行策略。
+- `reset-auto-plant-secrets.cmd`、凭据管理源码和测试属于程序文件，已复制；真实 `work/game-secrets.json` 未复制。
+- `copy-manifest.json` 保存的是 Task 1 建立时的源基线，后续每个 Task 必须继续与该清单比较。

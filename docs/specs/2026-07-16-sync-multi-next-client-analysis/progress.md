@@ -69,3 +69,37 @@ Date: 2026-07-16
 
 - Frozen 生效。
 - 本轮只生成 Task 1 实施计划，尚未创建 `xjskp-sync-multi-next`。
+
+## 2026-07-16：Task 1 安全副本
+
+当前 Task：Task 1，建立源目录基线并创建安全副本。
+
+已完成：
+
+- 从当前 `xjskp-sync-multi` 文件系统状态复制 144 个允许文件，共 158,530,404 字节。
+- 创建 `xjskp-sync-multi-next`。
+- 创建 `copy-manifest.json` 和目标本地 `.gitignore`。
+- 排除 `runtime`、`outputs`、`work/game-secrets.json`、日志、临时文件、锁和私钥类文件。
+- 对每个复制文件执行源、manifest、目标三方 SHA256 校验。
+- 重新比较源目录 Git 状态，未发现本 Task 引入的新差异。
+- 保持目标 `package.json` 与源一致，未提前进入 Task 2。
+
+已运行命令：
+
+- Task 1 红态验收检查。
+- PowerShell 只读预检。
+- PowerShell 分阶段复制、manifest 生成和原子发布。
+- PowerShell 源/目标逐文件 SHA256 验证。
+
+测试结果：
+
+- 复制前验收：按预期失败，目标不存在。
+- 复制后验收：通过。
+- 源目录不变检查：通过。
+- 排除项检查：通过。
+- 业务测试：未运行，本 Task 不修改业务代码。
+
+当前结论：
+
+- Task 1 完成。
+- 下一步等待用户复核，不进入 Task 2。
