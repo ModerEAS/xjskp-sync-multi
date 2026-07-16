@@ -1,11 +1,11 @@
 # xjskp-sync-multi-next 安全副本与客户端源码解析任务拆分
 
-Status: Draft
+Status: Frozen
 Date: 2026-07-16
 
 ## 执行规则
 
-- 用户明确把本需求改为 `Frozen` 后才允许执行。
+- 用户已于 2026-07-16 明确把本需求改为 `Frozen`。
 - 每次只执行一个 Task，完成后停止并等待复核。
 - 每个 Task 先补测试或验证脚本，再做最小实现。
 - 所有业务和工具修改只发生在 `xjskp-sync-multi-next`。

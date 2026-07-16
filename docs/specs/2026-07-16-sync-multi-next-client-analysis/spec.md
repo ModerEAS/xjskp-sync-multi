@@ -1,6 +1,6 @@
 # xjskp-sync-multi-next 安全副本与客户端源码解析
 
-Status: Draft
+Status: Frozen
 Date: 2026-07-16
 Scope: 创建隔离副本、建立客户端源码解析流水线、按客户端实际业务形成开发说明文档
 
@@ -75,7 +75,7 @@ xjskp-sync-multi-next
         |      输入校验 -> AST 解析 -> 格式化 -> 索引 -> 业务地图
         |
         +-- client-analysis/versions/<appVersion>
-        |      manifest + generated + docs
+        |      manifest + generated + generated-reports
         |
         +-- docs/client-business
         |      客户端事实层
@@ -114,7 +114,7 @@ xjskp-sync-multi-next
 
 - 工具位于 `xjskp-sync-multi-next/client-analysis/tools/`。
 - 工具使用独立 `package.json` 和 `package-lock.json`。
-- 计划使用 `acorn`、`acorn-walk` 和 `astring` 完成 ESTree 解析、遍历和格式化输出。
+- 使用 `acorn`、`acorn-walk` 和 `astring` 完成 ESTree 解析、遍历和格式化输出。
 - 分析工具只在离线解析任务中运行，不被控制台、Worker 或自动化循环导入。
 - Node.js 最低版本沿用项目约束：`>=22`。
 
@@ -282,4 +282,4 @@ docs/development-analysis/
 
 ## 状态门禁
 
-当前状态为 `Draft`。在用户明确确认 `Frozen` 前，只允许继续修订需求文档和做只读侦察；禁止创建副本、安装解析依赖或修改业务代码。
+用户已于 2026-07-16 明确确认 `Frozen`。后续严格按 `tasks.md` 顺序执行，每次只执行一个 Task；Task 1 只建立源目录基线和安全副本，不进入身份隔离、解析依赖安装或业务优化。

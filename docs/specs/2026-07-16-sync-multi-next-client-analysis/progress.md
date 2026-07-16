@@ -1,6 +1,6 @@
 # xjskp-sync-multi-next 安全副本与客户端源码解析进度
 
-Status: Draft
+Status: Frozen
 Date: 2026-07-16
 
 ## 2026-07-16：Draft 需求设计
@@ -48,5 +48,24 @@ Date: 2026-07-16
 当前结论：
 
 - 需求设计已获得分段批准。
-- 文档状态仍为 `Draft`。
-- 下一步是完成文档自检并请用户审阅；用户明确确认 `Frozen` 后，才允许从 Task 1 开始执行。
+- 用户已完成文档审阅并于 2026-07-16 明确确认 `Frozen`。
+- 下一步只制定并执行 Task 1“建立源目录基线并创建安全副本”的实施计划。
+- Task 1 完成后停止，等待用户复核，不进入 Task 2。
+
+## 2026-07-16：需求冻结
+
+当前 Task：Task 1 实施计划编写。
+
+已完成：
+
+- 将五份需求文档状态同步为 `Frozen`。
+- 重新读取 `spec.md`、`tasks.md`、`acceptance.md`、`progress.md` 和 `notes.md`。
+- 只读确认当前安全复制范围为 144 个文件、158,530,404 字节。
+- 明确排除 `work/game-secrets.json`，保留凭据管理程序和重置脚本。
+- 明确 Task 1 不修改包名、端口、发布目录或业务代码。
+- 创建 `docs/superpowers/plans/2026-07-16-sync-multi-next-safe-copy.md`，只覆盖 Task 1。
+
+当前结论：
+
+- Frozen 生效。
+- 本轮只生成 Task 1 实施计划，尚未创建 `xjskp-sync-multi-next`。

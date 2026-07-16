@@ -1,6 +1,6 @@
 # xjskp-sync-multi-next 安全副本与客户端源码解析说明与风险
 
-Status: Draft
+Status: Frozen
 Date: 2026-07-16
 
 ## 已解决问题
@@ -77,8 +77,10 @@ Date: 2026-07-16
 - 不把客户端源码或解析产物上传到外部服务。
 - 不在说明文档中写入本地绝对路径；文档使用副本内相对路径。
 
-## Frozen 前待办
+## 冻结结论
 
-- 用户审阅五份 Draft 文档。
-- 如有修改意见，先修订 Draft 并再次自检。
-- 只有用户明确确认 `Frozen` 后，才能把状态改为 Frozen 并从 Task 1 开始。
+- 用户已于 2026-07-16 审阅并明确确认 `Frozen`。
+- Task 1 的安全复制范围当前为 144 个文件、158,530,404 字节。
+- `work/game-secrets.json` 必须排除；名称包含 credentials/token 的程序源码不能因为文件名被误排除。
+- 副本根目录在 Task 1 生成本地 `.gitignore`，保护 `/bin/`、`/runtime/`、`/outputs/`、`/work/game-secrets.json`、日志、临时文件和锁文件不被误提交。
+- Task 1 完成后必须停止等待复核，不得进入包名和端口隔离。
