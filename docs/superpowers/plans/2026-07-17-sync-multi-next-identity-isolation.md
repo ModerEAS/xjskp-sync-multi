@@ -177,7 +177,7 @@ Expected: 两条命令均以退出码 `0` 完成。第一条不启动控制台�
 运行下列只读检查：
 
 ```powershell
-rg -n -i -F -e 'xjskp-sync-multi' -e '43721' package.json README.md PORTABLE-RUNTIME.txt start-system.cmd stop-system.cmd run-auto-plant.cmd run-auto-plant-once.cmd reset-auto-plant-secrets.cmd 重置账号凭据.cmd work/system/server.mjs work/system/package-green.mjs work/package-system.ps1
+rg -n -i -P -e 'xjskp-sync-multi(?!-next)' -e '43721' package.json README.md PORTABLE-RUNTIME.txt start-system.cmd stop-system.cmd run-auto-plant.cmd run-auto-plant-once.cmd reset-auto-plant-secrets.cmd 重置账号凭据.cmd work/system/server.mjs work/system/package-green.mjs work/package-system.ps1
 if ($LASTEXITCODE -eq 1) { Write-Output 'RUNTIME_IDENTITY_SEARCH_OK=true' } else { exit $LASTEXITCODE }
 
 $content = Get-ChildItem -File -Filter '*.cmd' | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw -Encoding utf8 }

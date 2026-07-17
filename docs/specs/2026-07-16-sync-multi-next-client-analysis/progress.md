@@ -134,3 +134,23 @@ Date: 2026-07-16
 
 - Task 2 完成。
 - 下一步等待用户复核，不进入 Task 3。
+
+## 2026-07-17：Task 2 审查修正
+
+当前 Task：Task 2 审查修正，不进入 Task 3。
+
+已完成：
+
+- 修正实施计划 Step 6 的旧身份搜索：改用 `xjskp-sync-multi(?!-next)` 和 `43721`，避免新包名的前缀误报。
+- 补强身份静态测试，确认 `listen(preferredPort = DEFAULT_PORT)` 与 CLI 的 `XJSKP_SYSTEM_PORT || DEFAULT_PORT` 均继续引用端口常量。
+
+已运行命令：
+
+- `node --test work/system-identity.test.mjs work/system-entrypoint-scripts.test.mjs work/system-package-plan.test.mjs`（12/12 通过）。
+- `npm run check`（通过）。
+- 修正后的 Step 6 静态命令、根 `.cmd` CRLF 检查和源目录 144 文件 SHA256/Git 状态基线复核（均通过）。
+
+当前结论：
+
+- Task 2 审查问题已修正并复验。
+- 未启动控制台、未读取账号凭据、未执行自动化或收益动作；下一步等待用户复核。

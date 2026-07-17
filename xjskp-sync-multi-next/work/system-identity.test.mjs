@@ -18,6 +18,8 @@ test("isolated package identity and default port do not fall back to sync-multi"
   assert.equal(JSON.parse(packageText).name, packageName);
   assert.match(serverText, /const DEFAULT_PORT = 43722;/);
   assert.doesNotMatch(serverText, /const DEFAULT_PORT = 43721;/);
+  assert.match(serverText, /async function listen\(preferredPort = DEFAULT_PORT\)/);
+  assert.match(serverText, /Number\(process\.env\.XJSKP_SYSTEM_PORT \|\| DEFAULT_PORT\)/);
   assert.match(marker, /xjskp-sync-multi-next portable runtime/);
   assert.match(readme, /release\\xjskp-sync-multi-next/);
 
