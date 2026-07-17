@@ -185,3 +185,33 @@ Date: 2026-07-16
 
 - Task 3 完成。
 - 下一步等待用户复核，不进入 Task 4。
+
+## 2026-07-17：Task 4 输入校验与原子发布
+
+当前 Task：Task 4，输入校验、版本目录和原子发布。
+
+已完成：
+
+- 新增 `readClientInput({ rootDir })`，读取 fixture 的版本 JSON 与 `game.js`，返回版本、路径、字节大小、SHA256 和源文本；缺失或无效输入抛带路径的 `ClientAnalysisInputError`。
+- 新增 `publishClientVersion(...)`，按版本目录发布 fixture 构建结果，manifest 写入临时目录后原子移动；`latest.json` 采用临时文件后原子替换。
+- 同版本且同 SHA256 返回 `existing`；同版本不同 SHA256 抛出 `CLIENT_ANALYSIS_VERSION_CONFLICT`，不改变既有 `latest.json`。
+- 仅使用临时 fixture 根目录；未读取真实客户端 `game.js`，未创建副本实际 `client-analysis/versions/` 或 `latest.json`。
+
+已运行命令：
+
+- 144 个源文件 SHA256 与源目录 Git 状态前置检查（通过）。
+- `bin\\node\\node.exe --test client-analysis\\tools\\test\\publish.test.mjs`（红态：预期 `ERR_MODULE_NOT_FOUND`）。
+- `bin\\node\\node.exe --test client-analysis\\tools\\test\\publish.test.mjs`（绿态：4/4 通过）。
+- `bin\\node\\node.exe --test client-analysis\\tools\\test\\ast-tools.test.mjs client-analysis\\tools\\test\\publish.test.mjs` 与工具目录 `npm.cmd test`（均为 8/8 通过）。
+- 根依赖、真实版本目录和 `latest.json` 静态检查，以及源目录 SHA256/Git 状态复核（均通过）。
+
+测试与验证：
+
+- fixture 覆盖缺少版本或 `game.js`、成功发布、同输入幂等、同版本冲突和 build 失败隔离。
+- 发布回调必须在临时目录创建 `generated/`，否则不进入正式版本目录。
+- 未启动控制台、未读取账号凭据、未执行自动化或收益动作。
+
+当前结论：
+
+- Task 4 完成。
+- 下一步等待用户复核，不进入 Task 5。

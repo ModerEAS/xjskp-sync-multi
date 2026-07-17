@@ -104,3 +104,10 @@ Date: 2026-07-16
 - `acorn@8.17.0`、`acorn-walk@8.3.5`、`astring@1.9.0` 均为 MIT 依赖，版本由 package-lock v3 固定。
 - `node_modules` 是本地安装产物，必须保持忽略且不得提交；便携 `bin/node/node.exe` 可用于工具测试。
 - Task 3 只验证最小 AST 工具链，不读取真实 `game.js`、不创建 `client-analysis/versions/`；真实客户端输入校验和原子发布只能在 Task 4 开始后实现。
+
+## Task 4 输入与发布边界
+
+- `readClientInput` 只读取调用方提供根目录下的版本 JSON 与 `game.js`；本 Task 的验证使用临时 fixture，未读取真实客户端源码内容。
+- `publishClientVersion` 先在 `versions/.<version>.tmp-*` 写入构建产物和 manifest，验证 `generated/` 后才原子移动到正式版本目录；`latest.json` 也通过临时文件原子替换。
+- 已存在版本只允许相同 SHA256 幂等返回；同版本不同 SHA256 必须拒绝，避免静默覆盖历史解析结果。
+- Task 4 没有生成真实版本、格式化源码、索引、snippet 或业务文档；真实客户端发布和产物哈希稳定性仍是 Task 11 门禁。
