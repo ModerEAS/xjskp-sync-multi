@@ -111,3 +111,10 @@ Date: 2026-07-16
 - `publishClientVersion` 先在 `versions/.<version>.tmp-*` 写入构建产物和 manifest，验证 `generated/` 后才原子移动到正式版本目录；`latest.json` 也通过临时文件原子替换。
 - 已存在版本只允许相同 SHA256 幂等返回；同版本不同 SHA256 必须拒绝，避免静默覆盖历史解析结果。
 - Task 4 没有生成真实版本、格式化源码、索引、snippet 或业务文档；真实客户端发布和产物哈希稳定性仍是 Task 11 门禁。
+
+## Task 5 基础机器索引边界
+
+- `buildBasicIndex` 只使用 AST 节点与原始 source slice；索引中的 `start`、`end` 始终对应原始输入，而非格式化文本。
+- `Ctrl`、`Dlg`、`gs.*` 与 `c_*` 仅为机器发现信号，不是客户端业务分类结论；Task 6 以后仍必须结合引用关系和真实客户端业务进行归类。
+- 动态计算属性不会猜测静态接口名，统一记录为 `unresolved.json` 并附 `dynamic-computed-property` 原因。
+- Task 5 仅以临时 fixture 验证生成物；没有读取真实客户端，也没有在副本写入真实版本目录或 `latest.json`。

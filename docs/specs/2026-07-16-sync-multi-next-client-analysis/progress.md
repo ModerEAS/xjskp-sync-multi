@@ -215,3 +215,33 @@ Date: 2026-07-16
 
 - Task 4 完成。
 - 下一步等待用户复核，不进入 Task 5。
+
+## 2026-07-17：Task 5 格式化与基础机器索引
+
+当前 Task：Task 5，fixture 格式化、基础机器索引与 snippet。
+
+已完成：
+
+- 新增 `buildBasicIndex({ source, ast })`，从只读 AST 与原始 source slice 提取控制器、界面、静态 `gs.*` 接口、`c_*` 配置表、调用位置和动态 unresolved。
+- 新增稳定排序去重、原始 `start`/`end` 范围和动态计算属性 `dynamic-computed-property` 原因。
+- 新增 SHA256 前 16 位命名的稳定 snippet 及 `snippets/index.json`。
+- 新增 `writeGeneratedArtifacts(...)`，在 Task 4 的 fixture 发布回调中写入格式化源码、六类索引和 snippets；格式化源码再次解析通过。
+- 仅使用临时 fixture，未读取或发布真实 `game.js`，未创建副本实际 `client-analysis/versions/` 或 `latest.json`。
+
+已运行命令：
+
+- `bin\\node\\node.exe --test client-analysis\\tools\\test\\indexer.test.mjs`（红态：预期 `ERR_MODULE_NOT_FOUND`）。
+- `bin\\node\\node.exe --test client-analysis\\tools\\test\\indexer.test.mjs`（绿态：3/3 通过）。
+- `bin\\node\\node.exe --test client-analysis\\tools\\test\\ast-tools.test.mjs client-analysis\\tools\\test\\publish.test.mjs client-analysis\\tools\\test\\indexer.test.mjs`（11/11 通过）。
+- 源目录 144 文件 SHA256 清单复核、真实版本目录 absence 检查及本任务路径 `git diff --check`（通过）。
+
+测试与验证：
+
+- fixture 覆盖 `FooCtrl`、`PBarDlg`、`gs.usrLand.plantBatch`、`c_flower` 和动态 `gs[name]`。
+- 每类 JSON 项都有 `name`、`start`、`end`；动态调用写入 `unresolved.json`。
+- 未启动控制台、未读取账号凭据、未执行自动化或收益动作。
+
+当前结论：
+
+- Task 5 完成。
+- 下一步等待用户复核，不进入 Task 6。

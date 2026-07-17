@@ -1,0 +1,108 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { parseJavaScript } from "../src/parser.mjs";
+import { buildBasicIndex, writeGeneratedArtifacts } from "../src/indexer.mjs";
+import { createSnippet } from "../src/snippets.mjs";
+import { publishClientVersion } from "../src/publish.mjs";
+
+const fixtureSource = [
+  "const FooCtrl = class {};",
+  "const PBarDlg = class {};",
+  "gs.usrLand.plantBatch(1);",
+  "const table = c_flower;",
+  "gs[name](2);"
+].join("\n");
+
+async function withTempDir(callback) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "xjskp-basic-index-"));
+  try {
+    return await callback(directory);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+}
+
+function findEntry(entries, name) {
+  const entry = entries.find((candidate) => candidate.name === name);
+  assert.ok(entry, `missing ${name}`);
+  return entry;
+}
+
+test("buildBasicIndex emits sorted unique source-ranged evidence and unresolved dynamic access", () => {
+  const ast = parseJavaScript(fixtureSource);
+  const index = buildBasicIndex({ source: fixtureSource, ast });
+
+  assert.deepEqual(index.controllers.map((entry) => entry.name), ["FooCtrl"]);
+  assert.deepEqual(index.dialogs.map((entry) => entry.name), ["PBarDlg"]);
+  assert.deepEqual(index.interfaces.map((entry) => entry.name), ["gs.usrLand.plantBatch"]);
+  assert.deepEqual(index.configTables.map((entry) => entry.name), ["c_flower"]);
+  assert.deepEqual(index.callSites.map((entry) => entry.name), ["gs.usrLand.plantBatch"]);
+  assert.deepEqual(index.unresolved.map((entry) => entry.name), ["gs[name]"]);
+
+  for (const group of Object.values(index)) {
+    for (const entry of group) {
+      assert.equal(typeof entry.name, "string");
+      assert.equal(Number.isInteger(entry.start), true);
+      assert.equal(Number.isInteger(entry.end), true);
+      assert.equal(fixtureSource.slice(entry.start, entry.end).length > 0, true);
+    }
+  }
+  assert.equal(findEntry(index.unresolved, "gs[name]").reason, "dynamic-computed-property");
+});
+
+test("snippets use stable SHA256-prefixed names and original source slices", () => {
+  const ast = parseJavaScript(fixtureSource);
+  const controller = findEntry(buildBasicIndex({ source: fixtureSource, ast }).controllers, "FooCtrl");
+  const first = createSnippet({ source: fixtureSource, entry: controller });
+  const second = createSnippet({ source: fixtureSource, entry: controller });
+
+  assert.deepEqual(second, first);
+  assert.match(first.fileName, /^[a-f0-9]{16}\.js$/);
+  assert.equal(first.sha256, createHash("sha256").update(first.content).digest("hex"));
+  assert.equal(first.content, fixtureSource.slice(controller.start, controller.end));
+});
+
+test("fixture publication writes reparsable formatted source and all base generated artifacts", async () => {
+  await withTempDir(async (analysisRoot) => {
+    const ast = parseJavaScript(fixtureSource);
+    const input = {
+      appVersion: "fixture-1",
+      sourceSha256: createHash("sha256").update(fixtureSource).digest("hex"),
+      sourceSize: Buffer.byteLength(fixtureSource),
+      sourceText: fixtureSource
+    };
+    const published = await publishClientVersion({
+      analysisRoot,
+      input,
+      toolVersion: "1.0.0",
+      build: ({ tempDir }) => writeGeneratedArtifacts({
+        generatedDir: path.join(tempDir, "generated"),
+        source: fixtureSource,
+        ast
+      })
+    });
+    const generatedDir = path.join(published.versionDir, "generated");
+    const expected = [
+      "game.formatted.js",
+      "controllers.json",
+      "dialogs.json",
+      "interfaces.json",
+      "config-tables.json",
+      "call-sites.json",
+      "unresolved.json",
+      path.join("snippets", "index.json")
+    ];
+    for (const relativePath of expected) {
+      assert.equal((await fs.stat(path.join(generatedDir, relativePath))).isFile(), true);
+    }
+    const formattedSource = await fs.readFile(path.join(generatedDir, "game.formatted.js"), "utf8");
+    assert.doesNotThrow(() => parseJavaScript(formattedSource));
+    const snippetIndex = JSON.parse(await fs.readFile(path.join(generatedDir, "snippets", "index.json"), "utf8"));
+    assert.equal(snippetIndex.length > 0, true);
+    assert.equal((await fs.stat(path.join(generatedDir, "snippets", snippetIndex[0].fileName))).isFile(), true);
+  });
+});
