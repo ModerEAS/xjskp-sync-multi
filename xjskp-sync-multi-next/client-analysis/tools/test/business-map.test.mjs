@@ -30,6 +30,9 @@ const indexes = {
   callSites: [
     { name: "gs.flowerAct.open", start: 210, end: 227 },
     { name: "gs.usrLand.plantBatch", start: 230, end: 251 }
+  ],
+  unresolved: [
+    { name: "gs[name]", start: 260, end: 268, reason: "dynamic-computed-property" }
   ]
 };
 
@@ -44,9 +47,13 @@ test("buildBusinessMap produces stable evidence, call edges, complete classifica
   assert.equal(map.nodes.length, discovered);
   assert.equal(map.statistics.discovered, discovered);
   assert.equal(map.statistics.classified + map.statistics.unclassified, discovered);
-  assert.equal(map.unclassified.length, 1);
-  assert.equal(map.unclassified[0].name, "MysteryCtrl");
-  assert.equal(map.unclassified[0].reason, "no-client-domain-evidence");
+  assert.equal(map.unclassified.length, 2);
+  assert.equal(map.nodes.find((node) => node.name === "MysteryCtrl").reason, "no-client-domain-evidence");
+  assert.equal(map.nodes.find((node) => node.name === "gs[name]").reason, "missing-static-evidence");
+  assert.deepEqual(map.statistics.unclassifiedByReason, {
+    "missing-static-evidence": 1,
+    "no-client-domain-evidence": 1
+  });
 
   const garden = map.domains.find((domain) => domain.id === "garden");
   assert.ok(garden);
@@ -77,7 +84,7 @@ test("writeBusinessMapArtifacts writes only generated business artifacts", async
     const report = await fs.readFile(path.join(reportsDir, "business-catalog.md"), "utf8");
     assert.match(report, /garden/);
     assert.match(report, /activity-framework/);
-    assert.equal(map.statistics.unclassified, 1);
+    assert.equal(map.statistics.unclassified, 2);
     await assert.rejects(fs.stat(path.join(root, "docs", "client-business")), { code: "ENOENT" });
   } finally {
     await fs.rm(root, { recursive: true, force: true });

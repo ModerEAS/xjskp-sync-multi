@@ -6,7 +6,8 @@ const INDEX_KINDS = [
   ["dialogs", "dialog"],
   ["interfaces", "interface"],
   ["configTables", "config-table"],
-  ["callSites", "call-site"]
+  ["callSites", "call-site"],
+  ["unresolved", "unresolved"]
 ];
 
 const DOMAIN_MATCHERS = [
@@ -39,6 +40,17 @@ function classifyName(name) {
   return DOMAIN_MATCHERS.find(([, pattern]) => pattern.test(name))?.[0] ?? "unclassified";
 }
 
+function classifyEntry(sourceKey, entry) {
+  if (sourceKey === "unresolved") {
+    return { domainId: "unclassified", reason: "missing-static-evidence" };
+  }
+  const domainId = classifyName(entry.name);
+  return {
+    domainId,
+    reason: domainId === "unclassified" ? "no-client-domain-evidence" : undefined
+  };
+}
+
 function sortById(entries) {
   return [...entries].sort((left, right) => left.id.localeCompare(right.id));
 }
@@ -60,7 +72,9 @@ function buildCatalog(map) {
   for (const domain of map.domains) {
     lines.push(`| ${domainTitle(domain.id)} | ${domain.nodeIds.length} | ${domain.evidenceKinds.join(", ")} |`);
   }
-  lines.push("", `未分类发现项：${map.statistics.unclassified}。`);
+  const reasons = Object.entries(map.statistics.unclassifiedByReason)
+    .map(([reason, count]) => `${reason}=${count}`).join(", ");
+  lines.push("", `未分类发现项：${map.statistics.unclassified}。`, `未分类原因：${reasons || "无"}。`);
   return `${lines.join("\n")}\n`;
 }
 
@@ -68,13 +82,14 @@ export function buildBusinessMap(indexes) {
   const nodes = [];
   for (const [sourceKey, kind] of INDEX_KINDS) {
     for (const entry of indexes[sourceKey] ?? []) {
+      const classification = classifyEntry(sourceKey, entry);
       nodes.push({
         id: sourceId(kind, entry),
         kind,
         name: entry.name,
         start: entry.start,
         end: entry.end,
-        domainId: classifyName(entry.name)
+        ...classification
       });
     }
   }
@@ -104,8 +119,11 @@ export function buildBusinessMap(indexes) {
     nodeIds: domain.nodeIds.sort(),
     evidenceKinds: domain.evidenceKinds.sort()
   })));
-  const unclassified = sortedNodes.filter((node) => node.domainId === "unclassified")
-    .map((node) => ({ ...node, reason: "no-client-domain-evidence" }));
+  const unclassified = sortedNodes.filter((node) => node.domainId === "unclassified");
+  const unclassifiedByReason = Object.fromEntries([...unclassified.reduce((counts, node) => {
+    counts.set(node.reason, (counts.get(node.reason) ?? 0) + 1);
+    return counts;
+  }, new Map()).entries()].sort(([left], [right]) => left.localeCompare(right)));
   return {
     nodes: sortedNodes,
     edges,
@@ -115,6 +133,7 @@ export function buildBusinessMap(indexes) {
       discovered: sortedNodes.length,
       classified: sortedNodes.length - unclassified.length,
       unclassified: unclassified.length,
+      unclassifiedByReason,
       domains: domains.length
     }
   };

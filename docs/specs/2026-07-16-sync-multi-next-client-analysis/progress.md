@@ -275,3 +275,24 @@ Date: 2026-07-16
 
 - Task 6 完成。
 - 下一步等待用户复核，不进入 Task 7。
+
+## 2026-07-17：Task 6 审查修正
+
+当前 Task：Task 6 P1 未分类原因统计修正。
+
+已完成：
+
+- 将 Task 5 的 `unresolved` 发现项纳入业务地图节点，避免静默遗漏。
+- 保留未分类节点的 `reason`，区分 `no-client-domain-evidence` 与 `missing-static-evidence`。
+- 新增 `statistics.unclassifiedByReason`，以原因名称稳定排序并逐项统计。
+
+已运行命令：
+
+- `bin\\node\\node.exe --test test\\business-map.test.mjs`（红态：预期发现项数量 15 小于 16）。
+- `bin\\node\\node.exe --test test\\ast-tools.test.mjs test\\publish.test.mjs test\\indexer.test.mjs test\\business-map.test.mjs`（13/13 通过）。
+- 工具目录 `npm.cmd test`（13/13 通过）。
+- 源目录 144 文件 SHA256 聚合清单复核（通过）。
+
+当前结论：
+
+- Task 6 P1 审查问题已修正；未进入 Task 7。

@@ -76,7 +76,7 @@ Date: 2026-07-16
 - [x] 活动框架和具体活动实例能够区分（Task 6 fixture 已验证）。
 - [x] 业务分类不依赖现有自动化文件结构（Task 6 实现已验证）。
 
-状态：Task 6 仅以临时 fixture 验证机器业务地图与目录草案；真实 `game.js` 的正式业务地图留待后续 Task 验证。
+状态：Task 6 仅以临时 fixture 验证机器业务地图与目录草案；fixture 已覆盖 `no-client-domain-evidence` 与 `missing-static-evidence` 两类未分类原因及逐原因统计。真实 `game.js` 的正式业务地图留待后续 Task 验证。
 
 ### H. 文档完整性
 
