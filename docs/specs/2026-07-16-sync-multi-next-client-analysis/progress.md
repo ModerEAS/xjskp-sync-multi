@@ -154,3 +154,34 @@ Date: 2026-07-16
 
 - Task 2 审查问题已修正并复验。
 - 未启动控制台、未读取账号凭据、未执行自动化或收益动作；下一步等待用户复核。
+
+## 2026-07-17：Task 3 隔离客户端解析工具骨架
+
+当前 Task：Task 3，建立隔离的客户端解析工具骨架。
+
+已完成：
+
+- 在副本 `client-analysis/tools` 新增独立 ESM 工具包，Node.js 约束为 `>=22`。
+- 使用精确依赖 `acorn@8.17.0`、`acorn-walk@8.3.5`、`astring@1.9.0`，并生成 lockfile v3。
+- 新增 `parseJavaScript`、`walkJavaScript`、`formatJavaScript` 公开入口及带源位置的 `ClientAnalysisSyntaxError`。
+- 新增压缩 JavaScript fixture，覆盖 parse、walk、format/reparse、语法错误位置和根依赖隔离。
+
+已运行命令：
+
+- 144 个源文件 SHA256 与源目录 Git 状态前置检查（通过）。
+- `bin\\node\\node.exe --test client-analysis\\tools\\test\\ast-tools.test.mjs`（红态：预期 `ERR_MODULE_NOT_FOUND`）。
+- `npm.cmd install --package-lock-only --ignore-scripts`、`npm.cmd ci --ignore-scripts`（通过）。
+- `bin\\node\\node.exe --test client-analysis\\tools\\test\\ast-tools.test.mjs`、`npm.cmd test`（均为 4/4 通过）。
+- 根包依赖静态检查、`node_modules` 忽略检查及 lockfile v3 三个直接包检查（通过）。
+
+测试与验证：
+
+- 根包未新增 `acorn`、`acorn-walk` 或 `astring` 依赖。
+- 工具 `node_modules` 保持本地忽略，未纳入提交。
+- Task 完成后再次复核源目录 144 个文件 SHA256 与 Git 状态，未被本 Task 修改。
+- 未读取真实 `game.js`，未创建版本目录，未启动控制台、未读取账号凭据、未执行自动化或收益动作。
+
+当前结论：
+
+- Task 3 完成。
+- 下一步等待用户复核，不进入 Task 4。

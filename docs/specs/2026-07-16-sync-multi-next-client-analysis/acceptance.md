@@ -41,12 +41,12 @@ Date: 2026-07-16
 
 ### D. 解析工具隔离
 
-- [ ] AST 依赖只出现在 `client-analysis/tools/package.json` 和锁文件。
-- [ ] 副本根 `package.json` 没有新增解析工具生产依赖。
-- [ ] 工具使用 Node.js `>=22`。
-- [ ] 工具 fixture 测试通过。
+- [x] AST 依赖只出现在 `client-analysis/tools/package.json` 和锁文件（Task 3 已验证）。
+- [x] 副本根 `package.json` 没有新增解析工具生产依赖（Task 3 已验证）。
+- [x] 工具使用 Node.js `>=22`（Task 3 已验证）。
+- [x] 工具 fixture 测试通过（Task 3 已验证）。
 
-状态：未验证。
+状态：Task 3 已验证。
 
 ### E. 版本与发布安全
 
@@ -129,4 +129,4 @@ Date: 2026-07-16
 
 ## 当前结论
 
-需求保持 Frozen。Task 1 和 Task 2 已完成验证；下一步须等待用户复核，只有再次确认后才可开始 Task 3。后续客户端解析和最终验收项仍不得标记为通过。
+需求保持 Frozen。Task 1、Task 2 和 Task 3 已完成验证；后续客户端解析和最终验收项仍不得标记为通过。

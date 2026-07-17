@@ -97,3 +97,10 @@ Date: 2026-07-16
 - 副本绿色包固定使用 `release\\xjskp-sync-multi-next`，避免入口脚本回落到原包的发布目录。
 - `ANALYSE.md` 中的历史旧包文本、测试临时目录前缀和客户端包内部字符串不属于运行身份，未为清空字面量搜索而修改。
 - Frozen 实施计划 Step 6 已在审查修正中改用 `xjskp-sync-multi(?!-next)` 与 `43721` 的静态检查，避免新名称前缀误报并确认不存在旧运行身份。
+
+## Task 3 解析工具边界
+
+- 工具代码和解析依赖只位于 `client-analysis/tools`；根运行包没有新增解析依赖，也不允许 Worker、控制台或绿色包直接导入工具依赖。
+- `acorn@8.17.0`、`acorn-walk@8.3.5`、`astring@1.9.0` 均为 MIT 依赖，版本由 package-lock v3 固定。
+- `node_modules` 是本地安装产物，必须保持忽略且不得提交；便携 `bin/node/node.exe` 可用于工具测试。
+- Task 3 只验证最小 AST 工具链，不读取真实 `game.js`、不创建 `client-analysis/versions/`；真实客户端输入校验和原子发布只能在 Task 4 开始后实现。
