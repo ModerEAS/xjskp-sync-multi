@@ -103,3 +103,34 @@ Date: 2026-07-16
 
 - Task 1 完成。
 - 下一步等待用户复核，不进入 Task 2。
+
+## 2026-07-17：Task 2 副本身份与端口隔离
+
+当前 Task：Task 2，副本身份与端口隔离。
+
+已完成：
+
+- 将副本包名更新为 `xjskp-sync-multi-next`。
+- 将副本控制台默认端口更新为 `43722`，与原包 `43721` 隔离。
+- 将绿色包默认目录和六个根转发入口统一到 `release\\xjskp-sync-multi-next`。
+- 更新 portable marker、启动/打包窗口标题及面向使用者的发布目录说明。
+- 新增身份静态测试，并更新入口与绿色包默认目录测试。
+- 保持所有根目录 `.cmd` 文件 CRLF。
+
+已运行命令：
+
+- `node --test work/system-identity.test.mjs work/system-entrypoint-scripts.test.mjs work/system-package-plan.test.mjs`（红态：5 项失败，覆盖旧包名、旧发布目录、旧端口和旧默认目录）。
+- `node --test work/system-identity.test.mjs work/system-entrypoint-scripts.test.mjs work/system-package-plan.test.mjs`（绿态：12/12 通过）。
+- `npm run check`（通过）。
+- 副本运行身份静态检查、`.cmd` CRLF 检查和源目录 SHA256/Git 状态基线复核（通过）。
+
+测试与验证：
+
+- 未启动 `43721` 或 `43722` 控制台。
+- 未读取账号凭据，未执行自动化或收益动作。
+- 源目录基线 144 个文件 SHA256 与 Git 状态比较通过，未被本 Task 修改。
+
+当前结论：
+
+- Task 2 完成。
+- 下一步等待用户复核，不进入 Task 3。

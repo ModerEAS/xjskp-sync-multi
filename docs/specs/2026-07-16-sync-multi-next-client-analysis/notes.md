@@ -90,3 +90,10 @@ Date: 2026-07-16
 - `bin/node/node.exe` 已复制并参与 SHA256 验证，但由副本本地 `.gitignore` 保持不提交，延续原包对便携 Node 的本地运行策略。
 - `reset-auto-plant-secrets.cmd`、凭据管理源码和测试属于程序文件，已复制；真实 `work/game-secrets.json` 未复制。
 - `copy-manifest.json` 保存的是 Task 1 建立时的源基线，后续每个 Task 必须继续与该清单比较。
+
+## Task 2 身份隔离边界
+
+- 副本默认端口 `43722` 与原包 `43721` 隔离；本 Task 只完成静态验证，未启动任一控制台。
+- 副本绿色包固定使用 `release\\xjskp-sync-multi-next`，避免入口脚本回落到原包的发布目录。
+- `ANALYSE.md` 中的历史旧包文本、测试临时目录前缀和客户端包内部字符串不属于运行身份，未为清空字面量搜索而修改。
+- Frozen 实施计划中的固定字符串搜索会把 `xjskp-sync-multi-next` 中的新名称前缀匹配为旧名称；本 Task 使用 `xjskp-sync-multi(?!-next)` 与 `43721` 的静态检查，确认不存在旧运行身份。

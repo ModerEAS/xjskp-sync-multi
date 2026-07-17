@@ -24,7 +24,7 @@ if ((Test-Path -LiteralPath $PortableMarker) -and !$OutputDir) {
 }
 
 if (!$OutputDir) {
-  $OutputDir = Join-Path $RootDir "release\xjskp-sync-multi"
+  $OutputDir = Join-Path $RootDir "release\xjskp-sync-multi-next"
 }
 $OutputDir = [System.IO.Path]::GetFullPath($OutputDir)
 $ReleaseRoot = [System.IO.Path]::GetFullPath((Join-Path $RootDir "release"))

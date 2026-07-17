@@ -5,7 +5,7 @@ import path from "node:path";
 
 const rootDir = path.resolve(import.meta.dirname, "..");
 
-test("root command entrypoints redirect to the canonical sync-multi package unless portable", async () => {
+test("root command entrypoints redirect to the isolated sync-multi-next package unless portable", async () => {
   for (const file of [
     "start-system.cmd",
     "stop-system.cmd",
@@ -16,7 +16,7 @@ test("root command entrypoints redirect to the canonical sync-multi package unle
   ]) {
     const content = await fs.readFile(path.join(rootDir, file), "utf8");
     assert.match(content, /PORTABLE-RUNTIME\.txt/i, file);
-    assert.match(content, /release\\xjskp-sync-multi/i, file);
+    assert.match(content, /release\\xjskp-sync-multi-next/i, file);
     assert.match(content, /:runLocal/i, file);
   }
 });
@@ -24,7 +24,7 @@ test("root command entrypoints redirect to the canonical sync-multi package unle
 test("package-system defaults to release and refuses non-release output", async () => {
   const content = await fs.readFile(path.join(rootDir, "work", "package-system.ps1"), "utf8");
 
-  assert.match(content, /release\\xjskp-sync-multi/i);
+  assert.match(content, /release\\xjskp-sync-multi-next/i);
   assert.match(content, /Refusing to write package outside release/i);
   assert.doesNotMatch(content, /dist\\xjskp-sync-multi/i);
 });

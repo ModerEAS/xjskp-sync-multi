@@ -17,7 +17,7 @@ import { listLogFiles, readJsonFileSafe, readLogFile } from "./status-store.mjs"
 import { buildProfileStatusSummary } from "./status-summary.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_PORT = 43721;
+const DEFAULT_PORT = 43722;
 const DEFAULT_STARTUP_CONFIRM_MS = 10000;
 const SESSION_EXPIRED_EXIT_CODE = 42;
 const VALIDATION_SESSION_EXPIRED_MESSAGE = "验证失败：会话已过期，请重新导入最新凭据。";

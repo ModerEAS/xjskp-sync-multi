@@ -136,7 +136,7 @@ export async function createGreenPackage({ rootDir, outputDir, nodeExe }) {
 }
 
 export function defaultPackageOutputDir(rootDir) {
-  return path.join(rootDir, "release", "xjskp-sync-multi");
+  return path.join(rootDir, "release", "xjskp-sync-multi-next");
 }
 
 function discoverWorkDataFiles(rootDir) {
@@ -190,7 +190,7 @@ function buildRunReadme() {
 
 function buildPortableMarker() {
   return [
-    "xjskp-sync-multi portable runtime",
+    "xjskp-sync-multi-next portable runtime",
     "This marker makes copied start scripts run from this folder instead of the source checkout.",
     "",
   ].join("\r\n");

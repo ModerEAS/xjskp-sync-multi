@@ -5,7 +5,7 @@ set "BASE_DIR=%~dp0"
 set "PORTABLE_MARKER=%BASE_DIR%PORTABLE-RUNTIME.txt"
 if exist "%PORTABLE_MARKER%" goto runLocal
 
-set "RELEASE_CMD=%BASE_DIR%release\xjskp-sync-multi\run-auto-plant.cmd"
+set "RELEASE_CMD=%BASE_DIR%release\xjskp-sync-multi-next\run-auto-plant.cmd"
 if exist "%RELEASE_CMD%" (
   echo Redirecting to portable package:
   echo %RELEASE_CMD%
@@ -14,7 +14,7 @@ if exist "%RELEASE_CMD%" (
 )
 
 echo Portable package not found:
-echo %BASE_DIR%release\xjskp-sync-multi
+echo %BASE_DIR%release\xjskp-sync-multi-next
 echo Use the portable package entrypoint after creating the portable package.
 echo.
 pause

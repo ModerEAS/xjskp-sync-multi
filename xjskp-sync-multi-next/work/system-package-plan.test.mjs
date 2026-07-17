@@ -14,13 +14,13 @@ test("buildPackagePlan defaults to the canonical release package directory", () 
 
   assert.equal(
     path.normalize(plan.outputDir),
-    path.join(rootDir, "release", "xjskp-sync-multi"),
+    path.join(rootDir, "release", "xjskp-sync-multi-next"),
   );
 });
 
 test("buildPackagePlan keeps the portable package focused on runtime files", () => {
   const rootDir = repoRoot;
-  const outputDir = path.join(rootDir, "release", "xjskp-sync-multi");
+  const outputDir = path.join(rootDir, "release", "xjskp-sync-multi-next");
   const plan = buildPackagePlan({ rootDir, outputDir, nodeExe: "C:\\node\\node.exe" });
   const destinations = plan.entries.map((entry) => entry.to.replace(/\\/g, "/"));
 
@@ -43,7 +43,7 @@ test("buildPackagePlan keeps the portable package focused on runtime files", () 
 
 test("createGreenPackage writes a portable marker and readable Chinese run guide", async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "xjskp-package-"));
-  const outputDir = path.join(tempRoot, "release", "xjskp-sync-multi");
+  const outputDir = path.join(tempRoot, "release", "xjskp-sync-multi-next");
   const nodeExe = path.join(tempRoot, "node.exe");
   const legacyTimestampFile = path.join(tempRoot, "work", "game-pkg", "tar", "_fileList");
   await fs.writeFile(path.join(tempRoot, "package.json"), "{}\n", "utf8");
@@ -59,7 +59,7 @@ test("createGreenPackage writes a portable marker and readable Chinese run guide
   const marker = await fs.readFile(path.join(outputDir, "PORTABLE-RUNTIME.txt"), "utf8");
   const readme = await fs.readFile(path.join(outputDir, "README-RUN.txt"), "utf8");
 
-  assert.match(marker, /xjskp-sync-multi/);
+  assert.match(marker, /xjskp-sync-multi-next/);
   assert.match(readme, /鲜花小镇自动化控制台/);
   assert.match(readme, /多账号并行/);
   assert.match(readme, /默认最多 3 个账号/);
@@ -71,7 +71,7 @@ test("createGreenPackage writes a portable marker and readable Chinese run guide
 
 test("createGreenPackage preserves runtime settings when overwriting an existing package", async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "xjskp-package-"));
-  const outputDir = path.join(tempRoot, "release", "xjskp-sync-multi");
+  const outputDir = path.join(tempRoot, "release", "xjskp-sync-multi-next");
   const nodeExe = path.join(tempRoot, "node.exe");
   const settingsPath = path.join(outputDir, "runtime", "settings", "main.json");
   await fs.mkdir(path.dirname(settingsPath), { recursive: true });
@@ -89,8 +89,8 @@ test("createGreenPackage preserves runtime settings when overwriting an existing
 
 test("createGreenPackage merges canonical runtime accounts into custom output packages", async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "xjskp-package-"));
-  const canonicalOutputDir = path.join(tempRoot, "release", "xjskp-sync-multi");
-  const outputDir = path.join(tempRoot, "release", "xjskp-sync-multi-win10");
+  const canonicalOutputDir = path.join(tempRoot, "release", "xjskp-sync-multi-next");
+  const outputDir = path.join(tempRoot, "release", "custom-package");
   const nodeExe = path.join(tempRoot, "node.exe");
   await fs.writeFile(path.join(tempRoot, "package.json"), "{}\n", "utf8");
   await fs.writeFile(nodeExe, "fake node\n", "utf8");

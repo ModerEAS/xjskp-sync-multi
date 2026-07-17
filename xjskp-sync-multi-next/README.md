@@ -4,7 +4,7 @@
 
 ## 双击启动
 
-- `打包绿色版.cmd`：重新生成绿色包到 `release\xjskp-sync-multi`。
+- `打包绿色版.cmd`：重新生成绿色包到 `release\xjskp-sync-multi-next`。
 - `启动系统.cmd` / `start-system.cmd`：启动本地控制台。
 - `停止系统.cmd` / `stop-system.cmd`：停止本地控制台和托管任务。
 - `run-auto-plant.cmd`：单账号持续循环自动化兼容入口。
