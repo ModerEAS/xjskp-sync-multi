@@ -13,6 +13,7 @@ const fixtureSource = [
   "const FooCtrl = class {};",
   "const PBarDlg = class {};",
   "gs.usrLand.plantBatch(1);",
+  "gs[\"usrLand\"].plantBatch(1);",
   "const table = c_flower;",
   "gs[name](2);"
 ].join("\n");
@@ -40,7 +41,7 @@ test("buildBasicIndex emits sorted unique source-ranged evidence and unresolved 
   assert.deepEqual(index.dialogs.map((entry) => entry.name), ["PBarDlg"]);
   assert.deepEqual(index.interfaces.map((entry) => entry.name), ["gs.usrLand.plantBatch"]);
   assert.deepEqual(index.configTables.map((entry) => entry.name), ["c_flower"]);
-  assert.deepEqual(index.callSites.map((entry) => entry.name), ["gs.usrLand.plantBatch"]);
+  assert.deepEqual(index.callSites.map((entry) => entry.name), ["gs.usrLand.plantBatch", "gs.usrLand.plantBatch"]);
   assert.deepEqual(index.unresolved.map((entry) => entry.name), ["gs[name]"]);
 
   for (const group of Object.values(index)) {

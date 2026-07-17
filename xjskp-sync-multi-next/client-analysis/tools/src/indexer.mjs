@@ -8,11 +8,23 @@ function sourceEntry(name, node, extra = {}) {
   return { name, start: node.start, end: node.end, ...extra };
 }
 
+function staticPropertyName(node) {
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
+    return node.quasis[0].value.cooked ?? node.quasis[0].value.raw;
+  }
+  return null;
+}
+
 function staticMemberName(node) {
   if (node.type === "Identifier") return node.name;
-  if (node.type !== "MemberExpression" || node.computed || node.property.type !== "Identifier") return null;
+  if (node.type !== "MemberExpression") return null;
+  const propertyName = node.computed
+    ? staticPropertyName(node.property)
+    : (node.property.type === "Identifier" ? node.property.name : null);
+  if (propertyName === null) return null;
   const objectName = staticMemberName(node.object);
-  return objectName ? `${objectName}.${node.property.name}` : null;
+  return objectName ? `${objectName}.${propertyName}` : null;
 }
 
 function isGsMember(node) {
