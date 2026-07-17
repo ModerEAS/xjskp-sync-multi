@@ -296,3 +296,22 @@ Date: 2026-07-16
 当前结论：
 
 - Task 6 P1 审查问题已修正；未进入 Task 7。
+
+## 2026-07-17：Task 6 未解析证据来源修正
+
+当前 Task：Task 6 P1 未解析节点原因保留。
+
+已完成：
+
+- `unresolved` 节点同时保留地图分类原因 `reason=missing-static-evidence` 与输入索引原因 `sourceReason`。
+- fixture 明确断言动态计算属性的 `sourceReason=dynamic-computed-property`。
+
+已运行命令：
+
+- `bin\\node\\node.exe --test test\\business-map.test.mjs`（红态：预期 `sourceReason` 为 `undefined`）。
+- `bin\\node\\node.exe --test test\\ast-tools.test.mjs test\\publish.test.mjs test\\indexer.test.mjs test\\business-map.test.mjs`（13/13 通过）。
+- 工具目录 `npm.cmd test`（13/13 通过）。
+
+当前结论：
+
+- Task 6 P1 审查问题已修正；未进入 Task 7。

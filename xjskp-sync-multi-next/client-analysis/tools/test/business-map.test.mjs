@@ -50,6 +50,7 @@ test("buildBusinessMap produces stable evidence, call edges, complete classifica
   assert.equal(map.unclassified.length, 2);
   assert.equal(map.nodes.find((node) => node.name === "MysteryCtrl").reason, "no-client-domain-evidence");
   assert.equal(map.nodes.find((node) => node.name === "gs[name]").reason, "missing-static-evidence");
+  assert.equal(map.nodes.find((node) => node.name === "gs[name]").sourceReason, "dynamic-computed-property");
   assert.deepEqual(map.statistics.unclassifiedByReason, {
     "missing-static-evidence": 1,
     "no-client-domain-evidence": 1

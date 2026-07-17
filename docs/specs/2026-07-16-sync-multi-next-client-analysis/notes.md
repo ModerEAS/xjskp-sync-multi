@@ -126,3 +126,4 @@ Date: 2026-07-16
 - `generated-reports/business-catalog.md` 是机器目录草案，禁止替代或覆盖后续人工 `docs/client-business/` 客户端事实文档。
 - Task 6 只以临时 fixture 验证，未读取真实 `game.js`、未发布版本目录，真实产物规模与分类质量留待后续任务复核。
 - `unresolved` 发现项不允许因缺少静态接口名而从地图静默丢失；当前统一标记为 `missing-static-evidence`，保留其原始索引原因供后续人工核验。
+- 未解析节点的 `reason` 是业务地图的分类结论；`sourceReason` 是基础索引输入的原始原因，两者必须同时保留，不能互相覆盖。

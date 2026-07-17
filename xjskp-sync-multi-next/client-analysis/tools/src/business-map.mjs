@@ -89,7 +89,10 @@ export function buildBusinessMap(indexes) {
         name: entry.name,
         start: entry.start,
         end: entry.end,
-        ...classification
+        ...classification,
+        ...(sourceKey === "unresolved" && entry.reason !== undefined
+          ? { sourceReason: entry.reason }
+          : {})
       });
     }
   }
