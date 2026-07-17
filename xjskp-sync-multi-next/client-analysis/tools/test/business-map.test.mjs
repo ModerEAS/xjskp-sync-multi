@@ -1,0 +1,85 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { buildBusinessMap, writeBusinessMapArtifacts } from "../src/business-map.mjs";
+
+const indexes = {
+  controllers: [
+    { name: "MysteryCtrl", start: 5, end: 16 },
+    { name: "FlowerActCtrl", start: 20, end: 33 },
+    { name: "ActCtrl", start: 40, end: 47 },
+    { name: "LandCtrl", start: 50, end: 58 }
+  ],
+  dialogs: [
+    { name: "PFlowerActDlg", start: 60, end: 73 },
+    { name: "PActDlg", start: 80, end: 87 },
+    { name: "PLandDlg", start: 90, end: 98 }
+  ],
+  interfaces: [
+    { name: "gs.flowerAct.open", start: 100, end: 117 },
+    { name: "gs.act.list", start: 120, end: 131 },
+    { name: "gs.usrLand.plantBatch", start: 140, end: 161 }
+  ],
+  configTables: [
+    { name: "c_flowerAct", start: 170, end: 181 },
+    { name: "c_act", start: 190, end: 195 },
+    { name: "c_land", start: 200, end: 206 }
+  ],
+  callSites: [
+    { name: "gs.flowerAct.open", start: 210, end: 227 },
+    { name: "gs.usrLand.plantBatch", start: 230, end: 251 }
+  ]
+};
+
+test("buildBusinessMap produces stable evidence, call edges, complete classification, and activity distinctions", () => {
+  const map = buildBusinessMap(indexes);
+
+  assert.deepEqual(map.nodes.map((node) => node.id), [...map.nodes.map((node) => node.id)].sort());
+  assert.deepEqual(map.edges.map((edge) => edge.id), [...map.edges.map((edge) => edge.id)].sort());
+  assert.deepEqual(map.domains.map((domain) => domain.id), [...map.domains.map((domain) => domain.id)].sort());
+
+  const discovered = Object.values(indexes).flat().length;
+  assert.equal(map.nodes.length, discovered);
+  assert.equal(map.statistics.discovered, discovered);
+  assert.equal(map.statistics.classified + map.statistics.unclassified, discovered);
+  assert.equal(map.unclassified.length, 1);
+  assert.equal(map.unclassified[0].name, "MysteryCtrl");
+  assert.equal(map.unclassified[0].reason, "no-client-domain-evidence");
+
+  const garden = map.domains.find((domain) => domain.id === "garden");
+  assert.ok(garden);
+  assert.equal(garden.evidenceKinds.includes("controller"), true);
+  assert.equal(garden.evidenceKinds.includes("interface"), true);
+  assert.equal(garden.nodeIds.length >= 4, true);
+
+  assert.equal(map.nodes.find((node) => node.name === "ActCtrl").domainId, "activity-framework");
+  assert.equal(map.nodes.find((node) => node.name === "PActDlg").domainId, "activity-framework");
+  assert.equal(map.nodes.find((node) => node.name === "gs.act.list").domainId, "activity-framework");
+  assert.equal(map.nodes.find((node) => node.name === "c_act").domainId, "activity-framework");
+  assert.equal(map.nodes.find((node) => node.name === "FlowerActCtrl").domainId, "activity-instance:flower");
+  assert.equal(map.nodes.find((node) => node.name === "PFlowerActDlg").domainId, "activity-instance:flower");
+  assert.equal(map.nodes.find((node) => node.name === "gs.flowerAct.open").domainId, "activity-instance:flower");
+  assert.equal(map.nodes.find((node) => node.name === "c_flowerAct").domainId, "activity-instance:flower");
+
+  assert.deepEqual(map.edges.map((edge) => edge.type), ["calls", "calls"]);
+  assert.equal(map.edges.every((edge) => edge.to.startsWith("interface:")), true);
+});
+
+test("writeBusinessMapArtifacts writes only generated business artifacts", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "xjskp-business-map-"));
+  try {
+    const generatedDir = path.join(root, "generated");
+    const reportsDir = path.join(root, "generated-reports");
+    const map = await writeBusinessMapArtifacts({ generatedDir, reportsDir, indexes });
+    assert.equal((await fs.stat(path.join(generatedDir, "business-map.json"))).isFile(), true);
+    const report = await fs.readFile(path.join(reportsDir, "business-catalog.md"), "utf8");
+    assert.match(report, /garden/);
+    assert.match(report, /activity-framework/);
+    assert.equal(map.statistics.unclassified, 1);
+    await assert.rejects(fs.stat(path.join(root, "docs", "client-business")), { code: "ENOENT" });
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

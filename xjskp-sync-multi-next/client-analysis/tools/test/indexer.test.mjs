@@ -8,6 +8,7 @@ import { parseJavaScript } from "../src/parser.mjs";
 import { buildBasicIndex, writeGeneratedArtifacts } from "../src/indexer.mjs";
 import { createSnippet } from "../src/snippets.mjs";
 import { publishClientVersion } from "../src/publish.mjs";
+import { writeBusinessMapArtifacts } from "../src/business-map.mjs";
 
 const fixtureSource = [
   "const FooCtrl = class {};",
@@ -89,7 +90,11 @@ test("fixture publication writes reparsable formatted source and all base genera
         generatedDir: path.join(tempDir, "generated"),
         source: fixtureSource,
         ast
-      })
+      }).then((index) => writeBusinessMapArtifacts({
+        generatedDir: path.join(tempDir, "generated"),
+        reportsDir: path.join(tempDir, "generated-reports"),
+        indexes: index
+      }))
     });
     const generatedDir = path.join(published.versionDir, "generated");
     const expected = [
@@ -99,6 +104,7 @@ test("fixture publication writes reparsable formatted source and all base genera
       "interfaces.json",
       "config-tables.json",
       "call-sites.json",
+      "business-map.json",
       "unresolved.json",
       path.join("snippets", "index.json")
     ];
@@ -110,5 +116,6 @@ test("fixture publication writes reparsable formatted source and all base genera
     const snippetIndex = JSON.parse(await fs.readFile(path.join(generatedDir, "snippets", "index.json"), "utf8"));
     assert.equal(snippetIndex.length > 0, true);
     assert.equal((await fs.stat(path.join(generatedDir, "snippets", snippetIndex[0].fileName))).isFile(), true);
+    assert.equal((await fs.stat(path.join(published.versionDir, "generated-reports", "business-catalog.md"))).isFile(), true);
   });
 });

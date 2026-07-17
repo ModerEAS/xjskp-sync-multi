@@ -245,3 +245,33 @@ Date: 2026-07-16
 
 - Task 5 完成。
 - 下一步等待用户复核，不进入 Task 6。
+
+## 2026-07-17：Task 6 客户端业务地图
+
+当前 Task：Task 6，fixture 客户端业务地图和机器目录草案。
+
+已完成：
+
+- 新增纯函数 `buildBusinessMap(indexes)`，将控制器、界面、接口、配置表和调用点转换为稳定排序的证据节点与调用边。
+- 每个发现项均分配至客户端业务域或带 `no-client-domain-evidence` 原因的 `unclassified`。
+- 业务域输出证据类型、节点清单和发现/已分类/未分类统计。
+- 将 `ActCtrl`、`PAct*Dlg`、`gs.act.*`、`c_act` 归为 `activity-framework`；将带业务前缀的 `*Act*` 识别为 `activity-instance:<名称>`。
+- Task 5 fixture 发布回调新增 `generated/business-map.json` 和 `generated-reports/business-catalog.md`；未写入人工 `docs/client-business/`。
+- 仅使用临时 fixture，未读取或发布真实 `game.js`，未创建副本实际 `client-analysis/versions/` 或 `latest.json`。
+
+已运行命令：
+
+- `bin\\node\\node.exe --test client-analysis\\tools\\test\\business-map.test.mjs`（红态：预期 `ERR_MODULE_NOT_FOUND`）。
+- `bin\\node\\node.exe --test test\\ast-tools.test.mjs test\\publish.test.mjs test\\indexer.test.mjs test\\business-map.test.mjs`（绿态：13/13 通过）。
+- 工具目录 `npm.cmd test`（13/13 通过）。
+- 源目录 144 文件 SHA256 聚合清单复核及本任务路径 `git diff --check`（通过）。
+
+测试与验证：
+
+- fixture 覆盖稳定排序、接口调用边、花园域的多类客户端证据、未分类原因、通用活动框架与花卉活动实例。
+- 未启动控制台、未读取账号凭据、未执行自动化或收益动作。
+
+当前结论：
+
+- Task 6 完成。
+- 下一步等待用户复核，不进入 Task 7。

@@ -118,3 +118,10 @@ Date: 2026-07-16
 - `Ctrl`、`Dlg`、`gs.*` 与 `c_*` 仅为机器发现信号，不是客户端业务分类结论；Task 6 以后仍必须结合引用关系和真实客户端业务进行归类。
 - 动态计算属性不会猜测静态接口名，统一记录为 `unresolved.json` 并附 `dynamic-computed-property` 原因。
 - Task 5 仅以临时 fixture 验证生成物；没有读取真实客户端，也没有在副本写入真实版本目录或 `latest.json`。
+
+## Task 6 客户端业务地图边界
+
+- `buildBusinessMap` 仅消费基础机器索引和客户端命名/调用证据；不导入或读取现有自动化模块。
+- `activity-framework` 与 `activity-instance:<名称>` 是可重复生成的机器分类，真实客户端中存在的动态属性、运行时注册或历史活动残留仍可能进入 `unclassified`，不能据此断言完整活动覆盖。
+- `generated-reports/business-catalog.md` 是机器目录草案，禁止替代或覆盖后续人工 `docs/client-business/` 客户端事实文档。
+- Task 6 只以临时 fixture 验证，未读取真实 `game.js`、未发布版本目录，真实产物规模与分类质量留待后续任务复核。
