@@ -156,8 +156,7 @@ function normalizeProfileSettings(settings = {}) {
 }
 
 function normalizePearlHireItemReserveCount(value, fallback = 100) {
-  const number = Number(value);
-  return Number.isSafeInteger(number) && number >= 0 ? number : fallback;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
 }
 
 function readProfileAutomationSettings() {
@@ -9097,6 +9096,7 @@ export {
   waitWithOnlineHeartTick,
   summarizeAccountLevel,
   summarizeExperienceGuard,
+  normalizeProfileSettings as normalizeProfileAutomationSettings,
   writeStatusArtifacts,
 };
 

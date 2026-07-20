@@ -92,8 +92,9 @@ document.addEventListener("change", (event) => {
     return;
   }
   if (event.target?.id === "pearlHireItemReserveInput") {
-    const pearlHireItemReserveCount = Number(event.target.value);
-    if (!Number.isSafeInteger(pearlHireItemReserveCount) || pearlHireItemReserveCount < 0) {
+    const reserveText = event.target.value.trim();
+    const pearlHireItemReserveCount = Number(reserveText);
+    if (!reserveText || !Number.isSafeInteger(pearlHireItemReserveCount) || pearlHireItemReserveCount < 0) {
       showToast("珍珠雇佣卡保留量必须是非负整数。");
       renderQueue();
       return;

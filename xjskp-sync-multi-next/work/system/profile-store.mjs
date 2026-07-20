@@ -21,8 +21,7 @@ export const DEFAULT_PROFILE_SETTINGS = {
 };
 
 export function normalizePearlHireItemReserveCount(value, fallback = 100) {
-  const number = Number(value);
-  return Number.isSafeInteger(number) && number >= 0 ? number : fallback;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
 }
 
 export function createProfileStore(options = {}) {

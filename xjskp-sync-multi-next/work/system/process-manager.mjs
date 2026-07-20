@@ -15,7 +15,7 @@ import {
 } from "./runtime-lock.mjs";
 import { createRotatingLogWriter } from "./status-store.mjs";
 import { createStartAdmission } from "./start-admission.mjs";
-import { normalizeProfileSettings } from "./profile-store.mjs";
+import { createRuntimeSettingsStore } from "./runtime-settings-store.mjs";
 
 const SESSION_EXPIRED_EXIT_CODE = 42;
 const EXPERIENCE_GUARD_EXIT_CODE = 43;
@@ -145,6 +145,7 @@ export function createAutomationRunner(options = {}) {
   const activeRuns = new Map();
   const recentExits = new Map();
   const pendingExits = new Map();
+  const runtimeSettingsStore = options.runtimeSettingsStore || createRuntimeSettingsStore({ runtimeDir });
 
   async function runtime() {
     await settlePendingExits();
@@ -354,8 +355,9 @@ export function createAutomationRunner(options = {}) {
     await fsp.mkdir(logDir, { recursive: true });
     const timestamp = formatTimestamp(now());
     const logPath = path.join(logDir, `auto-plant-${timestamp}.log`);
-    const settingsPath = path.join(runtimeDir, "settings", `${profileId}.json`);
-    await writeProfileSettingsFile(settingsPath, profile.settings);
+    const settingsPath = runtimeSettingsStore.settingsPath(profileId);
+    await runtimeSettingsStore.write(profileId, profile.settings);
+    await runtimeSettingsStore.drain(profileId);
     const env = buildAutomationEnv({
       profileEnv: profile.env,
       profileId,
@@ -730,13 +732,6 @@ function normalizeNonNegativeInteger(value, fallback) {
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function writeProfileSettingsFile(filePath, settings = {}) {
-  await fsp.mkdir(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.tmp`;
-  await fsp.writeFile(tmpPath, `${JSON.stringify(normalizeProfileSettings(settings), null, 2)}\n`, "utf8");
-  await fsp.rename(tmpPath, filePath);
 }
 
 function waitForExit(run) {

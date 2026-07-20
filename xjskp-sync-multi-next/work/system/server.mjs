@@ -8,6 +8,7 @@ import { createLegacyCredentialMigrator } from "./legacy-credentials.mjs";
 import { createLocalRequestGuard } from "./local-request-guard.mjs";
 import { createAutomationRunner } from "./process-manager.mjs";
 import { createProfileStore, normalizeProfileSettings } from "./profile-store.mjs";
+import { createRuntimeSettingsStore } from "./runtime-settings-store.mjs";
 import {
   clearServerLock,
   readServerLock,
@@ -31,10 +32,17 @@ export function createSystemServer(options = {}) {
   const profileStore = options.profileStore || createProfileStore({
     accountsDir: path.join(runtimeDir, "accounts"),
   });
+  const runtimeSettingsStore = options.runtimeSettingsStore || createRuntimeSettingsStore({
+    runtimeDir,
+    fs: options.runtimeSettingsFs || fs,
+    onWriteQueued: options.onRuntimeSettingsWriteQueued,
+  });
   const runner = options.runner || createAutomationRunner({
     rootDir,
     runtimeDir,
     startupConfirmMs: options.startupConfirmMs ?? process.env.XJSKP_STARTUP_CONFIRM_MS ?? DEFAULT_STARTUP_CONFIRM_MS,
+    runtimeSettingsStore,
+    ...(options.runnerOptions || {}),
   });
   const legacyMigrator = options.legacyMigrator || createLegacyCredentialMigrator({
     rootDir,
@@ -46,9 +54,6 @@ export function createSystemServer(options = {}) {
     token: options.localRequestToken,
     maxBodyBytes: options.maxBodyBytes,
   });
-  const runtimeSettingsFs = options.runtimeSettingsFs || fs;
-  const onRuntimeSettingsWriteQueued = options.onRuntimeSettingsWriteQueued || (() => {});
-  const runtimeSettingsWriteQueues = new Map();
   let httpServer = null;
   let port = null;
   let closing = false;
@@ -191,8 +196,8 @@ export function createSystemServer(options = {}) {
         return;
       }
       const body = await requestGuard.readJsonBody(req);
-      if (!Object.hasOwn(body || {}, "flowerRackTargetArtId")) {
-        sendJson(res, 400, { error: "INVALID_PROFILE_SETTINGS", message: "Missing flowerRackTargetArtId" });
+      if (!Object.hasOwn(body || {}, "flowerRackTargetArtId") && !Object.hasOwn(body || {}, "pearlHireItemReserveCount")) {
+        sendJson(res, 400, { error: "INVALID_PROFILE_SETTINGS", message: "Missing supported profile setting" });
         return;
       }
       const profile = await profileStore.updateProfileSettings(profileId, body || {});
@@ -487,26 +492,7 @@ export function createSystemServer(options = {}) {
   }
 
   async function writeRuntimeProfileSettings(profileId, settings) {
-    const previous = runtimeSettingsWriteQueues.get(profileId) || Promise.resolve();
-    const current = previous.catch(() => {}).then(async () => {
-      const settingsDir = path.join(runtimeDir, "settings");
-      const settingsPath = path.join(settingsDir, `${profileId}.json`);
-      const tmpPath = `${settingsPath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
-      await runtimeSettingsFs.mkdir(settingsDir, { recursive: true });
-      try {
-        await runtimeSettingsFs.writeFile(tmpPath, `${JSON.stringify(normalizeProfileSettings(settings), null, 2)}\n`, "utf8");
-        await runtimeSettingsFs.rename(tmpPath, settingsPath);
-      } finally {
-        await runtimeSettingsFs.rm(tmpPath, { force: true }).catch(() => {});
-      }
-    });
-    let tracked;
-    tracked = current.finally(() => {
-      if (runtimeSettingsWriteQueues.get(profileId) === tracked) runtimeSettingsWriteQueues.delete(profileId);
-    });
-    runtimeSettingsWriteQueues.set(profileId, tracked);
-    onRuntimeSettingsWriteQueued(profileId);
-    return await tracked;
+    return await runtimeSettingsStore.write(profileId, settings);
   }
 
   async function listProfilesWithLegacyMigration() {

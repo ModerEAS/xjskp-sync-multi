@@ -13,10 +13,10 @@ Status: Frozen
 | A5 | 合法本地同源写请求保持可用 | 已验证 | 同一命令通过；固定本地令牌的既有导入、设置、启动、停止、验证等服务端回归均成功，页面请求封装从 `/api/session` 获取令牌。 |
 | A6 | 非 JSON、超大请求体和非法 JSON 返回规定错误 | 已验证 | 同一命令通过；守卫回归验证 `415 JSON_CONTENT_TYPE_REQUIRED`、`413 REQUEST_BODY_TOO_LARGE`、`400 INVALID_JSON_BODY`。 |
 | A7 | 账号 ID 和日志名不能造成路径穿越 | 已验证 | 同一命令通过；编码账号路径和穿越日志名均返回 `400 INVALID_PATH_PARAMETER`，日志读取另有真实根目录包含校验。 |
-| A8 | 同账号并发更新不丢失设置或验证信息 | 已验证 | `node --test work/system-profile-store.test.mjs work/system-server.test.mjs`：21 通过、0 失败；受控夹具先让首个 runtime settings 临时文件实际写入后阻塞，确认第二个带固定本地令牌的请求已进入账号队列后才释放；两个响应均为 200，最终 JSON 完整且等于最后提交的账号 settings。另有固定 `.tmp` 受控复现确认第二次 rename 为 `ENOENT`。 |
+| A8 | 同账号并发更新不丢失设置或验证信息 | 已验证 | `node --test work/system-runtime-settings-store.test.mjs work/system-server.test.mjs work/system-process-manager.test.mjs`：48 通过、0 失败；共享 settings store 使用账号级队列和唯一临时文件。门闩回归在启动旧快照写入期间提交带 Task 2 令牌的 `pearlHireItemReserveCount=20`，释放后最终 runtime 文件与 Worker 的 `PROFILE_SETTINGS_PATH` 都读取最新值，Runner 在 spawn 前 drain 已入队保存。 |
 | A9 | 写入失败不损坏旧文件且队列可恢复 | 已验证 | 同一命令通过；先写入完整账号 JSON，再 arm 一次覆盖 rename 的 `EIO`，更新请求拒绝后旧 JSON 仍可解析且字段内容不变、目录无 `.tmp` 残留；后续 validation 写入成功，证明队列恢复。 |
-| A10 | 珍珠保留量默认 `100`，并支持 `6`、`20`、`0` | 已验证 | `node --test work/system-profile-store.test.mjs work/pearl-state.test.mjs work/inspect-garden-cycle.test.mjs work/system-public-app.test.mjs work/system-ui-copy.test.mjs work/system-process-manager.test.mjs`：207 通过、0 失败；纯决策覆盖默认 100 及 0/6/20/100，自定义 6 的既有 3 个纯决策和 3 个周期回归保持原断言。 |
-| A11 | 旧账号缺少字段时自动使用 `100` | 已验证 | 同一命令通过；账号文件删除字段后 `getProfileSettings` 返回 100，周期回归也确认没有 `PROFILE_SETTINGS_PATH` 时 100 张雇佣卡不触发雇佣。 |
+| A10 | 珍珠保留量默认 `100`，并支持 `6`、`20`、`0` | 已验证 | `node --test work/system-profile-store.test.mjs work/pearl-state.test.mjs work/inspect-garden-cycle.test.mjs work/system-public-app.test.mjs work/system-ui-copy.test.mjs work/system-process-manager.test.mjs`：定向通过；纯决策覆盖默认 100 及 0/6/20/100，自定义 6 的既有 3 个纯决策和 3 个周期回归保持原断言。 |
+| A11 | 旧账号缺少字段时自动使用 `100` | 已验证 | Profile Store 与 dryrun 标准化回归覆盖字段缺失、字符串 `"20"`、小数、负数和超安全整数均回退 100；`Number.MAX_SAFE_INTEGER` 保持合法。 |
 | A12 | 控制台可读取、编辑、保存并重载珍珠保留量 | 已验证 | 同一命令通过；页面静态回归覆盖账号设置字段、数字输入、`min=0`、`step=1`、安全整数校验与既有受 Task 2 令牌保护的 `updateProfileSettings` 请求封装。 |
 | A13 | `npm run check` 退出码为 `0` | 未执行 | 集成阶段记录命令输出 |
 | A14 | `npm test` 无失败项 | 未执行 | 集成阶段记录测试统计 |

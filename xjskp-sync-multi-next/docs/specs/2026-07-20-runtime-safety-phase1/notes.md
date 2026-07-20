@@ -68,6 +68,10 @@ Status: Frozen
 - 2026-07-20：冻结基线的 6 个失败（3 个纯决策、3 个周期）均改为显式 `6`，未删除测试或降低断言；新增默认 100、0/6/20/100、旧文件兼容和非法值覆盖。
 - 2026-07-20：Task 4 未执行便携包构建、本机浏览器烟测或真实账号周期；这些仍严格留给 Task 5。
 - 2026-07-20：Task 4 最终离线门槛为 `npm run check` 退出码 0、`npm test` 429 通过 0 失败；未将此结果误记为 Task 5 的便携包或真实账号验收。
+- 2026-07-20：Review 1 修复将存量设置的接受条件收紧到 `number` 类型的非负安全整数，避免 JSON 旧值字符串被 `Number(...)` 静默接受；显式 API 写入仍返回 `INVALID_PROFILE_SETTINGS`。
+- 2026-07-20：Server 与默认 Runner 现在持有同一 runtime settings store；Runner drain 已入队写入后才创建 Worker，门闩回归覆盖旧启动快照与新设置 POST 的交错。直接 `createAutomationRunner` 仍拥有兼容的默认 store。
+- 2026-07-20：页面空白数字输入明确提示错误并保持原值，不再将空串视为 0。
+- 2026-07-20：Review 1 修复后的离线验证为 `npm run check` 退出码 0、`npm test` 433 通过 0 失败；便携包与真实账号边界仍不变。
 
 ## 范围外候选
 

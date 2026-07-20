@@ -2,6 +2,53 @@
 
 Status: Frozen
 
+## 2026-07-20：Task 4 复审修复
+
+### 当前 Task
+
+修复 Task 4 Review 1 的存量类型归一化、runtime settings 跨模块竞态与三个低风险边界项；不进入 Task 5。
+
+### 已完成
+
+- 账号文件与 dryrun runtime settings 只接受 `typeof value === "number"` 的非负安全整数；字段缺失、字符串 `"20"`、小数、负数、超安全整数均回退 100，`Number.MAX_SAFE_INTEGER` 合法。
+- 新增共享 `runtime-settings-store.mjs`：按账号串行、唯一临时文件、失败后队列继续可用。`createSystemServer` 与其默认 Runner 注入同一个实例；Runner 写入启动快照后会 drain 已入队的 settings 保存，再 spawn Worker。
+- 新增门闩 Server 回归：启动旧快照写入持有时，合法设置 POST 已入队；释放后最终 settings 文件及 Worker 环境路径读取新值，旧快照不会覆盖。
+- 页面输入先 `trim()`，空白不再转换成 0；保留 `Number.MAX_SAFE_INTEGER` 覆盖；新的 runtime settings 模块进入 `npm run check`。
+
+### 已修改文件
+
+- `work/system/profile-store.mjs`
+- `work/inspect-garden-dryrun.mjs`
+- `work/system/runtime-settings-store.mjs`
+- `work/system/process-manager.mjs`
+- `work/system/server.mjs`
+- `work/system-profile-store.test.mjs`
+- `work/inspect-garden-cycle.test.mjs`
+- `work/system-runtime-settings-store.test.mjs`
+- `work/system-server.test.mjs`
+- `work/system-public-app.test.mjs`
+- `work/system/public/app.js`
+- `package.json`
+- `acceptance.md`
+- `progress.md`
+- `notes.md`
+
+### 已运行命令
+
+- I1 红：`node --test work/system-profile-store.test.mjs work/inspect-garden-cycle.test.mjs`：字符串/非法存量值未回退，dryrun 标准化导出缺失。
+- I2 红：`node --test work/system-runtime-settings-store.test.mjs`：`ERR_MODULE_NOT_FOUND`，尚无共享 writer。
+- 绿：`node --test work/system-runtime-settings-store.test.mjs work/system-server.test.mjs work/system-profile-store.test.mjs work/pearl-state.test.mjs work/inspect-garden-cycle.test.mjs work/system-public-app.test.mjs work/system-ui-copy.test.mjs work/system-process-manager.test.mjs`：224 通过、0 失败。
+- `npm run check`：退出码 0。
+- `npm test`：433 通过、0 失败。
+
+### 当前结论
+
+Review 1 的 I1、I2 与 Minor 已在 Task 4 范围内修复；未改写前一提交，未启动便携包或真实账号。
+
+### 下一步
+
+完成最终全量验证与独立复审。
+
 ## 2026-07-20：Task 4 珍珠雇佣卡保留量配置
 
 ### 当前 Task

@@ -26,6 +26,7 @@ test("system UI renders and validates per-profile pearl hire item reserve", asyn
   assert.match(app, /pearlHireItemReserveCount/);
   assert.match(app, /pearlHireItemReserveInput/);
   assert.match(app, /Number\.isSafeInteger/);
+  assert.match(app, /event\.target\.value\.trim\(\)/);
   assert.match(app, /珍珠雇佣卡保留量/);
   assert.match(app, /min="0"/);
   assert.match(app, /step="1"/);

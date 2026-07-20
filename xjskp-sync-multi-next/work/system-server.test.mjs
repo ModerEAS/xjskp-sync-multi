@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as fsPromises from "node:fs/promises";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -393,6 +394,102 @@ test("system API serializes concurrent runtime settings writes per profile", asy
       await server.close();
     }
   } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("system start drains shared runtime settings writes before spawning the worker", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-api-runtime-settings-start-"));
+  let releaseFirstWrite;
+  const firstWriteGate = new Promise((resolve) => {
+    releaseFirstWrite = resolve;
+  });
+  let notifyFirstWriteStarted;
+  const firstWriteStarted = new Promise((resolve) => {
+    notifyFirstWriteStarted = resolve;
+  });
+  let notifySecondWriteQueued;
+  const secondWriteQueued = new Promise((resolve) => {
+    notifySecondWriteQueued = resolve;
+  });
+  let writeCount = 0;
+  let queueCount = 0;
+  const runtimeSettingsFs = {
+    ...fsPromises,
+    async writeFile(filePath, data, options) {
+      const result = await fsPromises.writeFile(filePath, data, options);
+      if (++writeCount === 1) {
+        notifyFirstWriteStarted();
+        await firstWriteGate;
+      }
+      return result;
+    },
+  };
+  const worker = new EventEmitter();
+  worker.threadId = 91;
+  worker.pid = 9001;
+  worker.terminate = async () => {
+    setImmediate(() => worker.emit("exit", 0));
+    return 0;
+  };
+  let workerData = null;
+  try {
+    const profileStore = createProfileStore({
+      accountsDir: path.join(dir, "runtime", "accounts"),
+      protect: (value) => `p:${value}`,
+      unprotect: (value) => value.slice(2),
+    });
+    await profileStore.importProfile({
+      id: "main",
+      credentials: {
+        CTOKEN: "ct",
+        PC_USER_ID: "main",
+        PC_TOKEN: "pc",
+        BABI_TOKEN: "babi",
+        OPEN_ID: "open",
+      },
+    });
+    await profileStore.markValidated("main", undefined, { serverIdx: 726 });
+    const server = createSystemServer({
+      profileStore,
+      rootDir: dir,
+      localRequestToken: "test-local-token",
+      startupConfirmMs: 0,
+      runtimeSettingsFs,
+      onRuntimeSettingsWriteQueued() {
+        if (++queueCount === 2) notifySecondWriteQueued();
+      },
+      runnerOptions: {
+        processProvider: async () => [],
+        workerFactory(data) {
+          workerData = data;
+          return worker;
+        },
+      },
+    });
+    await server.listen(0);
+    try {
+      const base = `http://127.0.0.1:${server.port}`;
+      const start = postJsonResponse(`${base}/api/profiles/main/start`, {});
+      await firstWriteStarted;
+      const save = postJsonResponse(`${base}/api/profiles/main/settings`, { pearlHireItemReserveCount: 20 });
+      await secondWriteQueued;
+      releaseFirstWrite();
+      const [startResponse, saveResponse] = await Promise.all([start, save]);
+
+      assert.equal(startResponse.status, 200);
+      assert.equal(saveResponse.status, 200);
+      const settingsPath = workerData.env.PROFILE_SETTINGS_PATH;
+      assert.equal(
+        JSON.parse(await fsPromises.readFile(settingsPath, "utf8")).pearlHireItemReserveCount,
+        20,
+      );
+    } finally {
+      releaseFirstWrite();
+      await server.close();
+    }
+  } finally {
+    releaseFirstWrite();
     await rm(dir, { recursive: true, force: true });
   }
 });

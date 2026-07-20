@@ -19,6 +19,17 @@ const EXPECTED_DEFAULT_RACK_ART_ID = 301722;
 const EXPECTED_DEFAULT_RACK_VASE_ID = 3017;
 const EXPECTED_DEFAULT_RACK_FLOWER_IDS = [23126, 23104, 23105];
 
+test("runtime pearl reserve settings normalize only numeric non-negative safe integers", async () => {
+  const { normalizeProfileAutomationSettings } = await import(`./inspect-garden-dryrun.mjs?profile-settings-normalization=${Date.now()}`);
+  for (const value of [undefined, "20", 1.5, -1, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(normalizeProfileAutomationSettings({ pearlHireItemReserveCount: value }).pearlHireItemReserveCount, 100);
+  }
+  assert.equal(
+    normalizeProfileAutomationSettings({ pearlHireItemReserveCount: Number.MAX_SAFE_INTEGER }).pearlHireItemReserveCount,
+    Number.MAX_SAFE_INTEGER,
+  );
+});
+
 function raw(value) {
   return {
     v: value,
