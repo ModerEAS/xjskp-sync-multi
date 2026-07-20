@@ -1296,6 +1296,23 @@ test("createAutomationRunner keeps a worker managed when active-task persistence
       () => fixture.runner.startLoop(makeProfile("alt")),
       (err) => err.code === "MAX_PARALLEL_TASKS_REACHED",
     );
+    const runtime = await fixture.runner.runtime();
+    assert.equal(runtime.runningCount, 1);
+    assert.equal(runtime.active?.profileId, "main");
+    assert.equal(runtime.activeByProfile.main?.profileId, "main");
+    assert.equal(runtime.activeTask.reason, "startup-persistence-failed-pending-cleanup");
+    assert.equal(runtime.activeTask.task?.profileId, "main");
+    assert.equal(runtime.active?.registrationStatus, "startup-persistence-failed-pending-cleanup");
+    assert.equal(runtime.active?.lockStatus, "not-persisted");
+    assert.equal(runtime.active?.registrationError?.code, "EIO");
+    assert.equal(runtime.active?.cleanupError?.code, "EWORKERSTOP");
+
+    const stopped = await fixture.runner.stop("main");
+    assert.equal(stopped.stopped, true);
+    const afterStop = await fixture.runner.runtime();
+    assert.equal(afterStop.runningCount, 0);
+    assert.equal(afterStop.active, null);
+    assert.equal(afterStop.activeByProfile.main, undefined);
   } finally {
     await fixture.close();
   }
@@ -1319,6 +1336,15 @@ test("createAutomationRunner keeps a process fallback managed when active-task p
       () => fixture.runner.startLoop(makeProfile("alt")),
       (err) => err.code === "MAX_PARALLEL_TASKS_REACHED",
     );
+    const runtime = await fixture.runner.runtime();
+    assert.equal(runtime.runningCount, 1);
+    assert.equal(runtime.activeByProfile.main?.registrationStatus, "startup-persistence-failed-pending-cleanup");
+    assert.equal(runtime.activeByProfile.main?.lockStatus, "not-persisted");
+
+    const stopped = await fixture.runner.stop(null);
+    assert.equal(stopped.stopped, true);
+    const afterStop = await fixture.runner.runtime();
+    assert.equal(afterStop.runningCount, 0);
   } finally {
     await fixture.close();
   }
@@ -1464,7 +1490,11 @@ async function createCleanupFailureWorkerRunner() {
   worker.terminateCalls = 0;
   worker.terminate = async () => {
     worker.terminateCalls++;
-    throw Object.assign(new Error("worker cleanup failed"), { code: "EWORKERSTOP" });
+    if (worker.terminateCalls === 1) {
+      throw Object.assign(new Error("worker cleanup failed"), { code: "EWORKERSTOP" });
+    }
+    setImmediate(() => worker.emit("exit", 1));
+    return 1;
   };
   const runner = createAutomationRunner({
     rootDir: dir,
@@ -1506,7 +1536,10 @@ async function createCleanupFailureProcessRunner() {
     spawnFn: () => child,
     killProcessFn: async () => {
       killCalls++;
-      throw Object.assign(new Error("process cleanup failed"), { code: "EPROCESSSTOP" });
+      if (killCalls === 1) {
+        throw Object.assign(new Error("process cleanup failed"), { code: "EPROCESSSTOP" });
+      }
+      setImmediate(() => child.emit("exit", 1, null));
     },
     writeActiveTaskFn: async () => {
       throw Object.assign(new Error("lock write failed"), { code: "EIO" });

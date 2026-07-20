@@ -2,6 +2,42 @@
 
 Status: Frozen
 
+## 2026-07-20：Task 1 第二轮独立审查修复
+
+### 当前 Task
+
+修复首次运行锁登记失败且清理失败时，Runner 运行快照未显示内存托管句柄的缺口。
+
+### 已完成
+
+- `runtime()` 合并仅内存托管的“登记失败待清理”句柄，使 `active`、`activeByProfile`、`activeTask` 和 `runningCount` 统一反映实际受管实例。
+- 该状态显式使用 `registrationStatus: startup-persistence-failed-pending-cleanup` 与 `lockStatus: not-persisted`，并只暴露结构化的登记/清理错误代码和消息，不伪装为持久化运行锁。
+- Worker 回归验证运行快照可见性、单账号停止和停止后快照清理；process 回退回归验证快照可见性和批量停止。
+- 未扩展 HTTP 响应；组合错误诊断仍保留在 Runner 返回的结构化错误字段，HTTP 层留给 Task 2 规格范围。
+
+### 已修改文件
+
+- `work/system/process-manager.mjs`
+- `work/system-process-manager.test.mjs`
+- `docs/specs/2026-07-20-runtime-safety-phase1/acceptance.md`
+- `docs/specs/2026-07-20-runtime-safety-phase1/progress.md`
+- `docs/specs/2026-07-20-runtime-safety-phase1/notes.md`
+
+### 已运行命令
+
+- `node --test work/system-process-manager.test.mjs`（红）：34 项中 32 通过、2 失败；Worker 和 process 清理失败后的 `runtime().runningCount` 均错误为 0。
+- `node --test work/system-start-admission.test.mjs work/system-process-manager.test.mjs`（绿）：37 通过、0 失败。
+- `npm run check`：退出码 0。
+- `npm test`：405 项中 399 通过、6 失败；失败仍仅为 Task 4 的珍珠规则断言。
+
+### 当前结论
+
+Task 1 的清理失败路径现在既继续阻止重复启动，也在控制台/API 使用的 Runner 运行快照中一致可见并可停止；冻结 Task 1 不包含 HTTP 错误体字段扩展。
+
+### 下一步
+
+等待独立复审；通过后执行 Task 2。
+
 ## 2026-07-20：Task 1 独立审查修复
 
 ### 当前 Task

@@ -8,7 +8,7 @@ Status: Frozen
 | --- | --- | --- | --- |
 | A1 | 同账号并发启动只创建一个执行实例 | 已验证 | `node --test work/system-start-admission.test.mjs work/system-process-manager.test.mjs`：32 通过、0 失败；并发同账号回归只创建 1 个 Fake Worker。 |
 | A2 | 并发启动不能突破 `maxParallelTasks` | 已验证 | 同一命令：`maxParallelTasks=1` 的两个账号并发启动回归仅 1 个成功结果、1 个 Worker。 |
-| A3 | 启动失败释放预占且不会留下失管实例 | 已验证 | `node --test work/system-start-admission.test.mjs work/system-process-manager.test.mjs`：37 通过、0 失败；运行锁写入失败后，成功终止路径允许重试；Worker 和 process 终止失败路径保留内存托管、阻止同账号和上限重新准入，并携带原登记错误与清理错误证据。 |
+| A3 | 启动失败释放预占且不会留下失管实例 | 已验证 | `node --test work/system-start-admission.test.mjs work/system-process-manager.test.mjs`：37 通过、0 失败；运行锁写入失败后，成功终止路径允许重试；Worker/process 清理失败路径保留内存托管、阻止同账号和上限重新准入，并在 `active`、`activeByProfile`、`activeTask`、`runningCount` 中以 `startup-persistence-failed-pending-cleanup` / `not-persisted` 可见，单账号与批量停止均可清理。 |
 | A4 | 跨站、无令牌、表单型写请求被拒绝 | 未执行 | 实现阶段记录服务端测试 |
 | A5 | 合法本地同源写请求保持可用 | 未执行 | 实现阶段记录服务端和页面测试 |
 | A6 | 非 JSON、超大请求体和非法 JSON 返回规定错误 | 未执行 | 实现阶段记录服务端测试 |

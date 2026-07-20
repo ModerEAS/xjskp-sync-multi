@@ -163,6 +163,12 @@ export function createAutomationRunner(options = {}) {
     }
     const activeStatuses = reconciledStatuses.filter((status) => status.healthy);
     const activeTasks = activeStatuses.map(summarizePersistedTask);
+    const activeTaskProfiles = new Set(activeTasks.map((task) => task.profileId));
+    const memoryManagedTasks = Array.from(activeRuns.values())
+      .filter((run) => run.registrationStatus === "startup-persistence-failed-pending-cleanup")
+      .filter((run) => !activeTaskProfiles.has(run.profileId))
+      .map(summarizeUnpersistedManagedRun);
+    activeTasks.push(...memoryManagedTasks);
     const activeByProfile = Object.fromEntries(activeTasks.map((task) => [task.profileId, task]));
     const managedPids = getManagedPids(activeStatuses, processes);
     const legacyProcesses = detectLegacy(processes, managedPids);
@@ -175,7 +181,10 @@ export function createAutomationRunner(options = {}) {
       active: activeTasks[0] || null,
       activeTasks,
       activeByProfile,
-      activeTask: reconciledStatuses[0] || { exists: false, healthy: false, reason: "not-found", task: null },
+      activeTask: activeStatuses[0]
+        || (memoryManagedTasks[0] ? summarizeMemoryManagedTask(memoryManagedTasks[0]) : null)
+        || reconciledStatuses[0]
+        || { exists: false, healthy: false, reason: "not-found", task: null },
       lastExit,
       lastTaskExits,
       runningCount: activeTasks.length,
@@ -380,6 +389,9 @@ export function createAutomationRunner(options = {}) {
         await stopActiveRun(run, run.stopOverride);
         await waitForExit(run);
       } catch (cleanupError) {
+        run.registrationStatus = "startup-persistence-failed-pending-cleanup";
+        run.registrationError = err;
+        run.cleanupError = cleanupError;
         throw buildStartupPersistenceCleanupError(err, cleanupError, run);
       }
       await run.logWriter?.settle?.();
@@ -799,6 +811,33 @@ function summarizePersistedTask(status) {
     exitCode: null,
     signal: null,
     lockStatus: status.reason,
+  };
+}
+
+function summarizeUnpersistedManagedRun(run) {
+  return {
+    ...summarizeActive(run),
+    lockStatus: "not-persisted",
+    registrationStatus: run.registrationStatus,
+    registrationError: summarizeRuntimeError(run.registrationError),
+    cleanupError: summarizeRuntimeError(run.cleanupError),
+  };
+}
+
+function summarizeMemoryManagedTask(task) {
+  return {
+    exists: true,
+    healthy: true,
+    reason: task.registrationStatus,
+    task,
+  };
+}
+
+function summarizeRuntimeError(err) {
+  if (!err) return null;
+  return {
+    code: err.code || null,
+    message: err.message || String(err),
   };
 }
 
