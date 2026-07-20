@@ -661,3 +661,9 @@ Task 1 的 A1、A2、A3 已由离线回归测试验证。全量测试保留的 6
 ### 下一步
 
 用户审核书面规格；批准后将文档状态改为 `Frozen`，再生成逐步 TDD 实施计划。
+
+## 2026-07-20：终审三项修复
+
+- 红态：新增 snapshot 缺失和非法 Host 可读取 artifact/static 回归失败。
+- 绿态：三项定向 `node --test` 3/3 通过，`npm run check` 与 `git diff --check` 通过。
+- 未启动真实账号或收益动作；Task 5 已完成状态未改动。

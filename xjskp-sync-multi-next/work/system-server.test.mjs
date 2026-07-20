@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
 import { readFileSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
@@ -89,6 +90,37 @@ test("system API rejects encoded profile ids and traversal log names", async () 
     assert.equal(logRsp.status, 400);
   } finally {
     await fixture.close();
+  }
+});
+
+test("system server rejects invalid Host before API, artifact, and static dispatch", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-host-guard-"));
+  const publicDir = path.join(dir, "public");
+  const runtimeDir = path.join(dir, "runtime");
+  const runner = {
+    snapshot: async () => ({ activeTasks: [], activeByProfile: {}, runningCount: 0, legacyProcesses: [] }),
+    runtime: async () => ({ activeTasks: [], activeByProfile: {}, runningCount: 0, legacyProcesses: [] }),
+    stop: async () => ({ stopped: false }),
+  };
+  await mkdir(path.join(runtimeDir, "status", "main"), { recursive: true });
+  await mkdir(publicDir, { recursive: true });
+  await writeFile(path.join(publicDir, "index.html"), "public-safe", "utf8");
+  await writeFile(path.join(runtimeDir, "status", "main", "garden-status.json"), "artifact-secret", "utf8");
+  const server = createSystemServer({ rootDir: dir, runtimeDir, publicDir, runner, localRequestToken: "test-local-token" });
+  await server.listen(0);
+  try {
+    const base = `http://127.0.0.1:${server.port}`;
+    for (const pathname of ["/api/runtime", "/artifacts/main/garden-status.json", "/"]) {
+      const rsp = await rawGet(server.port, pathname, { host: `attacker.invalid:${server.port}` });
+      assert.equal(rsp.status, 403);
+      assert.doesNotMatch(rsp.body, /artifact-secret|public-safe/);
+    }
+    const legal = await fetch(`${base}/artifacts/main/garden-status.json`);
+    assert.equal(legal.status, 200);
+    assert.equal(await legal.text(), "artifact-secret");
+  } finally {
+    await server.close().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -597,6 +629,10 @@ test("system once releases the profile settings coordinator after spawning", { t
 
 test("system orders releases the profile settings coordinator after spawning", { timeout: 1500 }, async (t) => {
   await assertOneShotSettingsCanSaveBeforeExit(t, "orders");
+});
+
+test("system validate releases the profile settings coordinator after spawning", { timeout: 1500 }, async (t) => {
+  await assertOneShotSettingsCanSaveBeforeExit(t, "validate");
 });
 
 test("system one-shot completion failures do not poison later profile settings operations", async () => {
@@ -1174,6 +1210,18 @@ function instrumentProfileOperationCoordinator(coordinator, onQueued) {
   };
 }
 
+async function rawGet(port, pathname, headers = {}) {
+  return await new Promise((resolve, reject) => {
+    const req = http.request({ hostname: "127.0.0.1", port, path: pathname, headers, agent: false }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.once("error", reject);
+    req.end();
+  });
+}
+
 async function assertOneShotSettingsCanSaveBeforeExit(t, action) {
   const dir = await mkdtemp(path.join(tmpdir(), `xjskp-one-shot-settings-${action}-`));
   const worker = new EventEmitter();
@@ -1235,7 +1283,7 @@ async function assertOneShotSettingsCanSaveBeforeExit(t, action) {
 
   const beforeSave = await (await fetch(`${base}/api/runtime`)).json();
   assert.equal(beforeSave.runningCount, 1);
-  assert.equal(beforeSave.activeByProfile.main?.mode, action);
+  assert.equal(beforeSave.activeByProfile.main?.mode, action === "validate" ? "orders" : action);
   const saved = await postJsonResponse(`${base}/api/profiles/main/settings`, { pearlHireItemReserveCount: 20 });
   assert.equal(saved.status, 200);
   assert.equal(
@@ -1244,13 +1292,13 @@ async function assertOneShotSettingsCanSaveBeforeExit(t, action) {
   );
   const whilePending = await (await fetch(`${base}/api/runtime`)).json();
   assert.equal(whilePending.runningCount, 1);
-  assert.equal(whilePending.activeByProfile.main?.mode, action);
+  assert.equal(whilePending.activeByProfile.main?.mode, action === "validate" ? "orders" : action);
 
   exited = true;
   worker.emit("exit", 0);
   const completed = await oneShot;
-  assert.equal(completed.status, 200);
-  assert.equal(completed.json.exitCode, 0);
+  assert.equal(completed.status, action === "validate" ? 422 : 200);
+  assert.equal(action === "validate" ? completed.json.result.exitCode : completed.json.exitCode, 0);
 }
 
 async function writeRuntimeSettingsWithFixedTmp(fileSystem, runtimeDir, settings) {

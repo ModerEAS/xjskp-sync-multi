@@ -64,6 +64,7 @@ export function createSystemServer(options = {}) {
   async function handle(req, res) {
     try {
       const url = new URL(req.url, "http://127.0.0.1");
+      requestGuard.assertLocalHost(req, port);
       if (url.pathname.startsWith("/api/")) {
         await handleApi(req, res, url);
         return;
@@ -118,7 +119,7 @@ export function createSystemServer(options = {}) {
           lockPath: serverLockPath(runtimeDir),
           lock: await readServerLock(runtimeDir),
         },
-        ...(await runner.runtime()),
+        ...(await (runner.snapshot ? runner.snapshot() : runner.runtime())),
       });
       return;
     }
@@ -233,8 +234,10 @@ export function createSystemServer(options = {}) {
     }
 
     if (req.method === "POST" && action === "validate") {
-      const profile = await loadExecutableProfile(profileId, { requireServer: false });
-      const result = await runner.runOnce(profile, "orders");
+      const result = await runProfileAutomation(profileId, "orders", {
+        requireServer: false,
+        assertRunnableSession: false,
+      });
       const failure = await buildValidationFailure(profileId, result);
       if (failure) {
         sendJson(res, failure.statusCode, {
@@ -333,12 +336,13 @@ export function createSystemServer(options = {}) {
     throw err;
   }
 
-  async function runProfileAutomation(profileId, mode) {
-    await assertRunnableSession(profileId);
-    await loadExecutableProfile(profileId, { requireServer: true });
+  async function runProfileAutomation(profileId, mode, options = {}) {
+    const requireServer = options.requireServer !== false;
+    const shouldAssertRunnableSession = options.assertRunnableSession !== false;
+    if (shouldAssertRunnableSession) await assertRunnableSession(profileId);
     const started = await profileOperationCoordinator.run(profileId, async () => {
-      await assertRunnableSession(profileId);
-      const profile = await loadExecutableProfile(profileId, { requireServer: true });
+      if (shouldAssertRunnableSession) await assertRunnableSession(profileId);
+      const profile = await loadExecutableProfile(profileId, { requireServer });
       if (mode === "loop") return await runner.startLoop(profile);
       return await beginProfileRunOnce(profile, mode);
     });

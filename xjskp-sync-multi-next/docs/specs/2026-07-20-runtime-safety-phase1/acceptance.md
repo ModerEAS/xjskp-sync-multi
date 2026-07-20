@@ -22,6 +22,12 @@ Status: Frozen
 | A14 | `npm test` 无失败项 | 已验证 | 2026-07-20：`npm test` 为 440 通过、0 失败、0 取消、0 跳过。 |
 | A15 | 便携包构建与本机控制台烟测通过 | 已验证 | 2026-07-20：`npm run package-system` 退出码 0；当前隔离目录本身为带 `PORTABLE-RUNTIME.txt` 的便携产物。以 43723 启动后 `/api/health`、`/api/session` 为 200，缺令牌及恶意 Origin 写请求均为 403；本地页面选择唯一授权账号后保存 101、刷新确认，并在周期后恢复 100、再次读取确认。 |
 
+### 终审修复补充（2026-07-20）
+
+- A4：非法 Host 读取 API、`/artifacts` 或静态页均为 `403`，正文不含文件内容；合法 loopback artifact 保持 `200`。
+- A8：validate 使用账号 coordinator 的 fresh load → begin/spawn，completion 等待在锁外；Worker 未退出时 settings POST 回归通过。
+- GET `/api/runtime` 使用 Runner `snapshot()`；session-expired 锁仅被观察，不会 kill、写 last-exit 或清锁。
+
 ## 人工与真实账号验收
 
 | 编号 | 验收项 | 当前状态 | 证据 |

@@ -94,3 +94,8 @@ Status: Frozen
 - 全局日志保留、轮询降频和 WMI 异步化。
 - 土地批量动作、DPAPI 批处理和协议预编译。
 - 领域 reducer 与主文件拆分。
+
+## 2026-07-20：终审修复风险说明
+
+- `runtime()` 保留给受控 reconciliation 和兼容调用；HTTP GET 固定使用纯读 snapshot。旧注入 Runner 可安全回退 runtime，生产 Runner 已有无副作用回归。
+- 本次没有触碰 Task 5 的真实账号验收状态。

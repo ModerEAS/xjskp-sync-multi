@@ -1234,6 +1234,44 @@ test("createAutomationRunner appends child stdout and stderr to the profile log"
   }
 });
 
+test("createAutomationRunner snapshot observes session-expired locks without reconciliation side effects", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-snapshot-session-expired-"));
+  const killed = [];
+  const writes = [];
+  const clears = [];
+  try {
+    const runtimeDir = path.join(dir, "runtime");
+    const statusDir = path.join(runtimeDir, "status", "main");
+    await mkdir(statusDir, { recursive: true });
+    await writeActiveTask(runtimeDir, {
+      profileId: "main", mode: "loop", pid: 8888, rootDir: dir, statusDir,
+      logDir: path.join(runtimeDir, "logs", "main"), logPath: path.join(runtimeDir, "logs", "main", "auto.log"),
+      startedAt: "2026-07-20T00:00:00.000Z",
+    });
+    await writeFile(path.join(statusDir, "garden-status.json"), JSON.stringify({
+      summary: { automationStopped: { stopped: true, reason: "session-expired", category: "login-state", exitCode: 42 } },
+    }), "utf8");
+    const runner = createAutomationRunner({
+      rootDir: dir, runtimeDir,
+      processProvider: async () => [{ ProcessId: 8888, Name: "node.exe", CommandLine: `node ${path.join(dir, "work", "inspect-garden-dryrun.mjs")}` }],
+      killProcessFn: async (pid) => killed.push(pid),
+      writeLastTaskExitFn: async (...args) => writes.push(args),
+      clearActiveTaskFn: async (...args) => clears.push(args),
+    });
+
+    const snapshot = await runner.snapshot();
+
+    assert.equal(snapshot.active, null);
+    assert.equal(snapshot.activeTask.reason, "session-expired");
+    assert.deepEqual(killed, []);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(clears, []);
+    assert.equal((await readActiveTask(runtimeDir)).profileId, "main");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("createAutomationRunner admits only one concurrent start for the same profile", async () => {
   const fixture = await createConcurrentWorkerRunner({ maxParallelTasks: 3 });
   try {

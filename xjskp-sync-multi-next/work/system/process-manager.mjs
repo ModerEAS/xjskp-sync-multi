@@ -206,6 +206,37 @@ export function createAutomationRunner(options = {}) {
     }
   }
 
+  async function snapshot() {
+    const processes = await processProvider();
+    const statuses = await getPersistedActiveStatuses(processes);
+    const observedStatuses = [];
+    for (const status of statuses) observedStatuses.push(await observePersistedTask(status));
+    const activeStatuses = observedStatuses.filter((status) => status.healthy);
+    const activeTasks = activeStatuses.map(summarizePersistedTask);
+    const activeTaskProfiles = new Set(activeTasks.map((task) => task.profileId));
+    const memoryManagedTasks = Array.from(activeRuns.values())
+      .filter((run) => run.registrationStatus === "startup-persistence-failed-pending-cleanup")
+      .filter((run) => !activeTaskProfiles.has(run.profileId))
+      .map(summarizeUnpersistedManagedRun);
+    activeTasks.push(...memoryManagedTasks);
+    const activeByProfile = Object.fromEntries(activeTasks.map((task) => [task.profileId, task]));
+    const lastTaskExits = { ...(await readLastTaskExits(runtimeDir)), ...Object.fromEntries(recentExits) };
+    return {
+      active: activeTasks[0] || null,
+      activeTasks,
+      activeByProfile,
+      activeTask: activeStatuses[0]
+        || (memoryManagedTasks[0] ? summarizeMemoryManagedTask(memoryManagedTasks[0]) : null)
+        || observedStatuses[0]
+        || { exists: false, healthy: false, reason: "not-found", task: null },
+      lastExit: mostRecentExit(lastTaskExits) || await readLastTaskExit(runtimeDir),
+      lastTaskExits,
+      runningCount: activeTasks.length,
+      maxParallelTasks,
+      legacyProcesses: detectLegacy(processes, getManagedPids(activeStatuses, processes)),
+    };
+  }
+
   async function runOnce(profile, mode) {
     const begun = await beginRunOnce(profile, mode);
     return await begun.waitForExit();
@@ -595,6 +626,14 @@ export function createAutomationRunner(options = {}) {
     return { exists: false, healthy: false, reason: "session-expired", task: activeTask.task };
   }
 
+  async function observePersistedTask(activeTask) {
+    if (!activeTask?.exists || !activeTask.task) return activeTask;
+    const stopped = await readSessionExpiredStop(activeTask.task.statusDir);
+    return stopped
+      ? { ...activeTask, healthy: false, reason: "session-expired" }
+      : activeTask;
+  }
+
   async function reconcileDeadPersistedTask(activeTask) {
     if (!activeTask?.exists || activeTask.healthy || !activeTask.task) return activeTask;
     if (!["pid-not-found", "worker-handle-not-found"].includes(activeTask.reason)) return activeTask;
@@ -720,6 +759,7 @@ export function createAutomationRunner(options = {}) {
 
   return {
     runtime,
+    snapshot,
     startLoop,
     beginRunOnce,
     runOnce,
