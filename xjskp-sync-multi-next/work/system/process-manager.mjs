@@ -371,13 +371,17 @@ export function createAutomationRunner(options = {}) {
     try {
       await writeActiveTaskFn(runtimeDir, buildActiveTaskRecord(run));
     } catch (err) {
-      activeRuns.delete(profileId);
       run.stopOverride = {
         reason: "startup-persistence-failed",
         category: "runtime",
         message: "启动任务登记失败，已停止未登记的执行实例。",
       };
-      await stopActiveRun(run, run.stopOverride).catch(() => {});
+      try {
+        await stopActiveRun(run, run.stopOverride);
+        await waitForExit(run);
+      } catch (cleanupError) {
+        throw buildStartupPersistenceCleanupError(err, cleanupError, run);
+      }
       await run.logWriter?.settle?.();
       throw err;
     }
@@ -840,6 +844,21 @@ function buildAutomationStartError(profileId, exit = null) {
   err.category = exit?.category || "runtime";
   err.exitCode = exit?.exitCode ?? null;
   err.lastExit = exit || null;
+  return err;
+}
+
+function buildStartupPersistenceCleanupError(persistenceError, cleanupError, run) {
+  const persistenceMessage = persistenceError?.message || String(persistenceError);
+  const cleanupMessage = cleanupError?.message || String(cleanupError);
+  const err = new Error(
+    `启动任务登记失败，且未能停止执行实例：${persistenceMessage}; 清理失败：${cleanupMessage}`,
+    { cause: persistenceError },
+  );
+  err.code = persistenceError?.code || "ACTIVE_TASK_PERSISTENCE_FAILED";
+  err.profileId = run.profileId;
+  err.runtimeMode = run.runtimeMode;
+  err.persistenceError = persistenceError;
+  err.cleanupError = cleanupError;
   return err;
 }
 

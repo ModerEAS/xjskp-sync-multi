@@ -2,6 +2,44 @@
 
 Status: Frozen
 
+## 2026-07-20：Task 1 独立审查修复
+
+### 当前 Task
+
+修复 Task 1 审查发现的运行锁登记失败失管风险和 `runOnce` 覆盖缺口。
+
+### 已完成
+
+- 当首次运行锁登记失败且停止 Worker/进程也失败时，保留 `activeRuns` 中的执行句柄，阻止同账号和全局容量重新准入。
+- 清理失败错误保留原登记错误的 `code`、`cause` 和 `persistenceError`，并附加 `cleanupError`、账号与运行模式，供调用方诊断。
+- 成功停止后等待执行句柄退出清理，再移除托管状态；已有成功清理路径仍可重试启动。
+- 使用可控 Fake Worker 增加 `runOnce` 的同账号并发、全局上限和失败后重试回归。
+- `npm run check` 已显式检查 `work/system/start-admission.mjs`。
+
+### 已修改文件
+
+- `work/system/process-manager.mjs`
+- `work/system-process-manager.test.mjs`
+- `package.json`
+- `docs/specs/2026-07-20-runtime-safety-phase1/acceptance.md`
+- `docs/specs/2026-07-20-runtime-safety-phase1/progress.md`
+- `docs/specs/2026-07-20-runtime-safety-phase1/notes.md`
+
+### 已运行命令
+
+- `node --test work/system-process-manager.test.mjs`（红）：34 项中 32 通过、2 失败；Worker 与 process 清理失败路径只返回原 `EIO`，未保留清理错误证据。
+- `node --test work/system-start-admission.test.mjs work/system-process-manager.test.mjs`（绿）：37 通过、0 失败。
+- `npm run check`：退出码 0，包含 `work/system/start-admission.mjs`。
+- `npm test`：405 项中 399 通过、6 失败；失败仍仅为 Task 4 的珍珠规则断言。
+
+### 当前结论
+
+审查指出的失管执行句柄与 `runOnce` 覆盖缺口均已由离线回归覆盖；Task 1 仍不处理 Task 4 的 6 个珍珠失败。
+
+### 下一步
+
+等待独立复审；通过后执行 Task 2。
+
 ## 2026-07-20：Task 1 启动准入与并发上限
 
 ### 当前 Task

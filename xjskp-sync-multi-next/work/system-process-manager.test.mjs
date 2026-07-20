@@ -1278,6 +1278,108 @@ test("createAutomationRunner terminates an execution handle when active-task per
   }
 });
 
+test("createAutomationRunner keeps a worker managed when active-task persistence and cleanup both fail", async () => {
+  const fixture = await createCleanupFailureWorkerRunner();
+  try {
+    await assert.rejects(
+      () => fixture.runner.startLoop(makeProfile("main")),
+      (err) => err.code === "EIO"
+        && err.cause?.code === "EIO"
+        && err.cleanupError?.code === "EWORKERSTOP",
+    );
+    assert.equal(fixture.worker.terminateCalls, 1);
+    await assert.rejects(
+      () => fixture.runner.startLoop(makeProfile("main")),
+      (err) => err.code === "ACTIVE_AUTOMATION_RUNNING",
+    );
+    await assert.rejects(
+      () => fixture.runner.startLoop(makeProfile("alt")),
+      (err) => err.code === "MAX_PARALLEL_TASKS_REACHED",
+    );
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("createAutomationRunner keeps a process fallback managed when active-task persistence and cleanup both fail", async () => {
+  const fixture = await createCleanupFailureProcessRunner();
+  try {
+    await assert.rejects(
+      () => fixture.runner.startLoop(makeProfile("main")),
+      (err) => err.code === "EIO"
+        && err.cause?.code === "EIO"
+        && err.cleanupError?.code === "EPROCESSSTOP",
+    );
+    assert.equal(fixture.killCalls, 1);
+    await assert.rejects(
+      () => fixture.runner.startLoop(makeProfile("main")),
+      (err) => err.code === "ACTIVE_AUTOMATION_RUNNING",
+    );
+    await assert.rejects(
+      () => fixture.runner.startLoop(makeProfile("alt")),
+      (err) => err.code === "MAX_PARALLEL_TASKS_REACHED",
+    );
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("createAutomationRunner runOnce admits only one concurrent start for the same profile", async () => {
+  const fixture = await createControlledWorkerRunner({ maxParallelTasks: 3 });
+  try {
+    const first = fixture.runner.runOnce(makeProfile("main"), "once");
+    const worker = await fixture.waitForWorker(0);
+    await assert.rejects(
+      () => fixture.runner.runOnce(makeProfile("main"), "once"),
+      (err) => err.code === "ACTIVE_AUTOMATION_RUNNING",
+    );
+    worker.exit(0);
+    await first;
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("createAutomationRunner runOnce enforces maxParallelTasks across concurrent starts", async () => {
+  const fixture = await createControlledWorkerRunner({ maxParallelTasks: 1 });
+  try {
+    const first = fixture.runner.runOnce(makeProfile("main"), "once");
+    const worker = await fixture.waitForWorker(0);
+    await assert.rejects(
+      () => fixture.runner.runOnce(makeProfile("alt"), "once"),
+      (err) => err.code === "MAX_PARALLEL_TASKS_REACHED",
+    );
+    worker.exit(0);
+    await first;
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("createAutomationRunner runOnce releases admission after startup failure so the profile can retry", async () => {
+  let writeCalls = 0;
+  const fixture = await createControlledWorkerRunner({
+    writeActiveTaskFn: async (runtimeDir, task) => {
+      writeCalls++;
+      if (writeCalls === 1) throw Object.assign(new Error("first lock write failed"), { code: "EIO" });
+      await writeActiveTask(runtimeDir, task);
+    },
+  });
+  try {
+    const failedStart = fixture.runner.runOnce(makeProfile("main"), "once");
+    await fixture.waitForWorker(0);
+    await assert.rejects(failedStart, /first lock write failed/);
+
+    const retry = fixture.runner.runOnce(makeProfile("main"), "once");
+    const retryWorker = await fixture.waitForWorker(1);
+    retryWorker.exit(0);
+    await retry;
+    assert.equal(writeCalls, 2);
+  } finally {
+    await fixture.close();
+  }
+});
+
 async function waitForLastTaskExit(runtimeDir) {
   for (let attempt = 0; attempt < 20; attempt++) {
     const exit = await readLastTaskExit(runtimeDir);
@@ -1347,6 +1449,131 @@ async function createConcurrentWorkerRunner(options = {}) {
     async close() {
       await runner.stop(null).catch(() => {});
       for (const worker of workers) await worker.terminate();
+      await new Promise((resolve) => setImmediate(resolve));
+      await runner.runtime().catch(() => {});
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+async function createCleanupFailureWorkerRunner() {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-cleanup-worker-"));
+  const worker = new EventEmitter();
+  worker.threadId = 1;
+  worker.pid = process.pid;
+  worker.terminateCalls = 0;
+  worker.terminate = async () => {
+    worker.terminateCalls++;
+    throw Object.assign(new Error("worker cleanup failed"), { code: "EWORKERSTOP" });
+  };
+  const runner = createAutomationRunner({
+    rootDir: dir,
+    runtimeDir: path.join(dir, "runtime"),
+    startupConfirmMs: 0,
+    maxParallelTasks: 1,
+    processProvider: async () => [],
+    workerFactory: () => worker,
+    writeActiveTaskFn: async () => {
+      throw Object.assign(new Error("lock write failed"), { code: "EIO" });
+    },
+  });
+  return {
+    runner,
+    worker,
+    async close() {
+      worker.emit("exit", 1);
+      await new Promise((resolve) => setImmediate(resolve));
+      await runner.runtime().catch(() => {});
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+async function createCleanupFailureProcessRunner() {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-cleanup-process-"));
+  const child = new EventEmitter();
+  child.pid = 8912;
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  let killCalls = 0;
+  const runner = createAutomationRunner({
+    rootDir: dir,
+    runtimeDir: path.join(dir, "runtime"),
+    runtimeMode: "process",
+    startupConfirmMs: 0,
+    maxParallelTasks: 1,
+    processProvider: async () => [],
+    spawnFn: () => child,
+    killProcessFn: async () => {
+      killCalls++;
+      throw Object.assign(new Error("process cleanup failed"), { code: "EPROCESSSTOP" });
+    },
+    writeActiveTaskFn: async () => {
+      throw Object.assign(new Error("lock write failed"), { code: "EIO" });
+    },
+  });
+  return {
+    runner,
+    get killCalls() {
+      return killCalls;
+    },
+    async close() {
+      child.emit("exit", 1, null);
+      await new Promise((resolve) => setImmediate(resolve));
+      await runner.runtime().catch(() => {});
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+async function createControlledWorkerRunner(options = {}) {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-once-"));
+  const workers = [];
+  const workerWaiters = [];
+  class ControlledWorker extends EventEmitter {
+    constructor() {
+      super();
+      this.threadId = workers.length + 1;
+      this.pid = process.pid;
+      this.exited = false;
+    }
+
+    exit(code = 0) {
+      if (this.exited) return;
+      this.exited = true;
+      this.emit("exit", code);
+    }
+
+    async terminate() {
+      this.exit(1);
+      return 1;
+    }
+  }
+  const runner = createAutomationRunner({
+    rootDir: dir,
+    runtimeDir: path.join(dir, "runtime"),
+    startupConfirmMs: 0,
+    maxParallelTasks: options.maxParallelTasks ?? 3,
+    processProvider: async () => [],
+    writeActiveTaskFn: options.writeActiveTaskFn,
+    workerFactory: () => {
+      const worker = new ControlledWorker();
+      const index = workers.push(worker) - 1;
+      workerWaiters[index]?.(worker);
+      return worker;
+    },
+  });
+  return {
+    runner,
+    waitForWorker(index) {
+      return workers[index]
+        ? Promise.resolve(workers[index])
+        : new Promise((resolve) => {
+          workerWaiters[index] = resolve;
+        });
+    },
+    async close() {
+      for (const worker of workers) worker.exit(1);
       await new Promise((resolve) => setImmediate(resolve));
       await runner.runtime().catch(() => {});
       await rm(dir, { recursive: true, force: true });
