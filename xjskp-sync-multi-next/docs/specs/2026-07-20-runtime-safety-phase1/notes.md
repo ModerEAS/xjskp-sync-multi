@@ -98,4 +98,5 @@ Status: Frozen
 ## 2026-07-20：终审修复风险说明
 
 - `runtime()` 保留给受控 reconciliation 和兼容调用；HTTP GET 固定使用纯读 snapshot。旧注入 Runner 可安全回退 runtime，生产 Runner 已有无副作用回归。
+- 自动化启动保留账号锁外只读可执行性预检，并在账号锁内重新加载最新 profile 后 spawn；这是避免设置保存与旧快照互相等待、同时保证 Worker 使用最新配置所必需的双读结构。
 - 本次没有触碰 Task 5 的真实账号验收状态。

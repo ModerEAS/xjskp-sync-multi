@@ -340,6 +340,7 @@ export function createSystemServer(options = {}) {
     const requireServer = options.requireServer !== false;
     const shouldAssertRunnableSession = options.assertRunnableSession !== false;
     if (shouldAssertRunnableSession) await assertRunnableSession(profileId);
+    await loadExecutableProfile(profileId, { requireServer });
     const started = await profileOperationCoordinator.run(profileId, async () => {
       if (shouldAssertRunnableSession) await assertRunnableSession(profileId);
       const profile = await loadExecutableProfile(profileId, { requireServer });

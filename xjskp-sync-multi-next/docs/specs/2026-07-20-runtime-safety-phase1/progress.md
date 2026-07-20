@@ -667,3 +667,4 @@ Task 1 的 A1、A2、A3 已由离线回归测试验证。全量测试保留的 6
 - 红态：新增 snapshot 缺失和非法 Host 可读取 artifact/static 回归失败。
 - 绿态：三项定向 `node --test` 3/3 通过，`npm run check` 与 `git diff --check` 通过。
 - 未启动真实账号或收益动作；Task 5 已完成状态未改动。
+- 后续全量测试暴露启动旧快照与设置保存的锁等待死锁；恢复账号锁外只读预检、锁内最新设置重载后，`work/system-server.test.mjs` 20/20 通过。
