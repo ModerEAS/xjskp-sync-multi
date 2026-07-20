@@ -2,6 +2,44 @@
 
 Status: Frozen
 
+## 2026-07-20：Task 2 审查修复 - 禁止 GET 触发旧凭据迁移
+
+### 当前 Task
+
+修复独立安全审查发现的无令牌 GET 状态变更路径；不进入 Task 3 至 Task 5。
+
+### 已完成
+
+- `GET /api/profiles` 在账号列表为空且旧凭据完整时只返回账号列表与迁移状态，不再调用 `legacyMigrator.migrate()`。
+- 旧凭据实际迁移仍仅由既有受请求守卫保护的 `POST /api/migration/legacy-credentials` 执行。
+- 新增接近真实的调用计数服务器回归：GET 不调用迁移；无令牌与跨站 POST 被拒绝；带合法 JSON 和令牌的 POST 才调用迁移。
+- 更新真实 `game-secrets.json` 流程回归，证明 GET 前账号目录保持为空，合法 POST 后才可验证迁移账号。
+
+### 已修改文件
+
+- `work/system/server.mjs`
+- `work/system-server.test.mjs`
+- `acceptance.md`
+- `progress.md`
+- `notes.md`
+- `.superpowers/sdd/task-2-report.md`
+
+### 已运行命令
+
+- `node --test work/system-server.test.mjs`（红）：11 项中 9 通过、2 失败；GET 返回 `attempted: true/migrated: true` 并已迁移账号。
+- `node --test work/system-server.test.mjs`（绿）：11 通过、0 失败。
+- `node --test work/system-local-request-guard.test.mjs work/system-server.test.mjs work/system-status-store.test.mjs work/system-public-app.test.mjs`：40 通过、0 失败。
+- `npm run check`：退出码 0。
+- `npm test`：416 项中 410 通过、6 失败；失败仍仅为 Task 4 的既有珍珠保留量断言。
+
+### 当前结论
+
+所有状态变更路径均保持在受保护 POST 路由内；本审查发现的 GET 自动迁移路径已移除。
+
+### 下一步
+
+等待复审；通过后执行 Task 3。
+
 ## 2026-07-20：Task 2 本地请求防护与路径安全
 
 ### 当前 Task

@@ -38,6 +38,70 @@ test("system API rejects encoded profile ids and traversal log names", async () 
   }
 });
 
+test("system API profile listing does not trigger legacy migration", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-legacy-list-"));
+  let migrationCalls = 0;
+  const profileStore = {
+    listProfiles: async () => [],
+  };
+  const legacyMigrator = {
+    inspect: async () => ({ exists: true, complete: true, profileId: "legacy-main" }),
+    migrate: async () => {
+      migrationCalls += 1;
+      return { profile: { id: "legacy-main", hasCredentials: true } };
+    },
+  };
+  const runner = {
+    runtime: async () => ({ activeTasks: [], activeByProfile: {}, runningCount: 0, legacyProcesses: [] }),
+    stop: async () => ({ stopped: false }),
+  };
+  const server = createSystemServer({
+    rootDir: dir,
+    runtimeDir: path.join(dir, "runtime"),
+    profileStore,
+    runner,
+    legacyMigrator,
+    localRequestToken: "test-local-token",
+  });
+  await server.listen(0);
+  try {
+    const base = `http://127.0.0.1:${server.port}`;
+    const listed = await (await fetch(`${base}/api/profiles`)).json();
+    assert.deepEqual(listed.profiles, []);
+    assert.deepEqual(listed.legacyMigration, {
+      attempted: false,
+      migrated: false,
+      status: { exists: true, complete: true, profileId: "legacy-main" },
+    });
+    assert.equal(migrationCalls, 0);
+
+    const missingToken = await fetch(`${base}/api/migration/legacy-credentials`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(missingToken.status, 403);
+    const crossSite = await fetch(`${base}/api/migration/legacy-credentials`, {
+      method: "POST",
+      headers: {
+        origin: "https://attacker.example",
+        "content-type": "application/json",
+        "x-xjskp-session-token": "test-local-token",
+      },
+      body: "{}",
+    });
+    assert.equal(crossSite.status, 403);
+    assert.equal(migrationCalls, 0);
+
+    const migrated = await postJson(`${base}/api/migration/legacy-credentials`, {});
+    assert.equal(migrated.profile.id, "legacy-main");
+    assert.equal(migrationCalls, 1);
+  } finally {
+    await server.close().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("system API imports a profile, lists it, and triggers one-shot execution", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-api-"));
   const calls = [];
@@ -418,9 +482,11 @@ test("system API migrates legacy game-secrets and validates a profile with read-
       assert.equal(legacyStatus.profileId, "2088123456789012");
       assert.equal(JSON.stringify(legacyStatus).includes("ctoken-secret"), false);
 
-      const profilesAfterAutoMigration = await (await fetch(`${base}/api/profiles`)).json();
-      assert.equal(profilesAfterAutoMigration.profiles[0].id, "2088123456789012");
-      assert.equal(profilesAfterAutoMigration.profiles[0].hasCredentials, true);
+      const profilesBeforeMigration = await (await fetch(`${base}/api/profiles`)).json();
+      assert.equal(profilesBeforeMigration.profiles.length, 0);
+      assert.equal(profilesBeforeMigration.legacyMigration.attempted, false);
+      assert.equal(profilesBeforeMigration.legacyMigration.migrated, false);
+      assert.equal(profilesBeforeMigration.legacyMigration.status.complete, true);
 
       const migrated = await postJson(`${base}/api/migration/legacy-credentials`, {});
       assert.equal(migrated.profile.hasCredentials, true);

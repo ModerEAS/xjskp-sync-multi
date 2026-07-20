@@ -503,10 +503,9 @@ export function createSystemServer(options = {}) {
       return { profiles, legacyMigration: { attempted: false, migrated: false, status } };
     }
 
-    const migrated = await legacyMigrator.migrate();
     return {
-      profiles: await profileStore.listProfiles(),
-      legacyMigration: { attempted: true, migrated: true, profileId: migrated.profile.id },
+      profiles,
+      legacyMigration: { attempted: false, migrated: false, status },
     };
   }
 

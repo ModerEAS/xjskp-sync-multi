@@ -47,6 +47,8 @@ Status: Frozen
 - 2026-07-20：请求守卫接受无 Origin 的本机 API 测试/非浏览器调用，但 Host 必须精确匹配当前 `127.0.0.1:<port>` 或 `localhost:<port>`；若浏览器提供 Fetch Metadata，则只接受 `same-origin` 或 `none`。
 - 2026-07-20：路径安全同时使用语法白名单和 `path.resolve`/`path.relative` 包含校验；仅移除字符串前缀判断不足以防止同前缀兄弟目录或编码路径绕过。
 - 2026-07-20：全量 `npm test` 为 415 项、409 通过、6 失败；六项仍是冻结基线的珍珠保留量断言，归属 Task 4，Task 2 未改珍珠领域代码或断言。
+- 2026-07-20：独立安全审查发现 `GET /api/profiles` 在旧凭据完整且账号为空时会自动调用迁移，形成无令牌状态变更。已改为 GET 仅读取列表和 `legacyMigration.status`；迁移只保留在受令牌、Origin、Fetch Metadata 与 JSON 守卫的 POST 路由中。
+- 2026-07-20：审查修复后的全量 `npm test` 为 416 项、410 通过、6 失败；新增 1 项 GET 无副作用回归，六项珍珠失败集合未变化。
 
 ## 范围外候选
 
