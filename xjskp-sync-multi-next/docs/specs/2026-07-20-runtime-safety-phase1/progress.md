@@ -2,6 +2,47 @@
 
 Status: Frozen
 
+## 2026-07-20：Task 5 集成与便携包验收（真实账号阻塞）
+
+### 当前 Task
+
+执行冻结的 Task 5 集成、便携包、本机安全流程和已授权账号验收；不修改生产代码。
+
+### 已完成
+
+- `npm run check` 退出码 0。
+- `npm test` 为 440 通过、0 失败、0 取消、0 跳过；冻结定向回归集合为 242 通过、0 失败、0 取消、0 跳过。
+- `npm run package-system` 退出码 0；当前隔离目录本身带 `PORTABLE-RUNTIME.txt`，打包脚本按既有约定未生成嵌套包。
+- 从该便携目录以 43723 启动控制台：`/api/health` 与 `/api/session` 返回 200，Session 响应为 `no-store`；无令牌停止和恶意 Origin 写请求均返回 403。
+- 本地真实浏览器页面正常加载控制台，但仅显示 0 个账号。Playwright 截图仅保留在本地 `output/playwright/`，不纳入提交。
+- 已停止便携服务；运行时快照无活动账号，服务锁和任务锁均不存在，隔离目录无遗留自动化进程。
+
+### 阻塞
+
+- 包内没有标签精确为“言若”的账号。只读追溯既有受控运行时后，未找到可按授权精确匹配的账号；未复制账号文件，未执行登录、只查订单、设置写入或完整自动化周期。
+
+### 已修改文件
+
+- `docs/specs/2026-07-20-runtime-safety-phase1/acceptance.md`
+- `docs/specs/2026-07-20-runtime-safety-phase1/progress.md`
+- `docs/specs/2026-07-20-runtime-safety-phase1/notes.md`
+
+### 已运行命令
+
+- `npm run check`：退出码 0。
+- `npm test`：440 通过、0 失败、0 取消、0 跳过。
+- 冻结定向 `node --test ...`：242 通过、0 失败、0 取消、0 跳过。
+- `npm run package-system`：退出码 0。
+- 脱敏扫描：对三个规格记录和 Task 5 报告的凭据字段、会话令牌、Cookie/Authorization 值模式扫描为 0 个匹配。
+
+### 当前结论
+
+离线门槛与本机安全 API 验证通过；账号依赖步骤因无法精确匹配用户授权的账号而阻塞，未扩大为其他账号测试。
+
+### 下一步
+
+用户提供或确认可精确匹配“言若”的受控账号来源后，重新执行 M1-M4 的真实账号验收。
+
 ## 2026-07-20：Task 4 第三轮复审修复
 
 ### 当前 Task
