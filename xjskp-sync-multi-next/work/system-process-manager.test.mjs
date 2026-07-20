@@ -1367,6 +1367,44 @@ test("createAutomationRunner runOnce admits only one concurrent start for the sa
   }
 });
 
+test("createAutomationRunner beginRunOnce keeps the task managed while its completion is awaited separately", async () => {
+  const fixture = await createControlledWorkerRunner({
+    maxParallelTasks: 3,
+    processProvider: async () => [{
+      ProcessId: process.pid,
+      Name: "node.exe",
+      CommandLine: "node work/system/server.mjs",
+    }],
+  });
+  try {
+    const begun = await fixture.runner.beginRunOnce(makeProfile("main"), "once");
+    const worker = await fixture.waitForWorker(0);
+    const runtime = await fixture.runner.runtime();
+
+    assert.equal(runtime.runningCount, 1);
+    assert.equal(runtime.activeByProfile.main?.mode, "once");
+    assert.equal(typeof begun.waitForExit, "function");
+    worker.exit(0);
+    assert.equal((await begun.waitForExit()).exitCode, 0);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("createAutomationRunner beginRunOnce can stop a pending one-shot task", async () => {
+  const fixture = await createControlledWorkerRunner();
+  try {
+    const begun = await fixture.runner.beginRunOnce(makeProfile("main"), "orders");
+    await fixture.waitForWorker(0);
+    const stopped = await fixture.runner.stop("main");
+
+    assert.equal(stopped.stopped, true);
+    assert.equal((await begun.waitForExit()).profileId, "main");
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("createAutomationRunner runOnce enforces maxParallelTasks across concurrent starts", async () => {
   const fixture = await createControlledWorkerRunner({ maxParallelTasks: 1 });
   try {
@@ -1383,7 +1421,7 @@ test("createAutomationRunner runOnce enforces maxParallelTasks across concurrent
   }
 });
 
-test("createAutomationRunner runOnce releases admission after startup failure so the profile can retry", async () => {
+test("createAutomationRunner beginRunOnce releases admission after startup failure so the profile can retry", async () => {
   let writeCalls = 0;
   const fixture = await createControlledWorkerRunner({
     writeActiveTaskFn: async (runtimeDir, task) => {
@@ -1393,14 +1431,14 @@ test("createAutomationRunner runOnce releases admission after startup failure so
     },
   });
   try {
-    const failedStart = fixture.runner.runOnce(makeProfile("main"), "once");
+    const failedStart = fixture.runner.beginRunOnce(makeProfile("main"), "once");
     await fixture.waitForWorker(0);
     await assert.rejects(failedStart, /first lock write failed/);
 
-    const retry = fixture.runner.runOnce(makeProfile("main"), "once");
+    const retry = await fixture.runner.beginRunOnce(makeProfile("main"), "once");
     const retryWorker = await fixture.waitForWorker(1);
     retryWorker.exit(0);
-    await retry;
+    await retry.waitForExit();
     assert.equal(writeCalls, 2);
   } finally {
     await fixture.close();
@@ -1588,7 +1626,7 @@ async function createControlledWorkerRunner(options = {}) {
     runtimeDir: path.join(dir, "runtime"),
     startupConfirmMs: 0,
     maxParallelTasks: options.maxParallelTasks ?? 3,
-    processProvider: async () => [],
+    processProvider: options.processProvider || (async () => []),
     writeActiveTaskFn: options.writeActiveTaskFn,
     workerFactory: () => {
       const worker = new ControlledWorker();

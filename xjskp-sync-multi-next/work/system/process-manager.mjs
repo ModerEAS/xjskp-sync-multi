@@ -207,16 +207,20 @@ export function createAutomationRunner(options = {}) {
   }
 
   async function runOnce(profile, mode) {
+    const begun = await beginRunOnce(profile, mode);
+    return await begun.waitForExit();
+  }
+
+  async function beginRunOnce(profile, mode) {
     const processes = await processProvider();
     const reservation = await reserveStart(profile.id, processes);
-    let run = null;
     try {
       await stopLegacyProcesses(processes);
-      run = await spawnAutomation(profile, mode);
+      const run = await spawnAutomation(profile, mode);
+      return { waitForExit: () => waitForExit(run) };
     } finally {
       reservation.release();
     }
-    return await waitForExit(run);
   }
 
   async function stop(profileId = null) {
@@ -717,6 +721,7 @@ export function createAutomationRunner(options = {}) {
   return {
     runtime,
     startLoop,
+    beginRunOnce,
     runOnce,
     stop,
     stopLegacy,

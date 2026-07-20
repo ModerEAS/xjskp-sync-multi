@@ -2,6 +2,44 @@
 
 Status: Frozen
 
+## 2026-07-20：Task 4 第三轮复审修复
+
+### 当前 Task
+
+修复 Task 4 Review 3 指出的一次性任务锁粒度；不进入 Task 5。
+
+### 已完成
+
+- `process-manager` 新增 `beginRunOnce(profile, mode)`：仅完成启动准入、遗留任务处理与 spawn，返回不暴露执行句柄的 `waitForExit()`；既有 `runOnce()` 仍通过该入口后等待完成，返回形状不变。
+- Server 对 `once`、`orders` 在账号 coordinator 内重新读取 profile 并 begin/spawn，随后在锁外等待完成；`loop` 仍维持原有完整启动语义。
+- 新增无 sleep Worker 门闩：`once` 与 `orders` 各自验证 Worker 已 spawn、未 exit 时 settings POST 已成功写入 runtime 文件，Runner runtime 仍报告托管任务；放行 exit 后原 HTTP 响应仍为 200。
+- 覆盖 begin/spawn 失败后准入可重试、completion 失败不影响后续 coordinator settings 操作，以及 pending one-shot 可由 `stop` 停止。
+
+### 已修改文件
+
+- `work/system/process-manager.mjs`
+- `work/system-process-manager.test.mjs`
+- `work/system/server.mjs`
+- `work/system-server.test.mjs`
+- `acceptance.md`
+- `progress.md`
+- `notes.md`
+
+### 已运行命令
+
+- 红：`node --test --test-name-pattern "releases the profile settings coordinator after spawning" work/system-server.test.mjs`：once/orders 在 Worker 未退出时均超时，复现 coordinator 被 `runOnce` completion 占用。
+- 绿：`node --test work/system-process-manager.test.mjs work/system-server.test.mjs work/system-profile-operation-coordinator.test.mjs work/system-runtime-settings-store.test.mjs`：56 通过、0 失败。
+- `npm run check`：退出码 0。
+- `npm test`：440 通过、0 失败。
+
+### 当前结论
+
+Review 3 的 once/orders 锁粒度问题已修复；未改写历史提交，未执行便携包、浏览器烟测或真实账号。
+
+### 下一步
+
+等待独立复审。
+
 ## 2026-07-20：Task 4 第二轮复审修复
 
 ### 当前 Task

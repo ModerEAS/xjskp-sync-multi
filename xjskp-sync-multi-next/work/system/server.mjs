@@ -336,13 +336,19 @@ export function createSystemServer(options = {}) {
   async function runProfileAutomation(profileId, mode) {
     await assertRunnableSession(profileId);
     await loadExecutableProfile(profileId, { requireServer: true });
-    return await profileOperationCoordinator.run(profileId, async () => {
+    const started = await profileOperationCoordinator.run(profileId, async () => {
       await assertRunnableSession(profileId);
       const profile = await loadExecutableProfile(profileId, { requireServer: true });
-      return mode === "loop"
-        ? await runner.startLoop(profile)
-        : await runner.runOnce(profile, mode);
+      if (mode === "loop") return await runner.startLoop(profile);
+      return await beginProfileRunOnce(profile, mode);
     });
+    return mode === "loop" ? started : await started.waitForExit();
+  }
+
+  async function beginProfileRunOnce(profile, mode) {
+    if (runner.beginRunOnce) return await runner.beginRunOnce(profile, mode);
+    const completion = runner.runOnce(profile, mode);
+    return { waitForExit: () => completion };
   }
 
   async function bulkStartProfiles(profileIds = []) {

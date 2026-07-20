@@ -591,6 +591,62 @@ test("system start reloads settings updated after its old profile snapshot and b
   }
 });
 
+test("system once releases the profile settings coordinator after spawning", { timeout: 1500 }, async (t) => {
+  await assertOneShotSettingsCanSaveBeforeExit(t, "once");
+});
+
+test("system orders releases the profile settings coordinator after spawning", { timeout: 1500 }, async (t) => {
+  await assertOneShotSettingsCanSaveBeforeExit(t, "orders");
+});
+
+test("system one-shot completion failures do not poison later profile settings operations", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-one-shot-completion-failure-"));
+  let beginCalls = 0;
+  let server = null;
+  try {
+    const profileStore = createProfileStore({
+      accountsDir: path.join(dir, "runtime", "accounts"),
+      protect: (value) => `p:${value}`,
+      unprotect: (value) => value.slice(2),
+    });
+    await profileStore.importProfile({
+      id: "main",
+      credentials: {
+        CTOKEN: "ct",
+        PC_USER_ID: "main",
+        PC_TOKEN: "pc",
+        BABI_TOKEN: "babi",
+        OPEN_ID: "open",
+      },
+    });
+    await profileStore.markValidated("main", undefined, { serverIdx: 726 });
+    const runner = {
+      runtime: async () => ({ activeTasks: [], activeByProfile: {}, runningCount: 0, legacyProcesses: [] }),
+      startLoop: async () => ({ profileId: "main" }),
+      beginRunOnce: async () => {
+        beginCalls++;
+        return { waitForExit: async () => { throw new Error("one-shot completion failed"); } };
+      },
+      runOnce: async () => ({ exitCode: 0 }),
+      stop: async () => ({ stopped: false }),
+    };
+    server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
+    await server.listen(0);
+    const base = `http://127.0.0.1:${server.port}`;
+
+    const first = await postJsonResponse(`${base}/api/profiles/main/once`, {});
+    assert.equal(first.status, 500);
+    const settings = await postJsonResponse(`${base}/api/profiles/main/settings`, { pearlHireItemReserveCount: 20 });
+    assert.equal(settings.status, 200);
+    const second = await postJsonResponse(`${base}/api/profiles/main/orders`, {});
+    assert.equal(second.status, 500);
+    assert.equal(beginCalls, 2);
+  } finally {
+    await server?.close().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("system API stop endpoint stops the runner before closing the local console", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-api-"));
   const calls = [];
@@ -1116,6 +1172,85 @@ function instrumentProfileOperationCoordinator(coordinator, onQueued) {
       return coordinator.run(profileId, operation);
     },
   };
+}
+
+async function assertOneShotSettingsCanSaveBeforeExit(t, action) {
+  const dir = await mkdtemp(path.join(tmpdir(), `xjskp-one-shot-settings-${action}-`));
+  const worker = new EventEmitter();
+  worker.threadId = action === "once" ? 93 : 94;
+  worker.pid = process.pid;
+  worker.terminate = async () => {
+    setImmediate(() => worker.emit("exit", 1));
+    return 1;
+  };
+  let notifyWorkerSpawned;
+  const workerSpawned = new Promise((resolve) => {
+    notifyWorkerSpawned = resolve;
+  });
+  let exited = false;
+  let server = null;
+  t.after(async () => {
+    if (!exited) worker.emit("exit", 1);
+    await server?.close().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const profileStore = createProfileStore({
+    accountsDir: path.join(dir, "runtime", "accounts"),
+    protect: (value) => `p:${value}`,
+    unprotect: (value) => value.slice(2),
+  });
+  await profileStore.importProfile({
+    id: "main",
+    credentials: {
+      CTOKEN: "ct",
+      PC_USER_ID: "main",
+      PC_TOKEN: "pc",
+      BABI_TOKEN: "babi",
+      OPEN_ID: "open",
+    },
+  });
+  await profileStore.markValidated("main", undefined, { serverIdx: 726 });
+  server = createSystemServer({
+    profileStore,
+    rootDir: dir,
+    localRequestToken: "test-local-token",
+    startupConfirmMs: 0,
+    runnerOptions: {
+      processProvider: async () => [{
+        ProcessId: process.pid,
+        Name: "node.exe",
+        CommandLine: "node work/system/server.mjs",
+      }],
+      workerFactory() {
+        notifyWorkerSpawned();
+        return worker;
+      },
+    },
+  });
+  await server.listen(0);
+  const base = `http://127.0.0.1:${server.port}`;
+  const oneShot = postJsonResponse(`${base}/api/profiles/main/${action}`, {});
+  await workerSpawned;
+
+  const beforeSave = await (await fetch(`${base}/api/runtime`)).json();
+  assert.equal(beforeSave.runningCount, 1);
+  assert.equal(beforeSave.activeByProfile.main?.mode, action);
+  const saved = await postJsonResponse(`${base}/api/profiles/main/settings`, { pearlHireItemReserveCount: 20 });
+  assert.equal(saved.status, 200);
+  assert.equal(
+    JSON.parse(await fsPromises.readFile(path.join(dir, "runtime", "settings", "main.json"), "utf8")).pearlHireItemReserveCount,
+    20,
+  );
+  const whilePending = await (await fetch(`${base}/api/runtime`)).json();
+  assert.equal(whilePending.runningCount, 1);
+  assert.equal(whilePending.activeByProfile.main?.mode, action);
+
+  exited = true;
+  worker.emit("exit", 0);
+  const completed = await oneShot;
+  assert.equal(completed.status, 200);
+  assert.equal(completed.json.exitCode, 0);
 }
 
 async function writeRuntimeSettingsWithFixedTmp(fileSystem, runtimeDir, settings) {
