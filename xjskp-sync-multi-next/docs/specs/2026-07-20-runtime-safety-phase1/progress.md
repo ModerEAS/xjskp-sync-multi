@@ -2,6 +2,51 @@
 
 Status: Frozen
 
+## 2026-07-20：Task 2 本地请求防护与路径安全
+
+### 当前 Task
+
+Task 2 已完成；不进入 Task 3 至 Task 5。
+
+### 已完成
+
+- 新增每进程本地会话令牌守卫：所有 API 请求限制为当前端口的 `127.0.0.1` 或 `localhost`，写请求额外校验 Origin、Fetch Metadata、JSON 类型、令牌恒定时间比较和 256 KiB 请求体上限。
+- 新增只读 `/api/session` bootstrap 接口；页面写请求自动带 `x-xjskp-session-token`，令牌失效时最多刷新并重试一次。
+- 账号 ID、日志名采用正向语法校验；状态、日志、静态资源和 artifact 最终路径均以 `path.resolve` 与 `path.relative` 确认仍在配置根目录内。
+- 新增跨站停止、编码账号路径、日志穿越、守卫边界和页面令牌封装回归；现有本机合法读写用例保持通过。
+
+### 已修改文件
+
+- `work/system/local-request-guard.mjs`
+- `work/system-local-request-guard.test.mjs`
+- `work/system/server.mjs`
+- `work/system/status-store.mjs`
+- `work/system-server.test.mjs`
+- `work/system-status-store.test.mjs`
+- `work/system/public/app.js`
+- `work/system-public-app.test.mjs`
+- `acceptance.md`
+- `progress.md`
+- `notes.md`
+
+### 已运行命令
+
+- `node --test work/system-local-request-guard.test.mjs`（红）：模块缺失，`ERR_MODULE_NOT_FOUND`。
+- `node --test work/system-local-request-guard.test.mjs`（绿）：5 通过、0 失败；追加 Fetch Metadata RED/GREEN 后为 6 通过、0 失败。
+- `node --test work/system-server.test.mjs work/system-status-store.test.mjs`（红）：3 失败；跨站停止返回 200、编码账号路径返回 200、日志路径解析到目录外。
+- `node --test work/system-public-app.test.mjs`（红）：18 通过、1 失败；缺少会话令牌 bootstrap 与一次重试封装。
+- `node --test work/system-local-request-guard.test.mjs work/system-server.test.mjs work/system-status-store.test.mjs work/system-public-app.test.mjs`（绿）：39 通过、0 失败。
+- `npm run check`：退出码 0。
+- `npm test`：415 项中 409 通过、6 失败；失败仍仅为 Task 4 的既有珍珠保留量断言。
+
+### 当前结论
+
+Task 2 的 A4-A7 已由离线回归验证。未启动本地控制台、未执行真实账号或便携包烟测，这些仍属 Task 5。
+
+### 下一步
+
+等待独立复审；通过后执行 Task 3。
+
 ## 2026-07-20：Task 1 第二轮独立审查修复
 
 ### 当前 Task

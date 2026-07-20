@@ -51,6 +51,7 @@ const START_CONFIRM_POLL_ATTEMPTS = 8;
 const START_CONFIRM_POLL_INTERVAL_MS = 500;
 let refreshInFlight = null;
 let refreshGeneration = 0;
+let localSessionToken = null;
 
 on("refreshButton", "click", () => guardedRefreshAll());
 on("reloadProfilesButton", "click", () => guardedRefreshAll());
@@ -1245,15 +1246,30 @@ function sortProfiles(profiles) {
   });
 }
 
-async function api(path, options = {}) {
-  const init = { method: options.method || "GET", headers: {} };
-  if (options.body !== undefined) {
+async function getLocalSessionToken(force = false) {
+  if (localSessionToken && !force) return localSessionToken;
+  const rsp = await fetch("/api/session", { cache: "no-store" });
+  const data = await rsp.json();
+  if (!rsp.ok || !data.token) throw new Error(data.message || "无法建立本地控制台会话");
+  localSessionToken = data.token;
+  return localSessionToken;
+}
+
+async function api(path, options = {}, attempt = 0) {
+  const method = options.method || "GET";
+  const init = { method, headers: {} };
+  if (method !== "GET") {
+    init.headers["x-xjskp-session-token"] = await getLocalSessionToken();
     init.headers["content-type"] = "application/json";
-    init.body = JSON.stringify(options.body);
+    init.body = JSON.stringify(options.body ?? {});
   }
   const rsp = await fetch(path, init);
   const text = await rsp.text();
   const data = text ? JSON.parse(text) : {};
+  if (rsp.status === 403 && data.error === "LOCAL_SESSION_TOKEN_INVALID" && attempt === 0) {
+    await getLocalSessionToken(true);
+    return await api(path, options, 1);
+  }
   if (!rsp.ok) {
     const err = new Error(data.message || data.error || `HTTP ${rsp.status}`);
     err.status = rsp.status;

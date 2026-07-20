@@ -16,6 +16,18 @@ test("system UI renders flower rack target from the current profile and ignores 
   assert.match(app, /state\.selectedProfileId !== profileId/);
 });
 
+test("system UI bootstraps a local session token and retries one invalid token response", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+
+  assert.match(app, /let localSessionToken = null/);
+  assert.match(app, /async function getLocalSessionToken\(force = false\)/);
+  assert.match(app, /fetch\("\/api\/session", \{ cache: "no-store" \}\)/);
+  assert.match(app, /x-xjskp-session-token/);
+  assert.match(app, /attempt === 0/);
+  assert.match(app, /api\(path, options, 1\)/);
+  assert.doesNotMatch(app, /api\(path, options, attempt \+ 1\)/);
+});
+
 test("system UI shows server before level, formats progress, and avoids duplicated flower rack notes", async () => {
   const app = await readFile("work/system/public/app.js", "utf8");
   const styles = await readFile("work/system/public/styles.css", "utf8");

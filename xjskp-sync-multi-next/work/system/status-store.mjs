@@ -164,11 +164,9 @@ function escapeRegExp(value) {
 }
 
 export async function readLogFile(logDir, name, options = {}) {
-  if (!/^auto-plant-.*\.log(?:\.gz)?$/i.test(name)) {
-    throw new Error("Unsupported log file name");
-  }
+  if (!isSafeLogName(name)) throw invalidPathParameter("Unsupported log file name");
   const maxBytes = Math.max(1, Number(options.maxBytes || 200_000));
-  const filePath = path.join(logDir, name);
+  const filePath = resolveWithin(logDir, name);
   const file = await fs.open(filePath, "r");
   try {
     const stat = await file.stat();
@@ -186,4 +184,25 @@ export async function readLogFile(logDir, name, options = {}) {
   } finally {
     await file.close();
   }
+}
+
+export function isSafeLogName(value) {
+  return /^auto-plant-[A-Za-z0-9_.-]+\.log(?:\.gz)?$/i.test(String(value || ""));
+}
+
+function resolveWithin(rootDir, name) {
+  const root = path.resolve(rootDir);
+  const candidate = path.resolve(root, name);
+  const relative = path.relative(root, candidate);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw invalidPathParameter("Invalid path parameter");
+  }
+  return candidate;
+}
+
+function invalidPathParameter(message) {
+  const err = new Error(message);
+  err.code = "INVALID_PATH_PARAMETER";
+  err.statusCode = 400;
+  return err;
 }

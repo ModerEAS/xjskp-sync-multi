@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { createLegacyCredentialMigrator } from "./legacy-credentials.mjs";
+import { createLocalRequestGuard } from "./local-request-guard.mjs";
 import { createAutomationRunner } from "./process-manager.mjs";
 import { createProfileStore, normalizeProfileSettings } from "./profile-store.mjs";
 import {
@@ -13,7 +14,7 @@ import {
   serverLockPath,
   writeServerLock,
 } from "./runtime-lock.mjs";
-import { listLogFiles, readJsonFileSafe, readLogFile } from "./status-store.mjs";
+import { isSafeLogName, listLogFiles, readJsonFileSafe, readLogFile } from "./status-store.mjs";
 import { buildProfileStatusSummary } from "./status-summary.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -40,6 +41,10 @@ export function createSystemServer(options = {}) {
     profileStore,
     legacySecretPath: options.legacySecretPath,
     unprotect: options.legacyUnprotect,
+  });
+  const requestGuard = createLocalRequestGuard({
+    token: options.localRequestToken,
+    maxBodyBytes: options.maxBodyBytes,
   });
   let httpServer = null;
   let port = null;
@@ -73,6 +78,13 @@ export function createSystemServer(options = {}) {
   }
 
   async function handleApi(req, res, url) {
+    requestGuard.assertLocalHost(req, port);
+    if (req.method === "GET" && url.pathname === "/api/session") {
+      sendJson(res, 200, { token: requestGuard.token });
+      return;
+    }
+    if (req.method === "POST") requestGuard.assertMutation(req, port);
+
     if (req.method === "GET" && url.pathname === "/api/health") {
       sendJson(res, 200, {
         ok: true,
@@ -133,21 +145,21 @@ export function createSystemServer(options = {}) {
     }
 
     if (req.method === "POST" && url.pathname === "/api/profiles/import") {
-      const body = await readJsonBody(req);
+      const body = await requestGuard.readJsonBody(req);
       const profile = await profileStore.importProfile(body);
       sendJson(res, 200, { profile });
       return;
     }
 
     if (req.method === "POST" && url.pathname === "/api/profiles/bulk/start") {
-      const body = await readJsonBody(req);
+      const body = await requestGuard.readJsonBody(req);
       const result = await bulkStartProfiles(body?.profileIds);
       sendJson(res, result.error ? 409 : 200, result);
       return;
     }
 
     if (req.method === "POST" && url.pathname === "/api/profiles/bulk/stop") {
-      const body = await readJsonBody(req);
+      const body = await requestGuard.readJsonBody(req);
       sendJson(res, 200, await bulkStopProfiles(body?.profileIds));
       return;
     }
@@ -158,7 +170,7 @@ export function createSystemServer(options = {}) {
       return;
     }
 
-    const profileId = decodeURIComponent(profileRoute[1]);
+    const profileId = decodeProfileId(profileRoute[1]);
     const action = profileRoute[2];
 
     if (req.method === "GET" && action === "settings") {
@@ -175,7 +187,7 @@ export function createSystemServer(options = {}) {
         sendJson(res, 501, { error: "NOT_SUPPORTED", message: "Profile settings are not supported by this store" });
         return;
       }
-      const body = await readJsonBody(req);
+      const body = await requestGuard.readJsonBody(req);
       if (!Object.hasOwn(body || {}, "flowerRackTargetArtId")) {
         sendJson(res, 400, { error: "INVALID_PROFILE_SETTINGS", message: "Missing flowerRackTargetArtId" });
         return;
@@ -250,8 +262,8 @@ export function createSystemServer(options = {}) {
     }
 
     if (req.method === "GET" && action === "status") {
-      const statusDir = path.join(runtimeDir, "status", profileId);
-      const logDir = path.join(runtimeDir, "logs", profileId);
+      const statusDir = resolveWithinRoot(runtimeDir, "status", profileId);
+      const logDir = resolveWithinRoot(runtimeDir, "logs", profileId);
       const [gardenStatus, orderStatus] = await Promise.all([
         readJsonFileSafe(path.join(statusDir, "garden-status.json")),
         readJsonFileSafe(path.join(statusDir, "order-status.json")),
@@ -270,7 +282,7 @@ export function createSystemServer(options = {}) {
     }
 
     if (req.method === "GET" && action === "logs") {
-      const logDir = path.join(runtimeDir, "logs", profileId);
+      const logDir = resolveWithinRoot(runtimeDir, "logs", profileId);
       const name = url.searchParams.get("name");
       if (name) {
         sendJson(res, 200, { log: await readLogFile(logDir, name) });
@@ -422,7 +434,7 @@ export function createSystemServer(options = {}) {
   }
 
   async function readValidatedServerInfo(profileId) {
-    const status = await readJsonFileSafe(path.join(runtimeDir, "status", profileId, "garden-status.json"));
+    const status = await readJsonFileSafe(resolveWithinRoot(runtimeDir, "status", profileId, "garden-status.json"));
     const accountLevel = status.ok
       ? (status.data?.summary?.accountLevel || status.data?.accountLevel || null)
       : null;
@@ -539,13 +551,8 @@ export function createSystemServer(options = {}) {
       sendText(res, 405, "Method not allowed", "text/plain; charset=utf-8");
       return;
     }
-    const rel = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname.slice(1));
-    const safeRel = path.normalize(rel).replace(/^(\.\.[/\\])+/, "");
-    const filePath = path.join(publicDir, safeRel);
-    if (!filePath.startsWith(publicDir)) {
-      sendText(res, 403, "Forbidden", "text/plain; charset=utf-8");
-      return;
-    }
+    const rel = url.pathname === "/" ? "index.html" : decodePathComponent(url.pathname.slice(1), "Invalid static path encoding");
+    const filePath = resolveWithinRoot(publicDir, rel);
     try {
       const content = await fs.readFile(filePath);
       sendBuffer(res, 200, content, contentType(filePath));
@@ -563,17 +570,17 @@ export function createSystemServer(options = {}) {
       sendText(res, 405, "Method not allowed", "text/plain; charset=utf-8");
       return;
     }
-    const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    const parts = url.pathname.split("/").filter(Boolean).map((part) => decodePathComponent(part, "Invalid artifact path encoding"));
     const [, profileId, kind, name] = parts;
-    if (!isSafeSegment(profileId)) {
-      sendText(res, 400, "Bad profile id", "text/plain; charset=utf-8");
-      return;
-    }
+    const safeProfileId = validateProfileId(profileId);
     let filePath = null;
-    if (kind === "garden-status.html") filePath = path.join(runtimeDir, "status", profileId, "garden-status.html");
-    if (kind === "garden-status.json") filePath = path.join(runtimeDir, "status", profileId, "garden-status.json");
-    if (kind === "order-status.json") filePath = path.join(runtimeDir, "status", profileId, "order-status.json");
-    if (kind === "logs" && isSafeLogName(name)) filePath = path.join(runtimeDir, "logs", profileId, name);
+    if (kind === "garden-status.html") filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "garden-status.html");
+    if (kind === "garden-status.json") filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "garden-status.json");
+    if (kind === "order-status.json") filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "order-status.json");
+    if (kind === "logs") {
+      if (!isSafeLogName(name)) throw invalidPathParameter("Invalid log file name");
+      filePath = resolveWithinRoot(runtimeDir, "logs", safeProfileId, name);
+    }
     if (!filePath) {
       sendText(res, 404, "Not found", "text/plain; charset=utf-8");
       return;
@@ -589,15 +596,6 @@ export function createSystemServer(options = {}) {
       }
     }
   }
-}
-
-async function readJsonBody(req) {
-  const chunks = [];
-  for await (const chunk of req) {
-    chunks.push(chunk);
-  }
-  const raw = Buffer.concat(chunks).toString("utf8").trim();
-  return raw ? JSON.parse(raw) : {};
 }
 
 function sendJson(res, statusCode, data) {
@@ -630,17 +628,44 @@ function contentType(filePath) {
   return "application/octet-stream";
 }
 
-function isSafeSegment(value) {
-  return /^[A-Za-z0-9_-]+$/.test(String(value || ""));
-}
-
-function isSafeLogName(value) {
-  return /^auto-plant-[A-Za-z0-9_.-]+\.log(?:\.gz)?$/i.test(String(value || ""));
-}
-
 function uniqueProfileIds(profileIds = []) {
   if (!Array.isArray(profileIds)) return [];
-  return Array.from(new Set(profileIds.map((id) => String(id || "").trim()).filter(Boolean)));
+  return Array.from(new Set(profileIds.map((id) => validateProfileId(id))));
+}
+
+function decodeProfileId(value) {
+  return validateProfileId(decodePathComponent(value, "Invalid profile id encoding"));
+}
+
+function validateProfileId(value) {
+  const profileId = String(value || "");
+  if (!/^[A-Za-z0-9_-]+$/.test(profileId)) throw invalidPathParameter("Invalid profile id");
+  return profileId;
+}
+
+function decodePathComponent(value, message) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw invalidPathParameter(message);
+  }
+}
+
+function resolveWithinRoot(rootDir, ...segments) {
+  const root = path.resolve(rootDir);
+  const candidate = path.resolve(root, ...segments);
+  const relative = path.relative(root, candidate);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw invalidPathParameter("Resolved path escapes its configured root");
+  }
+  return candidate;
+}
+
+function invalidPathParameter(message) {
+  const err = new Error(message);
+  err.statusCode = 400;
+  err.code = "INVALID_PATH_PARAMETER";
+  return err;
 }
 
 function listenWithFallback(server, preferredPort) {

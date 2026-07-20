@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { createRotatingLogWriter, listLogFiles, readJsonFileSafe } from "./system/status-store.mjs";
+import { createRotatingLogWriter, listLogFiles, readJsonFileSafe, readLogFile } from "./system/status-store.mjs";
 
 test("readJsonFileSafe returns invalid-json instead of throwing for partial status files", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-status-"));
@@ -63,6 +63,19 @@ test("createRotatingLogWriter rotates oversized logs and keeps the newest profil
     ]);
     assert.equal(await readFile(path.join(dir, logs[0].name), "utf8"), "third-line\n");
     assert.equal(await readFile(path.join(dir, logs[1].name), "utf8"), "second-line\n");
+  }
+  finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("readLogFile rejects a name that resolves outside the log directory", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-log-path-"));
+  try {
+    await assert.rejects(
+      () => readLogFile(path.join(dir, "logs", "main"), "auto-plant-/../../../outside.log"),
+      (err) => err.code === "INVALID_PATH_PARAMETER" && err.statusCode === 400,
+    );
   }
   finally {
     await rm(dir, { recursive: true, force: true });

@@ -7,6 +7,37 @@ import path from "node:path";
 import { createProfileStore } from "./system/profile-store.mjs";
 import { createSystemServer } from "./system/server.mjs";
 
+test("system API rejects cross-site mutations before invoking the runner", async () => {
+  const fixture = await createGuardedServerFixture({ localRequestToken: "test-local-token" });
+  try {
+    const rsp = await fetch(`${fixture.base}/api/system/stop`, {
+      method: "POST",
+      headers: {
+        origin: "https://attacker.example",
+        "content-type": "application/json",
+        "x-xjskp-session-token": "test-local-token",
+      },
+      body: "{}",
+    });
+    assert.equal(rsp.status, 403);
+    assert.equal(fixture.stopCalls.length, 0);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("system API rejects encoded profile ids and traversal log names", async () => {
+  const fixture = await createGuardedServerFixture({ localRequestToken: "test-local-token" });
+  try {
+    const statusRsp = await fetch(`${fixture.base}/api/profiles/..%2Faccounts/status`);
+    assert.equal(statusRsp.status, 400);
+    const logRsp = await fetch(`${fixture.base}/api/profiles/main/logs?name=${encodeURIComponent("auto-plant-/../../../outside.log")}`);
+    assert.equal(logRsp.status, 400);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("system API imports a profile, lists it, and triggers one-shot execution", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-api-"));
   const calls = [];
@@ -49,7 +80,7 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
       },
     };
 
-    const server = createSystemServer({ profileStore, runner, rootDir: dir });
+    const server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
     await server.listen(0);
     try {
       const base = `http://127.0.0.1:${server.port}`;
@@ -98,7 +129,7 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
 
       const missingFlowerTargetSettings = await fetch(`${base}/api/profiles/2088/settings/`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", "x-xjskp-session-token": "test-local-token" },
         body: JSON.stringify({ autoSubmitOrdinaryResidentOrdersForLevelUp: false }),
       });
       assert.equal(missingFlowerTargetSettings.status, 400);
@@ -108,7 +139,7 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
 
       const badSettings = await fetch(`${base}/api/profiles/2088/settings/`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", "x-xjskp-session-token": "test-local-token" },
         body: JSON.stringify({ flowerRackTargetArtId: 123456 }),
       });
       assert.equal(badSettings.status, 400);
@@ -183,7 +214,7 @@ test("system API stop endpoint stops the runner before closing the local console
       runOnce: async () => ({ exitCode: 0 }),
     };
 
-    server = createSystemServer({ profileStore, runner, rootDir: dir });
+    server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
     await server.listen(0);
     const base = `http://127.0.0.1:${server.port}`;
 
@@ -249,7 +280,7 @@ test("system API supports selected-profile bulk start and stop with multi-accoun
       runOnce: async () => ({ exitCode: 0 }),
     };
 
-    const server = createSystemServer({ profileStore, runner, rootDir: dir });
+    const server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
     await server.listen(0);
     try {
       const base = `http://127.0.0.1:${server.port}`;
@@ -314,7 +345,7 @@ test("system server close stops the runner before clearing the local console loc
       runOnce: async () => ({ exitCode: 0 }),
     };
 
-    server = createSystemServer({ profileStore, runner, rootDir: dir });
+    server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
     await server.listen(0);
 
     await server.close();
@@ -374,6 +405,7 @@ test("system API migrates legacy game-secrets and validates a profile with read-
       profileStore,
       runner,
       rootDir: dir,
+      localRequestToken: "test-local-token",
       legacyUnprotect: (value) => value.slice("old:".length),
     });
     await server.listen(0);
@@ -463,7 +495,7 @@ test("system API rejects single-profile run actions after a session-expired exit
       },
     };
 
-    const server = createSystemServer({ profileStore, runner, rootDir: dir });
+    const server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
     await server.listen(0);
     try {
       const base = `http://127.0.0.1:${server.port}`;
@@ -535,7 +567,7 @@ test("system API validate reports session-expired instead of missing server", as
       runOnce: async () => ({ exitCode: 42, logPath: path.join(dir, "orders.log") }),
     };
 
-    const server = createSystemServer({ profileStore, runner, rootDir: dir });
+    const server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
     await server.listen(0);
     try {
       const base = `http://127.0.0.1:${server.port}`;
@@ -597,7 +629,7 @@ test("system API validate reports missing server only after a successful orders 
       },
     };
 
-    const server = createSystemServer({ profileStore, runner, rootDir: dir });
+    const server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
     await server.listen(0);
     try {
       const base = `http://127.0.0.1:${server.port}`;
@@ -615,10 +647,50 @@ test("system API validate reports missing server only after a successful orders 
   }
 });
 
-async function postJson(url, body) {
+async function createGuardedServerFixture(options = {}) {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-guarded-server-"));
+  const stopCalls = [];
+  const profileStore = {
+    listProfiles: async () => [],
+    getProfile: async (id) => ({ id, hasCredentials: false, settings: {} }),
+    loadProfileEnv: async () => ({}),
+  };
+  const runner = {
+    runtime: async () => ({ activeTasks: [], activeByProfile: {}, runningCount: 0, legacyProcesses: [] }),
+    startLoop: async () => ({ profileId: "main" }),
+    runOnce: async () => ({ exitCode: 0 }),
+    stop: async (profileId = null) => {
+      stopCalls.push(profileId);
+      return { stopped: true };
+    },
+    stopLegacy: async () => ({ stopped: false }),
+  };
+  const server = createSystemServer({
+    rootDir: dir,
+    runtimeDir: path.join(dir, "runtime"),
+    profileStore,
+    runner,
+    localRequestToken: options.localRequestToken,
+    legacyMigrator: {
+      inspect: async () => ({ complete: false }),
+      migrate: async () => ({ migrated: false }),
+    },
+  });
+  await server.listen(0);
+  return {
+    base: `http://127.0.0.1:${server.port}`,
+    stopCalls,
+    async close() {
+      await server.close().catch(() => {});
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+async function postJson(url, body, token = "test-local-token") {
   const rsp = await fetch(url, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-xjskp-session-token": token },
     body: JSON.stringify(body),
   });
   const json = await rsp.json();
@@ -628,10 +700,10 @@ async function postJson(url, body) {
   return json;
 }
 
-async function postJsonResponse(url, body) {
+async function postJsonResponse(url, body, token = "test-local-token") {
   const rsp = await fetch(url, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-xjskp-session-token": token },
     body: JSON.stringify(body),
   });
   const json = await rsp.json();
