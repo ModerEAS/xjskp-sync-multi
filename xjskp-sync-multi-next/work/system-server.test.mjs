@@ -10,6 +10,7 @@ import path from "node:path";
 
 import { createProfileStore } from "./system/profile-store.mjs";
 import { createProfileOperationCoordinator } from "./system/profile-operation-coordinator.mjs";
+import { writeActiveTask } from "./system/runtime-lock.mjs";
 import { createSystemServer } from "./system/server.mjs";
 
 test("fixed runtime settings tmp fails when controlled writes overlap", async () => {
@@ -1231,9 +1232,9 @@ async function assertOneShotSettingsCanSaveBeforeExit(t, action) {
     setImmediate(() => worker.emit("exit", 1));
     return 1;
   };
-  let notifyWorkerSpawned;
-  const workerSpawned = new Promise((resolve) => {
-    notifyWorkerSpawned = resolve;
+  let notifyTaskRegistered;
+  const taskRegistered = new Promise((resolve) => {
+    notifyTaskRegistered = resolve;
   });
   let exited = false;
   let server = null;
@@ -1271,15 +1272,19 @@ async function assertOneShotSettingsCanSaveBeforeExit(t, action) {
         CommandLine: "node work/system/server.mjs",
       }],
       workerFactory() {
-        notifyWorkerSpawned();
         return worker;
+      },
+      async writeActiveTaskFn(runtimeDir, task) {
+        const record = await writeActiveTask(runtimeDir, task);
+        notifyTaskRegistered();
+        return record;
       },
     },
   });
   await server.listen(0);
   const base = `http://127.0.0.1:${server.port}`;
   const oneShot = postJsonResponse(`${base}/api/profiles/main/${action}`, {});
-  await workerSpawned;
+  await taskRegistered;
 
   const beforeSave = await (await fetch(`${base}/api/runtime`)).json();
   assert.equal(beforeSave.runningCount, 1);
