@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import * as fsPromises from "node:fs/promises";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -254,6 +255,50 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
     }
   }
   finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("system API serializes concurrent runtime settings writes per profile", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-api-runtime-settings-"));
+  try {
+    const profileStore = createProfileStore({
+      accountsDir: path.join(dir, "runtime", "accounts"),
+      protect: (value) => `p:${value}`,
+      unprotect: (value) => value.slice(2),
+    });
+    await profileStore.importProfile({
+      id: "main",
+      credentials: {
+        CTOKEN: "ct",
+        PC_USER_ID: "main",
+        PC_TOKEN: "pc",
+        BABI_TOKEN: "babi",
+        OPEN_ID: "open",
+      },
+    });
+    const runner = {
+      runtime: async () => ({ active: null, activeTasks: [], activeByProfile: {}, runningCount: 0, legacyProcesses: [] }),
+      startLoop: async () => ({ profileId: "main" }),
+      stop: async () => ({ stopped: false }),
+      runOnce: async () => ({ exitCode: 0 }),
+    };
+    const server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
+    await server.listen(0);
+    try {
+      const base = `http://127.0.0.1:${server.port}`;
+      const responses = await Promise.all([
+        postJsonResponse(`${base}/api/profiles/main/settings`, { flowerRackTargetArtId: 305101 }),
+        postJsonResponse(`${base}/api/profiles/main/settings`, { flowerRackTargetArtId: 302003 }),
+      ]);
+      assert.deepEqual(responses.map((response) => response.status), [200, 200]);
+      const runtimeSettings = JSON.parse(await fsPromises.readFile(path.join(dir, "runtime", "settings", "main.json"), "utf8"));
+      const profile = await profileStore.getProfile("main");
+      assert.deepEqual(runtimeSettings, profile.settings);
+    } finally {
+      await server.close();
+    }
+  } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });

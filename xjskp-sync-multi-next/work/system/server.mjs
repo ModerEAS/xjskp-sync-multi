@@ -46,6 +46,7 @@ export function createSystemServer(options = {}) {
     token: options.localRequestToken,
     maxBodyBytes: options.maxBodyBytes,
   });
+  const runtimeSettingsWriteQueues = new Map();
   let httpServer = null;
   let port = null;
   let closing = false;
@@ -484,12 +485,25 @@ export function createSystemServer(options = {}) {
   }
 
   async function writeRuntimeProfileSettings(profileId, settings) {
-    const settingsDir = path.join(runtimeDir, "settings");
-    const settingsPath = path.join(settingsDir, `${profileId}.json`);
-    await fs.mkdir(settingsDir, { recursive: true });
-    const tmpPath = `${settingsPath}.tmp`;
-    await fs.writeFile(tmpPath, `${JSON.stringify(normalizeProfileSettings(settings), null, 2)}\n`, "utf8");
-    await fs.rename(tmpPath, settingsPath);
+    const previous = runtimeSettingsWriteQueues.get(profileId) || Promise.resolve();
+    const current = previous.catch(() => {}).then(async () => {
+      const settingsDir = path.join(runtimeDir, "settings");
+      const settingsPath = path.join(settingsDir, `${profileId}.json`);
+      const tmpPath = `${settingsPath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+      await fs.mkdir(settingsDir, { recursive: true });
+      try {
+        await fs.writeFile(tmpPath, `${JSON.stringify(normalizeProfileSettings(settings), null, 2)}\n`, "utf8");
+        await fs.rename(tmpPath, settingsPath);
+      } finally {
+        await fs.rm(tmpPath, { force: true }).catch(() => {});
+      }
+    });
+    let tracked;
+    tracked = current.finally(() => {
+      if (runtimeSettingsWriteQueues.get(profileId) === tracked) runtimeSettingsWriteQueues.delete(profileId);
+    });
+    runtimeSettingsWriteQueues.set(profileId, tracked);
+    return await tracked;
   }
 
   async function listProfilesWithLegacyMigration() {

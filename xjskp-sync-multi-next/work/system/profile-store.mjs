@@ -24,46 +24,50 @@ export function createProfileStore(options = {}) {
   const protect = options.protect || protectValue;
   const unprotect = options.unprotect || unprotectValue;
   const now = options.now || (() => new Date());
+  const fileSystem = options.fs || fs;
+  const profileWriteQueues = new Map();
 
   async function importProfile(input = {}) {
-    await fs.mkdir(accountsDir, { recursive: true });
     const parsed = parseCredentialInput(input.credentialText || "");
     const credentials = normalizeCredentials({
       ...parsed,
       ...(input.credentials || {}),
     });
     const id = sanitizeProfileId(input.id || credentials.PC_USER_ID || input.label || `profile-${Date.now()}`);
-    const existing = await readProfileFile(id).catch(() => null);
-    const timestamp = now().toISOString();
-    const record = {
-      version: 1,
-      id,
-      label: String(input.label || existing?.label || id),
-      pcUserId: credentials.PC_USER_ID || existing?.pcUserId || "",
-      createdAt: existing?.createdAt || timestamp,
-      updatedAt: timestamp,
-      lastValidatedAt: existing?.lastValidatedAt || null,
-      serverIdx: normalizeServerIdx(existing?.serverIdx ?? existing?.lastGsIdx),
-      serverText: formatServerText(existing?.serverIdx ?? existing?.lastGsIdx),
-      settings: mergeProfileSettings(existing?.settings, input.settings),
-      secrets: {
-        ...(existing?.secrets || {}),
-      },
-    };
+    return enqueueProfileWrite(id, async () => {
+      await fileSystem.mkdir(accountsDir, { recursive: true });
+      const existing = await readProfileFile(id).catch(() => null);
+      const timestamp = now().toISOString();
+      const record = {
+        version: 1,
+        id,
+        label: String(input.label || existing?.label || id),
+        pcUserId: credentials.PC_USER_ID || existing?.pcUserId || "",
+        createdAt: existing?.createdAt || timestamp,
+        updatedAt: timestamp,
+        lastValidatedAt: existing?.lastValidatedAt || null,
+        serverIdx: normalizeServerIdx(existing?.serverIdx ?? existing?.lastGsIdx),
+        serverText: formatServerText(existing?.serverIdx ?? existing?.lastGsIdx),
+        settings: mergeProfileSettings(existing?.settings, input.settings),
+        secrets: {
+          ...(existing?.secrets || {}),
+        },
+      };
 
-    for (const field of SENSITIVE_FIELDS) {
-      if (credentials[field]) {
-        record.secrets[field] = protect(credentials[field]);
+      for (const field of SENSITIVE_FIELDS) {
+        if (credentials[field]) {
+          record.secrets[field] = protect(credentials[field]);
+        }
       }
-    }
 
-    await writeJsonAtomic(profilePath(id), record);
-    return toProfileSummary(record, credentials);
+      await writeJsonAtomic(profilePath(id), record);
+      return toProfileSummary(record, credentials);
+    });
   }
 
   async function listProfiles() {
-    await fs.mkdir(accountsDir, { recursive: true });
-    const entries = await fs.readdir(accountsDir, { withFileTypes: true });
+    await fileSystem.mkdir(accountsDir, { recursive: true });
+    const entries = await fileSystem.readdir(accountsDir, { withFileTypes: true });
     const profiles = [];
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
@@ -86,11 +90,13 @@ export function createProfileStore(options = {}) {
   }
 
   async function updateProfileSettings(id, settings = {}) {
-    const record = await readProfileFile(id);
-    record.settings = mergeProfileSettings(record.settings, settings);
-    record.updatedAt = now().toISOString();
-    await writeJsonAtomic(profilePath(id), record);
-    return toProfileSummary(record);
+    return enqueueProfileWrite(id, async () => {
+      const record = await readProfileFile(id);
+      record.settings = mergeProfileSettings(record.settings, settings);
+      record.updatedAt = now().toISOString();
+      await writeJsonAtomic(profilePath(id), record);
+      return toProfileSummary(record);
+    });
   }
 
   async function loadProfileEnv(id) {
@@ -112,35 +118,62 @@ export function createProfileStore(options = {}) {
   }
 
   async function markValidated(id, date = now(), details = {}) {
-    const record = await readProfileFile(id);
-    record.lastValidatedAt = date.toISOString();
-    record.updatedAt = date.toISOString();
-    if (Object.hasOwn(details || {}, "serverIdx")) {
-      record.serverIdx = normalizeServerIdx(details.serverIdx);
-      record.serverText = formatServerText(record.serverIdx);
-    }
-    await writeJsonAtomic(profilePath(id), record);
-    return toProfileSummary(record);
+    return enqueueProfileWrite(id, async () => {
+      const record = await readProfileFile(id);
+      record.lastValidatedAt = date.toISOString();
+      record.updatedAt = date.toISOString();
+      if (Object.hasOwn(details || {}, "serverIdx")) {
+        record.serverIdx = normalizeServerIdx(details.serverIdx);
+        record.serverText = formatServerText(record.serverIdx);
+      }
+      await writeJsonAtomic(profilePath(id), record);
+      return toProfileSummary(record);
+    });
   }
 
   async function resetCredentials(id) {
-    const record = await readProfileFile(id);
-    record.secrets = {};
-    record.lastValidatedAt = null;
-    record.serverIdx = null;
-    record.serverText = null;
-    record.updatedAt = now().toISOString();
-    await writeJsonAtomic(profilePath(id), record);
-    return toProfileSummary(record);
+    return enqueueProfileWrite(id, async () => {
+      const record = await readProfileFile(id);
+      record.secrets = {};
+      record.lastValidatedAt = null;
+      record.serverIdx = null;
+      record.serverText = null;
+      record.updatedAt = now().toISOString();
+      await writeJsonAtomic(profilePath(id), record);
+      return toProfileSummary(record);
+    });
   }
 
   async function readProfileFile(id) {
-    const raw = await fs.readFile(profilePath(id), "utf8");
+    const raw = await fileSystem.readFile(profilePath(id), "utf8");
     return JSON.parse(raw);
   }
 
   function profilePath(id) {
     return path.join(accountsDir, `${sanitizeProfileId(id)}.json`);
+  }
+
+  function enqueueProfileWrite(id, operation) {
+    const key = sanitizeProfileId(id);
+    const previous = profileWriteQueues.get(key) || Promise.resolve();
+    const current = previous.catch(() => {}).then(operation);
+    let tracked;
+    tracked = current.finally(() => {
+      if (profileWriteQueues.get(key) === tracked) profileWriteQueues.delete(key);
+    });
+    profileWriteQueues.set(key, tracked);
+    return tracked;
+  }
+
+  async function writeJsonAtomic(filePath, value) {
+    await fileSystem.mkdir(path.dirname(filePath), { recursive: true });
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+    try {
+      await fileSystem.writeFile(tmpPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+      await fileSystem.rename(tmpPath, filePath);
+    } finally {
+      await fileSystem.rm(tmpPath, { force: true }).catch(() => {});
+    }
   }
 
   return {
@@ -230,11 +263,4 @@ function toProfileSummary(record, explicitCredentials = null) {
     missingFields,
     settings: normalizeProfileSettings(record.settings),
   };
-}
-
-async function writeJsonAtomic(filePath, value) {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.tmp`;
-  await fs.writeFile(tmpPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-  await fs.rename(tmpPath, filePath);
 }

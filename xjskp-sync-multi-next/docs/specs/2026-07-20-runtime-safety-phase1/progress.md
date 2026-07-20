@@ -2,6 +2,45 @@
 
 Status: Frozen
 
+## 2026-07-20：Task 3 账号级持久化串行化
+
+### 当前 Task
+
+Task 3 已完成；不进入 Task 4 或 Task 5。
+
+### 已完成
+
+- `profile-store.mjs` 以账号 ID 建立独立写队列，使 `importProfile`、设置更新、验证标记和凭据重置在同一账号内串行执行完整的读取—合并—校验—原子写。
+- 账号文件原子写改用可注入文件系统和包含进程 ID、时间戳、随机片段的临时文件；重命名失败会清理临时文件，且失败队列不会毒化下一次写入。
+- `server.mjs` 为 `runtime/settings/<profileId>.json` 增加独立账号队列和唯一临时文件；同账号并发 settings 请求均使用 Task 2 的本地会话令牌并可成功完成。
+- 新增离线回归：同账号 settings + validation 字段保留、一次 rename 故障后的恢复、不同账号不互相阻塞，以及服务端并发 settings 文件可解析且与最终账号摘要一致。
+
+### 已修改文件
+
+- `work/system/profile-store.mjs`
+- `work/system-profile-store.test.mjs`
+- `work/system/server.mjs`
+- `work/system-server.test.mjs`
+- `acceptance.md`
+- `progress.md`
+- `notes.md`
+
+### 已运行命令
+
+- `node --test work/system-profile-store.test.mjs`（红）：5 通过、2 失败、1 取消；同账号并发固定 `.tmp` 发生 `ENOENT`，注入 fs 尚未生效，跨账号阻塞测试无法启动。
+- `node --test work/system-server.test.mjs`（红）：11 通过、1 失败；两个同账号完整 settings 请求中第二个返回 500。
+- `node --test work/system-profile-store.test.mjs work/system-server.test.mjs`（绿）：20 通过、0 失败。
+- `npm run check`：退出码 0。
+- `npm test`：420 项中 414 通过、6 失败；失败集合仍严格为 Task 4 珍珠保留量用例（127、148、149、253、254、256）。
+
+### 当前结论
+
+Task 3 的 A8、A9 已由离线回归验证。写队列只按账号键串行化，写失败后下一次同账号操作会从已处理的链继续；未修改珍珠、真实账号、便携包或其他 Task 范围。
+
+### 下一步
+
+执行 Task 4：珍珠雇佣卡保留量配置。
+
 ## 2026-07-20：Task 2 审查修复 - 禁止 GET 触发旧凭据迁移
 
 ### 当前 Task

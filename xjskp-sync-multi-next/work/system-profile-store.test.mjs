@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import * as fsPromises from "node:fs/promises";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -244,3 +245,117 @@ test("profile store merges parsed credential text with manually provided fields"
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("profile store preserves settings and validation from concurrent updates", async () => {
+  const fixture = await createProfileStoreFixture();
+  try {
+    await fixture.store.importProfile(makeCredentialProfile("main"));
+    const results = await Promise.all([
+      fixture.store.updateProfileSettings("main", { flowerRackTargetArtId: 305101 }),
+      fixture.store.markValidated("main", new Date("2026-07-20T00:00:00.000Z"), { serverIdx: 726 }),
+    ]);
+    assert.equal(results.length, 2);
+    const profile = await fixture.store.getProfile("main");
+    assert.equal(profile.settings.flowerRackTargetArtId, 305101);
+    assert.equal(profile.lastValidatedAt, "2026-07-20T00:00:00.000Z");
+    assert.equal(profile.serverIdx, 726);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("profile store write queue recovers after one atomic rename failure", async () => {
+  const fixture = await createProfileStoreFixture({ failRenameOnce: true });
+  try {
+    await assert.rejects(() => fixture.store.importProfile(makeCredentialProfile("main")), /rename failed/);
+    await fixture.store.importProfile(makeCredentialProfile("main"));
+    assert.equal((await fixture.store.getProfile("main")).id, "main");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("profile store does not serialize writes for different profiles", async () => {
+  const fixture = await createProfileStoreFixture({ blockMainWrite: true });
+  try {
+    await fixture.store.importProfile(makeCredentialProfile("main"));
+    await fixture.store.importProfile(makeCredentialProfile("alt"));
+    fixture.enableMainWriteBlock();
+    const mainWrite = fixture.store.updateProfileSettings("main", { flowerRackTargetArtId: 305101 });
+    await fixture.mainWriteStarted;
+    const altWrite = fixture.store.updateProfileSettings("alt", { flowerRackTargetArtId: 302003 });
+    const first = await Promise.race([
+      altWrite.then(() => "alt"),
+      new Promise((resolve) => setTimeout(() => resolve("timeout"), 100)),
+    ]);
+    assert.equal(first, "alt");
+    fixture.releaseMainWrite();
+    await mainWrite;
+  } finally {
+    fixture.releaseMainWrite();
+    await fixture.close();
+  }
+});
+
+function makeCredentialProfile(id) {
+  return {
+    id,
+    label: id,
+    credentials: {
+      CTOKEN: `ct-${id}`,
+      PC_USER_ID: id,
+      PC_TOKEN: `pc-${id}`,
+      BABI_TOKEN: `babi-${id}`,
+      OPEN_ID: `open-${id}`,
+    },
+  };
+}
+
+async function createProfileStoreFixture(options = {}) {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-profile-queue-"));
+  let failRename = options.failRenameOnce === true;
+  let mainWriteBlockEnabled = false;
+  let notifyMainWriteStarted;
+  let releaseMainWrite;
+  const mainWriteStarted = new Promise((resolve) => {
+    notifyMainWriteStarted = resolve;
+  });
+  const mainWriteGate = new Promise((resolve) => {
+    releaseMainWrite = resolve;
+  });
+  const fsImpl = {
+    ...fsPromises,
+    async writeFile(filePath, data, writeOptions) {
+      if (mainWriteBlockEnabled && String(filePath).includes("main.json")) {
+        notifyMainWriteStarted();
+        await mainWriteGate;
+      }
+      return fsPromises.writeFile(filePath, data, writeOptions);
+    },
+    async rename(from, to) {
+      if (failRename) {
+        failRename = false;
+        throw Object.assign(new Error("rename failed"), { code: "EIO" });
+      }
+      return fsPromises.rename(from, to);
+    },
+  };
+  const store = createProfileStore({
+    accountsDir: dir,
+    protect: (value) => `p:${value}`,
+    unprotect: (value) => value.slice(2),
+    fs: fsImpl,
+  });
+  return {
+    store,
+    dir,
+    mainWriteStarted,
+    enableMainWriteBlock() {
+      mainWriteBlockEnabled = options.blockMainWrite === true;
+    },
+    releaseMainWrite,
+    async close() {
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
