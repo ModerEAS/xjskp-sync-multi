@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { EventEmitter } from "node:events";
@@ -7,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { createProfileStore } from "./system/profile-store.mjs";
+import { createProfileOperationCoordinator } from "./system/profile-operation-coordinator.mjs";
 import { createSystemServer } from "./system/server.mjs";
 
 test("fixed runtime settings tmp fails when controlled writes overlap", async () => {
@@ -371,10 +373,13 @@ test("system API serializes concurrent runtime settings writes per profile", asy
       rootDir: dir,
       localRequestToken: "test-local-token",
       runtimeSettingsFs,
-      onRuntimeSettingsWriteQueued() {
-        runtimeWriteQueueCount += 1;
-        if (runtimeWriteQueueCount === 2) resolveSecondRuntimeWriteQueued();
-      },
+      profileOperationCoordinator: instrumentProfileOperationCoordinator(
+        createProfileOperationCoordinator(),
+        () => {
+          runtimeWriteQueueCount += 1;
+          if (runtimeWriteQueueCount === 2) resolveSecondRuntimeWriteQueued();
+        },
+      ),
     });
     await server.listen(0);
     try {
@@ -456,9 +461,12 @@ test("system start drains shared runtime settings writes before spawning the wor
       localRequestToken: "test-local-token",
       startupConfirmMs: 0,
       runtimeSettingsFs,
-      onRuntimeSettingsWriteQueued() {
-        if (++queueCount === 2) notifySecondWriteQueued();
-      },
+      profileOperationCoordinator: instrumentProfileOperationCoordinator(
+        createProfileOperationCoordinator(),
+        () => {
+          if (++queueCount === 2) notifySecondWriteQueued();
+        },
+      ),
       runnerOptions: {
         processProvider: async () => [],
         workerFactory(data) {
@@ -490,6 +498,95 @@ test("system start drains shared runtime settings writes before spawning the wor
     }
   } finally {
     releaseFirstWrite();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("system start reloads settings updated after its old profile snapshot and before spawn", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-api-runtime-settings-reverse-"));
+  let releaseOldSnapshot;
+  const oldSnapshotGate = new Promise((resolve) => {
+    releaseOldSnapshot = resolve;
+  });
+  let notifyOldSnapshot;
+  const oldSnapshotCaptured = new Promise((resolve) => {
+    notifyOldSnapshot = resolve;
+  });
+  const worker = new EventEmitter();
+  worker.threadId = 92;
+  worker.pid = 9002;
+  worker.terminate = async () => {
+    setImmediate(() => worker.emit("exit", 0));
+    return 0;
+  };
+  let oldSnapshotPending = true;
+  let workerData = null;
+  let workerVisibleSettings = null;
+  try {
+    const baseProfileStore = createProfileStore({
+      accountsDir: path.join(dir, "runtime", "accounts"),
+      protect: (value) => `p:${value}`,
+      unprotect: (value) => value.slice(2),
+    });
+    await baseProfileStore.importProfile({
+      id: "main",
+      credentials: {
+        CTOKEN: "ct",
+        PC_USER_ID: "main",
+        PC_TOKEN: "pc",
+        BABI_TOKEN: "babi",
+        OPEN_ID: "open",
+      },
+    });
+    await baseProfileStore.markValidated("main", undefined, { serverIdx: 726 });
+    const profileStore = {
+      ...baseProfileStore,
+      async getProfile(profileId) {
+        const profile = await baseProfileStore.getProfile(profileId);
+        if (oldSnapshotPending) {
+          oldSnapshotPending = false;
+          assert.equal(profile.settings.pearlHireItemReserveCount, 100);
+          notifyOldSnapshot();
+          await oldSnapshotGate;
+        }
+        return profile;
+      },
+    };
+    const server = createSystemServer({
+      profileStore,
+      rootDir: dir,
+      localRequestToken: "test-local-token",
+      startupConfirmMs: 0,
+      runnerOptions: {
+        processProvider: async () => [],
+        workerFactory(data) {
+          workerData = data;
+          workerVisibleSettings = JSON.parse(readFileSync(data.env.PROFILE_SETTINGS_PATH, "utf8"));
+          return worker;
+        },
+      },
+    });
+    await server.listen(0);
+    try {
+      const base = `http://127.0.0.1:${server.port}`;
+      const start = postJsonResponse(`${base}/api/profiles/main/start`, {});
+      await oldSnapshotCaptured;
+      const save = await postJsonResponse(`${base}/api/profiles/main/settings`, { pearlHireItemReserveCount: 20 });
+      assert.equal(save.status, 200);
+      assert.equal(save.json.settings.pearlHireItemReserveCount, 20);
+      releaseOldSnapshot();
+      const started = await start;
+
+      assert.equal(started.status, 200);
+      const settingsPath = workerData.env.PROFILE_SETTINGS_PATH;
+      assert.equal(JSON.parse(await fsPromises.readFile(settingsPath, "utf8")).pearlHireItemReserveCount, 20);
+      assert.equal(workerVisibleSettings.pearlHireItemReserveCount, 20);
+    } finally {
+      releaseOldSnapshot();
+      await server.close();
+    }
+  } finally {
+    releaseOldSnapshot();
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -1010,6 +1107,15 @@ async function postJsonResponse(url, body, token = "test-local-token") {
   });
   const json = await rsp.json();
   return { status: rsp.status, json };
+}
+
+function instrumentProfileOperationCoordinator(coordinator, onQueued) {
+  return {
+    run(profileId, operation) {
+      onQueued(profileId);
+      return coordinator.run(profileId, operation);
+    },
+  };
 }
 
 async function writeRuntimeSettingsWithFixedTmp(fileSystem, runtimeDir, settings) {

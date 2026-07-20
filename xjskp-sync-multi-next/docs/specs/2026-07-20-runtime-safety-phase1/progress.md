@@ -2,6 +2,44 @@
 
 Status: Frozen
 
+## 2026-07-20：Task 4 第二轮复审修复
+
+### 当前 Task
+
+修复 Task 4 Review 2 的反向 settings/start 交错；不进入 Task 5。
+
+### 已完成
+
+- 新增 `profile-operation-coordinator.mjs`，以 profile ID 为键将 settings 更新事务与 Worker 启动事务串行；不同账号仍可并行，失败操作不会阻断后续请求。
+- `start`、`once`、`orders` 与 bulk start 在协调事务内重新加载可执行 profile，再写 runtime settings 并创建 Worker；外层预检捕获的旧快照不再直接交给 Runner。
+- 反向门闩回归：`/start` 先捕获旧 reserve=100 并暂停，合法 settings POST 完成 reserve=20 后放行；最终 runtime 文件及 Worker 在 `workerFactory` 中读取的配置均为 20。保留既有正向门闩，并改为观察 coordinator 入队以适应启动事务持锁的新语义。
+
+### 已修改文件
+
+- `work/system/profile-operation-coordinator.mjs`
+- `work/system-profile-operation-coordinator.test.mjs`
+- `work/system/server.mjs`
+- `work/system-server.test.mjs`
+- `package.json`
+- `acceptance.md`
+- `progress.md`
+- `notes.md`
+
+### 已运行命令
+
+- 红：`node --test --test-name-pattern "reloads settings updated after its old profile snapshot" work/system-server.test.mjs`：Worker 读取旧值 100，期望 20；新增 coordinator 单测在模块缺失时 `ERR_MODULE_NOT_FOUND`。
+- 绿：`node --test work/system-profile-operation-coordinator.test.mjs work/system-runtime-settings-store.test.mjs work/system-server.test.mjs work/system-process-manager.test.mjs`：51 通过、0 失败。
+- `npm run check`：退出码 0。
+- `npm test`：435 通过、0 失败。
+
+### 当前结论
+
+Review 2 指出的反向交错已被账号级线性化与双向门闩回归覆盖；未改写既有提交，未启动便携包或真实账号。
+
+### 下一步
+
+等待独立复审。
+
 ## 2026-07-20：Task 4 复审修复
 
 ### 当前 Task

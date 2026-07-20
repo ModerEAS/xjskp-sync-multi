@@ -72,6 +72,8 @@ Status: Frozen
 - 2026-07-20：Server 与默认 Runner 现在持有同一 runtime settings store；Runner drain 已入队写入后才创建 Worker，门闩回归覆盖旧启动快照与新设置 POST 的交错。直接 `createAutomationRunner` 仍拥有兼容的默认 store。
 - 2026-07-20：页面空白数字输入明确提示错误并保持原值，不再将空串视为 0。
 - 2026-07-20：Review 1 修复后的离线验证为 `npm run check` 退出码 0、`npm test` 433 通过 0 失败；便携包与真实账号边界仍不变。
+- 2026-07-20：Review 2 确认仅共享 runtime settings 文件队列不足以覆盖“启动先读旧 profile、settings 后完成、旧快照再写入”的反向交错。Server 现以账号级 operation coordinator 包住 settings 更新事务及启动事务内的最新 profile 读取、runtime settings 写入和 Worker spawn；启动若已先取得事务锁，settings 会在 spawn 后执行，若 settings 先完成，启动会在事务内读取新值。
+- 2026-07-20：`profile-operation-coordinator` 不使用全局锁；按 profile ID 维护队列，前一项失败经已处理链后不阻塞同账号后续操作。Review 2 离线验证为 `npm run check` 退出码 0、`npm test` 435 通过 0 失败；便携包与真实账号边界不变。
 
 ## 范围外候选
 

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createLegacyCredentialMigrator } from "./legacy-credentials.mjs";
 import { createLocalRequestGuard } from "./local-request-guard.mjs";
 import { createAutomationRunner } from "./process-manager.mjs";
+import { createProfileOperationCoordinator } from "./profile-operation-coordinator.mjs";
 import { createProfileStore, normalizeProfileSettings } from "./profile-store.mjs";
 import { createRuntimeSettingsStore } from "./runtime-settings-store.mjs";
 import {
@@ -37,6 +38,7 @@ export function createSystemServer(options = {}) {
     fs: options.runtimeSettingsFs || fs,
     onWriteQueued: options.onRuntimeSettingsWriteQueued,
   });
+  const profileOperationCoordinator = options.profileOperationCoordinator || createProfileOperationCoordinator();
   const runner = options.runner || createAutomationRunner({
     rootDir,
     runtimeDir,
@@ -200,17 +202,18 @@ export function createSystemServer(options = {}) {
         sendJson(res, 400, { error: "INVALID_PROFILE_SETTINGS", message: "Missing supported profile setting" });
         return;
       }
-      const profile = await profileStore.updateProfileSettings(profileId, body || {});
-      const settings = normalizeProfileSettings(profile.settings);
-      await writeRuntimeProfileSettings(profileId, settings);
+      const { profile, settings } = await profileOperationCoordinator.run(profileId, async () => {
+        const updatedProfile = await profileStore.updateProfileSettings(profileId, body || {});
+        const updatedSettings = normalizeProfileSettings(updatedProfile.settings);
+        await writeRuntimeProfileSettings(profileId, updatedSettings);
+        return { profile: updatedProfile, settings: updatedSettings };
+      });
       sendJson(res, 200, { profile, settings });
       return;
     }
 
     if (req.method === "POST" && action === "start") {
-      await assertRunnableSession(profileId);
-      const profile = await loadExecutableProfile(profileId, { requireServer: true });
-      sendJson(res, 200, await runner.startLoop(profile));
+      sendJson(res, 200, await runProfileAutomation(profileId, "loop"));
       return;
     }
 
@@ -220,16 +223,12 @@ export function createSystemServer(options = {}) {
     }
 
     if (req.method === "POST" && action === "once") {
-      await assertRunnableSession(profileId);
-      const profile = await loadExecutableProfile(profileId, { requireServer: true });
-      sendJson(res, 200, await runner.runOnce(profile, "once"));
+      sendJson(res, 200, await runProfileAutomation(profileId, "once"));
       return;
     }
 
     if (req.method === "POST" && action === "orders") {
-      await assertRunnableSession(profileId);
-      const profile = await loadExecutableProfile(profileId, { requireServer: true });
-      sendJson(res, 200, await runner.runOnce(profile, "orders"));
+      sendJson(res, 200, await runProfileAutomation(profileId, "orders"));
       return;
     }
 
@@ -334,6 +333,18 @@ export function createSystemServer(options = {}) {
     throw err;
   }
 
+  async function runProfileAutomation(profileId, mode) {
+    await assertRunnableSession(profileId);
+    await loadExecutableProfile(profileId, { requireServer: true });
+    return await profileOperationCoordinator.run(profileId, async () => {
+      await assertRunnableSession(profileId);
+      const profile = await loadExecutableProfile(profileId, { requireServer: true });
+      return mode === "loop"
+        ? await runner.startLoop(profile)
+        : await runner.runOnce(profile, mode);
+    });
+  }
+
   async function bulkStartProfiles(profileIds = []) {
     const ids = uniqueProfileIds(profileIds);
     const runtimeBefore = await runner.runtime();
@@ -367,7 +378,8 @@ export function createSystemServer(options = {}) {
         continue;
       }
       try {
-        candidates.push({ ...profile, env: await profileStore.loadProfileEnv(profileId) });
+        await profileStore.loadProfileEnv(profileId);
+        candidates.push(profileId);
       } catch (err) {
         skipped.push({ profileId, reason: "missing-credentials", message: err.message || "账号凭据缺失" });
       }
@@ -387,12 +399,12 @@ export function createSystemServer(options = {}) {
     }
 
     const started = [];
-    for (const profile of candidates) {
+    for (const profileId of candidates) {
       try {
-        started.push(await runner.startLoop(profile));
+        started.push(await runProfileAutomation(profileId, "loop"));
       } catch (err) {
         skipped.push({
-          profileId: profile.id,
+          profileId,
           reason: err.code || "start-failed",
           message: err.message || "启动失败",
         });
