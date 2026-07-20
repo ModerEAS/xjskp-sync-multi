@@ -18,7 +18,7 @@ export const PEARL_IFACES = {
   recvOneKey: "gs.pearlPlace.recvOneKey",
 };
 
-export const PEARL_HIRE_ITEM_RESERVE_COUNT = 20;
+export const DEFAULT_PEARL_HIRE_ITEM_RESERVE_COUNT = 100;
 
 const DEFAULT_PEARL_CONFIG_PATH = getDefaultStaticConfigPath();
 const pearlConfigCache = new Map();
@@ -386,7 +386,7 @@ export function summarizePearlStatus(sync, options = {}) {
 export function getAutoPearlActions(status, options = {}) {
   if (!status?.exists) return [];
   const maxHires = Math.max(0, toNumber(options.maxHires, Number.POSITIVE_INFINITY));
-  const hireItemReserveCount = Math.max(0, toNumber(options.hireItemReserveCount, PEARL_HIRE_ITEM_RESERVE_COUNT));
+  const hireItemReserveCount = Math.max(0, toNumber(options.hireItemReserveCount, DEFAULT_PEARL_HIRE_ITEM_RESERVE_COUNT));
   const actions = [];
 
   if (status.canRecvDailyFree) {

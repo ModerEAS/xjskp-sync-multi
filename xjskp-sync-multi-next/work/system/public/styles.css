@@ -874,6 +874,18 @@ pre {
   accent-color: #13c8b0;
 }
 
+.queue-switch input[type="number"] {
+  width: 96px;
+  height: 32px;
+  margin: 0;
+  border: 1px solid rgba(121, 230, 214, 0.28);
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: rgba(3, 17, 22, 0.72);
+  color: var(--text);
+  accent-color: auto;
+}
+
 .queue-switch span {
   flex: 1;
   flex-basis: min(220px, 100%);

@@ -15,7 +15,7 @@ import {
 } from "./runtime-lock.mjs";
 import { createRotatingLogWriter } from "./status-store.mjs";
 import { createStartAdmission } from "./start-admission.mjs";
-import { normalizeFlowerRackTargetArtId } from "../flower-rack-state.mjs";
+import { normalizeProfileSettings } from "./profile-store.mjs";
 
 const SESSION_EXPIRED_EXIT_CODE = 42;
 const EXPERIENCE_GUARD_EXIT_CODE = 43;
@@ -24,10 +24,6 @@ const EXPERIENCE_GUARD_STOP_MESSAGE = "经验保护已停止收益任务。";
 const DEFAULT_MAX_PARALLEL_TASKS = 3;
 const DEFAULT_STARTUP_CONFIRM_MS = 0;
 const STARTUP_NOT_READY_MESSAGE = "启动失败：worker 未完成启动确认，请稍后刷新状态。";
-const DEFAULT_PROFILE_SETTINGS = {
-  autoSubmitOrdinaryResidentOrdersForLevelUp: false,
-  flowerRackTargetArtId: null,
-};
 
 export function getActionForMode(mode) {
   if (mode === "loop") return "auto-loop";
@@ -722,19 +718,6 @@ export function createAutomationRunner(options = {}) {
     runOnce,
     stop,
     stopLegacy,
-  };
-}
-
-function normalizeProfileSettings(settings = {}) {
-  const hasNewSetting = Object.hasOwn(settings || {}, "autoSubmitOrdinaryResidentOrdersForLevelUp");
-  const levelUpEnabled = hasNewSetting
-    ? settings.autoSubmitOrdinaryResidentOrdersForLevelUp === true
-    : settings?.autoSubmitOrdinaryResidentOrders === true;
-  return {
-    ...DEFAULT_PROFILE_SETTINGS,
-    autoSubmitOrdinaryResidentOrdersForLevelUp: levelUpEnabled,
-    autoSubmitOrdinaryResidentOrders: levelUpEnabled,
-    flowerRackTargetArtId: normalizeFlowerRackTargetArtId(settings?.flowerRackTargetArtId),
   };
 }
 

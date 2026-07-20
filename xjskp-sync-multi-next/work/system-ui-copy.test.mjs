@@ -266,6 +266,9 @@ test("console monitor explains ordinary resident order gate separately from exec
   assert.match(script, /updateProfileSettings/);
   assert.match(script, /api\/profiles\/\$\{encodeURIComponent\(profileId\)\}\/settings/);
   assert.match(script, /autoSubmitOrdinaryResidentOrdersForLevelUp/);
+  assert.match(script, /pearlHireItemReserveCount/);
+  assert.match(script, /pearlHireItemReserveInput/);
+  assert.match(script, /珍珠雇佣卡保留量/);
   assert.match(script, /levelUpAutoSubmitEnabled/);
   assert.match(script, /ordinaryAutoSubmitToggle/);
   assert.match(script, /mainTaskStatusAfter/);

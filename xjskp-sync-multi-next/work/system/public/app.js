@@ -13,7 +13,7 @@ const QUEUE_MODULE_GROUPS = {
     { label: "顾客订单" },
     { label: "公会土地" },
     { label: "花架金币" },
-    { label: "珍珠采集" },
+    { label: "珍珠采集", render: renderPearlQueueCard },
     { label: "材料商城" },
   ],
 };
@@ -88,6 +88,19 @@ document.addEventListener("change", (event) => {
     guarded(() => updateProfileSettings(
       { flowerRackTargetArtId },
       { successMessage: "花架上架花艺已更新。" },
+    ));
+    return;
+  }
+  if (event.target?.id === "pearlHireItemReserveInput") {
+    const pearlHireItemReserveCount = Number(event.target.value);
+    if (!Number.isSafeInteger(pearlHireItemReserveCount) || pearlHireItemReserveCount < 0) {
+      showToast("珍珠雇佣卡保留量必须是非负整数。");
+      renderQueue();
+      return;
+    }
+    guarded(() => updateProfileSettings(
+      { pearlHireItemReserveCount },
+      { successMessage: "珍珠雇佣卡保留量已更新。" },
     ));
   }
 });
@@ -1253,6 +1266,25 @@ async function getLocalSessionToken(force = false) {
   if (!rsp.ok || !data.token) throw new Error(data.message || "无法建立本地控制台会话");
   localSessionToken = data.token;
   return localSessionToken;
+}
+
+function renderPearlQueueCard(row, layoutClass = "") {
+  const profile = currentProfile();
+  const reserveCount = profile?.settings?.pearlHireItemReserveCount ?? 100;
+  const stateClass = row?.state === "pending" ? "pending" : "idle";
+  return `
+    <div class="queue-card ${stateClass} ${layoutClass}">
+      <strong>珍珠采集</strong>
+      <label class="queue-switch" for="pearlHireItemReserveInput">
+        <span>珍珠雇佣卡保留量</span>
+        <input id="pearlHireItemReserveInput" type="number" min="0" step="1" value="${escapeHtml(reserveCount)}" ${profile ? "" : "disabled"}>
+        <b>默认保留 100 张，按账号独立保存</b>
+      </label>
+      <span>${row ? `${row.pending} 项待处理` : "暂无数据"}</span>
+      <small>${escapeHtml(row?.status || "-")}</small>
+      ${renderQueueNote(row?.rule || `始终保留 ${reserveCount} 张珍珠雇佣卡`)}
+    </div>
+  `;
 }
 
 async function api(path, options = {}, attempt = 0) {

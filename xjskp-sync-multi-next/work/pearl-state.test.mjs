@@ -178,6 +178,7 @@ test("getAutoPearlActions hires only world recommended users into idle places", 
     unavailableRecommendUids: new Set([7002]),
   }, {
     maxHires: 2,
+    hireItemReserveCount: 6,
   });
 
   assert.deepEqual(actions, [
@@ -212,7 +213,8 @@ test("getAutoPearlActions accepts object world recommendation rows", () => {
     unavailableRecommendUids: new Set(),
   }, {
     maxHires: 1,
-  });
+    hireItemReserveCount: 6,
+  }, { hireItemReserveCount: 6 });
 
   assert.deepEqual(actions, [
     {
@@ -251,6 +253,7 @@ test("getAutoPearlActions spends only hire items above the six-card reserve", ()
     unavailableRecommendUids: new Set(),
   }, {
     maxHires: 2,
+    hireItemReserveCount: 6,
   });
 
   assert.deepEqual(actions, [
@@ -263,6 +266,35 @@ test("getAutoPearlActions spends only hire items above the six-card reserve", ()
       source: "worldRecommend",
     },
   ]);
+});
+
+function makeHireablePearlStatus({ hireItemCount }) {
+  return {
+    exists: true,
+    canRecvDailyFree: false,
+    canRecvNum: 0,
+    hireItemCount,
+    freePlaceIds: [1, 2],
+    recommendList: [7001, 7002],
+    unavailableRecommendUids: new Set(),
+  };
+}
+
+test("getAutoPearlActions keeps one hundred hire items by default", () => {
+  const actions = getAutoPearlActions(makeHireablePearlStatus({ hireItemCount: 101 }));
+  assert.equal(actions.filter((action) => action.type === "hire").length, 1);
+  const blocked = getAutoPearlActions(makeHireablePearlStatus({ hireItemCount: 100 }));
+  assert.equal(blocked.filter((action) => action.type === "hire").length, 0);
+});
+
+test("getAutoPearlActions uses the configured reserve", () => {
+  for (const [reserve, count, expected] of [[0, 2, 2], [6, 7, 1], [20, 21, 1], [100, 101, 1]]) {
+    const actions = getAutoPearlActions(
+      makeHireablePearlStatus({ hireItemCount: count }),
+      { hireItemReserveCount: reserve },
+    );
+    assert.equal(actions.filter((action) => action.type === "hire").length, expected);
+  }
 });
 
 test("summarizePearlStatus excludes monthly-card pearl places from auto hire when not active", () => {

@@ -58,7 +58,6 @@ import {
 } from "./run-history.mjs";
 import {
   PEARL_IFACES,
-  PEARL_HIRE_ITEM_RESERVE_COUNT,
   getAutoPearlActions,
   summarizePearlStatus,
 } from "./pearl-state.mjs";
@@ -106,6 +105,7 @@ import {
 const PLANT_SELECTION_RULE_TEXT = "palace order flower shortages first, then owned flower inventory count ascending, then flowerId ascending";
 const DEFAULT_PROFILE_SETTINGS = {
   autoSubmitOrdinaryResidentOrdersForLevelUp: false,
+  pearlHireItemReserveCount: 100,
 };
 const WATER_DROP_AUTHORITY_FIELD = "__xjskpWaterDropAuthority";
 
@@ -151,7 +151,13 @@ function normalizeProfileSettings(settings = {}) {
     ...DEFAULT_PROFILE_SETTINGS,
     autoSubmitOrdinaryResidentOrdersForLevelUp: levelUpEnabled,
     autoSubmitOrdinaryResidentOrders: levelUpEnabled,
+    pearlHireItemReserveCount: normalizePearlHireItemReserveCount(settings?.pearlHireItemReserveCount),
   };
+}
+
+function normalizePearlHireItemReserveCount(value, fallback = 100) {
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number >= 0 ? number : fallback;
 }
 
 function readProfileAutomationSettings() {
@@ -167,6 +173,10 @@ function readProfileAutomationSettings() {
     }));
     return normalizeProfileSettings();
   }
+}
+
+function getPearlHireItemReserveCount() {
+  return readProfileAutomationSettings().pearlHireItemReserveCount;
 }
 
 function getOrdinaryResidentAutoSubmitSetting() {
@@ -3056,6 +3066,7 @@ async function autoHandlePearl(ws, gsToken, syncValue, cycle) {
   }
 
   let next = syncValue;
+  const hireItemReserveCount = getPearlHireItemReserveCount();
   let status = summarizePearlStatus(next);
   const actions = [];
   let receivedCount = 0;
@@ -3124,14 +3135,14 @@ async function autoHandlePearl(ws, gsToken, syncValue, cycle) {
     return { syncValue: next, actionCount: actions.length, actions, receivedCount, hireCount, dailyFreeCount };
   }
 
-  if (status.hireItemCount != null && status.hireItemCount <= PEARL_HIRE_ITEM_RESERVE_COUNT) {
+  if (status.hireItemCount != null && status.hireItemCount <= hireItemReserveCount) {
     console.log(JSON.stringify({
       step: "pearlHireSkip",
       cycle,
       reason: "hire-item-reserved",
       hireItemId: status.hireItemId,
       hireItemCount: status.hireItemCount,
-      reserveCount: PEARL_HIRE_ITEM_RESERVE_COUNT,
+      reserveCount: hireItemReserveCount,
       freePlaceIds: status.freePlaceIds,
     }));
     return { syncValue: next, actionCount: actions.length, actions, receivedCount, hireCount, dailyFreeCount };
@@ -3169,7 +3180,10 @@ async function autoHandlePearl(ws, gsToken, syncValue, cycle) {
     }));
   }
 
-  const hireActions = getAutoPearlActions(status, { maxHires: getPearlMaxHiresPerCycle() })
+  const hireActions = getAutoPearlActions(status, {
+    maxHires: getPearlMaxHiresPerCycle(),
+    hireItemReserveCount,
+  })
     .filter((action) => action.type === "hire");
   if (!hireActions.length) {
     console.log(JSON.stringify({
@@ -3187,14 +3201,14 @@ async function autoHandlePearl(ws, gsToken, syncValue, cycle) {
 
   for (const action of hireActions) {
     status = summarizePearlStatus(next);
-    if (status.hireItemCount != null && status.hireItemCount <= PEARL_HIRE_ITEM_RESERVE_COUNT) {
+    if (status.hireItemCount != null && status.hireItemCount <= hireItemReserveCount) {
       console.log(JSON.stringify({
         step: "pearlHireSkip",
         cycle,
         reason: "hire-item-reserved-before-hire",
         hireItemId: status.hireItemId,
         hireItemCount: status.hireItemCount,
-        reserveCount: PEARL_HIRE_ITEM_RESERVE_COUNT,
+        reserveCount: hireItemReserveCount,
         placeId: action.placeId,
         dstUid: action.dstUid,
       }));
@@ -6657,7 +6671,11 @@ function writeStatusDocuments(syncValue, context = {}) {
     ...describeCustomerOrderAction(action),
   }));
   const waterwheelActions = getAutoWaterwheelActions(waterwheelStatus);
-  const pearlActions = getAutoPearlActions(pearlStatus, { maxHires: getPearlMaxHiresPerCycle() });
+  const pearlHireItemReserveCount = getPearlHireItemReserveCount();
+  const pearlActions = getAutoPearlActions(pearlStatus, {
+    maxHires: getPearlMaxHiresPerCycle(),
+    hireItemReserveCount: pearlHireItemReserveCount,
+  });
   const materialShopActions = materialShopStatus.actions || [];
   const flowerRackActions = flowerRackStatus.actions || [];
   const flowerRackTargetText = `${flowerRackStatus.targetArt.name}(${flowerRackStatus.targetArt.artId})`;
@@ -6785,7 +6803,7 @@ function writeStatusDocuments(syncValue, context = {}) {
         : pearlActions.length
           ? `可收取/可雇佣，${pearlHireItemText}`
           : `空闲坑位 ${pearlStatus.freePlaceIds.length}，世界推荐 ${pearlStatus.recommendCount}，${pearlHireItemText}`,
-      rule: `只用世界推荐；空闲坑位且雇佣卡大于 ${PEARL_HIRE_ITEM_RESERVE_COUNT} 张时才自动雇佣，始终保留 ${PEARL_HIRE_ITEM_RESERVE_COUNT} 张`,
+      rule: `只用世界推荐；空闲坑位且雇佣卡大于 ${pearlHireItemReserveCount} 张时才自动雇佣，始终保留 ${pearlHireItemReserveCount} 张`,
     },
     {
       area: "材料商城",
@@ -7123,7 +7141,7 @@ function writeStatusDocuments(syncValue, context = {}) {
 
   <div class="panel">
     <h2>珍珠采集状态</h2>
-    <p class="hint">只使用世界推荐；空闲坑位且雇佣卡大于 ${escHtml(PEARL_HIRE_ITEM_RESERVE_COUNT)} 张时自动雇佣，始终保留 ${escHtml(PEARL_HIRE_ITEM_RESERVE_COUNT)} 张；已产出的珍珠会一键收取。雇佣卡剩余：${escHtml(pearlStatus.hireItemCount ?? "-")}（itemId ${escHtml(pearlStatus.hireItemId ?? "-")}）。</p>
+    <p class="hint">只使用世界推荐；空闲坑位且雇佣卡大于 ${escHtml(pearlHireItemReserveCount)} 张时自动雇佣，始终保留 ${escHtml(pearlHireItemReserveCount)} 张；已产出的珍珠会一键收取。雇佣卡剩余：${escHtml(pearlStatus.hireItemCount ?? "-")}（itemId ${escHtml(pearlStatus.hireItemId ?? "-")}）。</p>
     <div class="section">
     <table>
       <thead><tr><th>坑位</th><th>状态</th><th>雇佣玩家</th><th>可收珍珠</th><th>本轮总产量</th><th>采集剩余</th><th>休息剩余</th><th>采集结束</th></tr></thead>
@@ -7359,7 +7377,7 @@ ${flowerRackMd || "| - | 暂无花架状态 | - | - | - | - |"}
 
 ## 珍珠采集状态
 
-只使用世界推荐；空闲坑位且雇佣卡大于 ${mdCell(PEARL_HIRE_ITEM_RESERVE_COUNT)} 张时自动雇佣，始终保留 ${mdCell(PEARL_HIRE_ITEM_RESERVE_COUNT)} 张；已产出的珍珠会一键收取。雇佣卡剩余：${mdCell(pearlStatus.hireItemCount ?? "-")}（itemId ${mdCell(pearlStatus.hireItemId ?? "-")}）。
+只使用世界推荐；空闲坑位且雇佣卡大于 ${mdCell(pearlHireItemReserveCount)} 张时自动雇佣，始终保留 ${mdCell(pearlHireItemReserveCount)} 张；已产出的珍珠会一键收取。雇佣卡剩余：${mdCell(pearlStatus.hireItemCount ?? "-")}（itemId ${mdCell(pearlStatus.hireItemId ?? "-")}）。
 
 | 坑位 | 状态 | 雇佣玩家 | 可收珍珠 | 本轮总产量 | 采集剩余 | 休息剩余 | 采集结束 |
 | ---: | --- | ---: | ---: | ---: | --- | --- | --- |
@@ -7516,7 +7534,7 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       ...flowerRackStatus,
     },
     pearl: {
-      autoHandleRule: `use world recommended users only; hire into idle pearl places only when hire item count is greater than ${PEARL_HIRE_ITEM_RESERVE_COUNT}; keep ${PEARL_HIRE_ITEM_RESERVE_COUNT} hire items reserved; never use friend/random sources`,
+      autoHandleRule: `use world recommended users only; hire into idle pearl places only when hire item count is greater than ${pearlHireItemReserveCount}; keep ${pearlHireItemReserveCount} hire items reserved; never use friend/random sources`,
       pendingPearlActions: pearlActions,
       ...serializePearlStatus(pearlStatus),
     },

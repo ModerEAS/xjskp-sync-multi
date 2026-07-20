@@ -2768,12 +2768,15 @@ test("runGardenCycle isolates non-session action errors and continues later gard
 
 test("runGardenCycle stops pearl hires and refreshes sync when hire item is rejected by server", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-pearl-hire-item-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-22T08:30:00.000Z");
   Date.now = () => nowMs;
+  fs.writeFileSync(settingsPath, JSON.stringify({ pearlHireItemReserveCount: 6 }), "utf8");
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_PALACE_ORDERS: "0",
     AUTO_SUBMIT_MAIN_TASKS: "0",
@@ -2832,6 +2835,56 @@ test("runGardenCycle stops pearl hires and refreshes sync when hire item is reje
     assert.equal(statusJson.pearl.hireItemCount, 0);
     assert.equal(statusJson.summary.pearlHireCount, 0);
     assert.equal(statusJson.summary.cycleErrors.some((item) => /Pearl hire failed/.test(item.message)), false);
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle keeps one hundred pearl hire items when legacy settings omit the reserve", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-pearl-default-reserve-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const nowMs = Date.parse("2026-06-22T08:30:00.000Z");
+  Date.now = () => nowMs;
+  delete process.env.PROFILE_SETTINGS_PATH;
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_PALACE_ORDERS: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "1",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?pearl-default-reserve-test=${Date.now()}`);
+    const sync = makeSync({}, 0);
+    sync.$usrTot.data.bag[1003] = 100;
+    sync.pearlTot = {
+      pearl: { recvDailyDate: new Date(nowMs).toISOString() },
+      placeMap: { 1: { placeId: 1 } },
+      recommendList: [7001],
+    };
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+    assert.equal(requestLog.some((item) => item.iface === "gs.pearlPlace.hire"), false);
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.match(statusJson.pearl.autoHandleRule, /greater than 100/);
   } finally {
     Date.now = oldNow;
     process.env = oldEnv;
@@ -4518,12 +4571,15 @@ test("runGardenCycle harvests cached guild land maturity without waiting for the
 
 test("runGardenCycle hires one world recommended player for an idle pearl place", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-pearl-hire-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:30:00.000Z");
   Date.now = () => nowMs;
+  fs.writeFileSync(settingsPath, JSON.stringify({ pearlHireItemReserveCount: 6 }), "utf8");
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_HANDLE_TEAM_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
@@ -4668,12 +4724,15 @@ test("runGardenCycle hires one world recommended player for an idle pearl place"
 
 test("runGardenCycle refreshes pearl state when login sync has no pearlTot", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-pearl-refresh-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:30:00.000Z");
   Date.now = () => nowMs;
+  fs.writeFileSync(settingsPath, JSON.stringify({ pearlHireItemReserveCount: 6 }), "utf8");
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_HANDLE_TEAM_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",

@@ -5,7 +5,44 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { createProfileStore } from "./system/profile-store.mjs";
+import {
+  createProfileStore,
+  mergeProfileSettings,
+  normalizeProfileSettings,
+} from "./system/profile-store.mjs";
+
+test("profile settings default pearl hire item reserve to one hundred", () => {
+  assert.equal(normalizeProfileSettings({}).pearlHireItemReserveCount, 100);
+});
+
+test("profile settings accept non-negative safe pearl hire item reserves", () => {
+  for (const value of [0, 6, 20, 100]) {
+    assert.equal(mergeProfileSettings({}, { pearlHireItemReserveCount: value }).pearlHireItemReserveCount, value);
+  }
+});
+
+test("profile settings reject invalid pearl hire item reserves", () => {
+  for (const value of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, "invalid"]) {
+    assert.throws(
+      () => mergeProfileSettings({}, { pearlHireItemReserveCount: value }),
+      (err) => err.code === "INVALID_PROFILE_SETTINGS" && err.statusCode === 400,
+    );
+  }
+});
+
+test("legacy profile files without a pearl reserve read as one hundred", async () => {
+  const fixture = await createProfileStoreFixture();
+  try {
+    await fixture.store.importProfile(makeCredentialProfile("legacy"));
+    const filePath = path.join(fixture.dir, "legacy.json");
+    const record = JSON.parse(await fsPromises.readFile(filePath, "utf8"));
+    delete record.settings.pearlHireItemReserveCount;
+    await fsPromises.writeFile(filePath, `${JSON.stringify(record, null, 2)}\n`, "utf8");
+    assert.equal((await fixture.store.getProfileSettings("legacy")).pearlHireItemReserveCount, 100);
+  } finally {
+    await fixture.close();
+  }
+});
 
 test("profile store encrypts sensitive fields and lists profiles without secrets", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-profiles-"));
@@ -52,6 +89,7 @@ test("profile store encrypts sensitive fields and lists profiles without secrets
           autoSubmitOrdinaryResidentOrdersForLevelUp: false,
           autoSubmitOrdinaryResidentOrders: false,
           flowerRackTargetArtId: null,
+          pearlHireItemReserveCount: 100,
         },
         createdAt: "2026-06-29T08:00:00.000Z",
         updatedAt: "2026-06-29T08:00:00.000Z",
@@ -103,6 +141,7 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitOrdinaryResidentOrdersForLevelUp: false,
       autoSubmitOrdinaryResidentOrders: false,
       flowerRackTargetArtId: null,
+      pearlHireItemReserveCount: 100,
     });
 
     const updated = await store.updateProfileSettings("main", {
@@ -113,11 +152,13 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
       flowerRackTargetArtId: null,
+      pearlHireItemReserveCount: 100,
     });
     assert.deepEqual(await store.getProfileSettings("main"), {
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
       flowerRackTargetArtId: null,
+      pearlHireItemReserveCount: 100,
     });
     assert.equal((await store.listProfiles())[0].settings.autoSubmitOrdinaryResidentOrdersForLevelUp, true);
 
@@ -128,6 +169,7 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitOrdinaryResidentOrdersForLevelUp: false,
       autoSubmitOrdinaryResidentOrders: false,
       flowerRackTargetArtId: null,
+      pearlHireItemReserveCount: 100,
     });
   }
   finally {

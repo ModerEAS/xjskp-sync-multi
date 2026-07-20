@@ -224,23 +224,27 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
         autoSubmitOrdinaryResidentOrdersForLevelUp: false,
         autoSubmitOrdinaryResidentOrders: false,
         flowerRackTargetArtId: null,
+        pearlHireItemReserveCount: 100,
       });
 
       const savedSettings = await postJson(`${base}/api/profiles/2088/settings/`, {
         autoSubmitOrdinaryResidentOrdersForLevelUp: true,
         flowerRackTargetArtId: null,
+        pearlHireItemReserveCount: 20,
       });
       assert.equal(savedSettings.profile.settings.autoSubmitOrdinaryResidentOrdersForLevelUp, true);
       assert.deepEqual(savedSettings.settings, {
         autoSubmitOrdinaryResidentOrdersForLevelUp: true,
         autoSubmitOrdinaryResidentOrders: true,
         flowerRackTargetArtId: null,
+        pearlHireItemReserveCount: 20,
       });
 
       const flowerSettings = await postJson(`${base}/api/profiles/2088/settings/`, {
         flowerRackTargetArtId: 305101,
       });
       assert.equal(flowerSettings.settings.flowerRackTargetArtId, 305101);
+      assert.equal(flowerSettings.settings.pearlHireItemReserveCount, 20);
 
       const missingFlowerTargetSettings = await fetch(`${base}/api/profiles/2088/settings/`, {
         method: "POST",
@@ -251,6 +255,7 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
       const afterMissingFlowerTarget = await (await fetch(`${base}/api/profiles/2088/settings`)).json();
       assert.equal(afterMissingFlowerTarget.settings.flowerRackTargetArtId, 305101);
       assert.equal(afterMissingFlowerTarget.settings.autoSubmitOrdinaryResidentOrdersForLevelUp, true);
+      assert.equal(afterMissingFlowerTarget.settings.pearlHireItemReserveCount, 20);
 
       const badSettings = await fetch(`${base}/api/profiles/2088/settings/`, {
         method: "POST",

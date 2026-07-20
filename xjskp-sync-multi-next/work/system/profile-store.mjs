@@ -17,7 +17,13 @@ const SENSITIVE_FIELDS = ["CTOKEN", "PC_TOKEN", "BABI_TOKEN", "OPEN_ID"];
 export const DEFAULT_PROFILE_SETTINGS = {
   autoSubmitOrdinaryResidentOrdersForLevelUp: false,
   flowerRackTargetArtId: null,
+  pearlHireItemReserveCount: 100,
 };
+
+export function normalizePearlHireItemReserveCount(value, fallback = 100) {
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number >= 0 ? number : fallback;
+}
 
 export function createProfileStore(options = {}) {
   const accountsDir = options.accountsDir || path.join(process.cwd(), "runtime", "accounts");
@@ -210,6 +216,7 @@ export function normalizeProfileSettings(settings = {}) {
     autoSubmitOrdinaryResidentOrdersForLevelUp: levelUpEnabled,
     autoSubmitOrdinaryResidentOrders: levelUpEnabled,
     flowerRackTargetArtId: normalizeFlowerRackTargetArtId(settings?.flowerRackTargetArtId),
+    pearlHireItemReserveCount: normalizePearlHireItemReserveCount(settings?.pearlHireItemReserveCount),
   };
 }
 
@@ -228,6 +235,16 @@ export function mergeProfileSettings(existing = {}, input = {}) {
       throw err;
     }
     settings.flowerRackTargetArtId = normalizeFlowerRackTargetArtId(input.flowerRackTargetArtId);
+  }
+  if (Object.hasOwn(input || {}, "pearlHireItemReserveCount")) {
+    const value = input.pearlHireItemReserveCount;
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+      const err = new Error("Invalid pearlHireItemReserveCount");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.pearlHireItemReserveCount = value;
   }
   settings.autoSubmitOrdinaryResidentOrders = settings.autoSubmitOrdinaryResidentOrdersForLevelUp;
   return settings;

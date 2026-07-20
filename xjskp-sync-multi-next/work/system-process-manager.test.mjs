@@ -242,6 +242,7 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
       flowerRackTargetArtId: 302003,
+      pearlHireItemReserveCount: 100,
     });
     const runtime = await runner.runtime();
     assert.equal(runtime.active.profileId, "main");

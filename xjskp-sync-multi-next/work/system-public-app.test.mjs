@@ -16,6 +16,22 @@ test("system UI renders flower rack target from the current profile and ignores 
   assert.match(app, /state\.selectedProfileId !== profileId/);
 });
 
+test("system UI renders and validates per-profile pearl hire item reserve", async () => {
+  const [app, styles] = await Promise.all([
+    readFile("work/system/public/app.js", "utf8"),
+    readFile("work/system/public/styles.css", "utf8"),
+  ]);
+
+  assert.match(app, /function renderPearlQueueCard\(/);
+  assert.match(app, /pearlHireItemReserveCount/);
+  assert.match(app, /pearlHireItemReserveInput/);
+  assert.match(app, /Number\.isSafeInteger/);
+  assert.match(app, /珍珠雇佣卡保留量/);
+  assert.match(app, /min="0"/);
+  assert.match(app, /step="1"/);
+  assert.match(styles, /\.queue-switch input\[type="number"\]/);
+});
+
 test("system UI bootstraps a local session token and retries one invalid token response", async () => {
   const app = await readFile("work/system/public/app.js", "utf8");
 
