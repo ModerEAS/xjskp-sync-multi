@@ -1,6 +1,6 @@
 # 控制台新版本提示验收
 
-Status: Draft
+Status: Frozen
 
 ## 自动验收
 

@@ -1,6 +1,6 @@
 # 控制台新版本提示任务
 
-Status: Draft
+Status: Frozen
 
 实现阶段每次只执行一个 Task，并在开始前重新读取本目录全部五个文件。
 
