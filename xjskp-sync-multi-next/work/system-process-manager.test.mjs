@@ -1233,6 +1233,51 @@ test("createAutomationRunner appends child stdout and stderr to the profile log"
   }
 });
 
+test("createAutomationRunner admits only one concurrent start for the same profile", async () => {
+  const fixture = await createConcurrentWorkerRunner({ maxParallelTasks: 3 });
+  try {
+    const results = await Promise.allSettled([
+      fixture.runner.startLoop(makeProfile("main")),
+      fixture.runner.startLoop(makeProfile("main")),
+    ]);
+    assert.equal(results.filter((item) => item.status === "fulfilled").length, 1);
+    assert.equal(results.filter((item) => item.status === "rejected").length, 1);
+    assert.equal(fixture.workers.length, 1);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("createAutomationRunner enforces maxParallelTasks across concurrent starts", async () => {
+  const fixture = await createConcurrentWorkerRunner({ maxParallelTasks: 1 });
+  try {
+    const results = await Promise.allSettled([
+      fixture.runner.startLoop(makeProfile("main")),
+      fixture.runner.startLoop(makeProfile("alt")),
+    ]);
+    assert.equal(results.filter((item) => item.status === "fulfilled").length, 1);
+    assert.equal(results.filter((item) => item.status === "rejected").length, 1);
+    assert.equal(fixture.workers.length, 1);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("createAutomationRunner terminates an execution handle when active-task persistence fails", async () => {
+  const fixture = await createConcurrentWorkerRunner({
+    writeActiveTaskFn: async () => {
+      throw Object.assign(new Error("lock write failed"), { code: "EIO" });
+    },
+  });
+  try {
+    await assert.rejects(() => fixture.runner.startLoop(makeProfile("main")), /lock write failed/);
+    assert.equal(fixture.workers.length, 1);
+    assert.equal(fixture.workers[0].terminated, true);
+  } finally {
+    await fixture.close();
+  }
+});
+
 async function waitForLastTaskExit(runtimeDir) {
   for (let attempt = 0; attempt < 20; attempt++) {
     const exit = await readLastTaskExit(runtimeDir);
@@ -1262,5 +1307,49 @@ function makeProfile(id) {
       OPEN_ID: `open-${id}`,
     },
     settings: {},
+  };
+}
+
+async function createConcurrentWorkerRunner(options = {}) {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-race-"));
+  const workers = [];
+  class FakeWorker extends EventEmitter {
+    constructor() {
+      super();
+      this.threadId = workers.length + 1;
+      this.pid = process.pid;
+      this.terminated = false;
+    }
+
+    async terminate() {
+      if (this.terminated) return 1;
+      this.terminated = true;
+      setImmediate(() => this.emit("exit", 1));
+      return 1;
+    }
+  }
+  const runner = createAutomationRunner({
+    rootDir: dir,
+    runtimeDir: path.join(dir, "runtime"),
+    startupConfirmMs: 0,
+    maxParallelTasks: options.maxParallelTasks ?? 3,
+    processProvider: async () => [],
+    writeActiveTaskFn: options.writeActiveTaskFn,
+    workerFactory: () => {
+      const worker = new FakeWorker();
+      workers.push(worker);
+      return worker;
+    },
+  });
+  return {
+    runner,
+    workers,
+    async close() {
+      await runner.stop(null).catch(() => {});
+      for (const worker of workers) await worker.terminate();
+      await new Promise((resolve) => setImmediate(resolve));
+      await runner.runtime().catch(() => {});
+      await rm(dir, { recursive: true, force: true });
+    },
   };
 }

@@ -14,6 +14,7 @@ import {
   writeActiveTask,
 } from "./runtime-lock.mjs";
 import { createRotatingLogWriter } from "./status-store.mjs";
+import { createStartAdmission } from "./start-admission.mjs";
 import { normalizeFlowerRackTargetArtId } from "../flower-rack-state.mjs";
 
 const SESSION_EXPIRED_EXIT_CODE = 42;
@@ -137,12 +138,14 @@ export function createAutomationRunner(options = {}) {
     workerData,
   }));
   const killProcessFn = options.killProcessFn || defaultKillProcess;
+  const writeActiveTaskFn = options.writeActiveTaskFn || writeActiveTask;
   const writeLastTaskExitFn = options.writeLastTaskExitFn || writeLastTaskExit;
   const clearActiveTaskFn = options.clearActiveTaskFn || clearActiveTask;
   const warnFn = options.warnFn || defaultWarn;
   const startupConfirmMs = normalizeNonNegativeInteger(options.startupConfirmMs ?? process.env.XJSKP_STARTUP_CONFIRM_MS, DEFAULT_STARTUP_CONFIRM_MS);
   const now = options.now || (() => new Date());
   const maxParallelTasks = normalizeMaxParallelTasks(options.maxParallelTasks ?? process.env.XJSKP_MAX_PARALLEL_TASKS);
+  const startAdmission = createStartAdmission({ maxParallelTasks });
   const activeRuns = new Map();
   const recentExits = new Map();
   const pendingExits = new Map();
@@ -183,21 +186,30 @@ export function createAutomationRunner(options = {}) {
 
   async function startLoop(profile) {
     const processes = await processProvider();
-    await assertCanStart(profile.id, processes);
-    const stoppedLegacyProcesses = await stopLegacyProcesses(processes);
-    const run = await spawnAutomation(profile, "loop");
-    const confirmed = await confirmStartup(run);
-    return {
-      ...confirmed,
-      ...(stoppedLegacyProcesses.length ? { stoppedLegacyProcesses } : {}),
-    };
+    const reservation = await reserveStart(profile.id, processes);
+    try {
+      const stoppedLegacyProcesses = await stopLegacyProcesses(processes);
+      const run = await spawnAutomation(profile, "loop");
+      const confirmed = await confirmStartup(run);
+      return {
+        ...confirmed,
+        ...(stoppedLegacyProcesses.length ? { stoppedLegacyProcesses } : {}),
+      };
+    } finally {
+      reservation.release();
+    }
   }
 
   async function runOnce(profile, mode) {
     const processes = await processProvider();
-    await assertCanStart(profile.id, processes);
-    await stopLegacyProcesses(processes);
-    const run = await spawnAutomation(profile, mode);
+    const reservation = await reserveStart(profile.id, processes);
+    let run = null;
+    try {
+      await stopLegacyProcesses(processes);
+      run = await spawnAutomation(profile, mode);
+    } finally {
+      reservation.release();
+    }
     return await waitForExit(run);
   }
 
@@ -356,7 +368,19 @@ export function createAutomationRunner(options = {}) {
       ? startProcessAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter })
       : startWorkerAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter });
     activeRuns.set(profileId, run);
-    await writeActiveTask(runtimeDir, buildActiveTaskRecord(run));
+    try {
+      await writeActiveTaskFn(runtimeDir, buildActiveTaskRecord(run));
+    } catch (err) {
+      activeRuns.delete(profileId);
+      run.stopOverride = {
+        reason: "startup-persistence-failed",
+        category: "runtime",
+        message: "启动任务登记失败，已停止未登记的执行实例。",
+      };
+      await stopActiveRun(run, run.stopOverride).catch(() => {});
+      await run.logWriter?.settle?.();
+      throw err;
+    }
     return run;
   }
 
@@ -483,35 +507,19 @@ export function createAutomationRunner(options = {}) {
     });
   }
 
-  async function assertCanStart(profileId, processes) {
-    if (activeRuns.has(profileId)) {
-      const err = new Error(`Automation is already running for ${profileId}`);
-      err.code = "ACTIVE_AUTOMATION_RUNNING";
-      err.active = summarizeActive(activeRuns.get(profileId));
-      throw err;
-    }
-
-    const statuses = await getPersistedActiveStatuses(processes);
-    const sameProfile = statuses.find((status) => status.task?.profileId === profileId);
-    if (sameProfile?.healthy) {
-      const err = new Error(`Automation is already running for ${profileId}`);
-      err.code = "ACTIVE_AUTOMATION_RUNNING";
-      err.active = summarizePersistedTask(sameProfile);
-      throw err;
-    }
-    if (sameProfile?.exists && !sameProfile.healthy) {
-      await safeClearActiveTask(profileId, sameProfile.task);
-    }
-
-    const runningProfiles = new Set(statuses.filter((status) => status.healthy).map((status) => status.task.profileId));
-    for (const id of activeRuns.keys()) runningProfiles.add(id);
-    if (!runningProfiles.has(profileId) && runningProfiles.size >= maxParallelTasks) {
-      const err = new Error(`Maximum parallel automation tasks reached (${maxParallelTasks})`);
-      err.code = "MAX_PARALLEL_TASKS_REACHED";
-      err.runningCount = runningProfiles.size;
-      err.maxParallelTasks = maxParallelTasks;
-      throw err;
-    }
+  async function reserveStart(profileId, processes) {
+    return await startAdmission.reserve(profileId, async () => {
+      const statuses = await getPersistedActiveStatuses(processes);
+      const sameProfile = statuses.find((status) => status.task?.profileId === profileId);
+      if (sameProfile?.exists && !sameProfile.healthy) {
+        await safeClearActiveTask(profileId, sameProfile.task);
+      }
+      const runningProfiles = new Set(
+        statuses.filter((status) => status.healthy).map((status) => status.task.profileId),
+      );
+      for (const id of activeRuns.keys()) runningProfiles.add(id);
+      return runningProfiles;
+    });
   }
 
   async function getPersistedActive(processes, profileId) {

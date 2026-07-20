@@ -2,6 +2,46 @@
 
 Status: Frozen
 
+## 2026-07-20：Task 1 启动准入与并发上限
+
+### 当前 Task
+
+Task 1 已完成，等待执行 Task 2。
+
+### 已完成
+
+- 新增 `start-admission.mjs`，将启动中预占与运行中账号合并计入同一账号去重和全局并发上限。
+- `startLoop` 与 `runOnce` 均在停止遗留任务、创建执行句柄和启动确认期间持有预占，并在成功或异常时释放。
+- 运行锁首次写入失败时，Runner 会移除内存运行记录、停止已创建的执行句柄并等待日志写入结束后重新抛出原错误。
+- 新增独立准入模块和 Runner 并发/登记失败回归测试。
+
+### 已修改文件
+
+- `work/system/start-admission.mjs`
+- `work/system-start-admission.test.mjs`
+- `work/system/process-manager.mjs`
+- `work/system-process-manager.test.mjs`
+- `docs/specs/2026-07-20-runtime-safety-phase1/acceptance.md`
+- `docs/specs/2026-07-20-runtime-safety-phase1/progress.md`
+- `docs/specs/2026-07-20-runtime-safety-phase1/notes.md`
+
+### 已运行命令
+
+- `node --test work/system-start-admission.test.mjs`（红）：失败，`ERR_MODULE_NOT_FOUND`，缺少 `start-admission.mjs`。
+- `node --test work/system-start-admission.test.mjs`（绿）：3 通过、0 失败。
+- `node --test work/system-process-manager.test.mjs`（红）：26 通过、3 失败；两个并发场景均创建了 2 个 Worker，运行锁写入失败没有拒绝启动。
+- `node --test work/system-start-admission.test.mjs work/system-process-manager.test.mjs`（绿）：32 通过、0 失败。
+- `npm run check`：退出码 0。
+- `npm test`：400 项中 394 通过、6 失败；六项均为既有珍珠保留量断言，属于 Task 4，Task 1 未修改该领域。
+
+### 当前结论
+
+Task 1 的 A1、A2、A3 已由离线回归测试验证。全量测试保留的 6 个珍珠失败不属于本 Task，不能作为 Task 1 回归处理。
+
+### 下一步
+
+执行 Task 2：本地请求防护与路径安全。
+
 ## 2026-07-20：规格冻结
 
 ### 当前 Task
