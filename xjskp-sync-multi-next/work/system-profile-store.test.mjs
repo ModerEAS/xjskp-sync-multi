@@ -265,11 +265,30 @@ test("profile store preserves settings and validation from concurrent updates", 
 });
 
 test("profile store write queue recovers after one atomic rename failure", async () => {
-  const fixture = await createProfileStoreFixture({ failRenameOnce: true });
+  const fixture = await createProfileStoreFixture();
   try {
-    await assert.rejects(() => fixture.store.importProfile(makeCredentialProfile("main")), /rename failed/);
-    await fixture.store.importProfile(makeCredentialProfile("main"));
-    assert.equal((await fixture.store.getProfile("main")).id, "main");
+    await fixture.store.importProfile({
+      ...makeCredentialProfile("main"),
+      settings: { flowerRackTargetArtId: 305101 },
+    });
+    const profilePath = path.join(fixture.dir, "main.json");
+    const before = JSON.parse(await fsPromises.readFile(profilePath, "utf8"));
+    fixture.armRenameFailure();
+
+    await assert.rejects(
+      () => fixture.store.updateProfileSettings("main", { flowerRackTargetArtId: 302003 }),
+      /rename failed/,
+    );
+
+    const afterFailure = JSON.parse(await fsPromises.readFile(profilePath, "utf8"));
+    assert.deepEqual(afterFailure, before);
+    const entries = await fsPromises.readdir(fixture.dir);
+    assert.deepEqual(entries.filter((entry) => entry.includes(".tmp")), []);
+
+    const recovered = await fixture.store.markValidated("main", new Date("2026-07-20T00:00:00.000Z"), { serverIdx: 726 });
+    assert.equal(recovered.settings.flowerRackTargetArtId, 305101);
+    assert.equal(recovered.lastValidatedAt, "2026-07-20T00:00:00.000Z");
+    assert.equal(recovered.serverIdx, 726);
   } finally {
     await fixture.close();
   }
@@ -313,7 +332,7 @@ function makeCredentialProfile(id) {
 
 async function createProfileStoreFixture(options = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-profile-queue-"));
-  let failRename = options.failRenameOnce === true;
+  let pendingRenameFailures = options.failRenameOnce === true ? 1 : 0;
   let mainWriteBlockEnabled = false;
   let notifyMainWriteStarted;
   let releaseMainWrite;
@@ -333,8 +352,8 @@ async function createProfileStoreFixture(options = {}) {
       return fsPromises.writeFile(filePath, data, writeOptions);
     },
     async rename(from, to) {
-      if (failRename) {
-        failRename = false;
+      if (pendingRenameFailures > 0) {
+        pendingRenameFailures -= 1;
         throw Object.assign(new Error("rename failed"), { code: "EIO" });
       }
       return fsPromises.rename(from, to);
@@ -352,6 +371,9 @@ async function createProfileStoreFixture(options = {}) {
     mainWriteStarted,
     enableMainWriteBlock() {
       mainWriteBlockEnabled = options.blockMainWrite === true;
+    },
+    armRenameFailure() {
+      pendingRenameFailures += 1;
     },
     releaseMainWrite,
     async close() {

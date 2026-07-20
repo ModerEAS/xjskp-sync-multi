@@ -2,6 +2,45 @@
 
 Status: Frozen
 
+## 2026-07-20：Task 3 审查证据补强
+
+### 当前 Task
+
+补齐 Task 3 Review 1 指出的可控并发与原子覆盖失败证据；不进入 Task 4 或 Task 5。
+
+### 已完成
+
+- Server runtime settings 写入支持仅限工厂注入的 `runtimeSettingsFs` 与入队观察钩子，用于离线测试精确控制文件写入，而默认运行仍使用原生 `fs`。
+- 受控 Server 集成回归先让首个 settings 临时文件写入并阻塞，确认第二个携带 Task 2 固定本地令牌的请求已入队后才释放；两次请求均返回 200，最终 JSON 与最后提交的账号 settings 一致。
+- 新增固定 `.tmp` 的独立受控复现：第二次覆盖写入占用同一临时文件时，第二次 rename 稳定得到 `ENOENT`，不再依赖 Promise 调度偶然重叠。
+- Profile Store 故障回归改为先提交完整初始 JSON，再 arm 一次 rename 失败；确认拒绝后旧文件内容不变且无临时文件残留，后续 validation 写入可恢复。
+
+### 已修改文件
+
+- `work/system/server.mjs`
+- `work/system-server.test.mjs`
+- `work/system-profile-store.test.mjs`
+- `acceptance.md`
+- `progress.md`
+- `notes.md`
+- `.superpowers/sdd/task-3-report.md`（scratch，不提交）
+
+### 已运行命令
+
+- `node --test --test-name-pattern "profile store write queue recovers" work/system-profile-store.test.mjs`（红）：0 通过、1 失败；缺少 armable rename 故障注入。
+- 受控固定 `.tmp` 复现：首写与第二写均由门控推进，第二次 rename 明确拒绝 `ENOENT`；该预期失败由回归断言捕获。
+- `node --test work/system-profile-store.test.mjs work/system-server.test.mjs`（绿）：21 通过、0 失败。
+- `npm run check`：退出码 0。
+- `npm test`：421 项中 415 通过、6 失败；失败集合仍严格为 Task 4 珍珠保留量用例（127、148、149、253、254、256）。
+
+### 当前结论
+
+Task 3 的 A8、A9 现在均由可控而非时序偶然的离线证据支撑；未修改冻结 `spec.md`、珍珠、真实账号或便携包范围。
+
+### 下一步
+
+等待 Task 3 审查复核；通过后才可执行 Task 4。
+
 ## 2026-07-20：Task 3 账号级持久化串行化
 
 ### 当前 Task

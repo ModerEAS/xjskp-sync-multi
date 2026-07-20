@@ -13,8 +13,8 @@ Status: Frozen
 | A5 | 合法本地同源写请求保持可用 | 已验证 | 同一命令通过；固定本地令牌的既有导入、设置、启动、停止、验证等服务端回归均成功，页面请求封装从 `/api/session` 获取令牌。 |
 | A6 | 非 JSON、超大请求体和非法 JSON 返回规定错误 | 已验证 | 同一命令通过；守卫回归验证 `415 JSON_CONTENT_TYPE_REQUIRED`、`413 REQUEST_BODY_TOO_LARGE`、`400 INVALID_JSON_BODY`。 |
 | A7 | 账号 ID 和日志名不能造成路径穿越 | 已验证 | 同一命令通过；编码账号路径和穿越日志名均返回 `400 INVALID_PATH_PARAMETER`，日志读取另有真实根目录包含校验。 |
-| A8 | 同账号并发更新不丢失设置或验证信息 | 已验证 | `node --test work/system-profile-store.test.mjs work/system-server.test.mjs`：20 通过、0 失败；同账号 settings + validation 最终同时保留，两个携带固定本地令牌的并发 settings 请求均返回 200，运行时设置 JSON 与最终账号摘要一致。 |
-| A9 | 写入失败不损坏旧文件且队列可恢复 | 已验证 | 同一命令通过；注入一次 `rename` 的 `EIO` 后首次导入拒绝、后续同账号导入成功，唯一临时文件在 finally 清理。 |
+| A8 | 同账号并发更新不丢失设置或验证信息 | 已验证 | `node --test work/system-profile-store.test.mjs work/system-server.test.mjs`：21 通过、0 失败；受控夹具先让首个 runtime settings 临时文件实际写入后阻塞，确认第二个带固定本地令牌的请求已进入账号队列后才释放；两个响应均为 200，最终 JSON 完整且等于最后提交的账号 settings。另有固定 `.tmp` 受控复现确认第二次 rename 为 `ENOENT`。 |
+| A9 | 写入失败不损坏旧文件且队列可恢复 | 已验证 | 同一命令通过；先写入完整账号 JSON，再 arm 一次覆盖 rename 的 `EIO`，更新请求拒绝后旧 JSON 仍可解析且字段内容不变、目录无 `.tmp` 残留；后续 validation 写入成功，证明队列恢复。 |
 | A10 | 珍珠保留量默认 `100`，并支持 `6`、`20`、`0` | 未执行 | 实现阶段记录纯函数测试 |
 | A11 | 旧账号缺少字段时自动使用 `100` | 未执行 | 实现阶段记录兼容测试 |
 | A12 | 控制台可读取、编辑、保存并重载珍珠保留量 | 未执行 | 实现阶段记录页面测试 |

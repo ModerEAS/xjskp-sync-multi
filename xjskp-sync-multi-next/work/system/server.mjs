@@ -46,6 +46,8 @@ export function createSystemServer(options = {}) {
     token: options.localRequestToken,
     maxBodyBytes: options.maxBodyBytes,
   });
+  const runtimeSettingsFs = options.runtimeSettingsFs || fs;
+  const onRuntimeSettingsWriteQueued = options.onRuntimeSettingsWriteQueued || (() => {});
   const runtimeSettingsWriteQueues = new Map();
   let httpServer = null;
   let port = null;
@@ -490,12 +492,12 @@ export function createSystemServer(options = {}) {
       const settingsDir = path.join(runtimeDir, "settings");
       const settingsPath = path.join(settingsDir, `${profileId}.json`);
       const tmpPath = `${settingsPath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
-      await fs.mkdir(settingsDir, { recursive: true });
+      await runtimeSettingsFs.mkdir(settingsDir, { recursive: true });
       try {
-        await fs.writeFile(tmpPath, `${JSON.stringify(normalizeProfileSettings(settings), null, 2)}\n`, "utf8");
-        await fs.rename(tmpPath, settingsPath);
+        await runtimeSettingsFs.writeFile(tmpPath, `${JSON.stringify(normalizeProfileSettings(settings), null, 2)}\n`, "utf8");
+        await runtimeSettingsFs.rename(tmpPath, settingsPath);
       } finally {
-        await fs.rm(tmpPath, { force: true }).catch(() => {});
+        await runtimeSettingsFs.rm(tmpPath, { force: true }).catch(() => {});
       }
     });
     let tracked;
@@ -503,6 +505,7 @@ export function createSystemServer(options = {}) {
       if (runtimeSettingsWriteQueues.get(profileId) === tracked) runtimeSettingsWriteQueues.delete(profileId);
     });
     runtimeSettingsWriteQueues.set(profileId, tracked);
+    onRuntimeSettingsWriteQueued(profileId);
     return await tracked;
   }
 

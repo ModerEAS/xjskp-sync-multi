@@ -8,6 +8,56 @@ import path from "node:path";
 import { createProfileStore } from "./system/profile-store.mjs";
 import { createSystemServer } from "./system/server.mjs";
 
+test("fixed runtime settings tmp fails when controlled writes overlap", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-fixed-runtime-settings-"));
+  let resolveFirstWriteStarted;
+  let releaseFirstWrite;
+  let resolveSecondWriteStarted;
+  let releaseSecondWrite;
+  const firstWriteStarted = new Promise((resolve) => {
+    resolveFirstWriteStarted = resolve;
+  });
+  const firstWriteGate = new Promise((resolve) => {
+    releaseFirstWrite = resolve;
+  });
+  const secondWriteStarted = new Promise((resolve) => {
+    resolveSecondWriteStarted = resolve;
+  });
+  const secondWriteGate = new Promise((resolve) => {
+    releaseSecondWrite = resolve;
+  });
+  let writeCount = 0;
+  const fileSystem = {
+    ...fsPromises,
+    async writeFile(filePath, data, writeOptions) {
+      await fsPromises.writeFile(filePath, data, writeOptions);
+      const writeNumber = ++writeCount;
+      if (writeNumber === 1) {
+        resolveFirstWriteStarted();
+        await firstWriteGate;
+      }
+      if (writeNumber === 2) {
+        resolveSecondWriteStarted();
+        await secondWriteGate;
+      }
+    },
+  };
+  try {
+    const first = writeRuntimeSettingsWithFixedTmp(fileSystem, dir, { flowerRackTargetArtId: 305101 });
+    await firstWriteStarted;
+    const second = writeRuntimeSettingsWithFixedTmp(fileSystem, dir, { flowerRackTargetArtId: 302003 });
+    await secondWriteStarted;
+    releaseFirstWrite();
+    await first;
+    releaseSecondWrite();
+    await assert.rejects(second, /ENOENT/);
+  } finally {
+    releaseFirstWrite();
+    releaseSecondWrite();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("system API rejects cross-site mutations before invoking the runner", async () => {
   const fixture = await createGuardedServerFixture({ localRequestToken: "test-local-token" });
   try {
@@ -261,6 +311,32 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
 
 test("system API serializes concurrent runtime settings writes per profile", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-api-runtime-settings-"));
+  let resolveFirstRuntimeWriteStarted;
+  let releaseFirstRuntimeWrite;
+  let resolveSecondRuntimeWriteQueued;
+  const firstRuntimeWriteStarted = new Promise((resolve) => {
+    resolveFirstRuntimeWriteStarted = resolve;
+  });
+  const firstRuntimeWriteGate = new Promise((resolve) => {
+    releaseFirstRuntimeWrite = resolve;
+  });
+  const secondRuntimeWriteQueued = new Promise((resolve) => {
+    resolveSecondRuntimeWriteQueued = resolve;
+  });
+  let firstRuntimeWriteBlocked = false;
+  let runtimeWriteQueueCount = 0;
+  const runtimeSettingsFs = {
+    ...fsPromises,
+    async writeFile(filePath, data, writeOptions) {
+      const result = await fsPromises.writeFile(filePath, data, writeOptions);
+      if (!firstRuntimeWriteBlocked && String(filePath).includes(`${path.sep}settings${path.sep}main.json.`)) {
+        firstRuntimeWriteBlocked = true;
+        resolveFirstRuntimeWriteStarted();
+        await firstRuntimeWriteGate;
+      }
+      return result;
+    },
+  };
   try {
     const profileStore = createProfileStore({
       accountsDir: path.join(dir, "runtime", "accounts"),
@@ -283,19 +359,32 @@ test("system API serializes concurrent runtime settings writes per profile", asy
       stop: async () => ({ stopped: false }),
       runOnce: async () => ({ exitCode: 0 }),
     };
-    const server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
+    const server = createSystemServer({
+      profileStore,
+      runner,
+      rootDir: dir,
+      localRequestToken: "test-local-token",
+      runtimeSettingsFs,
+      onRuntimeSettingsWriteQueued() {
+        runtimeWriteQueueCount += 1;
+        if (runtimeWriteQueueCount === 2) resolveSecondRuntimeWriteQueued();
+      },
+    });
     await server.listen(0);
     try {
       const base = `http://127.0.0.1:${server.port}`;
-      const responses = await Promise.all([
-        postJsonResponse(`${base}/api/profiles/main/settings`, { flowerRackTargetArtId: 305101 }),
-        postJsonResponse(`${base}/api/profiles/main/settings`, { flowerRackTargetArtId: 302003 }),
-      ]);
+      const first = postJsonResponse(`${base}/api/profiles/main/settings`, { flowerRackTargetArtId: 305101 });
+      await firstRuntimeWriteStarted;
+      const second = postJsonResponse(`${base}/api/profiles/main/settings`, { flowerRackTargetArtId: 302003 });
+      await secondRuntimeWriteQueued;
+      releaseFirstRuntimeWrite();
+      const responses = await Promise.all([first, second]);
       assert.deepEqual(responses.map((response) => response.status), [200, 200]);
       const runtimeSettings = JSON.parse(await fsPromises.readFile(path.join(dir, "runtime", "settings", "main.json"), "utf8"));
       const profile = await profileStore.getProfile("main");
       assert.deepEqual(runtimeSettings, profile.settings);
     } finally {
+      releaseFirstRuntimeWrite();
       await server.close();
     }
   } finally {
@@ -819,4 +908,13 @@ async function postJsonResponse(url, body, token = "test-local-token") {
   });
   const json = await rsp.json();
   return { status: rsp.status, json };
+}
+
+async function writeRuntimeSettingsWithFixedTmp(fileSystem, runtimeDir, settings) {
+  const settingsDir = path.join(runtimeDir, "settings");
+  const settingsPath = path.join(settingsDir, "main.json");
+  const tmpPath = `${settingsPath}.tmp`;
+  await fileSystem.mkdir(settingsDir, { recursive: true });
+  await fileSystem.writeFile(tmpPath, `${JSON.stringify(settings)}\n`, "utf8");
+  await fileSystem.rename(tmpPath, settingsPath);
 }
