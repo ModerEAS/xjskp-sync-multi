@@ -76,6 +76,10 @@ function createFixtureRunner(overrides = {}) {
     monotonicMs: 0,
     sleeps: [],
   };
+  const archiveClock = overrides.archiveClock || {
+    monotonicMs: 0,
+    sleeps: [],
+  };
   const archiveFixture =
     overrides.archiveFixture || createRecordingArchive();
   const archiveIdentities = [];
@@ -96,6 +100,11 @@ function createFixtureRunner(overrides = {}) {
       clock.sleeps.push(milliseconds);
       clock.monotonicMs += milliseconds;
     },
+    archiveMonotonicMs: () => archiveClock.monotonicMs,
+    archiveSleep: async (milliseconds) => {
+      archiveClock.sleeps.push(milliseconds);
+      archiveClock.monotonicMs += milliseconds;
+    },
     signal: null,
     shouldStop: async () => null,
     ...overrides,
@@ -103,6 +112,7 @@ function createFixtureRunner(overrides = {}) {
   return {
     runner,
     clock,
+    archiveClock,
     archive: archiveFixture.calls,
     archiveIdentities,
   };
@@ -1228,6 +1238,93 @@ test("archive append, finish, and flush failures never block business", async ()
   assert.ok(archive.append.length >= 1);
   assert.equal(archive.finish.length, 1);
   assert.equal(archive.flush, 1);
+});
+
+test("archive start or append pending cannot consume the final submit window", async () => {
+  async function runScenario(pendingMethod = null) {
+    let activeArchiveCalls = 0;
+    let maximumActiveArchiveCalls = 0;
+    let rejectPending;
+    const pending = new Promise((_, reject) => {
+      rejectPending = reject;
+    });
+    const archiveFixture = createRecordingArchive(
+      Object.fromEntries(
+        ["start", "append", "finish", "flush"].map((method) => [
+          method,
+          async () => {
+            activeArchiveCalls += 1;
+            maximumActiveArchiveCalls = Math.max(
+              maximumActiveArchiveCalls,
+              activeArchiveCalls,
+            );
+            try {
+              if (method === pendingMethod) await pending;
+            } finally {
+              activeArchiveCalls -= 1;
+            }
+          },
+        ]),
+      ),
+    );
+    const requests = [];
+    const fixture = createFixtureRunner({
+      archiveFixture,
+      clock: { epochMs: 47_500, monotonicMs: 0, sleeps: [] },
+      request: async (iface, args) => {
+        requests.push({ iface, args });
+        return response(syncWithTeam({ status: 0 }));
+      },
+    });
+
+    const result = await settleWithin(
+      fixture.runner.handle(activeOrder({
+        startTime: 0,
+        activeTime: 125,
+      }), {
+        trigger: "startup",
+        config: fixtureRunnerConfig(),
+      }),
+      `business with ${pendingMethod || "normal"} archive`,
+    );
+    await settleWithin(
+      fixture.runner.flush(),
+      `flush with ${pendingMethod || "normal"} archive`,
+    );
+
+    if (pendingMethod) {
+      rejectPending(new Error(`late ${pendingMethod} rejection`));
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+
+    return {
+      result,
+      requests,
+      archiveCalls: archiveFixture.calls,
+      maximumActiveArchiveCalls,
+      activeArchiveCalls,
+    };
+  }
+
+  const normal = await runScenario();
+  const pendingStart = await runScenario("start");
+  const pendingAppend = await runScenario("append");
+  const expectedRequest = [{
+    iface: TEAM_ORDER_IFACES.submitOrder,
+    args: {},
+  }];
+
+  assert.deepEqual(normal.requests, expectedRequest);
+  assert.equal(normal.result.finalReason, "server-ended");
+  assert.equal(normal.archiveCalls.finish.length, 1);
+  assert.equal(normal.archiveCalls.flush, 1);
+
+  for (const pending of [pendingStart, pendingAppend]) {
+    assert.deepEqual(pending.requests, normal.requests);
+    assert.equal(pending.result.finalReason, normal.result.finalReason);
+    assert.equal(pending.maximumActiveArchiveCalls, 1);
+    assert.equal(pending.activeArchiveCalls, 0);
+  }
 });
 
 for (const pendingMethod of ["start", "append", "finish", "flush"]) {
