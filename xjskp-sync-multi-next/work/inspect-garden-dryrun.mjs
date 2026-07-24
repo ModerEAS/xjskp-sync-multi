@@ -4130,7 +4130,7 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     },
     getExperienceGuard: (currentSync) => summarizeExperienceGuard(currentSync),
     createArchive: (identity) => createTeamOrderArchive({
-      statusDir: process.env.STATUS_DOC_DIR,
+      statusDir: process.env.STATUS_DOC_DIR || "outputs",
       profileId: identity.profileId,
       uid: identity.uid,
       runId: createTeamOrderRunId(identity),
@@ -4302,6 +4302,7 @@ async function autoSubmitSpecialOrders(
         err: null,
       }));
     } catch (err) {
+      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
       const failedAction = { ...action, error: err.message };
       failedActions.push(failedAction);
       console.log(JSON.stringify({
@@ -4511,6 +4512,7 @@ async function autoSubmitOrdinaryResidentOrders(
       mainTaskStatus = summarizeMainTaskStatus(next);
       if (!mainTaskStatus.canSubmitOrdinaryResidentOrderForMainTask) break;
     } catch (err) {
+      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
       failedActions.push({ ...action, message: err.message });
       console.log(JSON.stringify({
         step: "ordinaryResidentOrderSubmitFailed",
