@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import { mergeGameSync } from "./garden-state.mjs";
+import {
+  createTeamOrderArchive,
+  createTeamOrderRunId,
+} from "./team-order-archive.mjs";
 import {
   TEAM_ORDER_IFACES,
 } from "./team-order-state.mjs";
@@ -136,6 +143,15 @@ async function settleWithin(promise, label, timeoutMs = 250) {
     ]);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function withTempDir(prefix, run) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  try {
+    return await run(dir);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
   }
 }
 
@@ -1176,11 +1192,8 @@ test("archive receives each business event and always finishes then flushes", as
   assert.deepEqual(result.capability, { ready: true });
 });
 
-test("archive start, append, finish, and flush failures never block business", async () => {
+test("archive append, finish, and flush failures never block business", async () => {
   const archiveFixture = createRecordingArchive({
-    start: async () => {
-      throw new Error("start failed");
-    },
     append: async () => {
       throw new Error("append failed");
     },
@@ -1215,4 +1228,186 @@ test("archive start, append, finish, and flush failures never block business", a
   assert.ok(archive.append.length >= 1);
   assert.equal(archive.finish.length, 1);
   assert.equal(archive.flush, 1);
+});
+
+for (const pendingMethod of ["start", "append", "finish", "flush"]) {
+  test(`a never-settling archive ${pendingMethod} call is bounded and quarantines later archive calls`, async () => {
+    let activeArchiveCalls = 0;
+    let maximumActiveArchiveCalls = 0;
+    const overrides = {};
+    for (const method of ["start", "append", "finish", "flush"]) {
+      overrides[method] = async () => {
+        activeArchiveCalls += 1;
+        maximumActiveArchiveCalls = Math.max(
+          maximumActiveArchiveCalls,
+          activeArchiveCalls,
+        );
+        if (method === pendingMethod) {
+          return await new Promise(() => {});
+        }
+        activeArchiveCalls -= 1;
+      };
+    }
+    const archiveFixture = createRecordingArchive(overrides);
+    let requestCount = 0;
+    const fixture = createFixtureRunner({
+      archiveFixture,
+      request: async () => {
+        requestCount += 1;
+        return response(syncWithTeam({ status: 0 }));
+      },
+    });
+
+    const result = await settleWithin(
+      fixture.runner.handle(syncWithTeam({
+        status: 1,
+        startTime: 5_000,
+        activeTime: 5_125,
+      }), {
+        trigger: "startup",
+        config: fixtureRunnerConfig(),
+      }),
+      `pending archive ${pendingMethod}`,
+    );
+    await settleWithin(
+      fixture.runner.flush(),
+      `flush after pending archive ${pendingMethod}`,
+    );
+
+    const expectedCalls = {
+      start: { start: 1, append: 0, finish: 0, flush: 0 },
+      append: { start: 1, append: 1, finish: 0, flush: 0 },
+      finish: { start: 1, append: 1, finish: 1, flush: 0 },
+      flush: { start: 1, append: 1, finish: 1, flush: 1 },
+    }[pendingMethod];
+    assert.equal(requestCount, 1);
+    assert.equal(result.finalReason, "server-ended");
+    assert.equal(archiveFixture.calls.start.length, expectedCalls.start);
+    assert.equal(archiveFixture.calls.append.length, expectedCalls.append);
+    assert.equal(archiveFixture.calls.finish.length, expectedCalls.finish);
+    assert.equal(archiveFixture.calls.flush, expectedCalls.flush);
+    assert.equal(maximumActiveArchiveCalls, 1);
+  });
+}
+
+test("a transient archive start failure retries and persists buffered events through the real Task 3 archive", async () => {
+  await withTempDir("team-order-runner-start-retry-", async (statusDir) => {
+    let failNextJsonRename = true;
+    let jsonRenameAttempts = 0;
+    const identity = {
+      profileId: "p1",
+      uid: "u1",
+      startTime: 5_000,
+      activeTime: 5_125,
+    };
+    const runId = createTeamOrderRunId(identity);
+    const jsonPath = path.join(statusDir, "team-orders", `${runId}.json`);
+    const fileSystem = {
+      ...fs,
+      async rename(fromPath, toPath) {
+        if (toPath.endsWith(".json")) {
+          jsonRenameAttempts += 1;
+          if (failNextJsonRename) {
+            failNextJsonRename = false;
+            throw Object.assign(new Error("simulated transient start failure"), {
+              code: "EBUSY",
+            });
+          }
+        }
+        return fs.rename(fromPath, toPath);
+      },
+    };
+    const clock = { epochMs: 10_000, monotonicMs: 0, sleeps: [] };
+    const { runner } = createFixtureRunner({
+      clock,
+      createArchive(archiveIdentity) {
+        return createTeamOrderArchive({
+          statusDir,
+          ...archiveIdentity,
+          label: "测试账号",
+          serverIdx: 1,
+          runId: createTeamOrderRunId(archiveIdentity),
+          fileSystem,
+        });
+      },
+      request: async () => response(syncWithTeam({ status: 0 })),
+      sleep: async (milliseconds) => {
+        clock.sleeps.push(milliseconds);
+        clock.monotonicMs += milliseconds;
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      },
+    });
+
+    const result = await runner.handle(syncWithTeam({
+      status: 1,
+      ...identity,
+    }), {
+      trigger: "startup",
+      config: fixtureRunnerConfig(),
+    });
+    await runner.flush();
+
+    assert.ok(jsonRenameAttempts >= 2);
+    const ledger = JSON.parse(await fs.readFile(jsonPath, "utf8"));
+    assert.deepEqual(
+      ledger.events.map(({ action }) => action),
+      ["accept"],
+    );
+    assert.equal(ledger.finalStatus, "completed");
+    assert.equal(ledger.stopReason, "server-ended");
+    assert.equal(result.finalReason, "server-ended");
+  });
+});
+
+test("blank and invalid server times never create an archive identity", async () => {
+  const invalidTimes = [
+    null,
+    undefined,
+    "",
+    "   ",
+    Number.NaN,
+    new Date(Number.NaN),
+    "not-a-server-time",
+  ];
+  for (const invalidTime of invalidTimes) {
+    for (const order of [
+      { status: 99, startTime: invalidTime, activeTime: 1_000 },
+      { status: 99, startTime: 1_000, activeTime: invalidTime },
+    ]) {
+      const fixture = createFixtureRunner();
+      await fixture.runner.handle(syncWithTeam(order), {
+        trigger: "startup",
+        config: fixtureRunnerConfig(),
+      });
+      assert.deepEqual(
+        fixture.archiveIdentities,
+        [],
+        `unexpected archive identity for ${String(invalidTime)}`,
+      );
+    }
+  }
+});
+
+test("zero, Date, ISO, second, and millisecond server times remain valid archive identity values", async () => {
+  const validTimePairs = [
+    [0, 0],
+    [new Date("2026-07-24T00:00:00.000Z"), new Date("2026-07-24T00:00:01.000Z")],
+    ["2026-07-24T00:00:00.000Z", "2026-07-24T00:00:01.000Z"],
+    [1_721_779_200, 1_721_779_201],
+    [1_721_779_200_000, 1_721_779_201_000],
+  ];
+  for (const [startTime, activeTime] of validTimePairs) {
+    const fixture = createFixtureRunner();
+    await fixture.runner.handle(syncWithTeam({
+      status: 99,
+      startTime,
+      activeTime,
+    }), {
+      trigger: "startup",
+      config: fixtureRunnerConfig(),
+    });
+    assert.equal(fixture.archiveIdentities.length, 1);
+    assert.equal(fixture.archiveIdentities[0].startTime, startTime);
+    assert.equal(fixture.archiveIdentities[0].activeTime, activeTime);
+  }
 });
