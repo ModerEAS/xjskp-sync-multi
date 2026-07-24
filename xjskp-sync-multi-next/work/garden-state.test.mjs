@@ -1119,6 +1119,27 @@ test("mergeGameSync preserves sparse team order fields and replaces explicit sto
   assert.deepEqual(merged.orderTeamTot.orderTeam.storedOrders, []);
 });
 
+test("mergeGameSync preserves stored team orders when update explicitly sends null", () => {
+  const base = {
+    orderTeamTot: {
+      orderTeam: {
+        storedOrders: [{ npcId: 2, expireTime: 9_000 }],
+      },
+    },
+  };
+  const update = {
+    orderTeamTot: {
+      orderTeam: {
+        storedOrders: null,
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.deepEqual(merged.orderTeamTot.orderTeam.storedOrders, [{ npcId: 2, expireTime: 9_000 }]);
+});
+
 test("mergeGameSync applies team order itemAddChg only once", () => {
   const base = {
     $usrTot: {
@@ -1153,6 +1174,42 @@ test("mergeGameSync applies team order itemAddChg only once", () => {
   const merged = mergeGameSync(base, update);
 
   assert.equal(getBag(merged)[300808], 1);
+  assert.deepEqual(merged.orderTeamTot.orderTeam.rwd, { 2: 100, 11: 200 });
+});
+
+test("mergeGameSync applies positive team order itemAddChg only once", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          300808: 2,
+        },
+      },
+    },
+    orderTeamTot: {
+      orderTeam: {
+        rwd: { 2: 100 },
+      },
+    },
+  };
+  const update = {
+    $usrTot: {
+      itemAddChg: {
+        itemMap: {
+          300808: 1,
+        },
+      },
+    },
+    orderTeamTot: {
+      orderTeam: {
+        rwd: { 11: 200 },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[300808], 3);
   assert.deepEqual(merged.orderTeamTot.orderTeam.rwd, { 2: 100, 11: 200 });
 });
 
