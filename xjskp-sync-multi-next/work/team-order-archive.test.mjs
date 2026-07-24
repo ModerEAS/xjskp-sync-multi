@@ -1,0 +1,525 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+import {
+  createTeamOrderArchive,
+  createTeamOrderRunId,
+} from "./team-order-archive.mjs";
+
+async function withTempDir(prefix, run) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  try {
+    return await run(dir);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function readLedger(statusDir, runId) {
+  return JSON.parse(
+    await fs.readFile(path.join(statusDir, "team-orders", `${runId}.json`), "utf8"),
+  );
+}
+
+function createFakeTimers() {
+  const timers = [];
+  return {
+    timers,
+    setTimeoutFn(callback, delay) {
+      const timer = { callback, delay, cleared: false };
+      timers.push(timer);
+      return timer;
+    },
+    clearTimeoutFn(timer) {
+      timer.cleared = true;
+    },
+  };
+}
+
+function archiveOptions(statusDir, overrides = {}) {
+  return {
+    statusDir,
+    profileId: "profile-1",
+    uid: "uid-1",
+    label: "测试账号",
+    serverIdx: 7,
+    runId: createTeamOrderRunId({
+      profileId: "profile-1",
+      uid: "uid-1",
+      startTime: 1_000,
+      activeTime: 900,
+    }),
+    now: () => new Date("2026-07-24T00:00:00.000Z"),
+    ...overrides,
+  };
+}
+
+test("createTeamOrderRunId is stable and safe archive segments are enforced", async () => {
+  const identity = {
+    profileId: "profile-1",
+    uid: "uid-1",
+    startTime: 1_000,
+    activeTime: 900,
+  };
+  const first = createTeamOrderRunId(identity);
+  const second = createTeamOrderRunId({ ...identity });
+  const createdTimeFallback = createTeamOrderRunId({
+    profileId: "profile-1",
+    uid: "uid-1",
+    startTime: 1_000,
+    createdTime: 900,
+  });
+
+  assert.equal(first, second);
+  assert.equal(first, createdTimeFallback);
+  assert.match(first, /^[a-f0-9]{24}$/);
+  assert.notEqual(first, createTeamOrderRunId({ ...identity, uid: "uid-2" }));
+
+  assert.throws(
+    () => createTeamOrderArchive(archiveOptions("C:\\status", { profileId: "../profile" })),
+    /Invalid profileId/,
+  );
+  assert.throws(
+    () => createTeamOrderArchive(archiveOptions("C:\\status", { runId: "../run" })),
+    /Invalid runId/,
+  );
+});
+
+test("archives stay inside the caller supplied account status directory", async () => {
+  await withTempDir("team-order-account-isolation-", async (rootDir) => {
+    const firstStatusDir = path.join(rootDir, "profile-1");
+    const secondStatusDir = path.join(rootDir, "profile-2");
+    const firstRunId = createTeamOrderRunId({
+      profileId: "profile-1",
+      uid: "uid-1",
+      startTime: 1_000,
+      activeTime: 900,
+    });
+    const secondRunId = createTeamOrderRunId({
+      profileId: "profile-2",
+      uid: "uid-2",
+      startTime: 1_000,
+      activeTime: 900,
+    });
+    const first = createTeamOrderArchive(
+      archiveOptions(firstStatusDir, { runId: firstRunId }),
+    );
+    const second = createTeamOrderArchive(
+      archiveOptions(secondStatusDir, {
+        profileId: "profile-2",
+        uid: "uid-2",
+        runId: secondRunId,
+      }),
+    );
+
+    await Promise.all([
+      first.start({ trigger: "resident-board-50", initialOrderNum: 1 }),
+      second.start({ trigger: "resident-board-100", initialOrderNum: 9 }),
+    ]);
+    await Promise.all([first.finish({ finalStatus: "completed" }), second.flush()]);
+
+    assert.equal(
+      (await readLedger(firstStatusDir, firstRunId)).profileId,
+      "profile-1",
+    );
+    assert.equal(
+      (await readLedger(secondStatusDir, secondRunId)).profileId,
+      "profile-2",
+    );
+    await assert.rejects(
+      fs.access(path.join(firstStatusDir, "team-orders", `${secondRunId}.json`)),
+    );
+    await assert.rejects(
+      fs.access(path.join(secondStatusDir, "team-orders", `${firstRunId}.json`)),
+    );
+  });
+});
+
+test("start append finish writes one durable ledger with paid renew disabled", async () => {
+  await withTempDir("team-order-lifecycle-", async (statusDir) => {
+    const options = archiveOptions(statusDir);
+    const archive = createTeamOrderArchive(options);
+
+    await archive.start({
+      trigger: "resident-board-50",
+      initialOrderNum: 1,
+    });
+    await archive.append({
+      action: "submit",
+      status: "success",
+      flowerId: 23001,
+      flowerName: "白百合",
+      need: 15,
+      inventoryBefore: 20,
+      inventoryAfter: 5,
+      orderNumBefore: 1,
+      orderNumAfter: 2,
+    });
+    await archive.finish({
+      finalStatus: "completed",
+      finalOrderNum: 2,
+      multiplier: 3,
+      reward: { coin: 500 },
+    });
+
+    const ledger = await readLedger(statusDir, options.runId);
+    assert.equal(ledger.events.length, 1);
+    assert.equal(ledger.events[0].sequence, 1);
+    assert.equal(ledger.events[0].timestampMs, Date.parse("2026-07-24T00:00:00.000Z"));
+    assert.equal(ledger.initialOrderNum, 1);
+    assert.equal(ledger.finalOrderNum, 2);
+    assert.equal(ledger.finalStatus, "completed");
+    assert.equal(ledger.paidRenew, false);
+    assert.match(ledger.htmlFile, new RegExp(`^team-order-[A-Za-z0-9_-]+-${options.runId}\\.html$`));
+    await fs.access(path.join(statusDir, "team-orders", ledger.htmlFile));
+  });
+});
+
+test("each append atomically writes JSON and schedules one 225ms HTML refresh", async () => {
+  await withTempDir("team-order-atomic-", async (statusDir) => {
+    const writes = [];
+    const renames = [];
+    const fileSystem = {
+      ...fs,
+      async writeFile(filePath, content, encoding) {
+        writes.push({ filePath, content: String(content), encoding });
+        return fs.writeFile(filePath, content, encoding);
+      },
+      async rename(fromPath, toPath) {
+        renames.push({ fromPath, toPath });
+        return fs.rename(fromPath, toPath);
+      },
+    };
+    const fakeTimers = createFakeTimers();
+    const options = archiveOptions(statusDir, { fileSystem, ...fakeTimers });
+    const archive = createTeamOrderArchive(options);
+    await archive.start({ trigger: "startup", initialOrderNum: 1 });
+    writes.length = 0;
+    renames.length = 0;
+
+    await archive.append({ action: "submit", status: "success", orderNumBefore: 1 });
+    await archive.append({ action: "refresh", status: "success", orderNumBefore: 2 });
+
+    const jsonTarget = path.join(statusDir, "team-orders", `${options.runId}.json`);
+    const jsonRenames = renames.filter(({ toPath }) => toPath === jsonTarget);
+    assert.equal(jsonRenames.length, 2);
+    assert.notEqual(jsonRenames[0].fromPath, jsonRenames[1].fromPath);
+    assert.ok(jsonRenames.every(({ fromPath }) => fromPath.endsWith(".tmp")));
+    const jsonSnapshots = writes
+      .filter(({ filePath }) => filePath.endsWith(".tmp") && filePath.includes(`${options.runId}.json.`))
+      .map(({ content }) => JSON.parse(content));
+    assert.deepEqual(jsonSnapshots.map((ledger) => ledger.events.length), [1, 2]);
+    assert.equal(fakeTimers.timers.length, 1);
+    assert.equal(fakeTimers.timers[0].delay, 225);
+
+    fakeTimers.timers[0].callback();
+    await archive.flush();
+    const htmlWrites = writes.filter(({ content }) => content.startsWith("<!doctype html>"));
+    assert.ok(htmlWrites.some(({ content }) => content.includes("submit")));
+    assert.ok(htmlWrites.some(({ content }) => content.includes("refresh")));
+  });
+});
+
+test("finish and flush are idempotent and force the final HTML after queued appends", async () => {
+  await withTempDir("team-order-final-flush-", async (statusDir) => {
+    const fakeTimers = createFakeTimers();
+    const options = archiveOptions(statusDir, fakeTimers);
+    const archive = createTeamOrderArchive(options);
+    await archive.start({ trigger: "startup", initialOrderNum: 1 });
+
+    const appendPromise = archive.append({
+      action: "submit",
+      status: "success",
+      orderNumBefore: 1,
+      orderNumAfter: 2,
+    });
+    const finishPromise = archive.finish({
+      finalStatus: "completed",
+      finalOrderNum: 2,
+      stopReason: "server-ended",
+    });
+    await Promise.all([appendPromise, finishPromise]);
+    const firstLedger = await readLedger(statusDir, options.runId);
+    const firstFinishedAt = firstLedger.finishedAt;
+
+    await archive.finish({
+      finalStatus: "ignored-second-finish",
+      finalOrderNum: 99,
+    });
+    await archive.flush();
+    await archive.flush();
+
+    const ledger = await readLedger(statusDir, options.runId);
+    assert.equal(ledger.events.length, 1);
+    assert.equal(ledger.finishedAt, firstFinishedAt);
+    assert.equal(ledger.finalStatus, "completed");
+    assert.equal(ledger.finalOrderNum, 2);
+    const html = await fs.readFile(
+      path.join(statusDir, "team-orders", ledger.htmlFile),
+      "utf8",
+    );
+    assert.match(html, /completed/);
+    assert.match(html, /server-ended/);
+    assert.match(html, /submit/);
+  });
+});
+
+test("starting the same runId resumes its JSON ledger and appends in sequence", async () => {
+  await withTempDir("team-order-resume-", async (statusDir) => {
+    const options = archiveOptions(statusDir);
+    const first = createTeamOrderArchive(options);
+    await first.start({ trigger: "startup", initialOrderNum: 4 });
+    await first.append({
+      action: "restore",
+      status: "success",
+      orderNumBefore: 4,
+      orderNumAfter: 4,
+    });
+    await first.flush();
+    const before = await readLedger(statusDir, options.runId);
+
+    const second = createTeamOrderArchive(
+      archiveOptions(statusDir, {
+        runId: options.runId,
+        now: () => new Date("2026-07-24T00:00:10.000Z"),
+      }),
+    );
+    await second.start({ trigger: "must-not-replace", initialOrderNum: 99 });
+    await second.append({
+      action: "submit",
+      status: "success",
+      orderNumBefore: 4,
+      orderNumAfter: 5,
+    });
+    await second.finish({ finalStatus: "completed", finalOrderNum: 5 });
+
+    const ledger = await readLedger(statusDir, options.runId);
+    assert.equal(ledger.trigger, "startup");
+    assert.equal(ledger.initialOrderNum, 4);
+    assert.equal(ledger.htmlFile, before.htmlFile);
+    assert.deepEqual(
+      ledger.events.map(({ sequence, action }) => [sequence, action]),
+      [
+        [1, "restore"],
+        [2, "submit"],
+      ],
+    );
+  });
+});
+
+test("self-contained HTML escapes every rendered dynamic field and includes summary plus nine columns", async () => {
+  await withTempDir("team-order-html-", async (statusDir) => {
+    const marker = `<bad&"' >`;
+    const options = archiveOptions(statusDir, {
+      uid: `uid-${marker}`,
+      label: `label-${marker}`,
+      serverIdx: `server-${marker}`,
+    });
+    const archive = createTeamOrderArchive(options);
+    await archive.start({
+      trigger: `trigger-${marker}`,
+      initialOrderNum: 1,
+    });
+    await archive.append({
+      action: `action-${marker}`,
+      status: `status-${marker}`,
+      flowerId: `flower-id-${marker}`,
+      flowerName: `flower-name-${marker}`,
+      need: `need-${marker}`,
+      inventoryBefore: `inventory-${marker}`,
+      orderNumBefore: `before-${marker}`,
+      orderNumAfter: `after-${marker}`,
+      message: `message-${marker}`,
+    });
+    await archive.append({
+      action: "submit",
+      status: "success",
+      flowerId: 23001,
+      flowerName: "白百合",
+      need: 15,
+      inventoryBefore: 20,
+      inventoryAfter: 5,
+      orderNumBefore: 1,
+      orderNumAfter: 2,
+    });
+    await archive.append({
+      action: "inventory-shortage",
+      status: "failure",
+      need: 30,
+      inventoryBefore: 2,
+      error: `error-${marker}`,
+    });
+    await archive.append({ action: "refresh", status: "success" });
+    await archive.finish({
+      finalStatus: `final-${marker}`,
+      finalOrderNum: 2,
+      multiplier: `multiplier-${marker}`,
+      reward: { text: `reward-${marker}` },
+      stopReason: `reason-${marker}`,
+    });
+
+    const ledger = await readLedger(statusDir, options.runId);
+    const html = await fs.readFile(
+      path.join(statusDir, "team-orders", ledger.htmlFile),
+      "utf8",
+    );
+    assert.ok(!html.includes(marker));
+    assert.match(html, /&lt;bad&amp;&quot;&#39; &gt;/);
+    assert.ok(!/<script[\s>]/i.test(html));
+    assert.ok(!/<link[\s>]/i.test(html));
+    assert.ok(!/https?:\/\//i.test(html));
+    for (const heading of [
+      "序号",
+      "时间",
+      "订单进度",
+      "花朵",
+      "数量",
+      "提交前库存",
+      "操作",
+      "状态",
+      "说明",
+    ]) {
+      assert.match(html, new RegExp(`<th>${heading}</th>`));
+    }
+    for (const summaryLabel of [
+      "账号",
+      "区服",
+      "触发来源",
+      "开始时间",
+      "结束时间",
+      "持续时间",
+      "初始订单号",
+      "最终订单号",
+      "成功提交",
+      "库存不足",
+      "刷新次数",
+      "失败次数",
+      "累计消耗鲜花",
+      "最终倍率",
+      "奖励",
+      "最终状态",
+      "停止原因",
+      "付费续单",
+    ]) {
+      assert.match(html, new RegExp(summaryLabel));
+    }
+    assert.match(html, /成功提交<\/dt><dd>1/);
+    assert.match(html, /库存不足<\/dt><dd>1/);
+    assert.match(html, /刷新次数<\/dt><dd>1/);
+    assert.match(html, /失败次数<\/dt><dd>1/);
+    assert.match(html, /累计消耗鲜花<\/dt><dd>15/);
+    assert.match(html, /付费续单<\/dt><dd>否/);
+  });
+});
+
+test("an HTML write failure is recorded and later append plus flush still succeed", async () => {
+  await withTempDir("team-order-html-failure-", async (statusDir) => {
+    let failNextHtmlRename = true;
+    const fileSystem = {
+      ...fs,
+      async rename(fromPath, toPath) {
+        if (failNextHtmlRename && toPath.endsWith(".html")) {
+          failNextHtmlRename = false;
+          throw new Error("simulated html rename failure");
+        }
+        return fs.rename(fromPath, toPath);
+      },
+    };
+    const fakeTimers = createFakeTimers();
+    const options = archiveOptions(statusDir, { fileSystem, ...fakeTimers });
+    const archive = createTeamOrderArchive(options);
+
+    await archive.start({ trigger: "startup", initialOrderNum: 1 });
+    let ledger = await readLedger(statusDir, options.runId);
+    assert.equal(ledger.archiveErrors.length, 1);
+    assert.match(ledger.archiveErrors[0].message, /simulated html rename failure/);
+
+    await archive.append({
+      action: "submit",
+      status: "success",
+      orderNumBefore: 1,
+      orderNumAfter: 2,
+    });
+    await archive.flush();
+
+    ledger = await readLedger(statusDir, options.runId);
+    assert.equal(ledger.events.length, 1);
+    assert.equal(ledger.archiveErrors.length, 1);
+    const html = await fs.readFile(
+      path.join(statusDir, "team-orders", ledger.htmlFile),
+      "utf8",
+    );
+    assert.match(html, /submit/);
+  });
+});
+
+test("concurrent appends preserve call order and a JSON write failure does not poison the queue", async () => {
+  await withTempDir("team-order-json-failure-", async (statusDir) => {
+    const fakeTimers = createFakeTimers();
+    const options = archiveOptions(statusDir);
+    const jsonTarget = path.join(statusDir, "team-orders", `${options.runId}.json`);
+    let failNextJsonRename = false;
+    let activeJsonRenames = 0;
+    let maximumActiveJsonRenames = 0;
+    const fileSystem = {
+      ...fs,
+      async rename(fromPath, toPath) {
+        if (toPath === jsonTarget) {
+          activeJsonRenames += 1;
+          maximumActiveJsonRenames = Math.max(
+            maximumActiveJsonRenames,
+            activeJsonRenames,
+          );
+          try {
+            if (failNextJsonRename) {
+              failNextJsonRename = false;
+              throw new Error("simulated JSON rename failure");
+            }
+            await new Promise((resolve) => setImmediate(resolve));
+          } finally {
+            activeJsonRenames -= 1;
+          }
+        }
+        return fs.rename(fromPath, toPath);
+      },
+    };
+    const archive = createTeamOrderArchive({
+      ...options,
+      fileSystem,
+      ...fakeTimers,
+    });
+    await archive.start({ trigger: "startup", initialOrderNum: 1 });
+    failNextJsonRename = true;
+
+    const first = archive.append({ action: "first", status: "success" });
+    const second = archive.append({ action: "second", status: "success" });
+    const finish = archive.finish({ finalStatus: "completed", finalOrderNum: 3 });
+    const results = await Promise.allSettled([first, second, finish]);
+
+    assert.equal(results[0].status, "rejected");
+    assert.match(results[0].reason.message, /simulated JSON rename failure/);
+    assert.equal(results[1].status, "fulfilled");
+    assert.equal(results[2].status, "fulfilled");
+    assert.equal(maximumActiveJsonRenames, 1);
+    let ledger = await readLedger(statusDir, options.runId);
+    assert.deepEqual(
+      ledger.events.map(({ sequence, action }) => [sequence, action]),
+      [
+        [1, "first"],
+        [2, "second"],
+      ],
+    );
+    assert.equal(ledger.finalStatus, "completed");
+
+    await archive.append({ action: "third", status: "success" });
+    await archive.flush();
+    ledger = await readLedger(statusDir, options.runId);
+    assert.deepEqual(
+      ledger.events.map(({ action }) => action),
+      ["first", "second", "third"],
+    );
+  });
+});
