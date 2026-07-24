@@ -45,10 +45,12 @@ const ERROR_FIELDS = [
 ];
 
 function redactSensitiveText(value) {
-  return String(value).replace(
-    /((?:token|cookie|authorization|password|session(?:id)?|login[\s_-]*credential)\s*["']?\s*[:=]\s*["']?)([^"',;\s}\]]+)/gi,
-    "$1[REDACTED]",
-  );
+  const text = String(value);
+  return /\b(?:token|cookie|authorization|password|session(?:id)?|login(?:[\s_-]*credential)?|credential)\b\s*["']?\s*[:=]/i.test(
+    text,
+  )
+    ? "[REDACTED]"
+    : text;
 }
 
 function sanitizeJsonValue(value, seen = new WeakSet()) {
