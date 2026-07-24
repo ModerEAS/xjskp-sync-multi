@@ -482,6 +482,33 @@ function mergeOrderFlowerTot(baseOrderTot = {}, updateOrderTot = {}) {
   return out;
 }
 
+function mergeOrderTeam(baseOrder = {}, updateOrder = {}) {
+  const out = { ...baseOrder, ...updateOrder };
+
+  for (const key of ["rwd", "highCntMap"]) {
+    if (baseOrder[key] || updateOrder[key]) {
+      out[key] = {
+        ...(baseOrder[key] || {}),
+        ...(updateOrder[key] || {}),
+      };
+    }
+  }
+
+  if (!hasOwn(updateOrder, "storedOrders") && hasOwn(baseOrder, "storedOrders")) {
+    out.storedOrders = baseOrder.storedOrders;
+  }
+
+  return out;
+}
+
+function mergeOrderTeamTot(baseTot = {}, updateTot = {}) {
+  const out = { ...baseTot, ...updateTot };
+  if (baseTot.orderTeam || updateTot.orderTeam) {
+    out.orderTeam = mergeOrderTeam(baseTot.orderTeam || {}, updateTot.orderTeam || {});
+  }
+  return out;
+}
+
 function mergeOrderCustomerTot(baseOrderTot = {}, updateOrderTot = {}) {
   const out = { ...baseOrderTot, ...updateOrderTot };
   const baseOrderCustomer = baseOrderTot.orderCustomer || {};
@@ -1021,6 +1048,10 @@ export function mergeGameSync(base, update) {
 
   if (base?.orderFlowerTot || update?.orderFlowerTot) {
     out.orderFlowerTot = mergeOrderFlowerTot(base?.orderFlowerTot || {}, update?.orderFlowerTot || {});
+  }
+
+  if (base?.orderTeamTot || update?.orderTeamTot) {
+    out.orderTeamTot = mergeOrderTeamTot(base?.orderTeamTot || {}, update?.orderTeamTot || {});
   }
 
   if (base?.orderCustomerTot || update?.orderCustomerTot) {
