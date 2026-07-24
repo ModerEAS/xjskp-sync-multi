@@ -12,6 +12,185 @@ const FAILED_STATUSES = new Set([
   "server-rejected",
   "timeout",
 ]);
+const SENSITIVE_KEY_PATTERN =
+  /(token|cookie|authorization|password|session|credential|login)/i;
+const EVENT_FIELDS = [
+  "action",
+  "status",
+  "flowerId",
+  "flowerName",
+  "need",
+  "inventoryBefore",
+  "inventoryAfter",
+  "orderNumBefore",
+  "orderNumAfter",
+  "flowerConsumed",
+  "inventoryShortage",
+  "description",
+  "message",
+  "error",
+  "reason",
+];
+const ERROR_FIELDS = [
+  "name",
+  "message",
+  "code",
+  "status",
+  "statusCode",
+  "reason",
+  "phase",
+  "context",
+  "details",
+  "cause",
+];
+
+function redactSensitiveText(value) {
+  return String(value).replace(
+    /((?:token|cookie|authorization|password|session(?:id)?|login[\s_-]*credential)\s*["']?\s*[:=]\s*["']?)([^"',;\s}\]]+)/gi,
+    "$1[REDACTED]",
+  );
+}
+
+function sanitizeJsonValue(value, seen = new WeakSet()) {
+  if (value === null) {
+    return null;
+  }
+  if (typeof value === "string") {
+    return redactSensitiveText(value);
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "bigint") {
+    return String(value);
+  }
+  if (
+    value === undefined ||
+    typeof value === "function" ||
+    typeof value === "symbol"
+  ) {
+    return undefined;
+  }
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value.toISOString() : null;
+  }
+  if (seen.has(value)) {
+    return "[Circular]";
+  }
+
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeJsonValue(item, seen) ?? null);
+    }
+
+    const result = {};
+    for (const key of Object.keys(value)) {
+      if (
+        SENSITIVE_KEY_PATTERN.test(key) ||
+        key === "__proto__" ||
+        key === "prototype" ||
+        key === "constructor"
+      ) {
+        continue;
+      }
+      let child;
+      try {
+        child = sanitizeJsonValue(value[key], seen);
+      } catch {
+        child = "[unavailable]";
+      }
+      if (child !== undefined) {
+        result[key] = child;
+      }
+    }
+    return result;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function jsonSafeSnapshot(value) {
+  return sanitizeJsonValue(value);
+}
+
+function sanitizeErrorSummary(error) {
+  if (
+    error === null ||
+    error === undefined ||
+    typeof error === "string" ||
+    typeof error !== "object"
+  ) {
+    return jsonSafeSnapshot(error);
+  }
+
+  const summary = {};
+  for (const key of ERROR_FIELDS) {
+    if (!Object.hasOwn(error, key) || SENSITIVE_KEY_PATTERN.test(key)) {
+      continue;
+    }
+    const value =
+      key === "message" || key === "reason"
+        ? redactSensitiveText(error[key])
+        : jsonSafeSnapshot(error[key]);
+    if (value !== undefined) {
+      summary[key] = value;
+    }
+  }
+  if (Object.keys(summary).length > 0) {
+    return summary;
+  }
+  return redactSensitiveText(String(error));
+}
+
+function normalizeEvent(event = {}) {
+  const source = event && typeof event === "object" ? event : {};
+  const normalized = {};
+  for (const key of EVENT_FIELDS) {
+    if (!Object.hasOwn(source, key)) {
+      continue;
+    }
+    const value =
+      key === "error"
+        ? sanitizeErrorSummary(source[key])
+        : jsonSafeSnapshot(source[key]);
+    if (value !== undefined) {
+      normalized[key] = value;
+    }
+  }
+  return normalized;
+}
+
+function normalizeRestoredEvent(event, fallbackSequence) {
+  const normalized = normalizeEvent(event);
+  normalized.sequence = Number.isFinite(Number(event?.sequence))
+    ? Number(event.sequence)
+    : fallbackSequence;
+  normalized.timestampMs = Number.isFinite(Number(event?.timestampMs))
+    ? Number(event.timestampMs)
+    : null;
+  normalized.timestamp = jsonSafeSnapshot(event?.timestamp ?? null);
+  return normalized;
+}
+
+function normalizeArchiveError(error, fallbackSequence) {
+  return {
+    sequence: Number.isFinite(Number(error?.sequence))
+      ? Number(error.sequence)
+      : fallbackSequence,
+    timestampMs: Number.isFinite(Number(error?.timestampMs))
+      ? Number(error.timestampMs)
+      : null,
+    timestamp: jsonSafeSnapshot(error?.timestamp ?? null),
+    phase: jsonSafeSnapshot(error?.phase ?? "archive-write"),
+    message: redactSensitiveText(
+      error?.message ?? error ?? "Archive write failed",
+    ).slice(0, 500),
+  };
+}
 
 export function createTeamOrderRunId(identity = {}) {
   const stable = [
@@ -229,6 +408,8 @@ export function createTeamOrderArchive(options = {}) {
   const profileId = String(options.profileId ?? "");
   const uid = String(options.uid ?? "");
   const runId = String(options.runId ?? "");
+  const label = jsonSafeSnapshot(options.label ?? "");
+  const serverIdx = jsonSafeSnapshot(options.serverIdx ?? "");
   assertSafeSegment(profileId, "profileId");
   assertSafeSegment(runId, "runId");
   if (!statusDir) {
@@ -246,7 +427,11 @@ export function createTeamOrderArchive(options = {}) {
   );
 
   let ledger;
-  let started = false;
+  let startPersisted = false;
+  let finishPersisted = false;
+  let ledgerDirty = false;
+  let ledgerRevision = 0;
+  let persistedLedger = null;
   let htmlTimer = null;
   let operationTail = Promise.resolve();
   let jsonWriteTail = Promise.resolve();
@@ -269,11 +454,24 @@ export function createTeamOrderArchive(options = {}) {
     return current;
   }
 
+  function markLedgerDirty() {
+    ledgerDirty = true;
+    ledgerRevision += 1;
+  }
+
   function writeJsonSnapshot() {
-    const content = `${JSON.stringify(ledger, null, 2)}\n`;
+    const revision = ledgerRevision;
+    const snapshot = jsonSafeSnapshot(ledger);
+    const content = `${JSON.stringify(snapshot, null, 2)}\n`;
     const current = jsonWriteTail
       .catch(() => {})
-      .then(() => atomicWrite(jsonPath, content));
+      .then(async () => {
+        await atomicWrite(jsonPath, content);
+        persistedLedger = snapshot;
+        if (ledgerRevision === revision) {
+          ledgerDirty = false;
+        }
+      });
     jsonWriteTail = current;
     return current;
   }
@@ -292,17 +490,20 @@ export function createTeamOrderArchive(options = {}) {
       timestampMs: timestamp.getTime(),
       timestamp: timestamp.toISOString(),
       phase: "html-write",
-      message: String(error?.message ?? error ?? "HTML archive write failed").slice(
-        0,
-        500,
-      ),
+      message: redactSensitiveText(
+        error?.message ?? error ?? "HTML archive write failed",
+      ).slice(0, 500),
     });
+    markLedgerDirty();
   }
 
   function queueHtmlWrite() {
     const current = htmlWriteTail.catch(() => {}).then(async () => {
       try {
-        await atomicWrite(htmlPath(), renderHtml(ledger));
+        if (!persistedLedger) {
+          return;
+        }
+        await atomicWrite(htmlPath(), renderHtml(persistedLedger));
       } catch (error) {
         recordArchiveError(error);
         await writeJsonSnapshot().catch(() => {});
@@ -336,98 +537,151 @@ export function createTeamOrderArchive(options = {}) {
   }
 
   function assertStarted() {
-    if (!started || !ledger) {
+    if (!startPersisted || !ledger) {
       throw new Error("Team order archive has not started");
     }
   }
 
   async function start(initial = {}) {
+    const initialSnapshot = {
+      trigger: jsonSafeSnapshot(initial?.trigger ?? ""),
+      initialOrderNum: jsonSafeSnapshot(initial?.initialOrderNum ?? null),
+    };
     await enqueueOperation(async () => {
-      if (started) {
-        return;
+      if (!ledger) {
+        await fileSystem.mkdir(archiveDir, { recursive: true });
+        try {
+          const restored = JSON.parse(
+            await fileSystem.readFile(jsonPath, "utf8"),
+          );
+          if (
+            String(restored?.runId ?? "") !== runId ||
+            String(restored?.profileId ?? "") !== profileId ||
+            String(restored?.uid ?? "") !== uid ||
+            String(restored?.serverIdx ?? "") !== String(serverIdx ?? "")
+          ) {
+            throw new Error("Archive identity mismatch");
+          }
+          const restoredHtmlFile = String(restored.htmlFile ?? "");
+          if (!expectedHtmlPattern.test(restoredHtmlFile)) {
+            throw new Error("Invalid archive HTML filename");
+          }
+          ledger = {
+            version: 1,
+            runId,
+            profileId,
+            uid,
+            label: jsonSafeSnapshot(restored.label ?? label),
+            serverIdx: jsonSafeSnapshot(restored.serverIdx ?? serverIdx),
+            trigger: jsonSafeSnapshot(restored.trigger ?? ""),
+            startedAt: jsonSafeSnapshot(restored.startedAt ?? null),
+            finishedAt: jsonSafeSnapshot(restored.finishedAt ?? null),
+            initialOrderNum: jsonSafeSnapshot(
+              restored.initialOrderNum ?? null,
+            ),
+            finalOrderNum: jsonSafeSnapshot(restored.finalOrderNum ?? null),
+            finalStatus: jsonSafeSnapshot(restored.finalStatus ?? "running"),
+            stopReason: jsonSafeSnapshot(restored.stopReason ?? null),
+            multiplier: jsonSafeSnapshot(restored.multiplier ?? null),
+            reward: jsonSafeSnapshot(restored.reward ?? null),
+            paidRenew: false,
+            htmlFile: restoredHtmlFile,
+            events: Array.isArray(restored.events)
+              ? restored.events.map((event, index) =>
+                  normalizeRestoredEvent(event, index + 1),
+                )
+              : [],
+            archiveErrors: Array.isArray(restored.archiveErrors)
+              ? restored.archiveErrors.map((error, index) =>
+                  normalizeArchiveError(error, index + 1),
+                )
+              : [],
+          };
+        } catch (error) {
+          if (error?.code !== "ENOENT") {
+            throw error;
+          }
+          const startedAt = asDate(now());
+          ledger = {
+            version: 1,
+            runId,
+            profileId,
+            uid,
+            label,
+            serverIdx,
+            trigger: initialSnapshot.trigger,
+            startedAt: startedAt.toISOString(),
+            finishedAt: null,
+            initialOrderNum: initialSnapshot.initialOrderNum,
+            finalOrderNum: initialSnapshot.initialOrderNum,
+            finalStatus: "running",
+            stopReason: null,
+            multiplier: null,
+            reward: null,
+            paidRenew: false,
+            htmlFile: `team-order-${timestampForFile(startedAt)}-${runId}.html`,
+            events: [],
+            archiveErrors: [],
+          };
+        }
+        markLedgerDirty();
       }
-      await fileSystem.mkdir(archiveDir, { recursive: true });
-      try {
-        const restored = JSON.parse(await fileSystem.readFile(jsonPath, "utf8"));
-        if (restored.runId !== runId || restored.profileId !== profileId) {
-          throw new Error("Archive identity mismatch");
-        }
-        ledger = {
-          ...restored,
-          paidRenew: false,
-          events: Array.isArray(restored.events) ? restored.events : [],
-          archiveErrors: Array.isArray(restored.archiveErrors)
-            ? restored.archiveErrors
-            : [],
-        };
-        if (!expectedHtmlPattern.test(String(ledger.htmlFile ?? ""))) {
-          throw new Error("Invalid archive HTML filename");
-        }
-      } catch (error) {
-        if (error?.code !== "ENOENT") {
-          throw error;
-        }
-        const startedAt = asDate(now());
-        ledger = {
-          version: 1,
-          runId,
-          profileId,
-          uid,
-          label: options.label ?? "",
-          serverIdx: options.serverIdx ?? "",
-          trigger: initial.trigger ?? "",
-          startedAt: startedAt.toISOString(),
-          finishedAt: null,
-          initialOrderNum: initial.initialOrderNum ?? null,
-          finalOrderNum: initial.initialOrderNum ?? null,
-          finalStatus: "running",
-          stopReason: null,
-          multiplier: null,
-          reward: null,
-          paidRenew: false,
-          htmlFile: `team-order-${timestampForFile(startedAt)}-${runId}.html`,
-          events: [],
-          archiveErrors: [],
-        };
+      if (!startPersisted || ledgerDirty) {
+        await writeJsonSnapshot();
+        startPersisted = true;
+        finishPersisted = Boolean(ledger.finishedAt);
       }
-      started = true;
-      await writeJsonSnapshot();
     });
     await forceHtmlWrite();
   }
 
   function append(event = {}) {
+    const eventSnapshot = normalizeEvent(event);
     return enqueueOperation(async () => {
       assertStarted();
       const timestamp = asDate(now());
       const record = {
-        ...event,
+        ...eventSnapshot,
         sequence: ledger.events.length + 1,
         timestampMs: timestamp.getTime(),
         timestamp: timestamp.toISOString(),
       };
       ledger.events.push(record);
+      markLedgerDirty();
       await writeJsonSnapshot();
       scheduleHtmlWrite();
-      return record;
+      return jsonSafeSnapshot(record);
     });
   }
 
   async function finish(result = {}) {
+    const resultSnapshot = {
+      finalStatus: jsonSafeSnapshot(result?.finalStatus),
+      finalOrderNum: jsonSafeSnapshot(result?.finalOrderNum),
+      multiplier: jsonSafeSnapshot(result?.multiplier),
+      reward: jsonSafeSnapshot(result?.reward),
+      stopReason: jsonSafeSnapshot(result?.stopReason),
+    };
     await enqueueOperation(async () => {
       assertStarted();
-      if (ledger.finishedAt) {
-        return;
+      if (!ledger.finishedAt) {
+        const finishedAt = asDate(now());
+        ledger.finishedAt = finishedAt.toISOString();
+        ledger.finalStatus =
+          resultSnapshot.finalStatus ?? ledger.finalStatus;
+        ledger.finalOrderNum =
+          resultSnapshot.finalOrderNum ?? ledger.finalOrderNum;
+        ledger.multiplier = resultSnapshot.multiplier ?? ledger.multiplier;
+        ledger.reward = resultSnapshot.reward ?? ledger.reward;
+        ledger.stopReason = resultSnapshot.stopReason ?? ledger.stopReason;
+        ledger.paidRenew = false;
+        finishPersisted = false;
+        markLedgerDirty();
       }
-      const finishedAt = asDate(now());
-      ledger.finishedAt = finishedAt.toISOString();
-      ledger.finalStatus = result.finalStatus ?? ledger.finalStatus;
-      ledger.finalOrderNum = result.finalOrderNum ?? ledger.finalOrderNum;
-      ledger.multiplier = result.multiplier ?? ledger.multiplier;
-      ledger.reward = result.reward ?? ledger.reward;
-      ledger.stopReason = result.stopReason ?? ledger.stopReason;
-      ledger.paidRenew = false;
-      await writeJsonSnapshot();
+      if (!finishPersisted || ledgerDirty) {
+        await writeJsonSnapshot();
+        finishPersisted = true;
+      }
     });
     await forceHtmlWrite();
   }
@@ -435,8 +689,13 @@ export function createTeamOrderArchive(options = {}) {
   async function flush() {
     await enqueueOperation(async () => {
       assertStarted();
-      ledger.paidRenew = false;
-      await writeJsonSnapshot();
+      if (ledger.paidRenew !== false) {
+        ledger.paidRenew = false;
+        markLedgerDirty();
+      }
+      if (ledgerDirty) {
+        await writeJsonSnapshot();
+      }
     });
     await forceHtmlWrite();
   }
