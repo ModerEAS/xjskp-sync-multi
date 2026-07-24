@@ -523,3 +523,238 @@ test("concurrent appends preserve call order and a JSON write failure does not p
     );
   });
 });
+
+test("retrying start after a transient JSON failure persists the existing ledger", async () => {
+  await withTempDir("team-order-start-retry-", async (statusDir) => {
+    const options = archiveOptions(statusDir);
+    const jsonTarget = path.join(statusDir, "team-orders", `${options.runId}.json`);
+    let failNextJsonRename = true;
+    const fileSystem = {
+      ...fs,
+      async rename(fromPath, toPath) {
+        if (failNextJsonRename && toPath === jsonTarget) {
+          failNextJsonRename = false;
+          throw new Error("simulated start JSON rename failure");
+        }
+        return fs.rename(fromPath, toPath);
+      },
+    };
+    const archive = createTeamOrderArchive({ ...options, fileSystem });
+
+    await assert.rejects(
+      archive.start({ trigger: "startup", initialOrderNum: 1 }),
+      /simulated start JSON rename failure/,
+    );
+    await archive.start({ trigger: "must-not-replace", initialOrderNum: 99 });
+
+    const ledger = await readLedger(statusDir, options.runId);
+    assert.equal(ledger.trigger, "startup");
+    assert.equal(ledger.initialOrderNum, 1);
+    const html = await fs.readFile(
+      path.join(statusDir, "team-orders", ledger.htmlFile),
+      "utf8",
+    );
+    assert.match(html, /startup/);
+    assert.match(html, /进行中/);
+  });
+});
+
+test("retrying finish after a transient JSON failure persists the final ledger", async () => {
+  await withTempDir("team-order-finish-retry-", async (statusDir) => {
+    const options = archiveOptions(statusDir);
+    const jsonTarget = path.join(statusDir, "team-orders", `${options.runId}.json`);
+    let failNextJsonRename = false;
+    const fileSystem = {
+      ...fs,
+      async rename(fromPath, toPath) {
+        if (failNextJsonRename && toPath === jsonTarget) {
+          failNextJsonRename = false;
+          throw new Error("simulated finish JSON rename failure");
+        }
+        return fs.rename(fromPath, toPath);
+      },
+    };
+    const archive = createTeamOrderArchive({ ...options, fileSystem });
+    await archive.start({ trigger: "startup", initialOrderNum: 1 });
+    failNextJsonRename = true;
+
+    await assert.rejects(
+      archive.finish({
+        finalStatus: "completed",
+        finalOrderNum: 2,
+        stopReason: "server-ended",
+      }),
+      /simulated finish JSON rename failure/,
+    );
+    await archive.finish({
+      finalStatus: "ignored-retry-payload",
+      finalOrderNum: 99,
+    });
+
+    const ledger = await readLedger(statusDir, options.runId);
+    assert.equal(ledger.finalStatus, "completed");
+    assert.equal(ledger.finalOrderNum, 2);
+    assert.equal(ledger.stopReason, "server-ended");
+    assert.ok(ledger.finishedAt);
+    const html = await fs.readFile(
+      path.join(statusDir, "team-orders", ledger.htmlFile),
+      "utf8",
+    );
+    assert.match(html, /completed/);
+    assert.match(html, /server-ended/);
+  });
+});
+
+test("resuming a run rejects a ledger that belongs to another uid", async () => {
+  await withTempDir("team-order-resume-uid-mismatch-", async (statusDir) => {
+    const options = archiveOptions(statusDir);
+    const first = createTeamOrderArchive(options);
+    await first.start({ trigger: "startup", initialOrderNum: 1 });
+    await first.flush();
+
+    const mismatched = createTeamOrderArchive(
+      archiveOptions(statusDir, {
+        runId: options.runId,
+        uid: "uid-2",
+      }),
+    );
+    await assert.rejects(
+      mismatched.start({ trigger: "resume", initialOrderNum: 1 }),
+      /Archive identity mismatch/,
+    );
+  });
+});
+
+test("append inputs, append results, and finish rewards are immutable JSON snapshots", async () => {
+  await withTempDir("team-order-deep-snapshot-", async (statusDir) => {
+    const options = archiveOptions(statusDir);
+    const archive = createTeamOrderArchive(options);
+    await archive.start({ trigger: "startup", initialOrderNum: 1 });
+
+    const inputError = {
+      message: "safe original error",
+      code: "E_ORIGINAL",
+      context: { attempt: 1 },
+    };
+    const appended = await archive.append({
+      action: "submit",
+      status: "failure",
+      flowerName: "白百合",
+      error: inputError,
+    });
+    inputError.message = "mutated input error";
+    inputError.context.attempt = 2;
+    appended.error.message = "mutated returned error";
+    appended.error.context.attempt = 3;
+
+    const reward = {
+      coin: 500,
+      items: [{ id: 23001, count: 2 }],
+    };
+    await archive.finish({
+      finalStatus: "completed",
+      finalOrderNum: 2,
+      reward,
+    });
+    reward.coin = 999;
+    reward.items[0].count = 99;
+    await archive.flush();
+
+    const ledger = await readLedger(statusDir, options.runId);
+    assert.deepEqual(ledger.events[0].error, {
+      message: "safe original error",
+      code: "E_ORIGINAL",
+      context: { attempt: 1 },
+    });
+    assert.deepEqual(ledger.reward, {
+      coin: 500,
+      items: [{ id: 23001, count: 2 }],
+    });
+  });
+});
+
+test("credentials and unknown event fields never enter JSON or HTML archives", async () => {
+  await withTempDir("team-order-sensitive-data-", async (statusDir) => {
+    const secrets = [
+      "label-password-secret",
+      "server-cookie-secret",
+      "trigger-token-secret",
+      "event-token-secret",
+      "payload-cookie-secret",
+      "error-authorization-secret",
+      "error-session-secret",
+      "reward-password-secret",
+      "reward-login-secret",
+      "stop-token-secret",
+    ];
+    const options = archiveOptions(statusDir, {
+      label: {
+        displayName: "安全账号",
+        password: secrets[0],
+      },
+      serverIdx: {
+        value: 7,
+        cookie: secrets[1],
+      },
+    });
+    const archive = createTeamOrderArchive(options);
+    await archive.start({
+      trigger: {
+        source: "startup",
+        token: secrets[2],
+      },
+      initialOrderNum: 1,
+    });
+    await archive.append({
+      action: "submit",
+      status: "failure",
+      flowerName: "白百合",
+      token: secrets[3],
+      payload: {
+        cookie: secrets[4],
+      },
+      error: {
+        message: "safe failure",
+        authorization: secrets[5],
+        nested: {
+          session: secrets[6],
+        },
+      },
+    });
+    await archive.finish({
+      finalStatus: "completed",
+      finalOrderNum: 2,
+      reward: {
+        coin: 500,
+        password: secrets[7],
+        nested: {
+          loginCredential: secrets[8],
+        },
+      },
+      stopReason: {
+        message: "safe stop",
+        token: secrets[9],
+      },
+    });
+
+    const ledger = await readLedger(statusDir, options.runId);
+    const json = await fs.readFile(
+      path.join(statusDir, "team-orders", `${options.runId}.json`),
+      "utf8",
+    );
+    const html = await fs.readFile(
+      path.join(statusDir, "team-orders", ledger.htmlFile),
+      "utf8",
+    );
+    for (const secret of secrets) {
+      assert.ok(!json.includes(secret), `JSON leaked ${secret}`);
+      assert.ok(!html.includes(secret), `HTML leaked ${secret}`);
+    }
+    assert.equal(Object.hasOwn(ledger.events[0], "token"), false);
+    assert.equal(Object.hasOwn(ledger.events[0], "payload"), false);
+    assert.equal(ledger.events[0].error.message, "safe failure");
+    assert.equal(ledger.reward.coin, 500);
+    assert.match(html, /安全账号/);
+    assert.match(html, /safe failure/);
+  });
+});
