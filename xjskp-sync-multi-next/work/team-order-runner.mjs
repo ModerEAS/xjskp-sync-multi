@@ -11,6 +11,7 @@ export const TEAM_ORDER_LIMITS = Object.freeze({
   maxSameState: 8,
 });
 
+const ARCHIVE_CALL_TIMEOUT_MS = 2_000;
 const SENSITIVE_TEXT_PATTERN =
   /\b(?:token|cookie|authorization|password|session(?:id)?|credential|login)\b(?=\s|[:=]|$)/i;
 
@@ -53,21 +54,50 @@ function storedOrdersOf(syncValue) {
   return getOrder(syncValue)?.storedOrders || null;
 }
 
+function isValidArchiveTime(value) {
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime());
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value);
+  }
+  if (typeof value === "string") {
+    const text = value.trim();
+    return text.length > 0 && Number.isFinite(Date.parse(text));
+  }
+  return false;
+}
+
+function firstValidArchiveTime(...values) {
+  for (const value of values) {
+    if (isValidArchiveTime(value)) return value;
+  }
+  return null;
+}
+
 function archiveIdentityOf(syncValue, storedOrder, {
   profileId,
   uid,
   trigger,
 }) {
   const order = getOrder(syncValue);
-  const startTime = order?.startTime ?? storedOrder?.startTime ?? null;
-  const activeTime = order?.activeTime ?? storedOrder?.activeTime ?? null;
-  const createdTime =
-    order?.createTime
-    ?? order?.createdTime
-    ?? storedOrder?.createTime
-    ?? storedOrder?.createdTime
-    ?? null;
-  if (startTime == null || (activeTime ?? createdTime) == null) return null;
+  const startTime = firstValidArchiveTime(
+    order?.startTime,
+    storedOrder?.startTime,
+  );
+  const activeTime = firstValidArchiveTime(
+    order?.activeTime,
+    storedOrder?.activeTime,
+  );
+  const createdTime = firstValidArchiveTime(
+    order?.createTime,
+    order?.createdTime,
+    storedOrder?.createTime,
+    storedOrder?.createdTime,
+  );
+  if (startTime == null || (activeTime == null && createdTime == null)) {
+    return null;
+  }
   return {
     profileId,
     uid,
@@ -317,6 +347,8 @@ export function createTeamOrderRunner(deps = {}) {
     let archive = null;
     let archiveStarted = false;
     let archiveCreationAttempted = false;
+    let archiveQuarantined = false;
+    let archiveOperation = null;
     const pendingArchiveEvents = [];
 
     function deadlineState() {
@@ -354,42 +386,92 @@ export function createTeamOrderRunner(deps = {}) {
     }
 
     async function archiveCall(method, value) {
-      if (!archive || typeof archive[method] !== "function") return;
-      try {
-        await archive[method](value);
-      } catch {
-        // Archive failures are deliberately isolated from the business runner.
+      if (
+        archiveQuarantined
+        || !archive
+        || typeof archive[method] !== "function"
+      ) {
+        return false;
       }
+      if (archiveOperation && !archiveOperation.settled) {
+        archiveQuarantined = true;
+        return false;
+      }
+
+      const operation = {
+        settled: false,
+        error: null,
+      };
+      archiveOperation = operation;
+      const settle = (error = null) => {
+        operation.error = error;
+        operation.settled = true;
+        if (archiveOperation === operation) archiveOperation = null;
+      };
+
+      try {
+        const source = archive[method](value);
+        Promise.resolve(source).then(
+          () => settle(),
+          (error) => settle(error),
+        );
+      } catch (error) {
+        settle(error);
+      }
+
+      await Promise.resolve();
+      const deadline = monotonicMs() + ARCHIVE_CALL_TIMEOUT_MS;
+      while (!operation.settled) {
+        const remainingMs = deadline - monotonicMs();
+        if (remainingMs <= 0) {
+          archiveQuarantined = true;
+          return false;
+        }
+        await sleep(Math.max(1, Math.min(50, remainingMs)));
+      }
+      return operation.error == null;
     }
 
     async function ensureArchive() {
-      if (archive || archiveCreationAttempted) return Boolean(archive);
-      const identity = archiveIdentityOf(currentSync, storedOrder, {
-        profileId,
-        uid,
-        trigger: context.trigger || "unknown",
-      });
-      if (!identity) return false;
-      archiveCreationAttempted = true;
-      try {
-        archive = createArchive?.(identity) || null;
-      } catch {
-        archive = null;
+      if (archiveQuarantined) return false;
+      if (!archive) {
+        if (archiveCreationAttempted) return false;
+        const identity = archiveIdentityOf(currentSync, storedOrder, {
+          profileId,
+          uid,
+          trigger: context.trigger || "unknown",
+        });
+        if (!identity) return false;
+        archiveCreationAttempted = true;
+        try {
+          archive = createArchive?.(identity) || null;
+        } catch {
+          archive = null;
+        }
+        if (!archive) return false;
       }
-      if (!archive) return false;
-      await archiveCall("start", {
-        trigger: context.trigger || "unknown",
-        initialOrderNum: initialSummary.orderNum,
-      });
-      archiveStarted = true;
-      for (const event of pendingArchiveEvents.splice(0)) {
-        await archiveCall("append", event);
+
+      if (!archiveStarted) {
+        const started = await archiveCall("start", {
+          trigger: context.trigger || "unknown",
+          initialOrderNum: initialSummary.orderNum,
+        });
+        if (!started) return false;
+        archiveStarted = true;
+      }
+      while (pendingArchiveEvents.length > 0) {
+        const appended = await archiveCall(
+          "append",
+          pendingArchiveEvents[0],
+        );
+        if (!appended) return false;
+        pendingArchiveEvents.shift();
       }
       return true;
     }
 
     async function append(event) {
-      if (!archive) {
+      if (!archiveStarted) {
         pendingArchiveEvents.push(event);
         await ensureArchive();
         return;
@@ -853,6 +935,9 @@ export function createTeamOrderRunner(deps = {}) {
       });
       return finishWith("runner-error");
     } finally {
+      if (!archiveStarted && !archiveQuarantined) {
+        await ensureArchive();
+      }
       if (archiveStarted) {
         const finalSummary = summarize(currentSync, config, context);
         await archiveCall("finish", {
