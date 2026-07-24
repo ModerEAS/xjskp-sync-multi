@@ -1084,6 +1084,78 @@ test("mergeGameSync preserves existing satin/decorate order when partial order s
   assert.equal(merged.orderFlowerTot.orderFlower.orderDecorate.isVideo, 1);
 });
 
+test("mergeGameSync preserves sparse team order fields and replaces explicit stored orders", () => {
+  const base = {
+    orderTeamTot: {
+      orderTeam: {
+        status: 2,
+        startTime: 1_000,
+        activeTime: 900,
+        orderNum: 7,
+        flowerId: 23001,
+        rwd: { 2: 100 },
+        highCntMap: { 4: 2 },
+        storedOrders: [{ npcId: 2, expireTime: 9_000 }],
+      },
+    },
+  };
+  const update = {
+    orderTeamTot: {
+      orderTeam: {
+        orderNum: 8,
+        rwd: { 11: 200 },
+        highCntMap: { 5: 3 },
+        storedOrders: [],
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(merged.orderTeamTot.orderTeam.startTime, 1_000);
+  assert.equal(merged.orderTeamTot.orderTeam.flowerId, 23001);
+  assert.deepEqual(merged.orderTeamTot.orderTeam.rwd, { 2: 100, 11: 200 });
+  assert.deepEqual(merged.orderTeamTot.orderTeam.highCntMap, { 4: 2, 5: 3 });
+  assert.deepEqual(merged.orderTeamTot.orderTeam.storedOrders, []);
+});
+
+test("mergeGameSync applies team order itemAddChg only once", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          300808: 2,
+        },
+      },
+    },
+    orderTeamTot: {
+      orderTeam: {
+        status: 2,
+        rwd: { 2: 100 },
+      },
+    },
+  };
+  const update = {
+    $usrTot: {
+      itemAddChg: {
+        itemMap: {
+          300808: -1,
+        },
+      },
+    },
+    orderTeamTot: {
+      orderTeam: {
+        rwd: { 11: 200 },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[300808], 1);
+  assert.deepEqual(merged.orderTeamTot.orderTeam.rwd, { 2: 100, 11: 200 });
+});
+
 test("mergeGameSync preserves higher same-day user counts when later order sync omits or resets them", () => {
   const base = {
     $usrTot: {
