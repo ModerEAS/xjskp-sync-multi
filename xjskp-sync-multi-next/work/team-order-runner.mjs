@@ -216,6 +216,10 @@ export function createTeamOrderRunner(deps = {}) {
     nowMs,
     monotonicMs,
     sleep,
+    archiveMonotonicMs = () => Date.now(),
+    archiveSleep = (milliseconds) => new Promise(
+      (resolve) => setTimeout(resolve, milliseconds),
+    ),
     signal = null,
     shouldStop,
   } = deps;
@@ -349,6 +353,13 @@ export function createTeamOrderRunner(deps = {}) {
     let archiveCreationAttempted = false;
     let archiveQuarantined = false;
     let archiveOperation = null;
+    let archiveWorker = null;
+    let archiveWorkVersion = 0;
+    let archiveCloseRequested = false;
+    let archiveCloseDeadlineMs = null;
+    let archiveFinishValue = null;
+    let archiveFinishAttempted = false;
+    let archiveFlushAttempted = false;
     const pendingArchiveEvents = [];
 
     function deadlineState() {
@@ -391,11 +402,11 @@ export function createTeamOrderRunner(deps = {}) {
         || !archive
         || typeof archive[method] !== "function"
       ) {
-        return false;
+        return { kind: "skipped" };
       }
       if (archiveOperation && !archiveOperation.settled) {
         archiveQuarantined = true;
-        return false;
+        return { kind: "pending" };
       }
 
       const operation = {
@@ -420,19 +431,84 @@ export function createTeamOrderRunner(deps = {}) {
       }
 
       await Promise.resolve();
-      const deadline = monotonicMs() + ARCHIVE_CALL_TIMEOUT_MS;
+      const deadline =
+        archiveMonotonicMs() + ARCHIVE_CALL_TIMEOUT_MS;
       while (!operation.settled) {
-        const remainingMs = deadline - monotonicMs();
+        const effectiveDeadline = archiveCloseDeadlineMs == null
+          ? deadline
+          : Math.min(deadline, archiveCloseDeadlineMs);
+        const remainingMs = effectiveDeadline - archiveMonotonicMs();
         if (remainingMs <= 0) {
           archiveQuarantined = true;
-          return false;
+          return { kind: "pending" };
         }
-        await sleep(Math.max(1, Math.min(50, remainingMs)));
+        await archiveSleep(Math.max(1, Math.min(50, remainingMs)));
       }
-      return operation.error == null;
+      return operation.error == null
+        ? { kind: "success" }
+        : { kind: "error", error: operation.error };
     }
 
-    async function ensureArchive() {
+    async function drainArchiveQueue() {
+      if (archiveQuarantined || !archive) return;
+
+      if (!archiveStarted) {
+        const started = await archiveCall("start", {
+          trigger: context.trigger || "unknown",
+          initialOrderNum: initialSummary.orderNum,
+        });
+        if (started.kind !== "success") return;
+        archiveStarted = true;
+      }
+
+      while (!archiveQuarantined && pendingArchiveEvents.length > 0) {
+        const appended = await archiveCall(
+          "append",
+          pendingArchiveEvents[0],
+        );
+        if (appended.kind === "pending") return;
+        pendingArchiveEvents.shift();
+      }
+
+      if (!archiveCloseRequested || archiveQuarantined) return;
+      if (!archiveFinishAttempted) {
+        archiveFinishAttempted = true;
+        const finished = await archiveCall("finish", archiveFinishValue);
+        if (finished.kind === "pending") return;
+      }
+      if (!archiveFlushAttempted && !archiveQuarantined) {
+        archiveFlushAttempted = true;
+        await archiveCall("flush");
+      }
+    }
+
+    function startArchiveWorker() {
+      if (archiveWorker || archiveQuarantined || !archive) return;
+      const workVersion = archiveWorkVersion;
+      let worker;
+      worker = Promise.resolve()
+        .then(() => drainArchiveQueue())
+        .catch(() => {
+          archiveQuarantined = true;
+        })
+        .finally(() => {
+          if (archiveWorker === worker) archiveWorker = null;
+          if (
+            !archiveQuarantined
+            && archiveWorkVersion > workVersion
+          ) {
+            startArchiveWorker();
+          }
+        });
+      archiveWorker = worker;
+    }
+
+    function queueArchiveWork() {
+      archiveWorkVersion += 1;
+      startArchiveWorker();
+    }
+
+    function ensureArchive() {
       if (archiveQuarantined) return false;
       if (!archive) {
         if (archiveCreationAttempted) return false;
@@ -450,37 +526,31 @@ export function createTeamOrderRunner(deps = {}) {
         }
         if (!archive) return false;
       }
-
-      if (!archiveStarted) {
-        const started = await archiveCall("start", {
-          trigger: context.trigger || "unknown",
-          initialOrderNum: initialSummary.orderNum,
-        });
-        if (!started) return false;
-        archiveStarted = true;
-      }
-      while (pendingArchiveEvents.length > 0) {
-        const appended = await archiveCall(
-          "append",
-          pendingArchiveEvents[0],
-        );
-        if (!appended) return false;
-        pendingArchiveEvents.shift();
-      }
+      queueArchiveWork();
       return true;
     }
 
-    async function append(event) {
-      if (!archiveStarted) {
-        pendingArchiveEvents.push(event);
-        await ensureArchive();
-        return;
-      }
-      await archiveCall("append", event);
+    function append(event) {
+      pendingArchiveEvents.push(event);
+      ensureArchive();
     }
 
-    async function recordStop(reason, before = null) {
-      await append({
+    async function waitForArchiveClose() {
+      await Promise.resolve();
+      while (archiveWorker && !archiveQuarantined) {
+        const remainingMs =
+          archiveCloseDeadlineMs - archiveMonotonicMs();
+        if (remainingMs <= 0) {
+          archiveQuarantined = true;
+          break;
+        }
+        await archiveSleep(Math.max(1, Math.min(50, remainingMs)));
+        await Promise.resolve();
+      }
+    }
+
+    function recordStop(reason, before = null) {
+      append({
         action: "stop",
         status: reason === "experience-guard" ? "experience-guard" : "stopped",
         reason,
@@ -501,7 +571,7 @@ export function createTeamOrderRunner(deps = {}) {
         return { kind: "stop", reason: transported.reason };
       }
       if (transported.kind === "error") {
-        await append({
+        append({
           action: "failure",
           status: "failure",
           reason: `${action}-truth-refresh`,
@@ -516,19 +586,19 @@ export function createTeamOrderRunner(deps = {}) {
         result.syncValue = currentSync;
         const after = summarize(currentSync, config, context);
         observeServerDeadline(after);
-        await ensureArchive();
+        ensureArchive();
       }
       return { kind: "refreshed", syncValue: currentSync };
     }
 
     async function resyncAfterUnknown(action, before, error) {
-      await append({
+      append({
         action,
         status: "timeout",
         reason: "request-result-unknown",
         ...eventFields(before),
       });
-      await append({
+      append({
         action: "failure",
         status: "timeout",
         reason: action,
@@ -584,9 +654,9 @@ export function createTeamOrderRunner(deps = {}) {
       result.syncValue = currentSync;
       const after = summarize(currentSync, config, context);
       observeServerDeadline(after);
-      await ensureArchive();
+      ensureArchive();
       const changed = stateSignature(after) !== stateSignature(before);
-      await append({
+      append({
         action,
         status: changed ? "success" : "unchanged",
         ...eventFields(before, after),
@@ -610,7 +680,7 @@ export function createTeamOrderRunner(deps = {}) {
       }
       const response = requested.response;
       if (response?.errMsg) {
-        await append({
+        append({
           action: "failure",
           status: "server-rejected",
           reason: action,
@@ -634,7 +704,7 @@ export function createTeamOrderRunner(deps = {}) {
     }
 
     async function confirmSettlementTruth(before, error, rejected) {
-      await append({
+      append({
         action: "failure",
         status: rejected ? "server-rejected" : "timeout",
         reason: "settle",
@@ -645,7 +715,7 @@ export function createTeamOrderRunner(deps = {}) {
       if (refreshed.kind === "stop") return refreshed;
       const after = summarize(currentSync, config, context);
       if (after.effectiveStatus !== 3) {
-        await append({
+        append({
           action: "settle",
           status: "success",
           reason: "idempotent-confirmed",
@@ -684,7 +754,7 @@ export function createTeamOrderRunner(deps = {}) {
             true,
           );
         }
-        await append({
+        append({
           action: "failure",
           status: "server-rejected",
           reason: "settle",
@@ -745,7 +815,7 @@ export function createTeamOrderRunner(deps = {}) {
 
     try {
       result.handled = true;
-      await ensureArchive();
+      ensureArchive();
 
       if (storedOrder) {
         const before = summarize(currentSync, config, context);
@@ -756,7 +826,7 @@ export function createTeamOrderRunner(deps = {}) {
           before,
         );
         if (restored.kind === "stop" || restored.kind === "limit") {
-          await recordStop(restored.reason, before);
+          recordStop(restored.reason, before);
           return finishWith(restored.reason);
         }
         if (restored.kind === "resynced") {
@@ -771,7 +841,7 @@ export function createTeamOrderRunner(deps = {}) {
         const stop = await externalStopReason();
         const before = summarize(currentSync, config, context);
         if (stop) {
-          await recordStop(stop, before);
+          recordStop(stop, before);
           return finishWith(stop);
         }
 
@@ -789,10 +859,10 @@ export function createTeamOrderRunner(deps = {}) {
               before,
             );
             if (stored.kind === "stop" || stored.kind === "limit") {
-              await recordStop(stored.reason, before);
+              recordStop(stored.reason, before);
               return finishWith(stored.reason);
             }
-            await recordStop("experience-guard", before);
+            recordStop("experience-guard", before);
             return finishWith("experience-guard");
           }
 
@@ -803,7 +873,7 @@ export function createTeamOrderRunner(deps = {}) {
             before,
           );
           if (accepted.kind === "stop" || accepted.kind === "limit") {
-            await recordStop(accepted.reason, before);
+            recordStop(accepted.reason, before);
             return finishWith(accepted.reason);
           }
           if (accepted.kind === "resynced" || accepted.kind === "failed") {
@@ -820,12 +890,12 @@ export function createTeamOrderRunner(deps = {}) {
         if (before.effectiveStatus === 3) {
           const guard = experienceGuard(currentSync);
           if (guard.blocked) {
-            await recordStop("experience-guard", before);
+            recordStop("experience-guard", before);
             return finishWith("experience-guard");
           }
           const settled = await executeSettlement(before);
           if (settled.kind === "stop" || settled.kind === "limit") {
-            await recordStop(settled.reason, before);
+            recordStop(settled.reason, before);
             return finishWith(settled.reason);
           }
           if (settled.kind === "settlement" || settled.kind === "failed") {
@@ -839,7 +909,7 @@ export function createTeamOrderRunner(deps = {}) {
         }
 
         if (before.effectiveStatus !== 2) {
-          await append({
+          append({
             action: "failure",
             status: "failure",
             reason: "unknown-status",
@@ -850,11 +920,11 @@ export function createTeamOrderRunner(deps = {}) {
 
         const limitReason = activeLimitReason(before);
         if (limitReason) {
-          await recordStop(limitReason, before);
+          recordStop(limitReason, before);
           return finishWith(limitReason);
         }
         if (!config.orders.get(before.orderNum)) {
-          await append({
+          append({
             action: "failure",
             status: "failure",
             reason: "missing-order-config",
@@ -864,7 +934,7 @@ export function createTeamOrderRunner(deps = {}) {
         }
         const guard = experienceGuard(currentSync);
         if (guard.blocked) {
-          await recordStop("experience-guard", before);
+          recordStop("experience-guard", before);
           return finishWith("experience-guard");
         }
 
@@ -874,7 +944,7 @@ export function createTeamOrderRunner(deps = {}) {
           action = "submit";
           iface = TEAM_ORDER_IFACES.submitOrder;
         } else {
-          await append({
+          append({
             action: "inventory-shortage",
             status: "failure",
             reason: "insufficient-inventory",
@@ -883,13 +953,13 @@ export function createTeamOrderRunner(deps = {}) {
           });
           const limiterStop = await refreshLimiter.acquire();
           if (limiterStop) {
-            await recordStop(limiterStop, before);
+            recordStop(limiterStop, before);
             return finishWith(limiterStop);
           }
           const afterWait = summarize(currentSync, config, context);
           const afterWaitLimit = activeLimitReason(afterWait);
           if (afterWaitLimit) {
-            await recordStop(afterWaitLimit, afterWait);
+            recordStop(afterWaitLimit, afterWait);
             return finishWith(afterWaitLimit);
           }
           action = "refresh";
@@ -898,7 +968,7 @@ export function createTeamOrderRunner(deps = {}) {
 
         const outcome = await executeAction(action, iface, {}, before);
         if (outcome.kind === "stop" || outcome.kind === "limit") {
-          await recordStop(outcome.reason, before);
+          recordStop(outcome.reason, before);
           return finishWith(outcome.reason);
         }
         if (outcome.kind === "resynced") {
@@ -920,13 +990,13 @@ export function createTeamOrderRunner(deps = {}) {
         } else {
           sameStateCount += 1;
           if (sameStateCount >= TEAM_ORDER_LIMITS.maxSameState) {
-            await recordStop("same-state-limit", outcome.after);
+            recordStop("same-state-limit", outcome.after);
             return finishWith("same-state-limit");
           }
         }
       }
     } catch (error) {
-      await append({
+      append({
         action: "failure",
         status: "failure",
         reason: "runner-error",
@@ -936,11 +1006,11 @@ export function createTeamOrderRunner(deps = {}) {
       return finishWith("runner-error");
     } finally {
       if (!archiveStarted && !archiveQuarantined) {
-        await ensureArchive();
+        ensureArchive();
       }
-      if (archiveStarted) {
+      if (archive && !archiveQuarantined) {
         const finalSummary = summarize(currentSync, config, context);
-        await archiveCall("finish", {
+        archiveFinishValue = {
           finalStatus: finalStatusFor(result.finalReason),
           finalOrderNum: finalSummary.orderNum,
           multiplier:
@@ -949,8 +1019,12 @@ export function createTeamOrderRunner(deps = {}) {
             ?? null,
           reward: getOrder(currentSync)?.rwd ?? null,
           stopReason: result.finalReason,
-        });
-        await archiveCall("flush");
+        };
+        archiveCloseRequested = true;
+        archiveCloseDeadlineMs =
+          archiveMonotonicMs() + ARCHIVE_CALL_TIMEOUT_MS;
+        queueArchiveWork();
+        await waitForArchiveClose();
       }
     }
   }

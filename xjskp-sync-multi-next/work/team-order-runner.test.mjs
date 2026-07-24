@@ -104,6 +104,7 @@ function createFixtureRunner(overrides = {}) {
     archiveSleep: async (milliseconds) => {
       archiveClock.sleeps.push(milliseconds);
       archiveClock.monotonicMs += milliseconds;
+      await new Promise((resolve) => setImmediate(resolve));
     },
     signal: null,
     shouldStop: async () => null,
@@ -1415,8 +1416,10 @@ test("a transient archive start failure retries and persists buffered events thr
       },
     };
     const clock = { epochMs: 10_000, monotonicMs: 0, sleeps: [] };
+    const archiveClock = { monotonicMs: 0, sleeps: [] };
     const { runner } = createFixtureRunner({
       clock,
+      archiveClock,
       createArchive(archiveIdentity) {
         return createTeamOrderArchive({
           statusDir,
@@ -1431,6 +1434,11 @@ test("a transient archive start failure retries and persists buffered events thr
       sleep: async (milliseconds) => {
         clock.sleeps.push(milliseconds);
         clock.monotonicMs += milliseconds;
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      },
+      archiveSleep: async (milliseconds) => {
+        archiveClock.sleeps.push(milliseconds);
+        archiveClock.monotonicMs += milliseconds;
         await new Promise((resolve) => setTimeout(resolve, 1));
       },
     });
