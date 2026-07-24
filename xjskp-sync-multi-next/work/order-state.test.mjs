@@ -502,6 +502,44 @@ test("summarizeOrderFlowerStatus pauses satin and decorate at resident board tri
   }
 });
 
+function syncAtResidentTotal49() {
+  return {
+    $usrTot: {
+      data: { bag: { 23001: 99 } },
+      cntMap: {
+        105: { type: 105, tdyCnt: 42 },
+        109: { type: 109, tdyCnt: 4 },
+        116: { type: 116, tdyCnt: 5 },
+      },
+    },
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: { flowers: [[23001, 3]], finishCnt: 9, isVideo: 0 },
+        orderDecorate: { flowers: [[23001, 3]], finishCnt: 7, isVideo: 0 },
+      },
+    },
+  };
+}
+
+test("team capability removes 49 and 99 stops without reacting to unrelated version notice", () => {
+  const status = summarizeOrderFlowerStatus(syncAtResidentTotal49(), {
+    teamOrderCapability: { ready: true },
+    gameVersionNotice: { updateAvailable: true },
+  });
+
+  assert.equal(status.residentBoard.pauseSpecialOrders, false);
+  assert.equal(getAutoSubmitOrderActions(status, { teamOrderReady: true }).length, 2);
+});
+
+test("failed team capability restores the 49 and 99 stop", () => {
+  const status = summarizeOrderFlowerStatus(syncAtResidentTotal49(), {
+    teamOrderCapability: { ready: false },
+  });
+
+  assert.equal(status.residentBoard.pauseSpecialOrders, true);
+  assert.deepEqual(getAutoSubmitOrderActions(status, { teamOrderReady: false }), []);
+});
+
 test("getAutoSubmitOrderActions caps special orders before team-order trigger totals", () => {
   for (const total of [48, 98]) {
     const sync = {

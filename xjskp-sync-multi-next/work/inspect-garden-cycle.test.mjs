@@ -4313,8 +4313,8 @@ test("runGardenCycle no longer handles or displays cyclic story orders", async (
   }
 });
 
-test("runGardenCycle no longer handles or displays team orders", async () => {
-  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-no-team-order-"));
+test("runGardenCycle resumes an active team order before normal order work", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-active-team-order-"));
   const oldEnv = { ...process.env };
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
@@ -4327,17 +4327,17 @@ test("runGardenCycle no longer handles or displays team orders", async () => {
   });
 
   try {
-    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?no-team-order-cycle-test=${Date.now()}`);
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?active-team-order-cycle-test=${Date.now()}`);
     const requestLog = [];
+    const startTime = Date.now();
     const baseSync = {
       ...makeSync({}, 20),
       orderTeamTot: {
         orderTeam: {
           status: 2,
-          startTime: "2026-06-16T00:00:00.000Z",
+          startTime,
           orderNum: 1,
           flowerId: 23001,
-          flowerNum: 10,
           remainingNum: 1,
         },
       },
@@ -4345,23 +4345,30 @@ test("runGardenCycle no longer handles or displays team orders", async () => {
     const ws = {
       async request(iface, args) {
         requestLog.push({ iface, args });
-        assert.ok(!iface.startsWith("gs.orderTeam."), `unexpected team order request ${iface}`);
         if (iface === "gs.usrLand.refresh") return raw(baseSync);
         if (iface === "gs.usr.heartTick") return raw({});
         if (iface === "gs.usr.lazySync") return raw({});
+        if (iface === "gs.orderTeam.submitOrder" || iface === "gs.orderTeam.recvRwd") {
+          return raw({
+            orderTeamTot: {
+              orderTeam: {
+                ...baseSync.orderTeamTot.orderTeam,
+                status: 3,
+              },
+            },
+          });
+        }
         throw new Error(`unexpected iface ${iface}`);
       },
     };
 
-    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", baseSync, 1);
+    const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", baseSync, 1);
 
-    const statusHtml = fs.readFileSync(path.join(outDir, "garden-status.html"), "utf8");
-    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
-
-    assert.doesNotMatch(statusHtml, /组团订单/);
-    assert.doesNotMatch(statusHtml, /orderTeam/i);
-    assert.equal(Object.hasOwn(statusJson, "teamOrder"), false);
-    assert.equal(requestLog.some((item) => item.iface.startsWith("gs.orderTeam.")), false);
+    assert.equal(requestLog[0].iface, "gs.usrLand.refresh");
+    assert.equal(requestLog[1].iface, "gs.usr.heartTick");
+    assert.ok(requestLog.some((item) => item.iface === "gs.orderTeam.submitOrder"));
+    assert.equal(requestLog.some((item) => item.args?.isCost === true), false);
+    assert.equal(result.orderTeamTot.orderTeam.status, 3);
   } finally {
     process.env = oldEnv;
     fs.rmSync(outDir, { recursive: true, force: true });
