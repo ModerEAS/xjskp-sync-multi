@@ -31,8 +31,11 @@ function toNumber(value, fallback = 0) {
 }
 
 function toTimeMs(value) {
-  if (value == null || value === "") return 0;
-  if (value instanceof Date) return value.getTime();
+  if (value == null || value === "") return null;
+  if (value instanceof Date) {
+    const timeMs = value.getTime();
+    return Number.isFinite(timeMs) ? timeMs : null;
+  }
 
   const numeric = typeof value === "number"
     ? value
@@ -47,7 +50,7 @@ function toTimeMs(value) {
   }
 
   const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : 0;
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function getStoredOrderExpireTime(order) {
@@ -89,10 +92,10 @@ export function summarizeTeamOrder(syncValue, options = {}) {
   const rawStatus = order ? toNumber(order.status, 0) : null;
   const startTimeMs = toTimeMs(order?.startTime);
   const durationMs = Math.max(0, toNumber(config?.durationSeconds) * 1000);
-  const expiresAtMs = startTimeMs && durationMs ? startTimeMs + durationMs : null;
+  const expiresAtMs = startTimeMs != null && durationMs ? startTimeMs + durationMs : null;
   const expiredByServerTime = rawStatus === 2
     && expiresAtMs != null
-    && nowMs > expiresAtMs;
+    && nowMs >= expiresAtMs;
   const effectiveStatus = expiredByServerTime ? 3 : rawStatus;
   const orderNum = toNumber(order?.orderNum, null);
   const flowerId = toNumber(order?.flowerId, null);
@@ -110,7 +113,7 @@ export function summarizeTeamOrder(syncValue, options = {}) {
     effectiveStatus,
     expiredByServerTime,
     startTime: order?.startTime ?? null,
-    startTimeMs: startTimeMs || null,
+    startTimeMs,
     expiresAtMs,
     expiresAt: expiresAtMs == null ? null : new Date(expiresAtMs).toISOString(),
     remainingMs: expiresAtMs == null ? null : Math.max(0, expiresAtMs - nowMs),
