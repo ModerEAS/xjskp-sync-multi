@@ -46,7 +46,7 @@ const ERROR_FIELDS = [
 
 function redactSensitiveText(value) {
   const text = String(value);
-  return /\b(?:token|cookie|authorization|password|session(?:id)?|login(?:[\s_-]*credential)?|credential)\b\s*["']?\s*[:=]/i.test(
+  return /\b(?:token|cookie|authorization|password|session(?:id)?|login(?:[\s_-]*credential)?|credential)\b(?=\s|[:=]|$)/i.test(
     text,
   )
     ? "[REDACTED]"
