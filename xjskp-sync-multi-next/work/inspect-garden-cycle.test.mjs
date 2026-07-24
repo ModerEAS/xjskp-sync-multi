@@ -4891,6 +4891,7 @@ test("team checkpoint archives use outputs by default and preserve an explicit a
           orderTeam: {
             status: 2,
             startTime: statusDir == null ? nowMs : nowMs + 1,
+            activeTime: statusDir == null ? nowMs - 1_000 : nowMs - 999,
             orderNum: 1,
             flowerId: 23001,
           },
@@ -4902,13 +4903,13 @@ test("team checkpoint archives use outputs by default and preserve an explicit a
           if (iface === "gs.usr.heartTick") return raw({});
           if (iface === "gs.usr.lazySync") return raw({});
           if (iface === "gs.orderFlower.enter") return raw(currentSync);
-          if (iface === "gs.orderTeam.submitOrder") {
+          if (iface === "gs.orderTeam.submitOrder" || iface === "gs.orderTeam.recvRwd") {
             currentSync = {
               ...currentSync,
               orderTeamTot: {
                 orderTeam: {
                   ...currentSync.orderTeamTot.orderTeam,
-                  status: 3,
+                  status: iface === "gs.orderTeam.submitOrder" ? 3 : 0,
                 },
               },
             };
