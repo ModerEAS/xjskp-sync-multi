@@ -101,6 +101,15 @@ import {
   getAutoReceiveCyclicNoteActions,
   summarizeCyclicNoteStatus,
 } from "./cyclic-note-state.mjs";
+import {
+  evaluateTeamOrderCapability,
+  loadTeamOrderConfig,
+} from "./team-order-state.mjs";
+import { createTeamOrderRunner } from "./team-order-runner.mjs";
+import {
+  createTeamOrderArchive,
+  createTeamOrderRunId,
+} from "./team-order-archive.mjs";
 
 const PLANT_SELECTION_RULE_TEXT = "palace order flower shortages first, then owned flower inventory count ascending, then flowerId ascending";
 const DEFAULT_PROFILE_SETTINGS = {
@@ -375,6 +384,8 @@ const EXPERIENCE_REWARD_IFACES = new Set([
   "gs.shopCultivate.buyOneKey",
   "gs.waterwheel.recv",
   "gs.freeWater.recv",
+  "gs.orderTeam.submitOrder",
+  "gs.orderTeam.recvRwd",
 ]);
 const runHistory = createRunHistory();
 let lastOnlineHeartTickAttemptAtMs = 0;
@@ -926,12 +937,23 @@ class GameWs {
   }
 }
 
-async function requestSync(ws, gsToken, iface, arg = {}, errorPrefix = iface) {
+async function requestSync(ws, gsToken, iface, arg = {}, errorPrefix = iface, options = {}) {
+  if (options.signal?.aborted) {
+    throw options.signal.reason instanceof Error
+      ? options.signal.reason
+      : new Error(String(options.signal.reason || "request aborted"));
+  }
   const raw = await ws.request(iface, arg, gsToken);
+  if (options.signal?.aborted) {
+    throw options.signal.reason instanceof Error
+      ? options.signal.reason
+      : new Error(String(options.signal.reason || "request aborted"));
+  }
   const rsp = washResponse(raw);
   if (rsp.errMsg) {
     const err = new Error(`${errorPrefix}: ${JSON.stringify(rsp.errMsg)}`);
     err.errMsg = rsp.errMsg;
+    err.dsName = rsp.dsName;
     err.iface = iface;
     throw err;
   }
@@ -1787,7 +1809,10 @@ function writeOrderStatusDocument(orderStatus) {
 
 function logOrderStatusParsed(syncValue, context = {}) {
   const flowerNames = loadFlowerNameMap();
-  const flowerOrderStatus = summarizeOrderFlowerStatus(syncValue, { nameMap: flowerNames });
+  const flowerOrderStatus = summarizeOrderFlowerStatus(syncValue, {
+    nameMap: flowerNames,
+    teamOrderCapability: context.teamOrderCapability,
+  });
   const customerStatus = summarizeOrderCustomerStatus(syncValue, { nameMap: flowerNames });
   const palaceStatus = summarizeOrderPalaceStatus(syncValue, { nameMap: flowerNames });
   const orderStatus = {
@@ -1852,7 +1877,17 @@ async function refreshSpecialOrders(ws, gsToken, syncValue, label = "orderFlower
 }
 
 async function refreshLazySync(ws, gsToken, syncValue, label = "lazySyncRefresh", options = {}) {
+  if (options.signal?.aborted) {
+    throw options.signal.reason instanceof Error
+      ? options.signal.reason
+      : new Error(String(options.signal.reason || "request aborted"));
+  }
   const lazyRaw = await ws.request("gs.usr.lazySync", {}, gsToken);
+  if (options.signal?.aborted) {
+    throw options.signal.reason instanceof Error
+      ? options.signal.reason
+      : new Error(String(options.signal.reason || "request aborted"));
+  }
   const lazy = washResponse(lazyRaw);
   if (lazy.errMsg) throw new Error(`${label} failed: ${JSON.stringify(lazy.errMsg)}`);
   const next = lazy.value ? mergeAuthoritativeWaterDropSync(syncValue, lazy.value, label, {
@@ -4023,15 +4058,203 @@ function shouldGenerateCustomerOrdersDuringWait(syncValue, nowMs, lastAttemptAtM
   return getCustomerOrderGenerationDuringWaitDueInMs(syncValue, nowMs, lastAttemptAtMs, retryIntervalMs) <= 0;
 }
 
-async function autoSubmitSpecialOrders(ws, gsToken, syncValue, cycle = null) {
+function getTeamOrderUserId(syncValue) {
+  return String(
+    syncValue?.$usrTot?.data?.id
+      ?? syncValue?.$usrTot?.usr?.id
+      ?? syncValue?.usrTot?.data?.id
+      ?? syncValue?.usrTot?.usr?.id
+      ?? "unknown",
+  );
+}
+
+function createTeamOrderSessionRuntime(syncValue, options = {}) {
+  const connection = {
+    ws: null,
+    gsToken: null,
+  };
+  const uid = getTeamOrderUserId(syncValue);
+  const profileId = String(options.profileId || process.env.PROFILE_ID || uid || "default");
+  let config = null;
+  let configError = null;
+  let fatalError = null;
+  try {
+    config = loadTeamOrderConfig();
+  } catch (err) {
+    configError = err;
+  }
+
+  const rememberFatalError = (err) => {
+    if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) {
+      fatalError ||= err;
+    }
+  };
+
+  const runner = createTeamOrderRunner({
+    profileId,
+    uid,
+    request: async (iface, args, label, requestOptions = {}) => {
+      try {
+        return await requestSync(
+          connection.ws,
+          connection.gsToken,
+          iface,
+          args,
+          label,
+          requestOptions,
+        );
+      } catch (err) {
+        rememberFatalError(err);
+        if (fatalError === err) throw err;
+        return {
+          value: null,
+          dsName: err?.dsName ?? null,
+          errMsg: err?.errMsg ?? err?.message ?? String(err),
+        };
+      }
+    },
+    mergeSync: mergeLandSync,
+    refreshTruth: async (currentSync, label, requestOptions = {}) => {
+      try {
+        return await refreshLazySync(
+          connection.ws,
+          connection.gsToken,
+          currentSync,
+          label,
+          { ...requestOptions, log: false },
+        );
+      } catch (err) {
+        rememberFatalError(err);
+        throw err;
+      }
+    },
+    getExperienceGuard: (currentSync) => summarizeExperienceGuard(currentSync),
+    createArchive: (identity) => createTeamOrderArchive({
+      statusDir: process.env.STATUS_DOC_DIR,
+      profileId: identity.profileId,
+      uid: identity.uid,
+      runId: createTeamOrderRunId(identity),
+      label: process.env.PROFILE_NAME || "",
+      serverIdx: syncValue?.$loginServerIdx ?? "",
+    }),
+    nowMs: () => Date.now(),
+    monotonicMs: () => performance.now(),
+    sleep: wait,
+    signal: options.signal || null,
+    shouldStop: async () => null,
+  });
+
+  return {
+    runner,
+    bind(ws, gsToken) {
+      connection.ws = ws;
+      connection.gsToken = gsToken;
+    },
+    capability(currentSync) {
+      if (process.env.AUTO_HANDLE_TEAM_ORDERS === "0") {
+        return {
+          ready: false,
+          enabled: false,
+          reason: "disabled",
+        };
+      }
+      if (configError) {
+        return {
+          ready: false,
+          enabled: true,
+          configReady: false,
+          reason: "config-load-failed",
+          message: configError.message,
+        };
+      }
+      return {
+        ...evaluateTeamOrderCapability(currentSync, config, { schemas }),
+        enabled: true,
+      };
+    },
+    config,
+    takeFatalError() {
+      const err = fatalError;
+      fatalError = null;
+      return err;
+    },
+  };
+}
+
+async function handleTeamOrderCheckpoint(ws, gsToken, syncValue, context = {}) {
+  const runtime = context.teamOrderRuntime
+    || createTeamOrderSessionRuntime(syncValue, context);
+  runtime.bind(ws, gsToken);
+  const capability = runtime.capability(syncValue);
+  if (!capability.ready) {
+    logStructured({
+      step: "teamOrderCapabilityBlocked",
+      cycle: context.cycle ?? null,
+      trigger: context.trigger || "unknown",
+      capability,
+    });
+    if (capability.enabled !== false) {
+      context.recordCycleError?.(
+        "teamOrderCapabilityBlocked",
+        new Error(capability.message || capability.reason || "team order capability blocked"),
+      );
+    }
+    return { syncValue, capability, handled: false };
+  }
+
+  if (syncValue?.orderTeamTot?.orderTeam == null) {
+    return {
+      syncValue,
+      capability,
+      handled: false,
+      finalReason: "idle",
+    };
+  }
+
+  const result = await runtime.runner.handle(syncValue, {
+    ...context,
+    config: runtime.config,
+    capability,
+    experienceGuard: summarizeExperienceGuard(syncValue),
+  });
+  const fatalError = runtime.takeFatalError();
+  if (fatalError) throw fatalError;
+  if (
+    result.handled
+    && !["idle", "server-ended", "order-max-reached", "accepted", "restored"].includes(result.finalReason)
+  ) {
+    context.recordCycleError?.(
+      "teamOrderCheckpointError",
+      new Error(`team order ${result.finalReason}`),
+    );
+  }
+  return result;
+}
+
+async function autoSubmitSpecialOrders(
+  ws,
+  gsToken,
+  syncValue,
+  cycle = null,
+  teamOrderRuntime = null,
+  recordCycleError = null,
+) {
   if (process.env.AUTO_SUBMIT_SPECIAL_ORDERS === "0") {
     console.log(JSON.stringify({ step: "specialOrderSubmitSkip", reason: "disabled" }));
     return { syncValue, submittedCount: 0, submittedActions: [], failedActions: [] };
   }
 
   let next = await refreshSpecialOrders(ws, gsToken, syncValue, "specialOrderRefreshBeforeSubmit");
-  let orderStatus = logOrderStatusParsed(next, { cycle, mode: process.env.ACTION || "once", phase: "beforeSubmit" });
-  const actions = getAutoSubmitOrderActions(orderStatus);
+  const teamOrderCapability = teamOrderRuntime?.capability(next) || { ready: false };
+  let orderStatus = logOrderStatusParsed(next, {
+    cycle,
+    mode: process.env.ACTION || "once",
+    phase: "beforeSubmit",
+    teamOrderCapability,
+  });
+  const actions = getAutoSubmitOrderActions(orderStatus, {
+    teamOrderReady: teamOrderCapability.ready === true,
+  });
   console.log(JSON.stringify({
     step: "specialOrderSubmitPlan",
     cycle,
@@ -4061,6 +4284,14 @@ async function autoSubmitSpecialOrders(ws, gsToken, syncValue, cycle = null) {
     try {
       const rsp = await requestSync(ws, gsToken, action.iface, {}, `${action.kind} order submit failed`);
       next = mergeLandSync(next, rsp.value);
+      const checkpoint = await handleTeamOrderCheckpoint(ws, gsToken, next, {
+        cycle,
+        trigger: "special-order-submitted",
+        sourceKind: action.kind,
+        teamOrderRuntime,
+        recordCycleError,
+      });
+      next = checkpoint.syncValue;
       submittedActions.push(action);
       console.log(JSON.stringify({
         step: "specialOrderSubmitted",
@@ -4144,7 +4375,14 @@ function removeOrdinaryResidentOrder(syncValue, boxId) {
   return out;
 }
 
-async function autoSubmitOrdinaryResidentOrders(ws, gsToken, syncValue, cycle = null) {
+async function autoSubmitOrdinaryResidentOrders(
+  ws,
+  gsToken,
+  syncValue,
+  cycle = null,
+  teamOrderRuntime = null,
+  recordCycleError = null,
+) {
   const autoSubmitSetting = getOrdinaryResidentAutoSubmitSetting();
   let next = syncValue;
   let mainTaskStatus = summarizeMainTaskStatus(next);
@@ -4239,6 +4477,14 @@ async function autoSubmitOrdinaryResidentOrders(ws, gsToken, syncValue, cycle = 
       const rsp = await requestSync(ws, gsToken, action.iface, action.args || {}, `${action.iface} failed`);
       next = mergeLandSync(next, rsp.value);
       next = removeOrdinaryResidentOrder(next, action.boxId);
+      const checkpoint = await handleTeamOrderCheckpoint(ws, gsToken, next, {
+        cycle,
+        trigger: "ordinary-resident-order-submitted",
+        sourceKind: action.kind,
+        teamOrderRuntime,
+        recordCycleError,
+      });
+      next = checkpoint.syncValue;
       submittedActions.push(action);
       console.log(JSON.stringify({
         step: "ordinaryResidentOrderSubmitted",
@@ -7745,7 +7991,7 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
   }
 }
 
-async function runGardenCycle(ws, gsToken, syncValue, cycle) {
+async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   const cycleErrors = [];
   const recordCycleError = (step, err) => {
     if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
@@ -7770,6 +8016,8 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle) {
     currentSyncValue,
     fn,
   );
+  const teamOrderRuntime = options.teamOrderRuntime
+    || createTeamOrderSessionRuntime(syncValue, options);
 
   syncValue = await refreshCycleState(
     "cycleRefreshStartError",
@@ -7783,6 +8031,14 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle) {
   );
   const syncRef = { current: syncValue };
   ws = createExperienceGuardedWs(ws, gsToken, syncRef, { cycle });
+  const startupTeamOrder = await handleTeamOrderCheckpoint(ws, gsToken, syncValue, {
+    cycle,
+    trigger: "startup",
+    teamOrderRuntime,
+    recordCycleError,
+  });
+  syncValue = startupTeamOrder.syncValue;
+  syncRef.current = syncValue;
 
   let waterwheel = { actionCount: 0, receivedCount: 0, actions: [] };
   let freeWater = { actionCount: 0, receivedCount: 0, actions: [] };
@@ -7817,14 +8073,28 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle) {
 
   let specialOrders = { submittedCount: 0, submittedActions: [] };
   specialOrders = await runCycleStep("specialOrderSubmitError", specialOrders, async () => {
-    specialOrders = await autoSubmitSpecialOrders(ws, gsToken, syncValue, cycle);
+    specialOrders = await autoSubmitSpecialOrders(
+      ws,
+      gsToken,
+      syncValue,
+      cycle,
+      teamOrderRuntime,
+      recordCycleError,
+    );
     syncValue = specialOrders.syncValue;
     return specialOrders;
   });
 
   let ordinaryResidentOrders = { submittedCount: 0, submittedActions: [], failedActions: [] };
   ordinaryResidentOrders = await runCycleStep("ordinaryResidentOrderSubmitError", ordinaryResidentOrders, async () => {
-    ordinaryResidentOrders = await autoSubmitOrdinaryResidentOrders(ws, gsToken, syncValue, cycle);
+    ordinaryResidentOrders = await autoSubmitOrdinaryResidentOrders(
+      ws,
+      gsToken,
+      syncValue,
+      cycle,
+      teamOrderRuntime,
+      recordCycleError,
+    );
     syncValue = ordinaryResidentOrders.syncValue;
     return ordinaryResidentOrders;
   });
@@ -8837,13 +9107,14 @@ async function main() {
   if (["auto-loop", "loop", "watch"].includes(process.env.ACTION)) {
     const intervalConfig = getLoopIntervalConfig(process.env);
     const maxCycles = Math.max(0, Number(process.env.MAX_CYCLES || 0));
+    const teamOrderRuntime = createTeamOrderSessionRuntime(syncValue);
     let cycle = 0;
     console.log(JSON.stringify({ step: "loopIntervalConfig", ...intervalConfig }));
     while (!maxCycles || cycle < maxCycles) {
       cycle++;
       let retryAfterReconnect = false;
       try {
-        syncValue = await runGardenCycle(ws, gsToken, syncValue, cycle);
+        syncValue = await runGardenCycle(ws, gsToken, syncValue, cycle, { teamOrderRuntime });
       } catch (err) {
         console.log(JSON.stringify({ step: "cycleError", cycle, message: err.message }));
         const summary = isSessionExpiredError(err) || isExperienceGuardError(err)
@@ -9090,6 +9361,7 @@ export {
   readPackageAppVersionFromManifest,
   getLoginPackageInfo,
   resolveGatewayServerIndex,
+  isExperienceRewardIface,
   runGardenCycle,
   reopenGameWsSessionWithRetry,
   main as runAutomationSession,

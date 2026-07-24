@@ -229,7 +229,9 @@ export function getSpecialOrderCompletionCounts(sync, options = {}) {
     : businessStatsResidentBoardCount != null
       ? "business-statistics"
       : "panel-missing";
-  const pauseSpecialOrders = residentBoardCompletedCount != null
+  const teamOrderReady = options.teamOrderCapability?.ready === true;
+  const pauseSpecialOrders = !teamOrderReady
+    && residentBoardCompletedCount != null
     && RESIDENT_BOARD_SPECIAL_ORDER_STOP_COUNTS.includes(residentBoardCompletedCount);
   out.residentBoard = {
     completedCount: residentBoardCompletedCount,
@@ -246,6 +248,7 @@ export function getSpecialOrderCompletionCounts(sync, options = {}) {
     flowerOrderBusinessStatsCount: businessStatsFlowerOrderCount,
     flowerOrderUserCount,
     stopCounts: RESIDENT_BOARD_SPECIAL_ORDER_STOP_COUNTS,
+    teamOrderReady,
     pauseSpecialOrders,
     pauseReasonText: pauseSpecialOrders
       ? `居民订单板总数 ${residentBoardCompletedCount}，暂停丝绸/建材订单`
@@ -1293,6 +1296,8 @@ export function summarizeOrderCustomerStatus(sync, options = {}) {
 
 export function getAutoSubmitOrderActions(orderStatus, options = {}) {
   const excludeKinds = new Set(options.excludeKinds || []);
+  const teamOrderReady = options.teamOrderReady === true
+    || orderStatus?.residentBoard?.teamOrderReady === true;
   const readyActions = ["satin", "decorate"]
     .filter((kind) => !excludeKinds.has(kind))
     .map((kind) => {
@@ -1316,6 +1321,19 @@ export function getAutoSubmitOrderActions(orderStatus, options = {}) {
   }
 
   const currentCount = Number(residentBoardCount);
+  if (teamOrderReady) {
+    return [
+      ...readyActions.map((action, index) => ({
+        ...action,
+        residentBoardTotalBefore: currentCount + index,
+        residentBoardTotalAfter: currentCount + index + 1,
+        residentBoardNextTeamTriggerCount:
+          RESIDENT_BOARD_TEAM_TRIGGER_COUNTS.find((count) => currentCount < count) ?? null,
+        teamTriggerAvoided: false,
+      })),
+      ...getAutoSubmitOrdinaryResidentOrderActions(orderStatus, options.mainTaskStatus, options),
+    ];
+  }
   const nextTriggerCount = RESIDENT_BOARD_TEAM_TRIGGER_COUNTS.find((count) => currentCount < count);
   if (nextTriggerCount == null) {
     return [
