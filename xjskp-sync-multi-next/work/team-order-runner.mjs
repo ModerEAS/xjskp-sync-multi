@@ -216,7 +216,7 @@ export function createTeamOrderRunner(deps = {}) {
     nowMs,
     monotonicMs,
     sleep,
-    archiveMonotonicMs = () => Date.now(),
+    archiveMonotonicMs = () => globalThis.performance.now(),
     archiveSleep = (milliseconds) => new Promise(
       (resolve) => setTimeout(resolve, milliseconds),
     ),
