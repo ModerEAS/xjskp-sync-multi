@@ -807,3 +807,52 @@ test("textual credential markers redact complete values in JSON and HTML", async
     assert.equal(ledger.events[0].status, "success");
   });
 });
+
+test("space-separated credential markers redact complete values in JSON and HTML", async () => {
+  await withTempDir("team-order-space-redaction-", async (statusDir) => {
+    const secrets = [
+      "SPACE_AUTH_SECRET",
+      "SPACE_COOKIE_SID",
+      "SPACE_COOKIE_XSRF",
+      "SPACE_PASSWORD_SECRET",
+    ];
+    const options = archiveOptions(statusDir);
+    const archive = createTeamOrderArchive(options);
+    await archive.start({
+      trigger: "Authorization Bearer SPACE_AUTH_SECRET",
+      initialOrderNum: 1,
+    });
+    await archive.append({
+      action: "submit",
+      status: "success",
+      flowerName: "白百合",
+      error: {
+        message: "cookie SID=SPACE_COOKIE_SID; XSRF=SPACE_COOKIE_XSRF",
+      },
+    });
+    await archive.finish({
+      finalStatus: "completed",
+      finalOrderNum: 2,
+      stopReason: "password two word SPACE_PASSWORD_SECRET",
+    });
+
+    const ledger = await readLedger(statusDir, options.runId);
+    const json = await fs.readFile(
+      path.join(statusDir, "team-orders", `${options.runId}.json`),
+      "utf8",
+    );
+    const html = await fs.readFile(
+      path.join(statusDir, "team-orders", ledger.htmlFile),
+      "utf8",
+    );
+    for (const secret of secrets) {
+      assert.ok(!json.includes(secret), `JSON leaked ${secret}`);
+      assert.ok(!html.includes(secret), `HTML leaked ${secret}`);
+    }
+    assert.equal(ledger.trigger, "[REDACTED]");
+    assert.equal(ledger.events[0].error.message, "[REDACTED]");
+    assert.equal(ledger.stopReason, "[REDACTED]");
+    assert.equal(ledger.events[0].flowerName, "白百合");
+    assert.equal(ledger.events[0].status, "success");
+  });
+});
