@@ -758,3 +758,52 @@ test("credentials and unknown event fields never enter JSON or HTML archives", a
     assert.match(html, /safe failure/);
   });
 });
+
+test("textual credential markers redact complete values in JSON and HTML", async () => {
+  await withTempDir("team-order-text-redaction-", async (statusDir) => {
+    const secrets = [
+      "PROBE_AUTH_SECRET",
+      "PROBE_COOKIE_A",
+      "PROBE_COOKIE_B",
+      "PROBE_PASSWORD_SECRET",
+    ];
+    const options = archiveOptions(statusDir);
+    const archive = createTeamOrderArchive(options);
+    await archive.start({
+      trigger: "authorization: Bearer PROBE_AUTH_SECRET",
+      initialOrderNum: 1,
+    });
+    await archive.append({
+      action: "submit",
+      status: "success",
+      flowerName: "白百合",
+      error: {
+        message: "cookie: SID=PROBE_COOKIE_A; XSRF=PROBE_COOKIE_B",
+      },
+    });
+    await archive.finish({
+      finalStatus: "completed",
+      finalOrderNum: 2,
+      stopReason: "password: two word PROBE_PASSWORD_SECRET",
+    });
+
+    const ledger = await readLedger(statusDir, options.runId);
+    const json = await fs.readFile(
+      path.join(statusDir, "team-orders", `${options.runId}.json`),
+      "utf8",
+    );
+    const html = await fs.readFile(
+      path.join(statusDir, "team-orders", ledger.htmlFile),
+      "utf8",
+    );
+    for (const secret of secrets) {
+      assert.ok(!json.includes(secret), `JSON leaked ${secret}`);
+      assert.ok(!html.includes(secret), `HTML leaked ${secret}`);
+    }
+    assert.equal(ledger.trigger, "[REDACTED]");
+    assert.equal(ledger.events[0].error.message, "[REDACTED]");
+    assert.equal(ledger.stopReason, "[REDACTED]");
+    assert.equal(ledger.events[0].flowerName, "白百合");
+    assert.equal(ledger.events[0].status, "success");
+  });
+});
