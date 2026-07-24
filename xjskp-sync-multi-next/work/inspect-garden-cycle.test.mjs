@@ -540,6 +540,23 @@ test("session-expired errors are classified as login-state stops", async () => {
   assert.equal(summary.loopError, "检测到账号在其他设备登录或会话已失效，自动化循环已自动停止。");
 });
 
+test("team order experience guard covers only submit and reward interfaces", async () => {
+  const { isExperienceRewardIface } = await import(
+    `./inspect-garden-dryrun.mjs?team-order-experience-ifaces=${Date.now()}`
+  );
+
+  assert.equal(isExperienceRewardIface("gs.orderTeam.submitOrder"), true);
+  assert.equal(isExperienceRewardIface("gs.orderTeam.recvRwd"), true);
+  for (const iface of [
+    "gs.orderTeam.takeOrder",
+    "gs.orderTeam.refreshOrder",
+    "gs.orderTeam.storeOrder",
+    "gs.orderTeam.takeStoredOrder",
+  ]) {
+    assert.equal(isExperienceRewardIface(iface), false, iface);
+  }
+});
+
 test("runGardenCycle receives non-video waterwheel bucket below threshold and stops before video bucket", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-"));
   const oldEnv = { ...process.env };
@@ -4373,6 +4390,275 @@ test("runGardenCycle resumes an active team order before normal order work", asy
     process.env = oldEnv;
     fs.rmSync(outDir, { recursive: true, force: true });
   }
+});
+
+test("runGardenCycle checkpoints after each satin and decorate response with the latest sync", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-special-team-checkpoints-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const nowMs = Date.parse("2026-07-24T02:00:00.000Z");
+  Date.now = () => nowMs;
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_TEAM_ORDERS: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "1",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?special-team-checkpoints=${Date.now()}`
+    );
+    let checkpointCount = 0;
+    let currentSync = {
+      ...makeSync({}, 99),
+      orderTeamTot: { orderTeam: { status: 0 } },
+      orderFlowerTot: {
+        orderFlower: {
+          orderSatin: { flowers: [[23001, 1]], finishCnt: 9, isVideo: 0 },
+          orderDecorate: { flowers: [[23001, 1]], finishCnt: 7, isVideo: 0 },
+        },
+      },
+    };
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(currentSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({});
+        if (iface === "gs.orderFlower.enter") return raw(currentSync);
+        if (
+          iface === "gs.orderFlower.finishSatinOrder"
+          || iface === "gs.orderFlower.finishDecorateOrder"
+        ) {
+          currentSync = {
+            ...currentSync,
+            orderTeamTot: {
+              orderTeam: {
+                status: 2,
+                startTime: nowMs,
+                orderNum: 1,
+                flowerId: 23001,
+              },
+            },
+          };
+          return raw({ orderTeamTot: currentSync.orderTeamTot });
+        }
+        if (iface === "gs.orderTeam.submitOrder") {
+          checkpointCount += 1;
+          currentSync = {
+            ...currentSync,
+            checkpointMarker: checkpointCount,
+            orderTeamTot: { orderTeam: { status: 0 } },
+          };
+          return raw({
+            checkpointMarker: checkpointCount,
+            orderTeamTot: currentSync.orderTeamTot,
+          });
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    const result = await runGardenCycle(
+      withDefaultExperienceLazySync(ws),
+      "test-token",
+      currentSync,
+      1,
+    );
+    const relevantIfaces = requestLog
+      .map((entry) => entry.iface)
+      .filter((iface) => [
+        "gs.orderFlower.finishSatinOrder",
+        "gs.orderFlower.finishDecorateOrder",
+        "gs.orderTeam.submitOrder",
+      ].includes(iface));
+
+    assert.deepEqual(relevantIfaces, [
+      "gs.orderFlower.finishSatinOrder",
+      "gs.orderTeam.submitOrder",
+      "gs.orderFlower.finishDecorateOrder",
+      "gs.orderTeam.submitOrder",
+    ]);
+    assert.equal(checkpointCount, 2);
+    assert.equal(result.checkpointMarker, 2);
+    assert.equal(requestLog.some((entry) => entry.args?.isCost === true), false);
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle isolates a team business error and a fresh cycle has no old runner lock", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-team-error-isolation-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const nowMs = Date.parse("2026-07-24T02:00:00.000Z");
+  Date.now = () => nowMs;
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_TEAM_ORDERS: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "1",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?team-error-isolation=${Date.now()}`
+    );
+    let currentSync = {
+      ...makeSync({}, 99),
+      orderTeamTot: {
+        orderTeam: {
+          status: 2,
+          startTime: nowMs,
+          orderNum: 1,
+          flowerId: 23001,
+        },
+      },
+      orderFlowerTot: {
+        orderFlower: {
+          orderSatin: {},
+          orderDecorate: {},
+        },
+      },
+    };
+    let teamRequestCount = 0;
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(currentSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({});
+        if (iface === "gs.orderFlower.enter") return raw(currentSync);
+        if (iface === "gs.orderTeam.submitOrder") {
+          teamRequestCount += 1;
+          if (teamRequestCount === 1) return { m: "team business rejected" };
+          currentSync = {
+            ...currentSync,
+            orderTeamTot: { orderTeam: { status: 0 } },
+          };
+          return raw({ orderTeamTot: currentSync.orderTeamTot });
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    const first = await runGardenCycle(
+      withDefaultExperienceLazySync(ws),
+      "test-token",
+      currentSync,
+      1,
+    );
+    const firstTeamIndex = requestLog.findIndex((entry) => entry.iface === "gs.orderTeam.submitOrder");
+    const laterGardenIndex = requestLog.findIndex((entry) => entry.iface === "gs.orderFlower.enter");
+    assert.equal(teamRequestCount, 1);
+    assert.ok(laterGardenIndex > firstTeamIndex);
+    const firstStatus = JSON.parse(
+      fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"),
+    );
+    assert.equal(
+      firstStatus.summary.cycleErrors.some((entry) => entry.step === "teamOrderCheckpointError"),
+      true,
+    );
+
+    const second = await runGardenCycle(
+      withDefaultExperienceLazySync(ws),
+      "test-token",
+      first,
+      2,
+    );
+    assert.equal(teamRequestCount, 2);
+    assert.equal(second.orderTeamTot.orderTeam.status, 0);
+    assert.equal(requestLog.some((entry) => entry.args?.isCost === true), false);
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("team checkpoints preserve session-expired and websocket-timeout global semantics", async () => {
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const nowMs = Date.parse("2026-07-24T02:00:00.000Z");
+  Date.now = () => nowMs;
+  assignCycleEnv({
+    AUTO_HANDLE_TEAM_ORDERS: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?team-fatal-semantics=${Date.now()}`
+    );
+    const activeSync = {
+      ...makeSync({}, 99),
+      orderTeamTot: {
+        orderTeam: {
+          status: 2,
+          startTime: nowMs,
+          orderNum: 1,
+          flowerId: 23001,
+        },
+      },
+    };
+
+    for (const message of [
+      "账号已在其他设备登录",
+      "WS request timeout gs.orderTeam.submitOrder",
+    ]) {
+      const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-team-fatal-"));
+      process.env.STATUS_DOC_DIR = outDir;
+      const ws = {
+        async request(iface) {
+          if (iface === "gs.usrLand.refresh") return raw(activeSync);
+          if (iface === "gs.usr.heartTick") return raw({});
+          if (iface === "gs.usr.lazySync") return raw({});
+          if (iface === "gs.orderTeam.submitOrder") throw new Error(message);
+          throw new Error(`unexpected iface ${iface}`);
+        },
+      };
+      await assert.rejects(
+        () => runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", activeSync, 1),
+        new RegExp(message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+      );
+      fs.rmSync(outDir, { recursive: true, force: true });
+    }
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+  }
+});
+
+test("runAutomationSession creates one team runtime and reuses it across cycle calls", () => {
+  const source = fs.readFileSync(
+    path.join("work", "inspect-garden-dryrun.mjs"),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /const teamOrderRuntime = createTeamOrderSessionRuntime\(syncValue/,
+  );
+  assert.match(
+    source,
+    /runGardenCycle\(ws,\s*gsToken,\s*syncValue,\s*cycle,\s*\{\s*teamOrderRuntime\s*\}\)/,
+  );
 });
 
 test("runGardenCycle scans guild land every 15 minutes and harvests mature guild flowers", async () => {
@@ -8284,6 +8570,7 @@ test("runGardenCycle submits ordinary resident orders only up to resident main t
   Date.now = () => nowMs;
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_TEAM_ORDERS: "1",
     AUTO_SUBMIT_SPECIAL_ORDERS: "1",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_FLOWER_RACK: "0",
@@ -8296,7 +8583,7 @@ test("runGardenCycle submits ordinary resident orders only up to resident main t
     const task = getResidentOrderMainTaskForTest();
     const taskId = Number(task.id);
     const targetValue = Number(task.value);
-    const currentSync = {
+    let currentSync = {
       ...makeSync({}, 0),
       $usrTot: {
         data: {
@@ -8317,6 +8604,9 @@ test("runGardenCycle submits ordinary resident orders only up to resident main t
           recvMap: {},
         },
       },
+      orderTeamTot: {
+        orderTeam: { status: 0 },
+      },
       orderFlowerTot: {
         orderFlower: {
           orderMap: {
@@ -8330,6 +8620,7 @@ test("runGardenCycle submits ordinary resident orders only up to resident main t
       },
     };
     const requestLog = [];
+    let checkpointCount = 0;
     const ws = {
       async request(iface, args) {
         requestLog.push({ iface, args });
@@ -8340,16 +8631,40 @@ test("runGardenCycle submits ordinary resident orders only up to resident main t
         if (iface === "gs.orderFlower.finishOrder") {
           delete currentSync.orderFlowerTot.orderFlower.orderMap[args.boxId];
           currentSync.taskTot.main.curValue += 1;
+          currentSync = {
+            ...currentSync,
+            orderTeamTot: {
+              orderTeam: {
+                status: 2,
+                startTime: nowMs,
+                orderNum: 1,
+                flowerId: 23001,
+              },
+            },
+          };
           return raw({
             taskTot: currentSync.taskTot,
             orderFlowerTot: currentSync.orderFlowerTot,
+            orderTeamTot: currentSync.orderTeamTot,
+          });
+        }
+        if (iface === "gs.orderTeam.submitOrder") {
+          checkpointCount += 1;
+          currentSync = {
+            ...currentSync,
+            checkpointMarker: checkpointCount,
+            orderTeamTot: { orderTeam: { status: 0 } },
+          };
+          return raw({
+            checkpointMarker: checkpointCount,
+            orderTeamTot: currentSync.orderTeamTot,
           });
         }
         throw new Error(`unexpected iface ${iface}`);
       },
     };
 
-    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", currentSync, 1);
+    const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", currentSync, 1);
 
     assert.deepEqual(
       requestLog
@@ -8362,6 +8677,20 @@ test("runGardenCycle submits ordinary resident orders only up to resident main t
     );
     assert.equal(currentSync.taskTot.main.curValue, targetValue);
     assert.equal(Object.hasOwn(currentSync.orderFlowerTot.orderFlower.orderMap, 303), true);
+    assert.deepEqual(
+      requestLog
+        .map((entry) => entry.iface)
+        .filter((iface) => ["gs.orderFlower.finishOrder", "gs.orderTeam.submitOrder"].includes(iface)),
+      [
+        "gs.orderFlower.finishOrder",
+        "gs.orderTeam.submitOrder",
+        "gs.orderFlower.finishOrder",
+        "gs.orderTeam.submitOrder",
+      ],
+    );
+    assert.equal(checkpointCount, 2);
+    assert.equal(result.checkpointMarker, 2);
+    assert.equal(requestLog.some((entry) => entry.args?.isCost === true), false);
 
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
     assert.equal(statusJson.summary.ordinaryResidentOrderSubmittedCount, 2);
