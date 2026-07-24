@@ -70,7 +70,10 @@ function createRecordingArchive(overrides = {}) {
   return { archive, calls };
 }
 
-function createFixtureRunner(overrides = {}) {
+function createFixtureRunner({
+  useProductionArchiveClock = false,
+  ...overrides
+} = {}) {
   const clock = overrides.clock || {
     epochMs: 10_000,
     monotonicMs: 0,
@@ -100,7 +103,9 @@ function createFixtureRunner(overrides = {}) {
       clock.sleeps.push(milliseconds);
       clock.monotonicMs += milliseconds;
     },
-    archiveMonotonicMs: () => archiveClock.monotonicMs,
+    ...(!useProductionArchiveClock ? {
+      archiveMonotonicMs: () => archiveClock.monotonicMs,
+    } : {}),
     archiveSleep: async (milliseconds) => {
       archiveClock.sleeps.push(milliseconds);
       archiveClock.monotonicMs += milliseconds;
@@ -1239,6 +1244,39 @@ test("archive append, finish, and flush failures never block business", async ()
   assert.ok(archive.append.length >= 1);
   assert.equal(archive.finish.length, 1);
   assert.equal(archive.flush, 1);
+});
+
+test("production archive deadline ignores a backward-moving Date.now clock", async () => {
+  const oldNow = Date.now;
+  let dateNowCalls = 0;
+  Date.now = () => {
+    dateNowCalls += 1;
+    return 10_000 - (dateNowCalls * 1_000);
+  };
+
+  try {
+    const { runner, archive } = createFixtureRunner({
+      useProductionArchiveClock: true,
+      request: async () => response(syncWithTeam({ status: 0 })),
+    });
+
+    const result = await runner.handle(syncWithTeam({
+      status: 1,
+      startTime: 5_000,
+      activeTime: 5_125,
+    }), {
+      trigger: "startup",
+      config: fixtureRunnerConfig(),
+    });
+
+    assert.equal(result.finalReason, "server-ended");
+    assert.equal(archive.start.length, 1);
+    assert.equal(archive.finish.length, 1);
+    assert.equal(archive.flush, 1);
+    assert.equal(dateNowCalls, 0);
+  } finally {
+    Date.now = oldNow;
+  }
 });
 
 test("archive start or append pending cannot consume the final submit window", async () => {
