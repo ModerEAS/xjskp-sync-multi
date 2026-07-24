@@ -1476,7 +1476,7 @@ test("a transient archive start failure retries and persists buffered events thr
       },
       archiveSleep: async (milliseconds) => {
         archiveClock.sleeps.push(milliseconds);
-        archiveClock.monotonicMs += milliseconds;
+        archiveClock.monotonicMs += 1;
         await new Promise((resolve) => setTimeout(resolve, 1));
       },
     });
