@@ -494,8 +494,10 @@ function mergeOrderTeam(baseOrder = {}, updateOrder = {}) {
     }
   }
 
-  if (!hasOwn(updateOrder, "storedOrders") && hasOwn(baseOrder, "storedOrders")) {
+  if (!Array.isArray(updateOrder.storedOrders) && hasOwn(baseOrder, "storedOrders")) {
     out.storedOrders = baseOrder.storedOrders;
+  } else if (!Array.isArray(updateOrder.storedOrders)) {
+    delete out.storedOrders;
   }
 
   return out;
