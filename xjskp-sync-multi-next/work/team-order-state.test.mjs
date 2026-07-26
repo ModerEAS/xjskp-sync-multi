@@ -142,6 +142,7 @@ test("evaluateTeamOrderCapability checks only team config, state, and schemas", 
   );
 
   assert.equal(capability.ready, true);
+  assert.equal(capability.realValidated, false);
   assert.deepEqual(TEAM_ORDER_IFACES, {
     takeOrder: "gs.orderTeam.takeOrder",
     submitOrder: "gs.orderTeam.submitOrder",
