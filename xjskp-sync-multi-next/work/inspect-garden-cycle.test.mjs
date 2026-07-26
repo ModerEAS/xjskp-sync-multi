@@ -2577,52 +2577,64 @@ test("waitWithOnlineHeartTick rethrows websocket heart tick timeouts for reconne
   }
 });
 
-test("reopenGameWsSessionWithRetry retries transient reconnect failures", async () => {
+test("reopenGameWsSessionWithRetry retries a transient reconnect failure with stop-aware delay slices", async () => {
   const { reopenGameWsSessionWithRetry } = await import(`./inspect-garden-dryrun.mjs?reconnect-retry-test=${Date.now()}`);
   let closed = false;
   let attempts = 0;
   const waits = [];
   let refreshCount = 0;
+  const retryDelayMs = 123;
+  let nowMs = 0;
+  const stopDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-reconnect-retry-stop-"));
 
-  const result = await reopenGameWsSessionWithRetry({
-    ws: {
-      close() {
-        closed = true;
+  try {
+    const result = await reopenGameWsSessionWithRetry({
+      ws: {
+        close() {
+          closed = true;
+        },
       },
-    },
-    gsInfo: { idx: 730 },
-    gsLoginArg: { token: "old-token" },
-    syncValue: { marker: "old-sync" },
-    cycle: 9,
-    reason: "WS request timeout gs.usrLand.refresh",
-    retryDelayMs: 123,
-    waitFn: async (ms) => {
-      waits.push(ms);
-    },
-    openSession: async () => {
-      attempts++;
-      if (attempts === 1) throw new Error("WS connect timeout wss://example");
-      return {
-        ws: { marker: "new-ws" },
-        gsToken: "new-token",
-        syncValue: { marker: "new-sync" },
-      };
-    },
-    refreshLandFn: async (ws, gsToken, syncValue) => {
-      refreshCount++;
-      return { ...syncValue, refreshed: true };
-    },
-  });
+      gsInfo: { idx: 730 },
+      gsLoginArg: { token: "old-token" },
+      syncValue: { marker: "old-sync" },
+      cycle: 9,
+      reason: "WS request timeout gs.usrLand.refresh",
+      retryDelayMs,
+      stopPath: path.join(stopDir, "stop-request.json"),
+      delayNowFn: () => nowMs,
+      waitFn: async (ms) => {
+        waits.push(ms);
+        nowMs += ms;
+      },
+      openSession: async () => {
+        attempts++;
+        if (attempts === 1) throw new Error("WS connect timeout wss://example");
+        return {
+          ws: { marker: "new-ws" },
+          gsToken: "new-token",
+          syncValue: { marker: "new-sync" },
+        };
+      },
+      refreshLandFn: async (ws, gsToken, syncValue) => {
+        refreshCount++;
+        return { ...syncValue, refreshed: true };
+      },
+    });
 
-  assert.equal(closed, true);
-  assert.equal(attempts, 2);
-  assert.deepEqual(waits, [123]);
-  assert.equal(refreshCount, 1);
-  assert.deepEqual(result, {
-    ws: { marker: "new-ws" },
-    gsToken: "new-token",
-    syncValue: { marker: "new-sync", refreshed: true },
-  });
+    assert.equal(closed, true);
+    assert.equal(attempts, 2);
+    assert.equal(refreshCount, 1);
+    assert.ok(waits.length > 1, "stop-aware retry delay must poll in multiple slices");
+    assert.ok(waits.every((ms) => Number.isFinite(ms) && ms > 0 && ms <= 50));
+    assert.equal(waits.reduce((total, ms) => total + ms, 0), retryDelayMs);
+    assert.deepEqual(result, {
+      ws: { marker: "new-ws" },
+      gsToken: "new-token",
+      syncValue: { marker: "new-sync", refreshed: true },
+    });
+  } finally {
+    fs.rmSync(stopDir, { recursive: true, force: true });
+  }
 });
 
 test("resolveGatewayServerIndex requires gateway lastGsIdx and never falls back to default server", async () => {
