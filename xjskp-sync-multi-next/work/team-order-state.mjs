@@ -157,6 +157,7 @@ export function evaluateTeamOrderCapability(syncValue, config, options = {}) {
 
   return {
     ready: Boolean(configReady && statusReady && activeFieldsReady && interfacesReady && argsReady),
+    realValidated: false,
     configReady,
     statusReady,
     activeFieldsReady,

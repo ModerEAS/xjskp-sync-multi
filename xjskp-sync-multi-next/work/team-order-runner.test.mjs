@@ -328,7 +328,7 @@ test("status 1 waits for stable server identity before archiving the accepted ch
     config: fixtureRunnerConfig(),
   });
 
-  assert.equal(result.finalReason, "same-state-limit");
+  assert.equal(result.finalReason, "request-timeout-resynced");
   assert.deepEqual(fixture.archiveIdentities, [{
     profileId: "p1",
     uid: "u1",
@@ -578,13 +578,18 @@ test("active challenge submits enough stock, refreshes shortage, and settles ser
   assert.equal(result.refreshedCount, 1);
 });
 
-test("submit success is response-driven and never locally increments orderNum", async () => {
+test("unchanged submit response refreshes truth and never locally increments orderNum", async () => {
   let requestCount = 0;
+  let refreshCount = 0;
   const unchanged = activeOrder();
   const { runner } = createFixtureRunner({
     request: async () => {
       requestCount += 1;
       return response(unchanged);
+    },
+    refreshTruth: async () => {
+      refreshCount += 1;
+      return unchanged;
     },
   });
 
@@ -593,10 +598,11 @@ test("submit success is response-driven and never locally increments orderNum", 
     config: fixtureRunnerConfig(),
   });
 
-  assert.equal(requestCount, TEAM_ORDER_LIMITS.maxSameState);
+  assert.equal(requestCount, 1);
+  assert.equal(refreshCount, 1);
   assert.equal(result.submittedCount, 0);
   assert.equal(result.syncValue.orderTeamTot.orderTeam.orderNum, 1);
-  assert.equal(result.finalReason, "same-state-limit");
+  assert.equal(result.finalReason, "request-timeout-resynced");
 });
 
 test("a timed-out submit refreshes truth once and is never blindly retried", async () => {
@@ -1099,12 +1105,14 @@ test("request limit stops after exactly 400 serial requests", async () => {
       return response(activeOrder({
         flowerId: even ? 23_001 : 23_002,
         bag: { 23_001: 15, 23_002: 15 },
+        remainingNum: even ? 0 : 1,
       }));
     },
   });
 
   const result = await runner.handle(activeOrder({
     bag: { 23_001: 15, 23_002: 15 },
+    remainingNum: 0,
   }), {
     trigger: "startup",
     config: fixtureRunnerConfig(),
@@ -1208,42 +1216,39 @@ test("archive receives each business event and always finishes then flushes", as
   assert.deepEqual(result.capability, { ready: true });
 });
 
-test("archive append, finish, and flush failures never block business", async () => {
-  const archiveFixture = createRecordingArchive({
-    append: async () => {
-      throw new Error("append failed");
-    },
-    finish: async () => {
-      throw new Error("finish failed");
-    },
-    flush: async () => {
-      throw new Error("flush failed");
-    },
-  });
-  let requestCount = 0;
-  const { runner, archive } = createFixtureRunner({
-    archiveFixture,
-    request: async () => {
-      requestCount += 1;
-      return response(syncWithTeam({ status: 0 }));
-    },
-  });
+test("archive finish and flush failures never block completed business", async () => {
+  for (const failedMethod of ["finish", "flush"]) {
+    const archiveFixture = createRecordingArchive({
+      [failedMethod]: async () => {
+        throw new Error(`${failedMethod} failed`);
+      },
+    });
+    let requestCount = 0;
+    const { runner, archive } = createFixtureRunner({
+      archiveFixture,
+      request: async () => {
+        requestCount += 1;
+        return response(syncWithTeam({ status: 0 }));
+      },
+    });
 
-  const result = await runner.handle(syncWithTeam({
-    status: 1,
-    startTime: 5_000,
-    activeTime: 5_125,
-  }), {
-    trigger: "startup",
-    config: fixtureRunnerConfig(),
-  });
+    const result = await runner.handle(syncWithTeam({
+      status: 1,
+      startTime: 5_000,
+      activeTime: 5_125,
+    }), {
+      trigger: "startup",
+      config: fixtureRunnerConfig(),
+    });
 
-  assert.equal(requestCount, 1);
-  assert.equal(result.handled, true);
-  assert.equal(archive.start.length, 1);
-  assert.ok(archive.append.length >= 1);
-  assert.equal(archive.finish.length, 1);
-  assert.equal(archive.flush, 1);
+    assert.equal(requestCount, 1, failedMethod);
+    assert.equal(result.handled, true, failedMethod);
+    assert.equal(result.finalReason, "server-ended", failedMethod);
+    assert.equal(archive.start.length, 1, failedMethod);
+    assert.ok(archive.append.length >= 1, failedMethod);
+    assert.equal(archive.finish.length, 1, failedMethod);
+    assert.equal(archive.flush, 1, failedMethod);
+  }
 });
 
 test("production archive deadline ignores a backward-moving Date.now clock", async () => {
@@ -1674,24 +1679,21 @@ test("cross-handle request budget stops the same challenge at 400 total mutation
   assert.equal(result.finalReason, "request-limit");
 });
 
-test("cross-handle identical-state budget stops the same challenge after eight responses", async () => {
+test("cross-handle identical-state budget stops after eight unchanged truth refreshes", async () => {
   let requestCount = 0;
-  let mutationsThisHandle = 0;
   const { runner } = createFixtureRunner({
     createArchive: () => null,
     request: async () => {
       requestCount += 1;
-      mutationsThisHandle += 1;
-      return response(activeOrder());
+      throw Object.assign(new Error("result unknown"), {
+        code: "ETIMEDOUT",
+      });
     },
-    shouldStop: async () => (
-      mutationsThisHandle > 0 ? { reason: "checkpoint-deferred" } : null
-    ),
+    refreshTruth: async () => activeOrder(),
   });
 
   let result = null;
   for (let index = 0; index < TEAM_ORDER_LIMITS.maxSameState; index += 1) {
-    mutationsThisHandle = 0;
     result = await runner.handle(activeOrder(), {
       trigger: `checkpoint-${index}`,
       config: fixtureRunnerConfig(),

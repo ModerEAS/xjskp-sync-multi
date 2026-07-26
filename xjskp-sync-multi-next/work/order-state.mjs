@@ -229,7 +229,10 @@ export function getSpecialOrderCompletionCounts(sync, options = {}) {
     : businessStatsResidentBoardCount != null
       ? "business-statistics"
       : "panel-missing";
-  const teamOrderReady = options.teamOrderCapability?.ready === true;
+  const teamOrderOfflineReady = options.teamOrderCapability?.ready === true;
+  const teamOrderRealValidated =
+    options.teamOrderCapability?.realValidated === true;
+  const teamOrderReady = teamOrderOfflineReady && teamOrderRealValidated;
   const pauseSpecialOrders = !teamOrderReady
     && residentBoardCompletedCount != null
     && RESIDENT_BOARD_SPECIAL_ORDER_STOP_COUNTS.includes(residentBoardCompletedCount);
@@ -248,6 +251,8 @@ export function getSpecialOrderCompletionCounts(sync, options = {}) {
     flowerOrderBusinessStatsCount: businessStatsFlowerOrderCount,
     flowerOrderUserCount,
     stopCounts: RESIDENT_BOARD_SPECIAL_ORDER_STOP_COUNTS,
+    teamOrderOfflineReady,
+    teamOrderRealValidated,
     teamOrderReady,
     pauseSpecialOrders,
     pauseReasonText: pauseSpecialOrders
@@ -1296,7 +1301,11 @@ export function summarizeOrderCustomerStatus(sync, options = {}) {
 
 export function getAutoSubmitOrderActions(orderStatus, options = {}) {
   const excludeKinds = new Set(options.excludeKinds || []);
-  const teamOrderReady = options.teamOrderReady === true
+  const teamOrderReady =
+    (
+      options.teamOrderCapability?.ready === true
+      && options.teamOrderCapability?.realValidated === true
+    )
     || orderStatus?.residentBoard?.teamOrderReady === true;
   const readyActions = ["satin", "decorate"]
     .filter((kind) => !excludeKinds.has(kind))

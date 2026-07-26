@@ -108,6 +108,24 @@ function archiveIdentityOf(syncValue, storedOrder, {
   };
 }
 
+function stableChallengeIdentityKey(syncValue, storedOrder, identity) {
+  const value = archiveIdentityOf(syncValue, storedOrder, {
+    ...identity,
+    trigger: null,
+  });
+  if (!value) return null;
+  const stablePart = (part) => {
+    if (part instanceof Date) return `date:${part.toISOString()}`;
+    return `${typeof part}:${String(part ?? "")}`;
+  };
+  return JSON.stringify([
+    stablePart(value.profileId),
+    stablePart(value.uid),
+    stablePart(value.startTime),
+    stablePart(value.activeTime ?? value.createdTime),
+  ]);
+}
+
 function isAlreadyReceivedMessage(value) {
   const text = String(value ?? "");
   return /already\s+(?:(?:been\s+)?received|claimed)|已(?:经)?领取|领取过|已领/i.test(text);
@@ -121,8 +139,40 @@ function stateSignature(summary) {
     summary.orderNum,
     summary.flowerId,
     summary.need,
-    summary.have,
   ]);
+}
+
+function explicitProgressChanged(beforeOrder, afterOrder) {
+  return beforeOrder?.remainingNum != null
+    && afterOrder?.remainingNum != null
+    && beforeOrder.remainingNum !== afterOrder.remainingNum;
+}
+
+function actionResponseConfirmed(
+  action,
+  before,
+  after,
+  beforeOrder,
+  afterOrder,
+) {
+  if (!["submit", "refresh"].includes(action)) {
+    return stateSignature(after) !== stateSignature(before);
+  }
+  if (!afterOrder || typeof afterOrder !== "object") return false;
+  if (
+    (after.status != null && after.status !== before.status)
+    || (
+      after.effectiveStatus != null
+      && after.effectiveStatus !== before.effectiveStatus
+    )
+    || (after.orderNum != null && after.orderNum !== before.orderNum)
+  ) {
+    return true;
+  }
+  if (explicitProgressChanged(beforeOrder, afterOrder)) return true;
+  return action === "refresh"
+    && after.flowerId != null
+    && after.flowerId !== before.flowerId;
 }
 
 function eventFields(before, after = null) {
@@ -155,8 +205,12 @@ function finalStatusFor(reason) {
   }
   if (reason === "experience-guard") return "protected";
   if (
+    reason === "user-stop"
+  ) {
+    return "user-stopped";
+  }
+  if (
     reason === "aborted"
-    || reason === "user-stop"
     || reason.endsWith("-stop")
     || reason.includes("stop")
   ) {
@@ -171,8 +225,8 @@ function createRefreshLimiter({
   monotonicMs,
   sleep,
   beforeWait,
+  timestamps,
 }) {
-  const timestamps = [];
   const windowMs = 1_000;
 
   return {
@@ -181,21 +235,42 @@ function createRefreshLimiter({
         const stop = await beforeWait();
         if (stop) return stop;
         const current = monotonicMs();
+        const rollingTimestamps = timestamps();
         while (
-          timestamps.length > 0
-          && current - timestamps[0] >= windowMs
+          rollingTimestamps.length > 0
+          && current - rollingTimestamps[0] >= windowMs
         ) {
-          timestamps.shift();
+          rollingTimestamps.shift();
         }
-        if (timestamps.length < maximum) {
-          timestamps.push(current);
+        if (rollingTimestamps.length < maximum) {
+          rollingTimestamps.push(current);
           return null;
         }
-        const waitMs = Math.max(1, windowMs - (current - timestamps[0]));
+        const waitMs = Math.max(
+          1,
+          windowMs - (current - rollingTimestamps[0]),
+        );
         await sleep(waitMs);
       }
     },
   };
+}
+
+function shouldFinishArchive(reason) {
+  return [
+    "server-ended",
+    "order-max-reached",
+    "hard-timeout",
+    "request-limit",
+    "same-state-limit",
+    "unknown-status",
+    "missing-order-config",
+    "runner-error",
+  ].includes(reason)
+    || reason === "aborted"
+    || reason === "fatal-error"
+    || reason === "user-stop"
+    || reason.endsWith("-stop");
 }
 
 function normalizeStopReason(marker) {
@@ -220,6 +295,7 @@ export function createTeamOrderRunner(deps = {}) {
     archiveSleep = (milliseconds) => new Promise(
       (resolve) => setTimeout(resolve, milliseconds),
     ),
+    archiveCallTimeoutMs = ARCHIVE_CALL_TIMEOUT_MS,
     signal = null,
     shouldStop,
   } = deps;
@@ -227,6 +303,21 @@ export function createTeamOrderRunner(deps = {}) {
   let inFlight = null;
   let stopReason = null;
   let transportLane = null;
+  let challengeSafety = null;
+  let resultInDoubt = null;
+
+  function createChallengeSafety(identityKey = null) {
+    const startedMonotonicMs = monotonicMs();
+    return {
+      identityKey,
+      requestCount: 0,
+      sameStateCount: 0,
+      hardDeadlineMonotonicMs:
+        startedMonotonicMs + TEAM_ORDER_LIMITS.hardTimeoutMs,
+      serverDeadlineMonotonicMs: null,
+      refreshTimestamps: [],
+    };
+  }
 
   async function externalStopReason() {
     if (stopReason) return stopReason;
@@ -336,18 +427,15 @@ export function createTeamOrderRunner(deps = {}) {
       refreshedCount: 0,
       finalReason: "idle",
       capability,
+      archiveErrors: [],
     };
     if (transportLane && !transportLane.settled) {
       result.finalReason = "transport-in-doubt";
       return result;
     }
     let currentSync = syncValue;
-    let requestCount = 0;
-    let sameStateCount = 0;
-    const runStartedMonotonicMs = monotonicMs();
-    const hardDeadlineMonotonicMs =
-      runStartedMonotonicMs + TEAM_ORDER_LIMITS.hardTimeoutMs;
-    let serverDeadlineMonotonicMs = null;
+    const provisionalSafety = createChallengeSafety();
+    let safety = resultInDoubt?.safety || provisionalSafety;
     let archive = null;
     let archiveStarted = false;
     let archiveCreationAttempted = false;
@@ -362,8 +450,32 @@ export function createTeamOrderRunner(deps = {}) {
     let archiveFlushAttempted = false;
     const pendingArchiveEvents = [];
 
+    function adoptChallengeSafety(candidateSync, candidateStoredOrder = null) {
+      const identityKey = stableChallengeIdentityKey(
+        candidateSync,
+        candidateStoredOrder,
+        { profileId, uid },
+      );
+      if (!identityKey) return safety;
+      if (challengeSafety?.identityKey === identityKey) {
+        safety = challengeSafety;
+        return safety;
+      }
+
+      const nextSafety = safety.identityKey == null
+        ? {
+            ...safety,
+            identityKey,
+          }
+        : createChallengeSafety(identityKey);
+      challengeSafety = nextSafety;
+      safety = nextSafety;
+      return safety;
+    }
+
     function deadlineState() {
-      const remainingMs = hardDeadlineMonotonicMs - monotonicMs();
+      const remainingMs =
+        safety.hardDeadlineMonotonicMs - monotonicMs();
       return {
         reason: remainingMs <= 0 ? "hard-timeout" : null,
         remainingMs: Math.max(0, remainingMs),
@@ -381,19 +493,34 @@ export function createTeamOrderRunner(deps = {}) {
         - nowMs();
       const candidate =
         monotonicMs() + remainingEpochMs;
-      serverDeadlineMonotonicMs =
-        serverDeadlineMonotonicMs == null
+      safety.serverDeadlineMonotonicMs =
+        safety.serverDeadlineMonotonicMs == null
           ? candidate
-          : Math.min(serverDeadlineMonotonicMs, candidate);
+          : Math.min(safety.serverDeadlineMonotonicMs, candidate);
     }
 
     const initialSummary = summarize(currentSync, config, context);
-    observeServerDeadline(initialSummary);
     const storedOrder = initialSummary.effectiveStatus === 0
       ? selectEarliestStoredOrder(storedOrdersOf(currentSync), nowMs())
       : null;
-    if (initialSummary.effectiveStatus === 0 && !storedOrder) {
+    if (!resultInDoubt) {
+      adoptChallengeSafety(currentSync, storedOrder);
+    }
+    observeServerDeadline(initialSummary);
+    if (
+      !resultInDoubt
+      && initialSummary.effectiveStatus === 0
+      && !storedOrder
+    ) {
+      challengeSafety = null;
       return result;
+    }
+
+    function recordArchiveFailure(method, kind, error = null) {
+      const message = kind === "timeout"
+        ? `archive ${method} timed out after ${archiveCallTimeoutMs}ms`
+        : safeText(error?.message || error || `archive ${method} failed`);
+      result.archiveErrors.push({ method, kind, message });
     }
 
     async function archiveCall(method, value) {
@@ -432,7 +559,7 @@ export function createTeamOrderRunner(deps = {}) {
 
       await Promise.resolve();
       const deadline =
-        archiveMonotonicMs() + ARCHIVE_CALL_TIMEOUT_MS;
+        archiveMonotonicMs() + archiveCallTimeoutMs;
       while (!operation.settled) {
         const effectiveDeadline = archiveCloseDeadlineMs == null
           ? deadline
@@ -440,13 +567,17 @@ export function createTeamOrderRunner(deps = {}) {
         const remainingMs = effectiveDeadline - archiveMonotonicMs();
         if (remainingMs <= 0) {
           archiveQuarantined = true;
+          recordArchiveFailure(method, "timeout");
           return { kind: "pending" };
         }
         await archiveSleep(Math.max(1, Math.min(50, remainingMs)));
       }
-      return operation.error == null
-        ? { kind: "success" }
-        : { kind: "error", error: operation.error };
+      if (operation.error == null) return { kind: "success" };
+      if (method === "append") {
+        archiveQuarantined = true;
+        recordArchiveFailure(method, "error", operation.error);
+      }
+      return { kind: "error", error: operation.error };
     }
 
     async function drainArchiveQueue() {
@@ -468,10 +599,11 @@ export function createTeamOrderRunner(deps = {}) {
         );
         if (appended.kind === "pending") return;
         pendingArchiveEvents.shift();
+        if (appended.kind === "error") return;
       }
 
       if (!archiveCloseRequested || archiveQuarantined) return;
-      if (!archiveFinishAttempted) {
+      if (archiveFinishValue != null && !archiveFinishAttempted) {
         archiveFinishAttempted = true;
         const finished = await archiveCall("finish", archiveFinishValue);
         if (finished.kind === "pending") return;
@@ -535,6 +667,18 @@ export function createTeamOrderRunner(deps = {}) {
       ensureArchive();
     }
 
+    async function waitForBusinessEvents() {
+      if (
+        archiveQuarantined
+        || pendingArchiveEvents.length === 0
+      ) {
+        return;
+      }
+      queueArchiveWork();
+      const worker = archiveWorker;
+      await worker?.catch(() => {});
+    }
+
     async function waitForArchiveClose() {
       await Promise.resolve();
       while (archiveWorker && !archiveQuarantined) {
@@ -584,6 +728,7 @@ export function createTeamOrderRunner(deps = {}) {
       if (refreshed && typeof refreshed === "object") {
         currentSync = refreshed;
         result.syncValue = currentSync;
+        adoptChallengeSafety(currentSync);
         const after = summarize(currentSync, config, context);
         observeServerDeadline(after);
         ensureArchive();
@@ -592,6 +737,12 @@ export function createTeamOrderRunner(deps = {}) {
     }
 
     async function resyncAfterUnknown(action, before, error) {
+      resultInDoubt = {
+        action,
+        before,
+        syncValue: currentSync,
+        safety,
+      };
       append({
         action,
         status: "timeout",
@@ -613,6 +764,37 @@ export function createTeamOrderRunner(deps = {}) {
       if (refreshed.kind === "stop") {
         return refreshed;
       }
+      if (refreshed.kind === "refresh-error") {
+        resultInDoubt.syncValue = currentSync;
+        resultInDoubt.safety = safety;
+        return {
+          kind: "in-doubt",
+          reason: "result-in-doubt",
+          syncValue: currentSync,
+        };
+      }
+      resultInDoubt = null;
+      const after = summarize(currentSync, config, context);
+      const limitReason = activeLimitReason(after);
+      if (limitReason) {
+        return {
+          kind: "limit",
+          reason: limitReason,
+          syncValue: currentSync,
+        };
+      }
+      if (stateSignature(after) === stateSignature(before)) {
+        safety.sameStateCount += 1;
+        if (safety.sameStateCount >= TEAM_ORDER_LIMITS.maxSameState) {
+          return {
+            kind: "limit",
+            reason: "same-state-limit",
+            syncValue: currentSync,
+          };
+        }
+      } else {
+        safety.sameStateCount = 0;
+      }
       return {
         kind: "resynced",
         reason: "request-timeout-resynced",
@@ -623,11 +805,16 @@ export function createTeamOrderRunner(deps = {}) {
     async function requestOnce(action, iface, args) {
       const stop = await externalStopReason();
       if (stop) return { kind: "stop", reason: stop };
-      if (requestCount >= TEAM_ORDER_LIMITS.maxRequests) {
+      await waitForBusinessEvents();
+      const stoppedAfterArchive = await externalStopReason();
+      if (stoppedAfterArchive) {
+        return { kind: "stop", reason: stoppedAfterArchive };
+      }
+      if (safety.requestCount >= TEAM_ORDER_LIMITS.maxRequests) {
         return { kind: "limit", reason: "request-limit" };
       }
 
-      requestCount += 1;
+      safety.requestCount += 1;
       result.actionCount += 1;
       const operation = beginTransport("request", (options) => request(
         iface,
@@ -650,12 +837,30 @@ export function createTeamOrderRunner(deps = {}) {
     }
 
     async function mergeActionResponse(action, before, response) {
+      const beforeOrder = { ...(getOrder(currentSync) || {}) };
       currentSync = mergeSync(currentSync, response.value);
       result.syncValue = currentSync;
+      if (safety.identityKey == null) {
+        adoptChallengeSafety(currentSync);
+      }
       const after = summarize(currentSync, config, context);
       observeServerDeadline(after);
       ensureArchive();
-      const changed = stateSignature(after) !== stateSignature(before);
+      const afterOrder = getOrder(currentSync);
+      const changed = actionResponseConfirmed(
+        action,
+        before,
+        after,
+        beforeOrder,
+        afterOrder,
+      );
+      if (["submit", "refresh"].includes(action) && !changed) {
+        return resyncAfterUnknown(
+          action,
+          before,
+          new Error(`Team order ${action} response was not confirmed`),
+        );
+      }
       append({
         action,
         status: changed ? "success" : "unchanged",
@@ -704,6 +909,12 @@ export function createTeamOrderRunner(deps = {}) {
     }
 
     async function confirmSettlementTruth(before, error, rejected) {
+      resultInDoubt = {
+        action: "settle",
+        before,
+        syncValue: currentSync,
+        safety,
+      };
       append({
         action: "failure",
         status: rejected ? "server-rejected" : "timeout",
@@ -713,6 +924,12 @@ export function createTeamOrderRunner(deps = {}) {
       });
       const refreshed = await refreshTruthOnce("settle", before);
       if (refreshed.kind === "stop") return refreshed;
+      if (refreshed.kind === "refresh-error") {
+        resultInDoubt.syncValue = currentSync;
+        resultInDoubt.safety = safety;
+        return { kind: "in-doubt", reason: "result-in-doubt" };
+      }
+      resultInDoubt = null;
       const after = summarize(currentSync, config, context);
       if (after.effectiveStatus !== 3) {
         append({
@@ -779,12 +996,12 @@ export function createTeamOrderRunner(deps = {}) {
     function activeLimitReason(before) {
       observeServerDeadline(before);
       const currentMonotonicMs = monotonicMs();
-      if (currentMonotonicMs >= hardDeadlineMonotonicMs) {
+      if (currentMonotonicMs >= safety.hardDeadlineMonotonicMs) {
         return "hard-timeout";
       }
       if (
-        serverDeadlineMonotonicMs != null
-        && currentMonotonicMs >= serverDeadlineMonotonicMs
+        safety.serverDeadlineMonotonicMs != null
+        && currentMonotonicMs >= safety.serverDeadlineMonotonicMs
       ) {
         return "server-window-ended";
       }
@@ -794,7 +1011,7 @@ export function createTeamOrderRunner(deps = {}) {
       ) {
         return "order-max-reached";
       }
-      if (requestCount >= TEAM_ORDER_LIMITS.maxRequests) {
+      if (safety.requestCount >= TEAM_ORDER_LIMITS.maxRequests) {
         return "request-limit";
       }
       return null;
@@ -805,6 +1022,7 @@ export function createTeamOrderRunner(deps = {}) {
       monotonicMs,
       sleep,
       beforeWait: externalStopReason,
+      timestamps: () => safety.refreshTimestamps,
     });
 
     async function finishWith(reason) {
@@ -816,6 +1034,27 @@ export function createTeamOrderRunner(deps = {}) {
     try {
       result.handled = true;
       ensureArchive();
+
+      if (resultInDoubt) {
+        const pending = resultInDoubt;
+        currentSync = pending.syncValue || currentSync;
+        result.syncValue = currentSync;
+        safety = pending.safety || safety;
+        const refreshed = await refreshTruthOnce(
+          pending.action,
+          pending.before,
+        );
+        if (refreshed.kind === "stop") {
+          recordStop(refreshed.reason, pending.before);
+          return finishWith(refreshed.reason);
+        }
+        if (refreshed.kind === "refresh-error") {
+          resultInDoubt.syncValue = currentSync;
+          resultInDoubt.safety = safety;
+          return finishWith("result-in-doubt");
+        }
+        resultInDoubt = null;
+      }
 
       if (storedOrder) {
         const before = summarize(currentSync, config, context);
@@ -829,7 +1068,7 @@ export function createTeamOrderRunner(deps = {}) {
           recordStop(restored.reason, before);
           return finishWith(restored.reason);
         }
-        if (restored.kind === "resynced") {
+        if (restored.kind === "resynced" || restored.kind === "in-doubt") {
           return finishWith(restored.reason);
         }
         if (restored.kind === "failed") {
@@ -876,14 +1115,18 @@ export function createTeamOrderRunner(deps = {}) {
             recordStop(accepted.reason, before);
             return finishWith(accepted.reason);
           }
-          if (accepted.kind === "resynced" || accepted.kind === "failed") {
+          if (
+            accepted.kind === "resynced"
+            || accepted.kind === "in-doubt"
+            || accepted.kind === "failed"
+          ) {
             return finishWith(accepted.reason);
           }
           if (!accepted.changed) {
-            sameStateCount += 1;
+            safety.sameStateCount += 1;
             return finishWith("accept-unconfirmed");
           }
-          sameStateCount = 0;
+          safety.sameStateCount = 0;
           continue;
         }
 
@@ -898,7 +1141,11 @@ export function createTeamOrderRunner(deps = {}) {
             recordStop(settled.reason, before);
             return finishWith(settled.reason);
           }
-          if (settled.kind === "settlement" || settled.kind === "failed") {
+          if (
+            settled.kind === "settlement"
+            || settled.kind === "in-doubt"
+            || settled.kind === "failed"
+          ) {
             return finishWith(settled.reason);
           }
           return finishWith(
@@ -971,7 +1218,7 @@ export function createTeamOrderRunner(deps = {}) {
           recordStop(outcome.reason, before);
           return finishWith(outcome.reason);
         }
-        if (outcome.kind === "resynced") {
+        if (outcome.kind === "resynced" || outcome.kind === "in-doubt") {
           const afterResync = summarize(currentSync, config, context);
           if (stateSignature(afterResync) !== stateSignature(before)) {
             if (action === "submit") result.submittedCount += 1;
@@ -984,12 +1231,12 @@ export function createTeamOrderRunner(deps = {}) {
         }
 
         if (outcome.changed) {
-          sameStateCount = 0;
+          safety.sameStateCount = 0;
           if (action === "submit") result.submittedCount += 1;
           if (action === "refresh") result.refreshedCount += 1;
         } else {
-          sameStateCount += 1;
-          if (sameStateCount >= TEAM_ORDER_LIMITS.maxSameState) {
+          safety.sameStateCount += 1;
+          if (safety.sameStateCount >= TEAM_ORDER_LIMITS.maxSameState) {
             recordStop("same-state-limit", outcome.after);
             return finishWith("same-state-limit");
           }
@@ -1010,21 +1257,30 @@ export function createTeamOrderRunner(deps = {}) {
       }
       if (archive && !archiveQuarantined) {
         const finalSummary = summarize(currentSync, config, context);
-        archiveFinishValue = {
-          finalStatus: finalStatusFor(result.finalReason),
-          finalOrderNum: finalSummary.orderNum,
-          multiplier:
-            getOrder(currentSync)?.magnification
-            ?? getOrder(currentSync)?.multiplier
-            ?? null,
-          reward: getOrder(currentSync)?.rwd ?? null,
-          stopReason: result.finalReason,
-        };
+        archiveFinishValue = shouldFinishArchive(result.finalReason)
+          ? {
+              finalStatus: finalStatusFor(result.finalReason),
+              finalOrderNum: finalSummary.orderNum,
+              multiplier:
+                getOrder(currentSync)?.magnification
+                ?? getOrder(currentSync)?.multiplier
+                ?? null,
+              reward: getOrder(currentSync)?.rwd ?? null,
+              stopReason: result.finalReason,
+            }
+          : null;
         archiveCloseRequested = true;
         archiveCloseDeadlineMs =
-          archiveMonotonicMs() + ARCHIVE_CALL_TIMEOUT_MS;
+          archiveMonotonicMs() + archiveCallTimeoutMs;
         queueArchiveWork();
         await waitForArchiveClose();
+      }
+      if (
+        !resultInDoubt
+        && result.finalReason === "server-ended"
+        && summarize(currentSync, config, context).effectiveStatus === 0
+      ) {
+        challengeSafety = null;
       }
     }
   }

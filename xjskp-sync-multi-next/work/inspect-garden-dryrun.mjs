@@ -4558,6 +4558,7 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       if (process.env.AUTO_HANDLE_TEAM_ORDERS === "0") {
         return {
           ready: false,
+          realValidated: false,
           enabled: false,
           reason: "disabled",
         };
@@ -4565,6 +4566,7 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       if (configError) {
         return {
           ready: false,
+          realValidated: false,
           enabled: true,
           configReady: false,
           reason: "config-load-failed",
@@ -4710,7 +4712,7 @@ async function autoSubmitSpecialOrders(
     teamOrderCapability,
   });
   const actions = getAutoSubmitOrderActions(orderStatus, {
-    teamOrderReady: teamOrderCapability.ready === true,
+    teamOrderCapability,
   });
   console.log(JSON.stringify({
     step: "specialOrderSubmitPlan",

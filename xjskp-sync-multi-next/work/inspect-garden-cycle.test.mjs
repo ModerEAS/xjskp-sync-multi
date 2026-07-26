@@ -4723,7 +4723,7 @@ test("per-order team checkpoints rethrow fatal errors before later resident-orde
             cntMap: {
               105: {
                 type: 105,
-                tdyCnt: orderKind === "special" ? 99 : 0,
+                tdyCnt: orderKind === "special" ? 98 : 0,
                 rTime: "2026-07-24T01:00:00.000Z",
               },
               109: {
@@ -4926,7 +4926,7 @@ test("real team runtime stops per-order fatal checkpoints before resync or later
             cntMap: {
               105: {
                 type: 105,
-                tdyCnt: orderKind === "special" ? 99 : 0,
+                tdyCnt: orderKind === "special" ? 98 : 0,
                 rTime: "2026-07-24T01:00:00.000Z",
               },
               109: {
