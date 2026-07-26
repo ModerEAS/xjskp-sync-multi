@@ -94,6 +94,53 @@ test("system API rejects encoded profile ids and traversal log names", async () 
   }
 });
 
+test("team order artifact routes paginate one profile and reject traversal", async () => {
+  const fixture = await createGuardedServerFixture({ localRequestToken: "test-local-token" });
+  const p1Dir = path.join(fixture.runtimeDir, "status", "p1", "team-orders");
+  const p2Dir = path.join(fixture.runtimeDir, "status", "p2", "team-orders");
+  const p1HtmlName = "team-order-20260724T000000000Z-aaaaaaaaaaaaaaaaaaaaaaaa.html";
+  const p2HtmlName = "team-order-20260725T000000000Z-bbbbbbbbbbbbbbbbbbbbbbbb.html";
+  try {
+    await mkdir(p1Dir, { recursive: true });
+    await mkdir(p2Dir, { recursive: true });
+    await writeFile(path.join(p1Dir, "aaaaaaaaaaaaaaaaaaaaaaaa.json"), JSON.stringify({
+      runId: "aaaaaaaaaaaaaaaaaaaaaaaa",
+      profileId: "p1",
+      startedAt: "2026-07-24T00:00:00.000Z",
+      finishedAt: null,
+      finalStatus: "running",
+      htmlFile: p1HtmlName,
+    }), "utf8");
+    await writeFile(path.join(p1Dir, p1HtmlName), "<h1>p1 archive</h1>", "utf8");
+    await writeFile(path.join(p1Dir, "broken.json"), "{broken", "utf8");
+    await writeFile(path.join(p2Dir, "bbbbbbbbbbbbbbbbbbbbbbbb.json"), JSON.stringify({
+      runId: "bbbbbbbbbbbbbbbbbbbbbbbb",
+      profileId: "p2",
+      startedAt: "2026-07-25T00:00:00.000Z",
+      finishedAt: "2026-07-25T00:01:00.000Z",
+      finalStatus: "completed",
+      htmlFile: p2HtmlName,
+    }), "utf8");
+    await writeFile(path.join(p2Dir, p2HtmlName), "<h1>p2 secret</h1>", "utf8");
+
+    const listedRsp = await fetch(`${fixture.base}/api/profiles/p1/team-orders?page=1&pageSize=20`);
+    assert.equal(listedRsp.status, 200);
+    const listed = await listedRsp.json();
+    assert.equal(listed.total, 2);
+    assert.equal(listed.items.some((item) => item.profileId === "p2"), false);
+    assert.equal(listed.items.some((item) => item.readError === true), true);
+
+    const artifactRsp = await fetch(`${fixture.base}/artifacts/p1/team-orders/${p1HtmlName}`);
+    assert.equal(artifactRsp.status, 200);
+    assert.equal(await artifactRsp.text(), "<h1>p1 archive</h1>");
+
+    const traversalRsp = await fetch(`${fixture.base}/artifacts/p1/team-orders/..%2Fp2%2Fsecret.html`);
+    assert.equal(traversalRsp.status, 400);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("system server rejects invalid Host before API, artifact, and static dispatch", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-host-guard-"));
   const publicDir = path.join(dir, "public");
@@ -1141,6 +1188,7 @@ test("system API validate reports missing server only after a successful orders 
 
 async function createGuardedServerFixture(options = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-guarded-server-"));
+  const runtimeDir = path.join(dir, "runtime");
   const stopCalls = [];
   const profileStore = {
     listProfiles: async () => [],
@@ -1159,7 +1207,7 @@ async function createGuardedServerFixture(options = {}) {
   };
   const server = createSystemServer({
     rootDir: dir,
-    runtimeDir: path.join(dir, "runtime"),
+    runtimeDir,
     profileStore,
     runner,
     localRequestToken: options.localRequestToken,
@@ -1171,6 +1219,7 @@ async function createGuardedServerFixture(options = {}) {
   await server.listen(0);
   return {
     base: `http://127.0.0.1:${server.port}`,
+    runtimeDir,
     stopCalls,
     async close() {
       await server.close().catch(() => {});

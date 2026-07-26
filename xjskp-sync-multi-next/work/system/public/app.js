@@ -41,6 +41,12 @@ const state = {
   gardenData: null,
   orderData: null,
   logs: [],
+  teamOrders: {
+    items: [],
+    page: 1,
+    pageSize: 20,
+    total: 0,
+  },
   validationError: null,
   pendingAction: null,
 };
@@ -68,6 +74,8 @@ on("ordersButton", "click", () => guarded(() => runProfileAction("orders")));
 on("closeSystemButton", "click", () => guarded(closeSystem));
 on("stopLegacyButton", "click", () => guarded(stopLegacy));
 on("takeoverButton", "click", () => guarded(takeoverLegacy));
+on("teamOrderPrevButton", "click", () => guarded(() => loadTeamOrderPage(state.teamOrders.page - 1)));
+on("teamOrderNextButton", "click", () => guarded(() => loadTeamOrderPage(state.teamOrders.page + 1)));
 
 document.querySelectorAll("[data-queue-tab]").forEach((button) => {
   button.addEventListener("click", () => {
@@ -132,6 +140,7 @@ async function refreshAll() {
       gardenData: null,
       orderData: null,
       logs: [],
+      teamOrders: emptyTeamOrderPage(),
     };
   const snapshot = {
     runtime,
@@ -147,17 +156,39 @@ async function refreshAll() {
 }
 
 async function loadProfileStatus(profileId) {
-  Object.assign(state, await fetchProfileStatus(profileId));
+  const generation = beginRefreshGeneration();
+  const profileStatus = await fetchProfileStatus(profileId);
+  if (!isCurrentRefreshGeneration(generation) || state.selectedProfileId !== profileId) return false;
+  Object.assign(state, profileStatus);
+  return true;
 }
 
 async function fetchProfileStatus(profileId) {
-  const status = await api(`/api/profiles/${encodeURIComponent(profileId)}/status`);
+  const encodedProfileId = encodeURIComponent(profileId);
+  const [status, teamOrders] = await Promise.all([
+    api(`/api/profiles/${encodedProfileId}/status`),
+    api(`/api/profiles/${encodedProfileId}/team-orders?page=1&pageSize=20`),
+  ]);
   return {
     status: status.summary || null,
     gardenData: status.gardenStatus?.data || null,
     orderData: status.orderStatus?.data || null,
     logs: status.logs || status.summary?.logs || [],
+    teamOrders,
   };
+}
+
+async function loadTeamOrderPage(page) {
+  const profileId = state.selectedProfileId;
+  if (!profileId) return false;
+  const generation = beginRefreshGeneration();
+  const teamOrders = await api(
+    `/api/profiles/${encodeURIComponent(profileId)}/team-orders?page=${encodeURIComponent(page)}&pageSize=${encodeURIComponent(state.teamOrders.pageSize)}`,
+  );
+  if (!isCurrentRefreshGeneration(generation) || state.selectedProfileId !== profileId) return false;
+  state.teamOrders = teamOrders;
+  renderTeamOrders();
+  return true;
 }
 
 function beginRefreshGeneration() {
@@ -447,6 +478,7 @@ function renderAll() {
   renderQueue();
   renderAccountLevelSummary();
   renderArtifactLinks();
+  renderTeamOrders();
 }
 
 function renderRuntime() {
@@ -499,10 +531,12 @@ function renderProfiles() {
   }).join("");
   for (const card of document.querySelectorAll(".profile-card")) {
     card.addEventListener("click", () => {
-      state.selectedProfileId = card.dataset.profileId;
+      const profileId = card.dataset.profileId;
+      state.selectedProfileId = profileId;
       state.validationError = null;
       guarded(async () => {
-        await loadProfileStatus(state.selectedProfileId);
+        const loaded = await loadProfileStatus(profileId);
+        if (!loaded) return;
         renderAll();
       });
     });
@@ -1169,6 +1203,77 @@ function renderArtifactLinks() {
     <a href="${artifactUrl("garden-status.json")}" target="_blank" rel="noreferrer">状态 JSON</a>
     <a href="${artifactUrl("order-status.json")}" target="_blank" rel="noreferrer">订单 JSON</a>
   `;
+}
+
+function renderTeamOrders() {
+  const profile = currentProfile();
+  const page = state.teamOrders || emptyTeamOrderPage();
+  const items = Array.isArray(page.items)
+    ? page.items.filter((item) => item?.readError === true || item?.profileId === state.selectedProfileId)
+    : [];
+  const current = items.find((item) => !item.readError && !item.finishedAt) || null;
+  const recent = items.find((item) => !item.readError && item.finishedAt) || null;
+  $("teamOrderCurrent").innerHTML = renderTeamOrderHighlight(profile, current, "当前没有进行中的挑战");
+  $("teamOrderRecent").innerHTML = renderTeamOrderHighlight(profile, recent, "暂无已结束挑战");
+  $("teamOrderArchiveList").innerHTML = items.length
+    ? items.map((item) => renderTeamOrderArchiveItem(profile, item)).join("")
+    : `<div class="empty-state">当前账号暂无组团订单归档。</div>`;
+
+  const pageSize = Math.max(1, Number(page.pageSize) || 20);
+  const currentPage = Math.max(1, Number(page.page) || 1);
+  const total = Math.max(0, Number(page.total) || 0);
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  $("teamOrderPageText").textContent = `第 ${currentPage} / ${pageCount} 页，共 ${total} 条`;
+  $("teamOrderPrevButton").disabled = !profile || currentPage <= 1;
+  $("teamOrderNextButton").disabled = !profile || currentPage >= pageCount;
+}
+
+function renderTeamOrderHighlight(profile, item, emptyText) {
+  if (!profile || !item) return `<span>${escapeHtml(emptyText)}</span>`;
+  const status = item.finishedAt ? (item.finalStatus || "已结束") : "进行中";
+  const time = item.finishedAt || item.startedAt || "-";
+  return `
+    <span>${escapeHtml(status)}</span>
+    <small>${escapeHtml(formatDateTime(time))}</small>
+    ${renderTeamOrderLink(profile, item, "查看归档")}
+  `;
+}
+
+function renderTeamOrderArchiveItem(profile, item) {
+  if (item.readError) {
+    return `
+      <article class="team-order-archive-item read-error">
+        <div><strong>${escapeHtml(item.runId || "未知归档")}</strong><span>读取失败</span></div>
+        <small>归档 JSON 已损坏，其他记录仍可查看。</small>
+      </article>
+    `;
+  }
+  const status = item.finishedAt ? (item.finalStatus || "已结束") : "进行中";
+  return `
+    <article class="team-order-archive-item">
+      <div>
+        <strong>${escapeHtml(item.runId || "未知挑战")}</strong>
+        <span>${escapeHtml(status)}</span>
+      </div>
+      <small>${escapeHtml(formatDateTime(item.startedAt))}</small>
+      ${renderTeamOrderLink(profile, item, "打开 HTML")}
+    </article>
+  `;
+}
+
+function renderTeamOrderLink(profile, item, label) {
+  if (!profile || !item?.htmlName) return `<span class="muted">HTML 不可用</span>`;
+  const href = `/artifacts/${encodeURIComponent(profile.id)}/team-orders/${encodeURIComponent(item.htmlName)}`;
+  return `<a href="${href}" target="_blank" rel="noreferrer">${escapeHtml(label)}</a>`;
+}
+
+function emptyTeamOrderPage() {
+  return {
+    items: [],
+    page: 1,
+    pageSize: 20,
+    total: 0,
+  };
 }
 
 function chooseProfile() {

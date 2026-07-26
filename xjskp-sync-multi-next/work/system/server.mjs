@@ -10,6 +10,7 @@ import { createAutomationRunner } from "./process-manager.mjs";
 import { createProfileOperationCoordinator } from "./profile-operation-coordinator.mjs";
 import { createProfileStore, normalizeProfileSettings } from "./profile-store.mjs";
 import { createRuntimeSettingsStore } from "./runtime-settings-store.mjs";
+import { isSafeTeamOrderHtmlName, listTeamOrderArtifacts } from "./team-order-artifacts.mjs";
 import {
   clearServerLock,
   readServerLock,
@@ -175,7 +176,7 @@ export function createSystemServer(options = {}) {
       return;
     }
 
-    const profileRoute = url.pathname.match(/^\/api\/profiles\/([^/]+)\/(start|stop|once|orders|status|logs|reset|validate|settings)\/?$/);
+    const profileRoute = url.pathname.match(/^\/api\/profiles\/([^/]+)\/(start|stop|once|orders|status|logs|reset|validate|settings|team-orders)\/?$/);
     if (!profileRoute) {
       sendJson(res, 404, { error: "NOT_FOUND", message: "Unknown API route" });
       return;
@@ -268,6 +269,15 @@ export function createSystemServer(options = {}) {
         return;
       }
       sendJson(res, 200, { profile: await profileStore.resetCredentials(profileId) });
+      return;
+    }
+
+    if (req.method === "GET" && action === "team-orders") {
+      const teamOrderDir = resolveWithinRoot(runtimeDir, "status", profileId, "team-orders");
+      sendJson(res, 200, await listTeamOrderArtifacts(teamOrderDir, {
+        page: url.searchParams.get("page"),
+        pageSize: url.searchParams.get("pageSize"),
+      }));
       return;
     }
 
@@ -605,6 +615,12 @@ export function createSystemServer(options = {}) {
     if (kind === "logs") {
       if (!isSafeLogName(name)) throw invalidPathParameter("Invalid log file name");
       filePath = resolveWithinRoot(runtimeDir, "logs", safeProfileId, name);
+    }
+    if (kind === "team-orders") {
+      if (parts.length !== 4 || !isSafeTeamOrderHtmlName(name)) {
+        throw invalidPathParameter("Invalid team order artifact file name");
+      }
+      filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "team-orders", name);
     }
     if (!filePath) {
       sendText(res, 404, "Not found", "text/plain; charset=utf-8");

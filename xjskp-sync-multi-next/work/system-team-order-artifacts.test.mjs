@@ -1,0 +1,274 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+const artifactModule = await import("./system/team-order-artifacts.mjs").catch(() => ({}));
+const { isSafeTeamOrderHtmlName, listTeamOrderArtifacts } = artifactModule;
+
+test("listTeamOrderArtifacts returns newest files with bounded pagination", async (t) => {
+  assert.equal(typeof listTeamOrderArtifacts, "function");
+  const dir = await mkdtemp(path.join(tmpdir(), "team-order-artifacts-page-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (let index = 1; index <= 5; index += 1) {
+    const runId = `run-${index}`;
+    await writeFile(path.join(dir, `${runId}.json`), JSON.stringify({
+      runId,
+      profileId: "p1",
+      startedAt: `2026-07-2${index}T00:00:00.000Z`,
+      finishedAt: `2026-07-2${index}T00:01:00.000Z`,
+      finalStatus: "completed",
+      htmlFile: `team-order-2026072${index}T000000000Z-aaaaaaaaaaaaaaaaaaaaaaaa.html`,
+    }), "utf8");
+  }
+
+  const page = await listTeamOrderArtifacts(dir, { page: 2, pageSize: 2 });
+
+  assert.deepEqual(page.items.map((item) => item.runId), ["run-3", "run-2"]);
+  assert.equal(page.page, 2);
+  assert.equal(page.pageSize, 2);
+  assert.equal(page.total, 5);
+
+  const bounded = await listTeamOrderArtifacts(dir, { page: -100, pageSize: 500 });
+  assert.equal(bounded.page, 1);
+  assert.equal(bounded.pageSize, 50);
+
+  const defaults = await listTeamOrderArtifacts(dir, { page: null, pageSize: null });
+  assert.equal(defaults.page, 1);
+  assert.equal(defaults.pageSize, 20);
+});
+
+test("listTeamOrderArtifacts keeps a damaged ledger as a readError item", async (t) => {
+  assert.equal(typeof listTeamOrderArtifacts, "function");
+  const dir = await mkdtemp(path.join(tmpdir(), "team-order-artifacts-damaged-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(path.join(dir, "broken-run.json"), "{not-json", "utf8");
+
+  const page = await listTeamOrderArtifacts(dir, { page: 1, pageSize: 20 });
+
+  assert.equal(page.total, 1);
+  assert.equal(page.items[0].runId, "broken-run");
+  assert.equal(page.items[0].readError, true);
+  assert.equal(page.items[0].htmlName, null);
+});
+
+test("isSafeTeamOrderHtmlName accepts only the strict archive HTML shape", () => {
+  assert.equal(typeof isSafeTeamOrderHtmlName, "function");
+  assert.equal(
+    isSafeTeamOrderHtmlName("team-order-20260724T000000000Z-abcdef0123456789abcdef01.html"),
+    true,
+  );
+  for (const name of [
+    "../secret.html",
+    "team-order-20260724T000000000Z-abcdef0123456789abcdef0.html",
+    "team-order-20260724T000000000Z-abcdef0123456789abcdef01.htm",
+    "team-order-2026-07-24T000000000Z-abcdef0123456789abcdef01.html",
+  ]) {
+    assert.equal(isSafeTeamOrderHtmlName(name), false, name);
+  }
+});
+
+test("system UI keeps the newest selected profile when team-order responses finish out of order", async (t) => {
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  const originalSetInterval = globalThis.setInterval;
+  const document = new FakeDocument();
+  const pending = new Map();
+  let raceMode = false;
+  globalThis.document = document;
+  globalThis.setInterval = () => 0;
+  globalThis.fetch = async (url) => {
+    const pathname = String(url);
+    if (raceMode) {
+      const match = pathname.match(/^\/api\/profiles\/(p1|p2)\/(status|team-orders)/);
+      if (match) {
+        const key = `${match[1]}:${match[2]}`;
+        const request = deferred();
+        pending.set(key, request);
+        return request.promise;
+      }
+    }
+    if (pathname === "/api/runtime") {
+      return jsonResponse({ activeTasks: [], activeByProfile: {}, lastTaskExits: {}, runningCount: 0 });
+    }
+    if (pathname === "/api/profiles") {
+      return jsonResponse({
+        profiles: [
+          { id: "p1", label: "P1", hasCredentials: true, settings: {} },
+          { id: "p2", label: "P2", hasCredentials: true, settings: {} },
+        ],
+      });
+    }
+    if (pathname === "/api/migration/legacy-credentials") {
+      return jsonResponse({ exists: false, complete: false });
+    }
+    if (pathname === "/api/profiles/p1/status") {
+      return jsonResponse(profileStatus("p1"));
+    }
+    if (pathname === "/api/profiles/p1/team-orders?page=1&pageSize=20") {
+      return jsonResponse(teamOrderPage("p1", "boot-p1"));
+    }
+    throw new Error(`Unexpected fetch ${pathname}`);
+  };
+  t.after(() => {
+    globalThis.document = originalDocument;
+    globalThis.fetch = originalFetch;
+    globalThis.setInterval = originalSetInterval;
+  });
+
+  await import(`./system/public/app.js?team-order-race=${Date.now()}`);
+  raceMode = true;
+  const [p1Card, p2Card] = document.profileCards;
+  p1Card.click();
+  p2Card.click();
+  await flushTasks();
+
+  assert.equal(pending.has("p1:status"), true);
+  assert.equal(pending.has("p1:team-orders"), true);
+  assert.equal(pending.has("p2:status"), true);
+  assert.equal(pending.has("p2:team-orders"), true);
+
+  pending.get("p2:status").resolve(jsonResponse(profileStatus("p2")));
+  pending.get("p2:team-orders").resolve(jsonResponse(teamOrderPage("p2", "new-p2")));
+  await flushTasks();
+  assert.match(document.getElementById("teamOrderArchiveList").innerHTML, /new-p2/);
+
+  pending.get("p1:status").resolve(jsonResponse(profileStatus("p1")));
+  pending.get("p1:team-orders").resolve(jsonResponse(teamOrderPage("p1", "stale-p1")));
+  await flushTasks();
+  assert.match(document.getElementById("teamOrderArchiveList").innerHTML, /new-p2/);
+  assert.doesNotMatch(document.getElementById("teamOrderArchiveList").innerHTML, /stale-p1/);
+  assert.match(document.getElementById("selectedProfileLabel").textContent, /P2/);
+});
+
+class FakeElement {
+  constructor(id = "", ownerDocument = null) {
+    this.id = id;
+    this.ownerDocument = ownerDocument;
+    this.dataset = {};
+    this.listeners = new Map();
+    this.classList = {
+      add() {},
+      remove() {},
+      toggle() {},
+    };
+    this.hidden = false;
+    this.disabled = false;
+    this.checked = false;
+    this.value = "";
+    this.textContent = "";
+    this._innerHTML = "";
+  }
+
+  set innerHTML(value) {
+    this._innerHTML = String(value);
+    if (this.id === "profiles") {
+      this.ownerDocument.updateProfileCards(this._innerHTML);
+    }
+  }
+
+  get innerHTML() {
+    return this._innerHTML;
+  }
+
+  addEventListener(event, handler) {
+    const handlers = this.listeners.get(event) || [];
+    handlers.push(handler);
+    this.listeners.set(event, handlers);
+  }
+
+  click() {
+    for (const handler of this.listeners.get("click") || []) {
+      handler({ target: this });
+    }
+  }
+
+  showModal() {}
+  close() {}
+}
+
+class FakeDocument {
+  constructor() {
+    this.elements = new Map();
+    this.profileCards = [];
+  }
+
+  getElementById(id) {
+    if (!this.elements.has(id)) {
+      this.elements.set(id, new FakeElement(id, this));
+    }
+    return this.elements.get(id);
+  }
+
+  querySelectorAll(selector) {
+    if (selector === ".profile-card") return this.profileCards;
+    return [];
+  }
+
+  addEventListener() {}
+
+  updateProfileCards(html) {
+    const ids = Array.from(new Set(
+      Array.from(html.matchAll(/data-profile-id="([^"]+)"/g), (match) => match[1]),
+    ));
+    this.profileCards = ids.map((profileId) => {
+      const card = new FakeElement("", this);
+      card.dataset.profileId = profileId;
+      return card;
+    });
+  }
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function jsonResponse(data, status = 200) {
+  const text = JSON.stringify(data);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    async json() {
+      return data;
+    },
+    async text() {
+      return text;
+    },
+  };
+}
+
+function profileStatus(profileId) {
+  return {
+    summary: { profileId },
+    gardenStatus: { data: null },
+    orderStatus: { data: null },
+    logs: [],
+  };
+}
+
+function teamOrderPage(profileId, runId) {
+  return {
+    page: 1,
+    pageSize: 20,
+    total: 1,
+    items: [{
+      runId,
+      profileId,
+      startedAt: "2026-07-24T00:00:00.000Z",
+      finishedAt: null,
+      finalStatus: "running",
+      htmlName: "team-order-20260724T000000000Z-aaaaaaaaaaaaaaaaaaaaaaaa.html",
+      readError: false,
+    }],
+  };
+}
+
+async function flushTasks() {
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+}
