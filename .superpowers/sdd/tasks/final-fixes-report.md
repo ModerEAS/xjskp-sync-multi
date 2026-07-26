@@ -5,6 +5,41 @@ Review base: `ba342ff`
 Branch: `codex/team-order-automation`
 Conclusion: `DONE`
 
+## 2026-07-27 final re-review correction
+
+The first final re-review did not approve the 2026-07-26 fix wave. It found
+two remaining load-bearing gaps:
+
+1. `same-state-limit` did not stop later `handle()` calls, and challenges
+   without confirmed server times did not retain their provisional safety
+   record.
+2. A successful `result-in-doubt` truth refresh could still execute the
+   `storedOrder` selected from the stale pre-refresh input.
+
+Both gaps were reproduced before production changes. Five focused tests
+failed with the expected evidence:
+
+```text
+same-state request count after the limit: 9, expected 8
+no-time pending request count: 9, expected 8
+no-time stored request count after hard deadline: 2, expected 1
+truth refresh count after hard deadline: 2, expected 1
+recovery action: takeStoredOrder, expected submitOrder from refreshed truth
+```
+
+The correction now:
+
+- retains one bounded provisional challenge safety record until a stable
+  identity is known, a different stable identity is proven, or a genuine
+  terminal state without a stored order is observed;
+- checks hard timeout and same-state limits before every team mutation and
+  before a `result-in-doubt` recovery refresh;
+- recalculates the stored-order choice after refreshed truth is installed;
+- keeps the 400-request test independent from the stricter eight-same-state
+  limit by advancing state on every simulated mutation.
+
+Focused correction tests are `5/5`; the complete runner file is `61/61`.
+
 ## Scope and safety boundary
 
 - Fixed all 3 Critical and 3 Important findings in
@@ -146,7 +181,7 @@ Finding-focused tests:
 Ten required team-order files:
 
 ```text
-380 tests, 380 pass, 0 fail
+384 tests, 384 pass, 0 fail
 ```
 
 Syntax gate:
@@ -160,7 +195,7 @@ Full suite:
 
 ```text
 npm.cmd test
-572 tests, 572 pass, 0 fail
+576 tests, 576 pass, 0 fail
 ```
 
 Safety scan:
@@ -204,7 +239,8 @@ cannot contain its own final hash.
 - The fix range contains only the eight implementation/test files above plus
   this progress ledger and report.
 - The protected user files are absent from the staged and committed range.
-- No unresolved offline regression or final-review finding remains.
+- The two follow-up final re-review findings were reproduced and corrected;
+  no unresolved offline regression remains in the verified suite.
 - Real server response shapes, error codes, rate limits, order-number
   transitions, inventory deductions, reward settlement and device usability
   are deliberately unverified. Production therefore keeps

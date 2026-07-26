@@ -458,7 +458,14 @@ export function createTeamOrderRunner(deps = {}) {
         candidateStoredOrder,
         { profileId, uid },
       );
-      if (!identityKey) return safety;
+      if (!identityKey) {
+        if (challengeSafety) {
+          safety = challengeSafety;
+        } else {
+          challengeSafety = safety;
+        }
+        return safety;
+      }
       if (challengeSafety?.identityKey === identityKey) {
         safety = challengeSafety;
         return safety;
@@ -502,7 +509,7 @@ export function createTeamOrderRunner(deps = {}) {
     }
 
     const initialSummary = summarize(currentSync, config, context);
-    const storedOrder = initialSummary.effectiveStatus === 0
+    let storedOrder = initialSummary.effectiveStatus === 0
       ? selectEarliestStoredOrder(storedOrdersOf(currentSync), nowMs())
       : null;
     if (!resultInDoubt) {
@@ -828,6 +835,13 @@ export function createTeamOrderRunner(deps = {}) {
       if (stoppedAfterArchive) {
         return { kind: "stop", reason: stoppedAfterArchive };
       }
+      const deadline = deadlineState();
+      if (deadline.reason) {
+        return { kind: "limit", reason: deadline.reason };
+      }
+      if (safety.sameStateCount >= TEAM_ORDER_LIMITS.maxSameState) {
+        return { kind: "limit", reason: "same-state-limit" };
+      }
       if (safety.requestCount >= TEAM_ORDER_LIMITS.maxRequests) {
         return { kind: "limit", reason: "request-limit" };
       }
@@ -1032,6 +1046,9 @@ export function createTeamOrderRunner(deps = {}) {
       if (safety.requestCount >= TEAM_ORDER_LIMITS.maxRequests) {
         return "request-limit";
       }
+      if (safety.sameStateCount >= TEAM_ORDER_LIMITS.maxSameState) {
+        return "same-state-limit";
+      }
       return null;
     }
 
@@ -1058,6 +1075,13 @@ export function createTeamOrderRunner(deps = {}) {
         currentSync = pending.syncValue || currentSync;
         result.syncValue = currentSync;
         safety = pending.safety || safety;
+        const pendingLimit = activeLimitReason(
+          summarize(currentSync, config, context),
+        );
+        if (pendingLimit) {
+          recordStop(pendingLimit, pending.before);
+          return finishWith(pendingLimit);
+        }
         const refreshed = await refreshTruthOnce(
           pending.action,
           pending.before,
@@ -1072,6 +1096,10 @@ export function createTeamOrderRunner(deps = {}) {
           return finishWith("result-in-doubt");
         }
         resultInDoubt = null;
+        const refreshedSummary = summarize(currentSync, config, context);
+        storedOrder = refreshedSummary.effectiveStatus === 0
+          ? selectEarliestStoredOrder(storedOrdersOf(currentSync), nowMs())
+          : null;
       }
 
       if (storedOrder) {
@@ -1297,6 +1325,7 @@ export function createTeamOrderRunner(deps = {}) {
         !resultInDoubt
         && result.finalReason === "server-ended"
         && summarize(currentSync, config, context).effectiveStatus === 0
+        && !selectEarliestStoredOrder(storedOrdersOf(currentSync), nowMs())
       ) {
         challengeSafety = null;
       }
