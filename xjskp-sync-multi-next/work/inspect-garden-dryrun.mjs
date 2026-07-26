@@ -633,12 +633,91 @@ async function throwIfAutomationStopped(options = {}) {
   if (request) throw createUserStoppedError(request.reason);
 }
 
+async function waitForAutomationDelay(milliseconds, options = {}) {
+  const waitFn = options.waitFn || wait;
+  const nowFn = options.delayNowFn || Date.now;
+  const stopPath = options.stopPath || process.env.TEAM_ORDER_STOP_PATH;
+  const deadline = nowFn() + Math.max(0, Number(milliseconds) || 0);
+  while (true) {
+    await throwIfAutomationStopped(options);
+    const remainingMs = Math.max(0, deadline - nowFn());
+    if (remainingMs <= 0) return;
+    const waitMs = stopPath ? Math.min(50, remainingMs) : remainingMs;
+    let onAbort = null;
+    const aborted = options.signal
+      ? new Promise((_, reject) => {
+        onAbort = () => reject(createUserStoppedError(options.signal.reason || "user-stop"));
+        options.signal.addEventListener("abort", onAbort, { once: true });
+        if (options.signal.aborted) onAbort();
+      })
+      : null;
+    try {
+      if (aborted) {
+        await Promise.race([Promise.resolve().then(() => waitFn(waitMs)), aborted]);
+      } else {
+        await waitFn(waitMs);
+      }
+    } finally {
+      if (onAbort) options.signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
+async function runAtAutomationRequestBoundary(options, request, onStop = null) {
+  await throwIfAutomationStopped(options);
+  const outcome = Promise.resolve()
+    .then(request)
+    .then(
+      (value) => ({ kind: "value", value }),
+      (error) => ({ kind: "error", error }),
+    );
+  const stopPath = options.stopPath || process.env.TEAM_ORDER_STOP_PATH;
+  let onAbort = null;
+  const aborted = options.signal
+    ? new Promise((resolve) => {
+      onAbort = () => resolve({
+        kind: "stop",
+        error: createUserStoppedError(options.signal.reason || "user-stop"),
+      });
+      options.signal.addEventListener("abort", onAbort, { once: true });
+      if (options.signal.aborted) onAbort();
+    })
+    : null;
+  try {
+    while (true) {
+      const candidates = [outcome];
+      if (aborted) candidates.push(aborted);
+      if (stopPath) candidates.push(wait(50).then(() => null));
+      const settled = await Promise.race(candidates);
+      if (!settled) {
+        await throwIfAutomationStopped(options);
+        continue;
+      }
+      if (settled.kind !== "value") throw settled.error;
+      await throwIfAutomationStopped(options);
+      return settled.value;
+    }
+  } catch (error) {
+    if (isUserStoppedError(error)) {
+      try {
+        onStop?.();
+      } catch {}
+    }
+    throw error;
+  } finally {
+    if (onAbort) options.signal.removeEventListener("abort", onAbort);
+  }
+}
+
 function createStopGuardedWs(ws, options = {}) {
   return {
     ...ws,
     async request(...args) {
-      await throwIfAutomationStopped(options);
-      return await ws.request(...args);
+      return await runAtAutomationRequestBoundary(
+        options,
+        () => ws.request(...args),
+        () => ws.close?.(),
+      );
     },
     close() {
       return ws.close?.();
@@ -3990,7 +4069,11 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
     const customerOrderDueInMs = getCustomerOrderGenerationDuringWaitDueInMs(next, nowMs, lastCustomerOrderGenerationAttemptAtMs, customerOrderRetryIntervalMs);
     const waitMs = Math.min(remainingMs, dueInMs, statusDueInMs, assetSyncDueInMs, customerOrderDueInMs);
     if (waitMs > 0 || remainingMs <= 0) {
-      await waitFn(waitMs);
+      await waitForAutomationDelay(waitMs, {
+        ...options,
+        waitFn,
+        delayNowFn: nowFn,
+      });
     }
     await throwIfAutomationStopped(options);
     const afterWaitMs = nowFn();
@@ -4108,8 +4191,12 @@ function shouldGenerateCustomerOrdersDuringWait(syncValue, nowMs, lastAttemptAtM
 }
 
 async function finalizeUserStopped(syncValue, teamOrderRuntime, options = {}) {
-  teamOrderRuntime?.requestStop("user-stop");
-  await teamOrderRuntime?.flush();
+  if (typeof teamOrderRuntime?.finalizeUserStop === "function") {
+    await teamOrderRuntime.finalizeUserStop(syncValue);
+  } else {
+    teamOrderRuntime?.requestStop("user-stop");
+    await teamOrderRuntime?.flush();
+  }
   writeStatusDocuments(syncValue, {
     step: "userStopped",
     cycle: options.cycle ?? null,
@@ -4140,11 +4227,17 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
   let config = null;
   let configError = null;
   let fatalError = null;
-  try {
-    config = loadTeamOrderConfig();
-  } catch (err) {
-    configError = err;
+  if (options.teamOrderConfig) {
+    config = options.teamOrderConfig;
+  } else {
+    try {
+      config = loadTeamOrderConfig();
+    } catch (err) {
+      configError = err;
+    }
   }
+  let latestSyncValue = syncValue;
+  let latestContext = {};
 
   const rememberFatalError = (err) => {
     if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) {
@@ -4191,14 +4284,42 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       }
     },
     getExperienceGuard: (currentSync) => summarizeExperienceGuard(currentSync),
-    createArchive: (identity) => createTeamOrderArchive({
-      statusDir: process.env.STATUS_DOC_DIR || "outputs",
-      profileId: identity.profileId,
-      uid: identity.uid,
-      runId: createTeamOrderRunId(identity),
-      label: process.env.PROFILE_NAME || "",
-      serverIdx: syncValue?.$loginServerIdx ?? "",
-    }),
+    createArchive: (identity) => {
+      const archiveFactory = options.createTeamOrderArchive || createTeamOrderArchive;
+      const archive = archiveFactory({
+        statusDir: options.statusDir || process.env.STATUS_DOC_DIR || "outputs",
+        profileId: identity.profileId,
+        uid: identity.uid,
+        runId: createTeamOrderRunId(identity),
+        label: process.env.PROFILE_NAME || "",
+        serverIdx: latestSyncValue?.$loginServerIdx ?? "",
+      });
+      return {
+        start: (value) => archive.start(value),
+        append(value) {
+          if (value?.reason !== "user-stop") {
+            return archive.append(value);
+          }
+          return archive.append({
+            ...value,
+            status: "user-stopped",
+            reason: "user-stopped",
+            message: "用户停止",
+          });
+        },
+        finish(value) {
+          if (value?.stopReason !== "user-stop") {
+            return archive.finish(value);
+          }
+          return archive.finish({
+            ...value,
+            finalStatus: "user-stopped",
+            stopReason: "用户停止",
+          });
+        },
+        flush: () => archive.flush(),
+      };
+    },
     nowMs: () => Date.now(),
     monotonicMs: () => performance.now(),
     sleep: wait,
@@ -4255,6 +4376,25 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     requestStop(reason = "user-stop") {
       runner.requestStop(reason);
     },
+    handle(currentSync, context = {}) {
+      latestSyncValue = currentSync;
+      latestContext = context;
+      return runner.handle(currentSync, context);
+    },
+    async finalizeUserStop(currentSync = latestSyncValue) {
+      runner.requestStop("user-stop");
+      if (currentSync?.orderTeamTot?.orderTeam != null) {
+        latestSyncValue = currentSync;
+        await runner.handle(currentSync, {
+          ...latestContext,
+          trigger: latestContext.trigger || "user-stop",
+          config,
+          capability: latestContext.capability || { ready: true },
+          experienceGuard: summarizeExperienceGuard(currentSync),
+        });
+      }
+      await runner.flush();
+    },
     async flush() {
       await runner.flush();
       options.signal?.removeEventListener("abort", onAbort);
@@ -4292,7 +4432,10 @@ async function handleTeamOrderCheckpoint(ws, gsToken, syncValue, context = {}) {
     };
   }
 
-  const result = await runtime.runner.handle(syncValue, {
+  const handle = typeof runtime.handle === "function"
+    ? runtime.handle.bind(runtime)
+    : runtime.runner.handle.bind(runtime.runner);
+  const result = await handle(syncValue, {
     ...context,
     config: runtime.config,
     capability,
@@ -8887,11 +9030,19 @@ async function openGameWsSession(gsInfo, gsLoginArg, previousSyncValue = null, o
   const connectStep = options.connectStep || "wsConnect";
   const loginStep = options.loginStep || "gsLogin";
   const debugLabel = options.debugLabel || loginStep;
-  const ws = new GameWs(`wss://${gsInfo.host}:${gsInfo.port_ssl}`);
-  await ws.connect();
+  const wsFactory = options.wsFactory || ((url) => new GameWs(url));
+  const ws = wsFactory(`wss://${gsInfo.host}:${gsInfo.port_ssl}`);
+  await runAtAutomationRequestBoundary(
+    options,
+    () => ws.connect(),
+    () => ws.close?.(),
+  );
   console.log(JSON.stringify({ step: connectStep, ok: true }));
 
-  const gsLoginRaw = await ws.request("gs.index.login", gsLoginArg, null);
+  const gsLoginRaw = await runAtAutomationRequestBoundary(
+    options,
+    () => ws.request("gs.index.login", gsLoginArg, null),
+  );
   const gsLoginRsp = washResponse(gsLoginRaw);
   if (gsLoginRsp.errMsg) throw new Error(`GS login err: ${JSON.stringify(gsLoginRsp.errMsg)}`);
   const gsLoginValue = gsLoginRsp.value;
@@ -8912,7 +9063,11 @@ async function openGameWsSession(gsInfo, gsLoginArg, previousSyncValue = null, o
     usrId: gsLoginValue?.$usrTot?.data?.id || gsLoginValue?.$usrTot?.usr?.id,
     gsTokenLen: String(gsToken).length,
   }));
-  return { ws, gsToken, syncValue };
+  return {
+    ws: createStopGuardedWs(ws, options),
+    gsToken,
+    syncValue,
+  };
 }
 
 function getWsReconnectRetryDelayMs(env = process.env) {
@@ -8946,6 +9101,7 @@ async function reopenGameWsSessionWithRetry(options = {}) {
 
   let attempt = 0;
   while (true) {
+    await throwIfAutomationStopped(options);
     attempt++;
     console.log(JSON.stringify({ step: "wsReconnectStart", cycle, reason, attempt }));
     try {
@@ -8953,7 +9109,10 @@ async function reopenGameWsSessionWithRetry(options = {}) {
         connectStep,
         loginStep,
         debugLabel,
+        signal: options.signal,
+        stopPath: options.stopPath,
       });
+      await throwIfAutomationStopped(options);
       let refreshedSyncValue = reopened.syncValue;
       try {
         refreshedSyncValue = await refreshLandFn(
@@ -8963,7 +9122,7 @@ async function reopenGameWsSessionWithRetry(options = {}) {
           "cycleRefreshAfterReconnect",
         );
       } catch (refreshErr) {
-        if (isSessionExpiredError(refreshErr)) throw refreshErr;
+        if (isSessionExpiredError(refreshErr) || isUserStoppedError(refreshErr)) throw refreshErr;
         console.log(JSON.stringify({
           step: "cycleRefreshAfterReconnectError",
           cycle,
@@ -8976,7 +9135,7 @@ async function reopenGameWsSessionWithRetry(options = {}) {
         syncValue: refreshedSyncValue,
       };
     } catch (err) {
-      if (isSessionExpiredError(err)) throw err;
+      if (isSessionExpiredError(err) || isUserStoppedError(err)) throw err;
       console.log(JSON.stringify({
         step: "wsReconnectError",
         cycle,
@@ -8985,7 +9144,7 @@ async function reopenGameWsSessionWithRetry(options = {}) {
         message: err.message,
         retryInSeconds: Math.ceil(retryDelayMs / 1000),
       }));
-      await waitFn(retryDelayMs);
+      await waitForAutomationDelay(retryDelayMs, { ...options, waitFn });
     }
   }
 }
@@ -9000,11 +9159,14 @@ async function main(options = {}) {
     gameJsPath: schemaGameJsPath,
   }));
 
-  const auth = await webgw(
-    "com.alipay.gamecenterhome.common.facade.service.GameCenterPcGameFacade",
-    "queryPcGameAuthInfo",
-    "uprodhatchstation66500008",
-    { appId: APP_ID },
+  const auth = await runAtAutomationRequestBoundary(
+    options,
+    () => webgw(
+      "com.alipay.gamecenterhome.common.facade.service.GameCenterPcGameFacade",
+      "queryPcGameAuthInfo",
+      "uprodhatchstation66500008",
+      { appId: APP_ID },
+    ),
   );
   const authCode = auth?.data?.authCode;
   if (!authCode) throw new Error(`No authCode: ${JSON.stringify(auth).slice(0, 300)}`);
@@ -9030,12 +9192,15 @@ async function main(options = {}) {
     screenWidth: 2048,
     language: "zh-CN",
   });
-  const pack = await postJson(`https://apizfbfast.babigame.cn/pack/init/packageName/${PACKAGE_NAME}`, {
-    open_data: openData,
-    system_info: systemInfo,
-    version: "2.2.209",
-    userParams: 1,
-  });
+  const pack = await runAtAutomationRequestBoundary(
+    options,
+    () => postJson(`https://apizfbfast.babigame.cn/pack/init/packageName/${PACKAGE_NAME}`, {
+      open_data: openData,
+      system_info: systemInfo,
+      version: "2.2.209",
+      userParams: 1,
+    }),
+  );
   const packData = pack.data || pack;
   const up = typeof packData.userParams === "string" ? JSON.parse(packData.userParams) : packData.userParams;
   const loginPackageInfo = getLoginPackageInfo(up);
@@ -9050,54 +9215,70 @@ async function main(options = {}) {
     loginPackageId: loginPackageInfo.packageId,
   }));
 
-  const yxt = await postForm("https://h5sdk.hnycgames.cn/Channel/login/yxtGame/wdhysj/yxtChannel/myxyx/yxtSubChannel/myxyx", {
-    authCode,
-    scene: "other",
-  });
+  const yxt = await runAtAutomationRequestBoundary(
+    options,
+    () => postForm("https://h5sdk.hnycgames.cn/Channel/login/yxtGame/wdhysj/yxtChannel/myxyx/yxtSubChannel/myxyx", {
+      authCode,
+      scene: "other",
+    }),
+  );
   if (yxt.errorCode !== 0) throw new Error(`YXT login failed: ${JSON.stringify(yxt).slice(0, 300)}`);
   const yd = yxt.data;
   console.log(JSON.stringify({ step: "yxtLogin", ok: true, yxtUserIdLen: String(yd.yxtUserId || "").length }));
 
-  const gameLogin = await postJson(`https://apizfbfast.babigame.cn/game/login/mdcl/c${MDCL}/mdgid/${MDGID}/env/prod`, {
-    open_data: openData,
-    system_info: systemInfo,
-    yxtGame: yd.yxtGame,
-    yxtChannel: yd.yxtChannel,
-    yxtUserId: yd.yxtUserId,
-    yxtLoginTime: yd.yxtLoginTime,
-    yxtSign: yd.yxtSign,
-    yxtChannelUserId: yd.yxtChannelUserId,
-  });
+  const gameLogin = await runAtAutomationRequestBoundary(
+    options,
+    () => postJson(`https://apizfbfast.babigame.cn/game/login/mdcl/c${MDCL}/mdgid/${MDGID}/env/prod`, {
+      open_data: openData,
+      system_info: systemInfo,
+      yxtGame: yd.yxtGame,
+      yxtChannel: yd.yxtChannel,
+      yxtUserId: yd.yxtUserId,
+      yxtLoginTime: yd.yxtLoginTime,
+      yxtSign: yd.yxtSign,
+      yxtChannelUserId: yd.yxtChannelUserId,
+    }),
+  );
   const content = gameLogin?.data?.content;
   if (!content) throw new Error(`No game login content: ${JSON.stringify(gameLogin).slice(0, 300)}`);
   console.log(JSON.stringify({ step: "gameLogin", status: gameLogin.status, code: gameLogin.code, contentLen: content.length }));
 
   const now = Date.now();
-  const gwLoginRaw = await gwRequest("gw.index.login", {
-    sdkId: 10000,
-    chnId: MDCL,
-    params: {
-      token: cfg.babiToken,
-      open_id: cfg.openId,
-      content,
-      zoneCode: loginPackageInfo.zoneCode,
-      appVersion: loginPackageInfo.appVersion,
-      packageId: loginPackageInfo.packageId,
-      $ms: now,
-    },
-    msBeforeLogin: now - 1000,
-    msAfterLogin: now,
-    osType: 0,
-    deviceId: "pc-web",
-    isSimulator: 0,
-  });
+  const gwLoginRaw = await runAtAutomationRequestBoundary(
+    options,
+    () => gwRequest("gw.index.login", {
+      sdkId: 10000,
+      chnId: MDCL,
+      params: {
+        token: cfg.babiToken,
+        open_id: cfg.openId,
+        content,
+        zoneCode: loginPackageInfo.zoneCode,
+        appVersion: loginPackageInfo.appVersion,
+        packageId: loginPackageInfo.packageId,
+        $ms: now,
+      },
+      msBeforeLogin: now - 1000,
+      msAfterLogin: now,
+      osType: 0,
+      deviceId: "pc-web",
+      isSimulator: 0,
+    }),
+  );
   const gwLogin = washResponse(gwLoginRaw).value;
   const gwToken = gwLogin?.$other?.token;
   if (!gwToken) throw new Error(`No GW token: ${JSON.stringify(gwLoginRaw).slice(0, 500)}`);
   const serverIdx = resolveGatewayServerIndex(gwLogin);
   console.log(JSON.stringify({ step: "gwLogin", accId: gwLogin?.acc?.id, lastGsIdx: gwLogin?.acc?.lastGsIdx, serverIdx, gwTokenLen: gwToken.length }));
 
-  const gsListRaw = await gwRequest("gw.index.getGsInfoList", { aid: gwLogin.acc.id, idx: serverIdx, chnId: MDCL }, gwToken);
+  const gsListRaw = await runAtAutomationRequestBoundary(
+    options,
+    () => gwRequest(
+      "gw.index.getGsInfoList",
+      { aid: gwLogin.acc.id, idx: serverIdx, chnId: MDCL },
+      gwToken,
+    ),
+  );
   const gsSync = washResponse(gsListRaw).value;
   const gsInfo = (gsSync?.$gsTot?.gsInfoList || [])
     .map((item) => ({ ...item, idx: item.idx || serverIdx || DEFAULT_SERVER_IDX }))
@@ -9128,7 +9309,12 @@ async function main(options = {}) {
       appVersion: loginPackageInfo.appVersion,
     },
   };
-  let { ws, gsToken, syncValue } = await openGameWsSession(gsInfo, gsLoginArg);
+  let { ws, gsToken, syncValue } = await openGameWsSession(
+    gsInfo,
+    gsLoginArg,
+    null,
+    options,
+  );
   syncValue = { ...syncValue, $loginServerIdx: serverIdx };
   try {
     const lazyRaw = await ws.request("gs.usr.lazySync", {}, gsToken);
@@ -9189,7 +9375,7 @@ async function main(options = {}) {
     console.log(JSON.stringify({ step: "orderFlowerEnter", dsName: orderRsp.dsName, err: null }));
     logOrderStatusParsed(syncValue, { iface: "gs.orderFlower.enter" });
     writeStatusDocuments(syncValue, { step: "ordersStatus", cycle: "orders-status" });
-    await wait(100);
+    await waitForAutomationDelay(100, options);
     ws.close();
     return;
   }
@@ -9200,33 +9386,82 @@ async function main(options = {}) {
     const teamOrderRuntime = createTeamOrderSessionRuntime(syncValue, options);
     let cycle = 0;
     console.log(JSON.stringify({ step: "loopIntervalConfig", ...intervalConfig }));
-    while (!maxCycles || cycle < maxCycles) {
-      cycle++;
-      let retryAfterReconnect = false;
-      try {
-        syncValue = await runGardenCycle(ws, gsToken, syncValue, cycle, { teamOrderRuntime });
-      } catch (err) {
-        console.log(JSON.stringify({ step: "cycleError", cycle, message: err.message }));
-        if (isUserStoppedError(err)) {
-          await finalizeUserStopped(syncValue, teamOrderRuntime, { cycle });
-          ws.close();
-          return;
+    try {
+      while (!maxCycles || cycle < maxCycles) {
+        cycle++;
+        let retryAfterReconnect = false;
+        try {
+          syncValue = await runGardenCycle(ws, gsToken, syncValue, cycle, { teamOrderRuntime });
+        } catch (err) {
+          console.log(JSON.stringify({ step: "cycleError", cycle, message: err.message }));
+          if (isUserStoppedError(err)) {
+            await finalizeUserStopped(syncValue, teamOrderRuntime, { cycle });
+            ws.close();
+            return;
+          }
+          const summary = isSessionExpiredError(err) || isExperienceGuardError(err)
+            ? buildAutomationStoppedSummary(err, { cycle, step: "cycleError" })
+            : {
+                loopError: err.message,
+                loopErrorAt: formatDateTime(new Date()),
+              };
+          writeStatusDocuments(syncValue, {
+            step: "cycleError",
+            cycle,
+            summary,
+          });
+          if (isSessionExpiredError(err) || isExperienceGuardError(err)) throw err;
+          if (isWsRequestTimeoutError(err)) {
+            retryAfterReconnect = true;
+            const reopened = await reopenGameWsSessionWithRetry({
+              ...options,
+              ws,
+              gsInfo,
+              gsLoginArg,
+              syncValue,
+              cycle,
+              reason: err.message,
+            });
+            ws = reopened.ws;
+            gsToken = reopened.gsToken;
+            syncValue = reopened.syncValue;
+          }
         }
-        const summary = isSessionExpiredError(err) || isExperienceGuardError(err)
-          ? buildAutomationStoppedSummary(err, { cycle, step: "cycleError" })
-          : {
-              loopError: err.message,
-              loopErrorAt: formatDateTime(new Date()),
-            };
-        writeStatusDocuments(syncValue, {
-          step: "cycleError",
-          cycle,
-          summary,
-        });
-        if (isSessionExpiredError(err) || isExperienceGuardError(err)) throw err;
-        if (isWsRequestTimeoutError(err)) {
-          retryAfterReconnect = true;
+        if (maxCycles && cycle >= maxCycles) break;
+        if (retryAfterReconnect) {
+          console.log(JSON.stringify({ step: "loopReconnectRetry", cycle, seconds: 3 }));
+          await waitForAutomationDelay(3000, options);
+          continue;
+        }
+        const sleepSeconds = getLoopSleepSeconds(process.env);
+        console.log(JSON.stringify({ step: "loopSleep", cycle, seconds: sleepSeconds, intervalMode: intervalConfig.mode }));
+        try {
+          syncValue = await waitWithOnlineHeartTick(ws, gsToken, syncValue, sleepSeconds * 1000, {
+            ...options,
+            cycle,
+          });
+        } catch (err) {
+          console.log(JSON.stringify({ step: "loopWaitError", cycle, message: err.message }));
+          if (isUserStoppedError(err)) {
+            await finalizeUserStopped(syncValue, teamOrderRuntime, { cycle });
+            ws.close();
+            return;
+          }
+          const summary = isSessionExpiredError(err) || isExperienceGuardError(err)
+            ? buildAutomationStoppedSummary(err, { cycle, step: "loopWaitError" })
+            : {
+                loopError: err.message,
+                loopErrorAt: formatDateTime(new Date()),
+              };
+          writeStatusDocuments(syncValue, {
+            step: "loopWaitError",
+            cycle,
+            summary,
+          });
+          if (isSessionExpiredError(err) || isExperienceGuardError(err)) throw err;
+          if (!isWsRequestTimeoutError(err)) throw err;
           const reopened = await reopenGameWsSessionWithRetry({
+            ...options,
             ws,
             gsInfo,
             gsLoginArg,
@@ -9237,58 +9472,18 @@ async function main(options = {}) {
           ws = reopened.ws;
           gsToken = reopened.gsToken;
           syncValue = reopened.syncValue;
+          console.log(JSON.stringify({ step: "loopReconnectRetry", cycle, seconds: 3 }));
+          await waitForAutomationDelay(3000, options);
         }
       }
-      if (maxCycles && cycle >= maxCycles) break;
-      if (retryAfterReconnect) {
-        console.log(JSON.stringify({ step: "loopReconnectRetry", cycle, seconds: 3 }));
-        await wait(3000);
-        continue;
-      }
-      const sleepSeconds = getLoopSleepSeconds(process.env);
-      console.log(JSON.stringify({ step: "loopSleep", cycle, seconds: sleepSeconds, intervalMode: intervalConfig.mode }));
-      try {
-        syncValue = await waitWithOnlineHeartTick(ws, gsToken, syncValue, sleepSeconds * 1000, {
-          ...options,
-          cycle,
-        });
-      } catch (err) {
-        console.log(JSON.stringify({ step: "loopWaitError", cycle, message: err.message }));
-        if (isUserStoppedError(err)) {
-          await finalizeUserStopped(syncValue, teamOrderRuntime, { cycle });
-          ws.close();
-          return;
-        }
-        const summary = isSessionExpiredError(err) || isExperienceGuardError(err)
-          ? buildAutomationStoppedSummary(err, { cycle, step: "loopWaitError" })
-          : {
-              loopError: err.message,
-              loopErrorAt: formatDateTime(new Date()),
-            };
-        writeStatusDocuments(syncValue, {
-          step: "loopWaitError",
-          cycle,
-          summary,
-        });
-        if (isSessionExpiredError(err) || isExperienceGuardError(err)) throw err;
-        if (!isWsRequestTimeoutError(err)) throw err;
-        const reopened = await reopenGameWsSessionWithRetry({
-          ws,
-          gsInfo,
-          gsLoginArg,
-          syncValue,
-          cycle,
-          reason: err.message,
-        });
-        ws = reopened.ws;
-        gsToken = reopened.gsToken;
-        syncValue = reopened.syncValue;
-        console.log(JSON.stringify({ step: "loopReconnectRetry", cycle, seconds: 3 }));
-        await wait(3000);
-      }
+    } catch (err) {
+      if (!isUserStoppedError(err)) throw err;
+      await finalizeUserStopped(syncValue, teamOrderRuntime, { cycle });
+      ws.close();
+      return;
     }
     await teamOrderRuntime.flush();
-    await wait(100);
+  await waitForAutomationDelay(100, options);
     ws.close();
     return;
   }
@@ -9452,7 +9647,7 @@ async function main(options = {}) {
     writeStatusDocuments(syncValue, { step: "dryRun", cycle: process.env.ACTION || "once" });
     console.log(JSON.stringify({ step: "dryRun", land, recommendation }, null, 2));
   }
-  await wait(100);
+    await waitForAutomationDelay(100, options);
   ws.close();
 }
 
@@ -9467,6 +9662,9 @@ export {
   resolveGatewayServerIndex,
   isExperienceRewardIface,
   runGardenCycle,
+  createTeamOrderSessionRuntime,
+  finalizeUserStopped,
+  openGameWsSession,
   reopenGameWsSessionWithRetry,
   main as runAutomationSession,
   waitWithOnlineHeartTick,

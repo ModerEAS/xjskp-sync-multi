@@ -9,7 +9,9 @@ import {
   readAutomationStopRequest,
   writeAutomationStopRequest,
 } from "./automation-stop.mjs";
+import { createTeamOrderRunId } from "./team-order-archive.mjs";
 import { runGardenCycle } from "./inspect-garden-dryrun.mjs";
+import * as automation from "./inspect-garden-dryrun.mjs";
 
 test("stop request is profile scoped and cleared before the next start", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "automation-stop-"));
@@ -66,4 +68,236 @@ test("an aborted garden cycle rejects before issuing another request", async () 
     (error) => error?.reason === "user-stopped" && /用户停止/.test(error.message),
   );
   assert.equal(requestCount, 0);
+});
+
+test("heartbeat wait aborts immediately and issues no request after stop", async () => {
+  const controller = new AbortController();
+  let requestCount = 0;
+  let waitStarted;
+  const started = new Promise((resolve) => {
+    waitStarted = resolve;
+  });
+  const waiting = automation.waitWithOnlineHeartTick(
+    {
+      async request() {
+        requestCount++;
+        return {};
+      },
+    },
+    "gs-token",
+    {},
+    60_000,
+    {
+      signal: controller.signal,
+      waitFn: async () => {
+        waitStarted();
+        await new Promise(() => {});
+      },
+      statusRefreshIntervalMs: 0,
+      assetSyncIntervalMs: 0,
+    },
+  );
+
+  await started;
+  const requestCountAtStop = requestCount;
+  controller.abort("user-stop");
+  const outcome = await Promise.race([
+    waiting.then(
+      () => ({ kind: "resolved" }),
+      (error) => ({ kind: "rejected", error }),
+    ),
+    new Promise((resolve) => setTimeout(() => resolve({ kind: "timeout" }), 100)),
+  ]);
+
+  assert.equal(outcome.kind, "rejected");
+  assert.equal(outcome.error.reason, "user-stopped");
+  assert.equal(requestCount, requestCountAtStop);
+});
+
+test("GS bootstrap stop between connect and login prevents the adjacent request", async () => {
+  assert.equal(typeof automation.openGameWsSession, "function");
+  const controller = new AbortController();
+  let requestCount = 0;
+  const ws = {
+    async connect() {
+      controller.abort("user-stop");
+    },
+    async request() {
+      requestCount++;
+      return {};
+    },
+  };
+
+  await assert.rejects(
+    () => automation.openGameWsSession(
+      { host: "test.invalid", port_ssl: 443 },
+      { token: "not-a-real-token" },
+      null,
+      {
+        signal: controller.signal,
+        wsFactory: () => ws,
+      },
+    ),
+    (error) => error?.reason === "user-stopped",
+  );
+  assert.equal(requestCount, 0);
+});
+
+test("GS bootstrap abort wakes a pending connection request", async () => {
+  const controller = new AbortController();
+  let connectStarted;
+  const started = new Promise((resolve) => {
+    connectStarted = resolve;
+  });
+  const opening = automation.openGameWsSession(
+    { host: "test.invalid", port_ssl: 443 },
+    { token: "not-a-real-token" },
+    null,
+    {
+      signal: controller.signal,
+      wsFactory: () => ({
+        async connect() {
+          connectStarted();
+          await new Promise(() => {});
+        },
+        async request() {
+          throw new Error("login request must not start");
+        },
+        close() {},
+      }),
+    },
+  );
+
+  await started;
+  controller.abort("user-stop");
+  const outcome = await Promise.race([
+    opening.then(
+      () => ({ kind: "resolved" }),
+      (error) => ({ kind: "rejected", error }),
+    ),
+    new Promise((resolve) => setTimeout(() => resolve({ kind: "timeout" }), 100)),
+  ]);
+
+  assert.equal(outcome.kind, "rejected");
+  assert.equal(outcome.error.reason, "user-stopped");
+});
+
+test("reconnect retry wait aborts immediately without another open attempt", async () => {
+  const controller = new AbortController();
+  let attempts = 0;
+  let waitStarted;
+  const started = new Promise((resolve) => {
+    waitStarted = resolve;
+  });
+  const reopening = automation.reopenGameWsSessionWithRetry({
+    ws: { close() {} },
+    gsInfo: {},
+    gsLoginArg: {},
+    syncValue: {},
+    signal: controller.signal,
+    retryDelayMs: 3_000,
+    openSession: async () => {
+      attempts++;
+      throw new Error("controlled reconnect failure");
+    },
+    waitFn: async () => {
+      waitStarted();
+      await new Promise(() => {});
+    },
+  });
+
+  await started;
+  controller.abort("user-stop");
+  const outcome = await Promise.race([
+    reopening.then(
+      () => ({ kind: "resolved" }),
+      (error) => ({ kind: "rejected", error }),
+    ),
+    new Promise((resolve) => setTimeout(() => resolve({ kind: "timeout" }), 100)),
+  ]);
+
+  assert.equal(outcome.kind, "rejected");
+  assert.equal(outcome.error.reason, "user-stopped");
+  assert.equal(attempts, 1);
+});
+
+test("user stop finalization writes real status and team archive artifacts after flush", async () => {
+  assert.equal(typeof automation.finalizeUserStopped, "function");
+  assert.equal(typeof automation.createTeamOrderSessionRuntime, "function");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "automation-user-stopped-artifacts-"));
+  const previousEnv = Object.fromEntries(
+    ["STATUS_DOC_DIR", "STATUS_JSON_PATH", "STATUS_HTML_PATH", "STATUS_MD_PATH", "PROFILE_ID"]
+      .map((key) => [key, process.env[key]]),
+  );
+  const jsonPath = path.join(dir, "garden-status.json");
+  const htmlPath = path.join(dir, "garden-status.html");
+  const mdPath = path.join(dir, "garden-status.md");
+  try {
+    process.env.STATUS_DOC_DIR = dir;
+    process.env.STATUS_JSON_PATH = jsonPath;
+    process.env.STATUS_HTML_PATH = htmlPath;
+    process.env.STATUS_MD_PATH = mdPath;
+    process.env.PROFILE_ID = "main";
+    const startTime = Date.now();
+    const activeTime = startTime + 125;
+    const syncValue = {
+      orderTeamTot: {
+        orderTeam: {
+          status: 2,
+          startTime,
+          activeTime,
+          orderNum: 1,
+          flowerId: 23_001,
+        },
+      },
+      $usrTot: {
+        data: {
+          id: "uid-main",
+          bag: { 23_001: 15 },
+        },
+      },
+    };
+    const runtime = automation.createTeamOrderSessionRuntime(syncValue, {
+      profileId: "main",
+      statusDir: dir,
+      teamOrderConfig: {
+        durationSeconds: 50,
+        maxOrderNum: 160,
+        refreshPerSecond: 4,
+        orders: new Map([[1, { orderNum: 1, flowerNum: 15 }]]),
+      },
+    });
+
+    await automation.finalizeUserStopped(syncValue, runtime, { cycle: 7 });
+
+    const statusJson = JSON.parse(await fs.readFile(jsonPath, "utf8"));
+    const statusHtml = await fs.readFile(htmlPath, "utf8");
+    assert.equal(statusJson.summary.automationStopped.reason, "user-stopped");
+    assert.match(statusHtml, /用户停止/);
+
+    const archiveDir = path.join(dir, "team-orders");
+    const archiveNames = (await fs.readdir(archiveDir)).filter((name) => name.endsWith(".json"));
+    assert.equal(archiveNames.length, 1);
+    const ledger = JSON.parse(await fs.readFile(path.join(archiveDir, archiveNames[0]), "utf8"));
+    const expectedRunId = createTeamOrderRunId({
+      profileId: "main",
+      uid: "uid-main",
+      startTime,
+      activeTime,
+    });
+    assert.equal(archiveNames[0], `${expectedRunId}.json`);
+    assert.equal(ledger.runId, expectedRunId);
+    assert.equal(ledger.finalStatus, "user-stopped");
+    assert.equal(ledger.stopReason, "用户停止");
+    assert.equal(ledger.events.at(-1).reason, "user-stopped");
+    assert.equal(ledger.events.at(-1).message, "用户停止");
+    const archiveHtml = await fs.readFile(path.join(archiveDir, ledger.htmlFile), "utf8");
+    assert.match(archiveHtml, /用户停止/);
+  } finally {
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value == null) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

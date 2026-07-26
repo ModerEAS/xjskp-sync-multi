@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -22,6 +22,11 @@ import {
   readAutomationStopRequest,
   writeAutomationStopRequest,
 } from "./automation-stop.mjs";
+import { createTeamOrderRunId } from "./team-order-archive.mjs";
+import {
+  createTeamOrderSessionRuntime,
+  finalizeUserStopped,
+} from "./inspect-garden-dryrun.mjs";
 
 test("detectLegacyAutomationProcesses ignores self and known managed child but reports old loops", () => {
   const rootDir = "E:\\00__company_code\\Codex\\xjskp";
@@ -146,6 +151,200 @@ test("createAutomationRunner marks and messages a worker before graceful stop wi
     assert.equal(stopped.reason, "user-stopped");
     assert.equal(await readActiveTask(runtimeDir, "main"), null);
   } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("createAutomationRunner force-terminates an unresponsive active worker only once after grace", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-active-stop-timeout-"));
+  try {
+    const runtimeDir = path.join(dir, "runtime");
+    const worker = new EventEmitter();
+    worker.threadId = 25;
+    worker.pid = process.pid;
+    worker.messages = [];
+    worker.terminateCalls = 0;
+    worker.postMessage = (message) => worker.messages.push(message);
+    worker.terminate = async () => {
+      worker.terminateCalls++;
+      setImmediate(() => worker.emit("exit", 1));
+      return 1;
+    };
+    let killCalls = 0;
+    const runner = createAutomationRunner({
+      rootDir: dir,
+      runtimeDir,
+      gracefulStopMs: 5,
+      workerFactory: () => worker,
+      processProvider: async () => [],
+      killProcessFn: async () => {
+        killCalls++;
+      },
+    });
+
+    await runner.startLoop(makeProfile("main"));
+    await runner.stop("main");
+
+    assert.deepEqual(worker.messages, [{ type: "stop", reason: "user-stop" }]);
+    assert.equal(worker.terminateCalls, 1);
+    assert.equal(killCalls, 0);
+    assert.equal(await readActiveTask(runtimeDir, "main"), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("persisted stop writes the account marker, waits grace, and kills only once", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-persisted-stop-"));
+  try {
+    const runtimeDir = path.join(dir, "runtime");
+    const statusDir = path.join(runtimeDir, "status", "main");
+    await mkdir(statusDir, { recursive: true });
+    await writeActiveTask(runtimeDir, {
+      profileId: "main",
+      mode: "loop",
+      runtimeMode: "process",
+      pid: 8825,
+      rootDir: dir,
+      statusDir,
+      logDir: path.join(runtimeDir, "logs", "main"),
+      logPath: path.join(runtimeDir, "logs", "main", "auto.log"),
+      startedAt: "2026-07-26T00:00:00.000Z",
+    });
+    const processes = [{
+      ProcessId: 8825,
+      Name: "node.exe",
+      CommandLine: `"C:\\node\\node.exe" "${path.join(dir, "work", "inspect-garden-dryrun.mjs")}"`,
+    }];
+    let killCalls = 0;
+    let markerAtKill = null;
+    const startedAt = Date.now();
+    let killedAt = null;
+    const runner = createAutomationRunner({
+      rootDir: dir,
+      runtimeDir,
+      gracefulStopMs: 20,
+      processProvider: async () => processes,
+      killProcessFn: async () => {
+        killCalls++;
+        killedAt = Date.now();
+        markerAtKill = await readAutomationStopRequest(
+          path.join(statusDir, "team-order-stop.json"),
+        );
+      },
+    });
+
+    const stopped = await runner.stop("main");
+
+    assert.equal(markerAtKill?.reason, "user-stop");
+    assert.ok(killedAt - startedAt >= 15);
+    assert.equal(killCalls, 1);
+    assert.equal(stopped.reason, "user-stopped");
+    assert.equal(stopped.category, "operator");
+    assert.equal(await readActiveTask(runtimeDir, "main"), null);
+    assert.equal((await readLastTaskExit(runtimeDir, "main")).reason, "user-stopped");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("active worker stop flushes real user-stopped artifacts before releasing its lock", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-real-stop-artifacts-"));
+  const previousEnv = Object.fromEntries(
+    ["STATUS_DOC_DIR", "STATUS_JSON_PATH", "STATUS_HTML_PATH", "STATUS_MD_PATH", "PROFILE_ID"]
+      .map((key) => [key, process.env[key]]),
+  );
+  try {
+    const runtimeDir = path.join(dir, "runtime");
+    const statusDir = path.join(runtimeDir, "status", "main");
+    process.env.STATUS_DOC_DIR = statusDir;
+    process.env.STATUS_JSON_PATH = path.join(statusDir, "garden-status.json");
+    process.env.STATUS_HTML_PATH = path.join(statusDir, "garden-status.html");
+    process.env.STATUS_MD_PATH = path.join(statusDir, "garden-status.md");
+    process.env.PROFILE_ID = "main";
+    const worker = new EventEmitter();
+    worker.threadId = 26;
+    worker.pid = process.pid;
+    worker.terminateCalls = 0;
+    let finalizePromise = null;
+    const startTime = Date.now();
+    const activeTime = startTime + 125;
+    const syncValue = {
+      orderTeamTot: {
+        orderTeam: {
+          status: 2,
+          startTime,
+          activeTime,
+          orderNum: 1,
+          flowerId: 23_001,
+        },
+      },
+      $usrTot: { data: { id: "uid-main", bag: { 23_001: 15 } } },
+    };
+    const teamOrderRuntime = createTeamOrderSessionRuntime(syncValue, {
+      profileId: "main",
+      statusDir,
+      teamOrderConfig: {
+        durationSeconds: 50,
+        maxOrderNum: 160,
+        refreshPerSecond: 4,
+        orders: new Map([[1, { orderNum: 1, flowerNum: 15 }]]),
+      },
+    });
+    worker.postMessage = (message) => {
+      finalizePromise = finalizeUserStopped(
+        syncValue,
+        teamOrderRuntime,
+        { cycle: 9, statusDir, profileId: "main" },
+      ).then(() => {
+        worker.emit("exit", 0);
+      });
+    };
+    worker.terminate = async () => {
+      worker.terminateCalls++;
+      worker.emit("exit", 1);
+      return 1;
+    };
+    const runner = createAutomationRunner({
+      rootDir: dir,
+      runtimeDir,
+      workerFactory: () => worker,
+      processProvider: async () => [],
+    });
+
+    await runner.startLoop(makeProfile("main"));
+    await runner.stop("main");
+    await finalizePromise;
+
+    const statusJson = JSON.parse(await readFile(process.env.STATUS_JSON_PATH, "utf8"));
+    const statusHtml = await readFile(process.env.STATUS_HTML_PATH, "utf8");
+    assert.equal(statusJson.summary.automationStopped.reason, "user-stopped");
+    assert.match(statusHtml, /用户停止/);
+    const expectedRunId = createTeamOrderRunId({
+      profileId: "main",
+      uid: "uid-main",
+      startTime,
+      activeTime,
+    });
+    const archiveDir = path.join(statusDir, "team-orders");
+    const archiveNames = await readdir(archiveDir);
+    assert.deepEqual(
+      archiveNames.filter((name) => name.endsWith(".json")),
+      [`${expectedRunId}.json`],
+    );
+    const ledger = JSON.parse(
+      await readFile(path.join(archiveDir, `${expectedRunId}.json`), "utf8"),
+    );
+    assert.equal(ledger.runId, expectedRunId);
+    assert.equal(ledger.finalStatus, "user-stopped");
+    assert.equal(ledger.stopReason, "用户停止");
+    assert.equal(worker.terminateCalls, 0);
+    assert.equal(await readActiveTask(runtimeDir, "main"), null);
+  } finally {
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value == null) delete process.env[key];
+      else process.env[key] = value;
+    }
     await rm(dir, { recursive: true, force: true });
   }
 });

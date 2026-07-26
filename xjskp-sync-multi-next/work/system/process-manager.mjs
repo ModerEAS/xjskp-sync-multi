@@ -381,11 +381,29 @@ export function createAutomationRunner(options = {}) {
 
     const persisted = await getPersistedActive(await processProvider(), profileId);
     if (!persisted.exists) return { stopped: false, reason: "not-running", profileId };
+    const stopped = buildOperatorStop(now());
     if (persisted.healthy) {
-      await killProcessFn(Number(persisted.task.pid));
+      const statusDir = persisted.task.statusDir
+        || path.join(runtimeDir, "status", profileId);
+      await writeAutomationStopRequest(
+        path.join(statusDir, "team-order-stop.json"),
+        "user-stop",
+      );
+      await delay(gracefulStopMs);
+      const afterGrace = await getPersistedActive(await processProvider(), profileId);
+      if (afterGrace.healthy) {
+        await killProcessFn(Number(persisted.task.pid));
+      }
     }
+    const exit = buildLastTaskExit({
+      ...persisted.task,
+      exitedAt: now().toISOString(),
+      exitCode: null,
+      signal: null,
+    }, stopped);
+    await safeWriteLastTaskExit(exit, persisted.task);
     await safeClearActiveTask(profileId, persisted.task);
-    return { stopped: true, ...summarizePersistedTask(persisted) };
+    return { stopped: true, ...summarizePersistedTask(persisted), ...stopped };
   }
 
   async function spawnAutomation(profile, mode) {
