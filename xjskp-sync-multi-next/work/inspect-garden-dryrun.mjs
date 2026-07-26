@@ -4238,6 +4238,33 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
   }
   let latestSyncValue = syncValue;
   let latestContext = {};
+  const terminalTeamOrderRunIds = new Set();
+
+  const currentTeamOrderRunId = (currentSync) => {
+    const order = currentSync?.orderTeamTot?.orderTeam;
+    const startTime = order?.startTime;
+    const activeTime = order?.activeTime;
+    const createdTime = order?.createTime ?? order?.createdTime;
+    const validTime = (value) => {
+      if (value instanceof Date) return Number.isFinite(value.getTime());
+      if (typeof value === "number") return Number.isFinite(value);
+      if (typeof value !== "string" || !value.trim()) return false;
+      const numeric = Number(value);
+      return Number.isFinite(numeric) || Number.isFinite(Date.parse(value));
+    };
+    const archiveActiveTime = validTime(activeTime) ? activeTime : null;
+    const archiveCreatedTime = validTime(createdTime) ? createdTime : null;
+    if (!validTime(startTime) || (archiveActiveTime == null && archiveCreatedTime == null)) {
+      return null;
+    }
+    return createTeamOrderRunId({
+      profileId,
+      uid,
+      startTime,
+      activeTime: archiveActiveTime,
+      createdTime: archiveCreatedTime,
+    });
+  };
 
   const rememberFatalError = (err) => {
     if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) {
@@ -4286,11 +4313,12 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     getExperienceGuard: (currentSync) => summarizeExperienceGuard(currentSync),
     createArchive: (identity) => {
       const archiveFactory = options.createTeamOrderArchive || createTeamOrderArchive;
+      const runId = createTeamOrderRunId(identity);
       const archive = archiveFactory({
         statusDir: options.statusDir || process.env.STATUS_DOC_DIR || "outputs",
         profileId: identity.profileId,
         uid: identity.uid,
-        runId: createTeamOrderRunId(identity),
+        runId,
         label: process.env.PROFILE_NAME || "",
         serverIdx: latestSyncValue?.$loginServerIdx ?? "",
       });
@@ -4307,15 +4335,18 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
             message: "用户停止",
           });
         },
-        finish(value) {
-          if (value?.stopReason !== "user-stop") {
-            return archive.finish(value);
-          }
-          return archive.finish({
-            ...value,
-            finalStatus: "user-stopped",
-            stopReason: "用户停止",
-          });
+        async finish(value) {
+          const result = await archive.finish(
+            value?.stopReason === "user-stop"
+              ? {
+                  ...value,
+                  finalStatus: "user-stopped",
+                  stopReason: "用户停止",
+                }
+              : value,
+          );
+          terminalTeamOrderRunIds.add(runId);
+          return result;
         },
         flush: () => archive.flush(),
       };
@@ -4383,7 +4414,11 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     },
     async finalizeUserStop(currentSync = latestSyncValue) {
       runner.requestStop("user-stop");
-      if (currentSync?.orderTeamTot?.orderTeam != null) {
+      const runId = currentTeamOrderRunId(currentSync);
+      if (
+        currentSync?.orderTeamTot?.orderTeam != null
+        && (!runId || !terminalTeamOrderRunIds.has(runId))
+      ) {
         latestSyncValue = currentSync;
         await runner.handle(currentSync, {
           ...latestContext,
