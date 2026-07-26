@@ -521,16 +521,51 @@ function syncAtResidentTotal(total) {
   };
 }
 
-test("team capability removes 49 and 99 stops without reacting to unrelated version notice", () => {
+test("offline team capability readiness alone keeps the 49 and 99 stops", () => {
   for (const total of [49, 99]) {
     const status = summarizeOrderFlowerStatus(syncAtResidentTotal(total), {
       teamOrderCapability: { ready: true },
-      gameVersionNotice: { updateAvailable: true },
     });
 
     assert.equal(status.residentBoard.completedCount, total);
+    assert.equal(status.residentBoard.teamOrderReady, false);
+    assert.equal(status.residentBoard.pauseSpecialOrders, true);
+    assert.deepEqual(getAutoSubmitOrderActions(status), []);
+  }
+});
+
+test("future explicit real validation removes the 49 and 99 stops", () => {
+  for (const total of [49, 99]) {
+    const capability = { ready: true, realValidated: true };
+    const status = summarizeOrderFlowerStatus(syncAtResidentTotal(total), {
+      teamOrderCapability: capability,
+    });
+
+    assert.equal(status.residentBoard.completedCount, total);
+    assert.equal(status.residentBoard.teamOrderReady, true);
     assert.equal(status.residentBoard.pauseSpecialOrders, false);
-    assert.equal(getAutoSubmitOrderActions(status, { teamOrderReady: true }).length, 2);
+    assert.equal(getAutoSubmitOrderActions(status, {
+      teamOrderCapability: capability,
+    }).length, 2);
+  }
+});
+
+test("unrelated version and config notices cannot change either real-validation gate outcome", () => {
+  for (const realValidated of [false, true]) {
+    const capability = { ready: true, realValidated };
+    const status = summarizeOrderFlowerStatus(syncAtResidentTotal(49), {
+      teamOrderCapability: capability,
+      gameVersionNotice: { updateAvailable: true },
+      staticConfigNotice: { updatedTables: ["c_flower"] },
+    });
+
+    assert.equal(status.residentBoard.teamOrderReady, realValidated);
+    assert.equal(status.residentBoard.pauseSpecialOrders, !realValidated);
+    assert.equal(getAutoSubmitOrderActions(status, {
+      teamOrderCapability: capability,
+      gameVersionNotice: { updateAvailable: true },
+      staticConfigNotice: { updatedTables: ["c_flower"] },
+    }).length, realValidated ? 2 : 0);
   }
 });
 

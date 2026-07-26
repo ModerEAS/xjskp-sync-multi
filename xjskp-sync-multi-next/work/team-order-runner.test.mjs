@@ -1554,3 +1554,476 @@ test("zero, Date, ISO, second, and millisecond server times remain valid archive
     assert.equal(fixture.archiveIdentities[0].activeTime, activeTime);
   }
 });
+
+test("sparse submit response with only a bag delta requires truth refresh before another mutation", async () => {
+  const requests = [];
+  let refreshCount = 0;
+  const { runner } = createFixtureRunner({
+    createArchive: () => null,
+    request: async (iface) => {
+      requests.push(iface);
+      if (requests.length === 1) {
+        return response({
+          orderTeamTot: { orderTeam: {} },
+          $usrTot: { data: { bag: { 23_001: 0 } } },
+        });
+      }
+      return response(syncWithTeam({ status: 0 }));
+    },
+    refreshTruth: async () => {
+      refreshCount += 1;
+      return activeOrder({
+        orderNum: 2,
+        flowerId: 23_002,
+        bag: { 23_002: 0 },
+      });
+    },
+  });
+
+  const result = await runner.handle(activeOrder(), {
+    trigger: "startup",
+    config: fixtureRunnerConfig(),
+  });
+
+  assert.deepEqual(requests, [TEAM_ORDER_IFACES.submitOrder]);
+  assert.equal(refreshCount, 1);
+  assert.equal(result.finalReason, "request-timeout-resynced");
+  assert.equal(result.syncValue.orderTeamTot.orderTeam.orderNum, 2);
+});
+
+test("sparse refresh response with only a bag delta requires truth refresh before another mutation", async () => {
+  const requests = [];
+  let refreshCount = 0;
+  const { runner } = createFixtureRunner({
+    createArchive: () => null,
+    request: async (iface) => {
+      requests.push(iface);
+      if (requests.length === 1) {
+        return response({
+          orderTeamTot: { orderTeam: {} },
+          $usrTot: { data: { bag: { 23_001: 1 } } },
+        });
+      }
+      return response(syncWithTeam({ status: 0 }));
+    },
+    refreshTruth: async () => {
+      refreshCount += 1;
+      return activeOrder({
+        orderNum: 1,
+        flowerId: 23_002,
+        bag: { 23_002: 0 },
+      });
+    },
+  });
+
+  const result = await runner.handle(activeOrder({ bag: {} }), {
+    trigger: "startup",
+    config: fixtureRunnerConfig(),
+  });
+
+  assert.deepEqual(requests, [TEAM_ORDER_IFACES.refreshOrder]);
+  assert.equal(refreshCount, 1);
+  assert.equal(result.finalReason, "request-timeout-resynced");
+  assert.equal(result.syncValue.orderTeamTot.orderTeam.flowerId, 23_002);
+});
+
+test("cross-handle refresh limiter keeps at most four refreshes in one rolling second", async () => {
+  const refreshTimes = [];
+  const fixture = createFixtureRunner({
+    createArchive: () => null,
+    request: async (iface) => {
+      assert.equal(iface, TEAM_ORDER_IFACES.refreshOrder);
+      refreshTimes.push(fixture.clock.monotonicMs);
+      return { value: null, dsName: null, errMsg: null };
+    },
+    refreshTruth: async () => activeOrder({ bag: {} }),
+  });
+
+  for (let index = 0; index < 5; index += 1) {
+    const result = await fixture.runner.handle(activeOrder({ bag: {} }), {
+      trigger: `checkpoint-${index}`,
+      config: fixtureRunnerConfig(),
+    });
+    assert.equal(result.finalReason, "request-timeout-resynced");
+  }
+
+  assert.deepEqual(refreshTimes.slice(0, 4), [0, 0, 0, 0]);
+  assert.ok(refreshTimes[4] >= 1_000);
+});
+
+test("cross-handle request budget stops the same challenge at 400 total mutations", async () => {
+  let requestCount = 0;
+  const { runner } = createFixtureRunner({
+    createArchive: () => null,
+    request: async () => {
+      requestCount += 1;
+      return { value: null, dsName: null, errMsg: null };
+    },
+    refreshTruth: async () => activeOrder(),
+  });
+
+  let result = null;
+  for (let index = 0; index <= TEAM_ORDER_LIMITS.maxRequests; index += 1) {
+    result = await runner.handle(activeOrder(), {
+      trigger: `checkpoint-${index}`,
+      config: fixtureRunnerConfig(),
+    });
+  }
+
+  assert.equal(requestCount, TEAM_ORDER_LIMITS.maxRequests);
+  assert.equal(result.finalReason, "request-limit");
+});
+
+test("cross-handle identical-state budget stops the same challenge after eight responses", async () => {
+  let requestCount = 0;
+  let mutationsThisHandle = 0;
+  const { runner } = createFixtureRunner({
+    createArchive: () => null,
+    request: async () => {
+      requestCount += 1;
+      mutationsThisHandle += 1;
+      return response(activeOrder());
+    },
+    shouldStop: async () => (
+      mutationsThisHandle > 0 ? { reason: "checkpoint-deferred" } : null
+    ),
+  });
+
+  let result = null;
+  for (let index = 0; index < TEAM_ORDER_LIMITS.maxSameState; index += 1) {
+    mutationsThisHandle = 0;
+    result = await runner.handle(activeOrder(), {
+      trigger: `checkpoint-${index}`,
+      config: fixtureRunnerConfig(),
+    });
+  }
+
+  assert.equal(requestCount, TEAM_ORDER_LIMITS.maxSameState);
+  assert.equal(result.finalReason, "same-state-limit");
+});
+
+test("cross-handle hard timeout keeps the original monotonic deadline", async () => {
+  const clock = { epochMs: 10_000, monotonicMs: 0, sleeps: [] };
+  let requestCount = 0;
+  let mutationsThisHandle = 0;
+  const { runner } = createFixtureRunner({
+    clock,
+    createArchive: () => null,
+    request: async () => {
+      requestCount += 1;
+      mutationsThisHandle += 1;
+      if (requestCount === 1) {
+        return response(activeOrder({
+          startTime: 1_000_000,
+          orderNum: 2,
+          flowerId: 23_002,
+          bag: { 23_002: 15 },
+        }));
+      }
+      return response(syncWithTeam({ status: 0 }));
+    },
+    shouldStop: async () => (
+      mutationsThisHandle > 0 ? { reason: "checkpoint-deferred" } : null
+    ),
+  });
+
+  const first = await runner.handle(activeOrder({ startTime: 1_000_000 }), {
+    trigger: "startup",
+    config: fixtureRunnerConfig(),
+  });
+  assert.equal(first.finalReason, "checkpoint-deferred");
+
+  mutationsThisHandle = 0;
+  clock.monotonicMs = TEAM_ORDER_LIMITS.hardTimeoutMs;
+  const second = await runner.handle(first.syncValue, {
+    trigger: "ordinary-order",
+    config: fixtureRunnerConfig(),
+  });
+
+  assert.equal(requestCount, 1);
+  assert.equal(second.finalReason, "hard-timeout");
+});
+
+test("failed truth refresh keeps the challenge in doubt until a later truth refresh succeeds", async () => {
+  let requestCount = 0;
+  let refreshCount = 0;
+  const timeout = Object.assign(new Error("submit result unknown"), {
+    code: "ETIMEDOUT",
+  });
+  const { runner } = createFixtureRunner({
+    createArchive: () => null,
+    request: async () => {
+      requestCount += 1;
+      if (requestCount === 1) throw timeout;
+      return response(syncWithTeam({ status: 0 }));
+    },
+    refreshTruth: async () => {
+      refreshCount += 1;
+      if (refreshCount <= 2) {
+        throw Object.assign(new Error("truth unavailable"), {
+          code: "ETIMEDOUT",
+        });
+      }
+      return activeOrder({
+        orderNum: 2,
+        flowerId: 23_002,
+        bag: { 23_002: 15 },
+      });
+    },
+  });
+
+  const first = await runner.handle(activeOrder(), {
+    trigger: "startup",
+    config: fixtureRunnerConfig(),
+  });
+  assert.equal(first.finalReason, "result-in-doubt");
+
+  const second = await runner.handle(activeOrder(), {
+    trigger: "special-order",
+    config: fixtureRunnerConfig(),
+  });
+  assert.equal(second.finalReason, "result-in-doubt");
+  assert.equal(requestCount, 1);
+  assert.equal(refreshCount, 2);
+
+  const third = await runner.handle(activeOrder(), {
+    trigger: "ordinary-order",
+    config: fixtureRunnerConfig(),
+  });
+  assert.equal(refreshCount, 3);
+  assert.equal(requestCount, 2);
+  assert.equal(third.finalReason, "server-ended");
+});
+
+test("recoverable protected rejected and window-deferred handles keep the same-run archive unfinished", async () => {
+  for (const mode of ["protected", "rejected", "window-deferred"]) {
+    let phase = "first";
+    const clock = {
+      epochMs: mode === "window-deferred" ? 58_600 : 10_000,
+      monotonicMs: 0,
+      sleeps: [],
+    };
+    const fixture = createFixtureRunner({
+      clock,
+      getExperienceGuard: () => ({
+        blocked: mode === "protected" && phase === "first",
+        reasonText: "test protection",
+      }),
+      request: async (iface) => {
+        if (phase === "first" && mode === "rejected") {
+          return {
+            value: null,
+            dsName: "TEAM_REJECTED",
+            errMsg: "team rejected",
+          };
+        }
+        assert.equal(iface, TEAM_ORDER_IFACES.recvRwd);
+        return response(syncWithTeam({ status: 0 }));
+      },
+    });
+    const identity = {
+      startTime: 10_000,
+      activeTime: 10_125,
+    };
+
+    const first = await fixture.runner.handle(activeOrder(identity), {
+      trigger: "startup",
+      config: fixtureRunnerConfig(),
+    });
+    assert.equal(
+      first.finalReason,
+      {
+        protected: "experience-guard",
+        rejected: "server-rejected",
+        "window-deferred": "server-window-ended",
+      }[mode],
+    );
+    assert.equal(fixture.archive.finish.length, 0, mode);
+
+    phase = "second";
+    const second = await fixture.runner.handle(activeOrder({
+      ...identity,
+      status: 3,
+      orderNum: 2,
+      rwd: { gold: 88 },
+    }), {
+      trigger: "later-checkpoint",
+      config: fixtureRunnerConfig(),
+    });
+
+    assert.equal(second.finalReason, "server-ended", mode);
+    assert.equal(fixture.archive.finish.length, 1, mode);
+    assert.equal(fixture.archive.finish[0].finalOrderNum, 2, mode);
+    assert.deepEqual(fixture.archive.finish[0].reward, { gold: 88 }, mode);
+  }
+});
+
+test("persisted recoverable ledger stays unfinished and later user stop becomes top-level user-stopped", async () => {
+  await withTempDir("team-order-runner-recoverable-stop-", async (statusDir) => {
+    const identity = {
+      profileId: "p1",
+      uid: "u1",
+      startTime: 5_000,
+      activeTime: 5_125,
+    };
+    const runId = createTeamOrderRunId(identity);
+    let blocked = true;
+    const { runner } = createFixtureRunner({
+      useProductionArchiveClock: true,
+      getExperienceGuard: () => ({
+        blocked,
+        reasonText: "test protection",
+      }),
+      createArchive(archiveIdentity) {
+        return createTeamOrderArchive({
+          statusDir,
+          ...archiveIdentity,
+          runId: createTeamOrderRunId(archiveIdentity),
+          label: "测试账号",
+          serverIdx: 1,
+        });
+      },
+    });
+    const syncValue = activeOrder({
+      startTime: identity.startTime,
+      activeTime: identity.activeTime,
+    });
+
+    const first = await runner.handle(syncValue, {
+      trigger: "startup",
+      config: fixtureRunnerConfig(),
+    });
+    await runner.flush();
+    assert.equal(first.finalReason, "experience-guard");
+
+    const jsonPath = path.join(statusDir, "team-orders", `${runId}.json`);
+    const unfinished = JSON.parse(await fs.readFile(jsonPath, "utf8"));
+    assert.equal(unfinished.finishedAt, null);
+    assert.equal(unfinished.finalStatus, "running");
+
+    blocked = false;
+    runner.requestStop("user-stop");
+    const stopped = await runner.handle(syncValue, {
+      trigger: "stop",
+      config: fixtureRunnerConfig(),
+    });
+    await runner.flush();
+
+    assert.equal(stopped.finalReason, "user-stop");
+    const ledger = JSON.parse(await fs.readFile(jsonPath, "utf8"));
+    assert.ok(ledger.finishedAt);
+    assert.equal(ledger.finalStatus, "user-stopped");
+  });
+});
+
+test("next mutation waits for the preceding business event JSON append", async () => {
+  let releaseAppend;
+  let notifyAppendStarted;
+  const appendStarted = new Promise((resolve) => {
+    notifyAppendStarted = resolve;
+  });
+  const appendGate = new Promise((resolve) => {
+    releaseAppend = resolve;
+  });
+  const archiveFixture = createRecordingArchive({
+    append: async () => {
+      notifyAppendStarted();
+      await appendGate;
+    },
+  });
+  let requestCount = 0;
+  const { runner } = createFixtureRunner({
+    archiveFixture,
+    request: async () => {
+      requestCount += 1;
+      return requestCount === 1
+        ? response(activeOrder({
+            orderNum: 2,
+            flowerId: 23_002,
+            bag: { 23_002: 15 },
+          }))
+        : response(syncWithTeam({ status: 0 }));
+    },
+  });
+
+  const handling = runner.handle(activeOrder(), {
+    trigger: "startup",
+    config: fixtureRunnerConfig(),
+  });
+  await appendStarted;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requestCount, 1);
+
+  releaseAppend();
+  const result = await handling;
+  assert.equal(requestCount, 2);
+  assert.equal(result.finalReason, "server-ended");
+});
+
+test("archive append failure isolates the archive, records the path, and lets business continue", async () => {
+  const archiveFixture = createRecordingArchive({
+    append: async () => {
+      throw new Error("disk append failed");
+    },
+  });
+  let requestCount = 0;
+  const { runner } = createFixtureRunner({
+    archiveFixture,
+    request: async () => {
+      requestCount += 1;
+      return requestCount === 1
+        ? response(activeOrder({
+            orderNum: 2,
+            flowerId: 23_002,
+            bag: { 23_002: 15 },
+          }))
+        : response(syncWithTeam({ status: 0 }));
+    },
+  });
+
+  const result = await runner.handle(activeOrder(), {
+    trigger: "startup",
+    config: fixtureRunnerConfig(),
+  });
+
+  assert.equal(requestCount, 2);
+  assert.deepEqual(result.archiveErrors, [{
+    method: "append",
+    kind: "error",
+    message: "disk append failed",
+  }]);
+});
+
+test("archive append timeout uses the injected bound before isolating and continuing business", async () => {
+  const archiveFixture = createRecordingArchive({
+    append: async () => await new Promise(() => {}),
+  });
+  const requestArchiveTimes = [];
+  const fixture = createFixtureRunner({
+    archiveFixture,
+    archiveCallTimeoutMs: 25,
+    request: async () => {
+      requestArchiveTimes.push(fixture.archiveClock.monotonicMs);
+      return requestArchiveTimes.length === 1
+        ? response(activeOrder({
+            orderNum: 2,
+            flowerId: 23_002,
+            bag: { 23_002: 15 },
+          }))
+        : response(syncWithTeam({ status: 0 }));
+    },
+  });
+
+  const result = await fixture.runner.handle(activeOrder(), {
+    trigger: "startup",
+    config: fixtureRunnerConfig(),
+  });
+
+  assert.equal(requestArchiveTimes.length, 2);
+  assert.ok(requestArchiveTimes[1] >= 25);
+  assert.deepEqual(result.archiveErrors, [{
+    method: "append",
+    kind: "timeout",
+    message: "archive append timed out after 25ms",
+  }]);
+});
