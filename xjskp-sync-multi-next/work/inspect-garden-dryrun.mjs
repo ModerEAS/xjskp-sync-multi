@@ -4141,7 +4141,7 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     monotonicMs: () => performance.now(),
     sleep: wait,
     signal: options.signal || null,
-    shouldStop: async () => null,
+    shouldStop: async () => fatalError && { reason: "fatal-error" },
   });
 
   return {
