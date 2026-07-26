@@ -918,3 +918,119 @@ test("a new identity with a colliding runId gets a fresh wrapper and is not supp
     retainedArchiveStateCount: 1,
   });
 });
+
+test("finalizer recovers every persisted user-stopped ledger when consecutive finishes fail", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "automation-stop-ledger-recovery-"));
+  const finishAttempts = Object.create(null);
+  const archiveCalls = {
+    append: [],
+    finish: [],
+  };
+  const syncForIdentity = (index) => ({
+    orderTeamTot: {
+      orderTeam: {
+        status: 2,
+        startTime: 1_800_000_000_000 + index * 1_000,
+        activeTime: 1_800_000_000_125 + index * 1_000,
+        orderNum: 1,
+        flowerId: 23_001,
+      },
+    },
+    $usrTot: {
+      data: {
+        id: "uid-main",
+        bag: { 23_001: 15 },
+      },
+    },
+  });
+  const syncValues = [0, 1, 2].map(syncForIdentity);
+  const runIds = syncValues.map((syncValue) => createTeamOrderRunId({
+    profileId: "main",
+    uid: "uid-main",
+    startTime: syncValue.orderTeamTot.orderTeam.startTime,
+    activeTime: syncValue.orderTeamTot.orderTeam.activeTime,
+  }));
+  const [runA, runB, runC] = runIds;
+
+  try {
+    const runtime = automation.createTeamOrderSessionRuntime(syncValues[0], {
+      profileId: "main",
+      statusDir: dir,
+      teamOrderConfig: {
+        durationSeconds: 50,
+        maxOrderNum: 160,
+        refreshPerSecond: 4,
+        orders: new Map([[1, { orderNum: 1, flowerNum: 15 }]]),
+      },
+      createTeamOrderArchive(options) {
+        const archive = createTeamOrderArchive(options);
+        return {
+          start: (value) => archive.start(value),
+          append(value) {
+            archiveCalls.append.push(options.runId);
+            return archive.append(value);
+          },
+          finish(value) {
+            const attempt = (finishAttempts[options.runId] || 0) + 1;
+            finishAttempts[options.runId] = attempt;
+            archiveCalls.finish.push({ runId: options.runId, attempt });
+            if (
+              attempt === 1
+              || (options.runId === runB && attempt === 2)
+            ) {
+              throw new Error(`controlled finish failure ${options.runId}:${attempt}`);
+            }
+            return archive.finish(value);
+          },
+          flush: () => archive.flush(),
+        };
+      },
+    });
+
+    runtime.requestStop("user-stop");
+    for (const syncValue of syncValues.slice(0, 2)) {
+      const stopped = await runtime.handle(syncValue, {
+        trigger: "cycle",
+        config: runtime.config,
+        capability: { ready: true },
+        experienceGuard: { blocked: false },
+      });
+      assert.equal(stopped.finalReason, "user-stop");
+    }
+
+    await runtime.finalizeUserStop(syncValues[2]);
+
+    assert.deepEqual(
+      runIds.map((runId) => archiveCalls.append.filter((value) => value === runId).length),
+      [1, 1, 1],
+    );
+    assert.deepEqual(
+      runIds.map((runId) => finishAttempts[runId]),
+      [2, 3, 2],
+    );
+    assert.equal(
+      archiveCalls.finish.some(({ runId, attempt }) => runId === runC && attempt === 1),
+      true,
+    );
+
+    const ledgers = await Promise.all(runIds.map(async (runId) => JSON.parse(
+      await fs.readFile(path.join(dir, "team-orders", `${runId}.json`), "utf8"),
+    )));
+    for (const ledger of ledgers) {
+      assert.equal(ledger.finalStatus, "user-stopped");
+      assert.equal(ledger.stopReason, "用户停止");
+      assert.equal(typeof ledger.finishedAt, "string");
+      assert.equal(
+        ledger.events.filter((event) => event.reason === "user-stopped").length,
+        1,
+      );
+    }
+    assert.deepEqual(runtime.archiveLifecycleState(), {
+      activeIdentityCount: 1,
+      pendingFinishCompensationCount: 0,
+      retainedArchiveStateCount: 1,
+    });
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

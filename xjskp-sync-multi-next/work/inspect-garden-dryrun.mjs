@@ -1,5 +1,6 @@
 ﻿import crypto from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { getDefaultStaticConfigPath } from "./static-config-path.mjs";
 import {
@@ -4242,7 +4243,10 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
   let latestContext = {};
   let activeArchiveIdentityKey = null;
   let activeArchiveState = null;
-  let pendingFinishCompensation = null;
+  const archiveStatusDir =
+    options.statusDir || process.env.STATUS_DOC_DIR || "outputs";
+  const archiveFactory =
+    options.createTeamOrderArchive || createTeamOrderArchive;
 
   const currentTeamOrderArchiveIdentity = (currentSync) => {
     const order = currentSync?.orderTeamTot?.orderTeam;
@@ -4302,19 +4306,122 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
   const activateArchiveIdentity = (identity) => {
     const identityKey = archiveIdentityKey(identity);
     if (identityKey === activeArchiveIdentityKey) return identityKey;
-    if (activeArchiveState?.finishValue && !activeArchiveState.finishSucceeded) {
-      pendingFinishCompensation = activeArchiveState;
-    }
     activeArchiveState = null;
     activeArchiveIdentityKey = identityKey;
     return identityKey;
   };
   const retryArchiveFinish = async (state) => {
-    if (!state?.finishValue || state.finishSucceeded) return;
-    await state.wrapper.finish(state.finishValue);
-    await state.wrapper.flush();
-    if (pendingFinishCompensation === state && state.finishSucceeded) {
-      pendingFinishCompensation = null;
+    if (!state?.finishValue || state.finishSucceeded) return true;
+    try {
+      await state.wrapper.finish(state.finishValue);
+      await state.wrapper.flush();
+      return state.finishSucceeded;
+    } catch (error) {
+      logStructured({
+        step: "teamOrderArchiveRecoveryFailed",
+        profileId,
+        runId: state.runId,
+        phase: "active-finish",
+        message: error?.message || String(error),
+      });
+      return false;
+    }
+  };
+  const recoverPersistedUserStoppedArchives = async ({
+    excludeRunId = null,
+  } = {}) => {
+    const archiveDir = path.join(
+      path.resolve(String(archiveStatusDir)),
+      "team-orders",
+    );
+    let directory;
+    try {
+      directory = await fs.promises.opendir(archiveDir);
+    } catch (error) {
+      if (error?.code !== "ENOENT") {
+        logStructured({
+          step: "teamOrderArchiveRecoveryFailed",
+          profileId,
+          runId: null,
+          phase: "open-directory",
+          message: error?.message || String(error),
+        });
+      }
+      return;
+    }
+
+    try {
+      for await (const entry of directory) {
+        if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+        const ledgerPath = path.join(archiveDir, entry.name);
+        let ledger;
+        try {
+          ledger = JSON.parse(await fs.promises.readFile(ledgerPath, "utf8"));
+        } catch (error) {
+          logStructured({
+            step: "teamOrderArchiveRecoveryFailed",
+            profileId,
+            runId: null,
+            phase: "read-ledger",
+            message: error?.message || String(error),
+          });
+          continue;
+        }
+
+        const runId = String(ledger?.runId ?? "");
+        const events = Array.isArray(ledger?.events) ? ledger.events : [];
+        const terminalEvent = events.at(-1);
+        if (
+          runId === excludeRunId
+          || entry.name !== `${runId}.json`
+          || String(ledger?.profileId ?? "") !== profileId
+          || String(ledger?.uid ?? "") !== uid
+          || ledger?.finishedAt
+          || terminalEvent?.reason !== "user-stopped"
+        ) {
+          continue;
+        }
+
+        try {
+          const archive = archiveFactory({
+            statusDir: archiveStatusDir,
+            profileId: ledger.profileId,
+            uid: ledger.uid,
+            runId,
+            label: ledger.label ?? "",
+            serverIdx: ledger.serverIdx ?? "",
+          });
+          await archive.start({
+            trigger: ledger.trigger ?? "user-stop-recovery",
+            initialOrderNum: ledger.initialOrderNum ?? null,
+          });
+          await archive.finish({
+            finalStatus: "user-stopped",
+            finalOrderNum:
+              terminalEvent.orderNumAfter
+              ?? ledger.finalOrderNum
+              ?? ledger.initialOrderNum
+              ?? null,
+            multiplier: ledger.multiplier ?? null,
+            reward: ledger.reward ?? null,
+            stopReason: "用户停止",
+          });
+          await archive.flush();
+          if (activeArchiveState?.runId === runId) {
+            activeArchiveState.finishSucceeded = true;
+          }
+        } catch (error) {
+          logStructured({
+            step: "teamOrderArchiveRecoveryFailed",
+            profileId,
+            runId,
+            phase: "finish-ledger",
+            message: error?.message || String(error),
+          });
+        }
+      }
+    } finally {
+      await directory.close().catch(() => {});
     }
   };
 
@@ -4364,14 +4471,13 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     },
     getExperienceGuard: (currentSync) => summarizeExperienceGuard(currentSync),
     createArchive: (identity) => {
-      const archiveFactory = options.createTeamOrderArchive || createTeamOrderArchive;
       const runId = createTeamOrderRunId(identity);
       const identityKey = activateArchiveIdentity(identity);
       if (activeArchiveState?.identityKey === identityKey) {
         return activeArchiveState.wrapper;
       }
       const archive = archiveFactory({
-        statusDir: options.statusDir || process.env.STATUS_DOC_DIR || "outputs",
+        statusDir: archiveStatusDir,
         profileId: identity.profileId,
         uid: identity.uid,
         runId,
@@ -4381,6 +4487,7 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       const state = {
         archive,
         identityKey,
+        runId,
         finishSucceeded: false,
         finishValue: null,
         userStoppedAppendSucceeded: false,
@@ -4415,9 +4522,6 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
           if (state.finishSucceeded) return undefined;
           const result = await archive.finish(finishValue);
           state.finishSucceeded = true;
-          if (pendingFinishCompensation === state) {
-            pendingFinishCompensation = null;
-          }
           return result;
         },
         flush: () => archive.flush(),
@@ -4482,17 +4586,10 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       runner.requestStop(reason);
     },
     archiveLifecycleState() {
-      const retainedStates = new Set(
-        [activeArchiveState, pendingFinishCompensation].filter(Boolean),
-      );
       return {
         activeIdentityCount: activeArchiveState ? 1 : 0,
-        pendingFinishCompensationCount:
-          pendingFinishCompensation?.finishValue
-          && !pendingFinishCompensation.finishSucceeded
-            ? 1
-            : 0,
-        retainedArchiveStateCount: retainedStates.size,
+        pendingFinishCompensationCount: 0,
+        retainedArchiveStateCount: activeArchiveState ? 1 : 0,
       };
     },
     handle(currentSync, context = {}) {
@@ -4505,7 +4602,9 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       runner.requestStop("user-stop");
       const identity = currentTeamOrderArchiveIdentity(currentSync);
       const identityKey = activateArchiveIdentity(identity);
-      await retryArchiveFinish(pendingFinishCompensation);
+      await recoverPersistedUserStoppedArchives({
+        excludeRunId: activeArchiveState?.runId ?? null,
+      });
       await retryArchiveFinish(activeArchiveState);
       if (
         currentSync?.orderTeamTot?.orderTeam != null
@@ -4524,10 +4623,13 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
           experienceGuard: summarizeExperienceGuard(currentSync),
         });
       }
+      await retryArchiveFinish(activeArchiveState);
       await runner.flush();
+      await recoverPersistedUserStoppedArchives();
     },
     async flush() {
       await runner.flush();
+      await recoverPersistedUserStoppedArchives();
       options.signal?.removeEventListener("abort", onAbort);
     },
   };
