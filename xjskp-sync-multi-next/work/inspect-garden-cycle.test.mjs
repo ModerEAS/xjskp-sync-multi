@@ -4846,6 +4846,227 @@ test("per-order team checkpoints rethrow fatal errors before later resident-orde
   }
 });
 
+test("real team runtime stops per-order fatal checkpoints before resync or later actions", async () => {
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const nowMs = Date.parse("2026-07-24T02:00:00.000Z");
+  Date.now = () => nowMs;
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?real-per-order-team-fatal-semantics=${Date.now()}`
+    );
+    const fatalCases = [
+      {
+        name: "session-expired",
+        createError() {
+          return new Error("账号已在其他设备登录");
+        },
+      },
+      {
+        name: "ws-request-timeout",
+        createError() {
+          return new Error("WS request timeout gs.orderTeam.submitOrder");
+        },
+      },
+      {
+        name: "experience-guard",
+        createError() {
+          const error = new Error("经验保护已停止收益类自动任务");
+          error.reason = "experience-guard";
+          error.category = "experience-guard";
+          return error;
+        },
+      },
+    ];
+
+    for (const orderKind of ["special", "ordinary"]) {
+      for (const fatalCase of fatalCases) {
+        const outDir = fs.mkdtempSync(
+          path.join(os.tmpdir(), `garden-cycle-real-${orderKind}-${fatalCase.name}-`),
+        );
+        assignCycleEnv({
+          STATUS_DOC_DIR: outDir,
+          AUTO_HANDLE_TEAM_ORDERS: "1",
+          AUTO_SUBMIT_SPECIAL_ORDERS: orderKind === "special" ? "1" : "0",
+          AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+          AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+          AUTO_HANDLE_FLOWER_RACK: "0",
+          AUTO_HANDLE_PEARL: "0",
+          AUTO_SUBMIT_MAIN_TASKS: "0",
+        });
+
+        const task = getResidentOrderMainTaskForTest();
+        const taskId = Number(task.id);
+        const targetValue = Number(task.value);
+        let currentSync = {
+          ...makeSync({}, 99),
+          $usrTot: {
+            data: {
+              lvl: 40,
+              lvlExp: 1000000,
+              nextExp: 10000000,
+              bag: {
+                7: 99,
+                23001: 99,
+              },
+            },
+            cntMap: {
+              105: {
+                type: 105,
+                tdyCnt: orderKind === "special" ? 99 : 0,
+                rTime: "2026-07-24T01:00:00.000Z",
+              },
+              109: {
+                type: 109,
+                tdyCnt: orderKind === "special" ? 1 : 121,
+                rTime: "2026-07-24T01:00:00.000Z",
+              },
+              116: {
+                type: 116,
+                tdyCnt: orderKind === "special" ? 1 : 121,
+                rTime: "2026-07-24T01:00:00.000Z",
+              },
+            },
+          },
+          taskTot: {
+            main: {
+              curTaskId: taskId,
+              curValue: targetValue - 2,
+              recvMap: {},
+            },
+          },
+          orderTeamTot: {
+            orderTeam: { status: 0 },
+          },
+          orderFlowerTot: {
+            orderFlower: {
+              orderMap: {
+                301: {
+                  boxId: 301,
+                  flowers: [[23001, 1]],
+                  isVideo: 0,
+                  cdTime: "2026-07-24T01:00:00.000Z",
+                },
+                302: {
+                  boxId: 302,
+                  flowers: [[23001, 1]],
+                  isVideo: 0,
+                  cdTime: "2026-07-24T01:00:00.000Z",
+                },
+              },
+              orderSatin: { flowers: [[23001, 1]], finishCnt: 9, isVideo: 0 },
+              orderDecorate: { flowers: [[23001, 1]], finishCnt: 7, isVideo: 0 },
+            },
+          },
+        };
+        const requestLog = [];
+        const afterFatalRequests = [];
+        const fatalError = fatalCase.createError();
+        let fatalObserved = false;
+        const ws = {
+          async request(iface, args) {
+            requestLog.push({ iface, args });
+            if (fatalObserved) afterFatalRequests.push(iface);
+            if (iface === "gs.usrLand.refresh") return raw(currentSync);
+            if (iface === "gs.usr.heartTick") return raw({});
+            if (iface === "gs.usr.lazySync") return raw({ taskTot: currentSync.taskTot });
+            if (iface === "gs.orderFlower.enter") return raw(currentSync);
+            if (
+              iface === "gs.orderFlower.finishSatinOrder"
+              || iface === "gs.orderFlower.finishDecorateOrder"
+            ) {
+              currentSync = {
+                ...currentSync,
+                orderTeamTot: {
+                  orderTeam: {
+                    status: 2,
+                    startTime: nowMs,
+                    orderNum: 1,
+                    flowerId: 23001,
+                  },
+                },
+              };
+              return raw({ orderTeamTot: currentSync.orderTeamTot });
+            }
+            if (iface === "gs.orderFlower.finishOrder") {
+              const orderMap = { ...currentSync.orderFlowerTot.orderFlower.orderMap };
+              delete orderMap[args.boxId];
+              currentSync = {
+                ...currentSync,
+                taskTot: {
+                  main: {
+                    ...currentSync.taskTot.main,
+                    curValue: currentSync.taskTot.main.curValue + 1,
+                  },
+                },
+                orderTeamTot: {
+                  orderTeam: {
+                    status: 2,
+                    startTime: nowMs,
+                    orderNum: 1,
+                    flowerId: 23001,
+                  },
+                },
+                orderFlowerTot: {
+                  orderFlower: {
+                    ...currentSync.orderFlowerTot.orderFlower,
+                    orderMap,
+                  },
+                },
+              };
+              return raw({
+                taskTot: currentSync.taskTot,
+                orderTeamTot: currentSync.orderTeamTot,
+                orderFlowerTot: currentSync.orderFlowerTot,
+              });
+            }
+            if (iface === "gs.orderTeam.submitOrder") {
+              fatalObserved = true;
+              throw fatalError;
+            }
+            throw new Error(`unexpected iface ${iface}`);
+          },
+        };
+
+        await assert.rejects(
+          () => runGardenCycle(
+            withDefaultExperienceLazySync(ws),
+            "test-token",
+            currentSync,
+            1,
+          ),
+          (error) => error === fatalError,
+          `${orderKind} ${fatalCase.name} must reject with the original Error object`,
+        );
+        assert.equal(
+          requestLog.filter(({ iface }) => iface === "gs.orderTeam.submitOrder").length,
+          1,
+          `${orderKind} ${fatalCase.name} must not retry the team submit`,
+        );
+        assert.equal(
+          requestLog.filter(({ iface }) => [
+            "gs.orderFlower.finishSatinOrder",
+            "gs.orderFlower.finishDecorateOrder",
+            "gs.orderFlower.finishOrder",
+          ].includes(iface)).length,
+          1,
+          `${orderKind} ${fatalCase.name} must stop before a later resident action`,
+        );
+        assert.deepEqual(
+          afterFatalRequests,
+          [],
+          `${orderKind} ${fatalCase.name} must not issue refreshTruth lazySync or any later request`,
+        );
+        fs.rmSync(outDir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+  }
+});
+
 test("team checkpoint archives use outputs by default and preserve an explicit account status directory", async () => {
   const oldEnv = { ...process.env };
   const oldCwd = process.cwd();
