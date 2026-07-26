@@ -524,3 +524,207 @@ test("finalizer does not pollute an already completed team-order ledger", async 
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test("finalizer retries a failed finish on the same wrapper without replaying append", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "automation-stop-finish-retry-"));
+  const previousEnv = Object.fromEntries(
+    ["STATUS_DOC_DIR", "STATUS_JSON_PATH", "STATUS_HTML_PATH", "STATUS_MD_PATH", "PROFILE_ID"]
+      .map((key) => [key, process.env[key]]),
+  );
+  const archiveCalls = {
+    instances: 0,
+    append: 0,
+    finish: 0,
+    flush: 0,
+  };
+  const expectedRunId = "a1012e20d61c24be13e9a4c7";
+  const syncValue = {
+    orderTeamTot: {
+      orderTeam: {
+        status: 2,
+        startTime: 1_800_000_000_000,
+        activeTime: 1_800_000_000_125,
+        orderNum: 1,
+        flowerId: 23_001,
+      },
+    },
+    $usrTot: {
+      data: {
+        id: "uid-main",
+        bag: { 23_001: 15 },
+      },
+    },
+  };
+  try {
+    process.env.STATUS_DOC_DIR = dir;
+    process.env.STATUS_JSON_PATH = path.join(dir, "garden-status.json");
+    process.env.STATUS_HTML_PATH = path.join(dir, "garden-status.html");
+    process.env.STATUS_MD_PATH = path.join(dir, "garden-status.md");
+    process.env.PROFILE_ID = "main";
+    const runtime = automation.createTeamOrderSessionRuntime(syncValue, {
+      profileId: "main",
+      statusDir: dir,
+      teamOrderConfig: {
+        durationSeconds: 50,
+        maxOrderNum: 160,
+        refreshPerSecond: 4,
+        orders: new Map([[1, { orderNum: 1, flowerNum: 15 }]]),
+      },
+      createTeamOrderArchive(options) {
+        archiveCalls.instances++;
+        const archive = createTeamOrderArchive(options);
+        return {
+          start: (value) => archive.start(value),
+          append(value) {
+            archiveCalls.append++;
+            return archive.append(value);
+          },
+          finish(value) {
+            archiveCalls.finish++;
+            if (archiveCalls.finish === 1) {
+              throw new Error("controlled first finish failure");
+            }
+            return archive.finish(value);
+          },
+          flush() {
+            archiveCalls.flush++;
+            return archive.flush();
+          },
+        };
+      },
+    });
+
+    runtime.requestStop("user-stop");
+    const stopped = await runtime.handle(syncValue, {
+      trigger: "cycle",
+      config: runtime.config,
+      capability: { ready: true },
+      experienceGuard: { blocked: false },
+    });
+    assert.equal(stopped.finalReason, "user-stop");
+    assert.deepEqual(archiveCalls, {
+      instances: 1,
+      append: 1,
+      finish: 1,
+      flush: 1,
+    });
+
+    await automation.finalizeUserStopped(syncValue, runtime, { cycle: 7 });
+
+    assert.deepEqual(archiveCalls, {
+      instances: 1,
+      append: 1,
+      finish: 2,
+      flush: 2,
+    });
+    const archiveDir = path.join(dir, "team-orders");
+    const archiveNames = (await fs.readdir(archiveDir)).filter((name) => name.endsWith(".json"));
+    assert.deepEqual(archiveNames, [`${expectedRunId}.json`]);
+    const ledger = JSON.parse(await fs.readFile(path.join(archiveDir, archiveNames[0]), "utf8"));
+    assert.equal(ledger.runId, expectedRunId);
+    assert.equal(ledger.finalStatus, "user-stopped");
+    assert.equal(ledger.events.filter((event) => event.reason === "user-stopped").length, 1);
+  } finally {
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value == null) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("stored-order-only identity remains idempotent after stop finalization", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "automation-stored-stop-idempotent-"));
+  const previousEnv = Object.fromEntries(
+    ["STATUS_DOC_DIR", "STATUS_JSON_PATH", "STATUS_HTML_PATH", "STATUS_MD_PATH", "PROFILE_ID"]
+      .map((key) => [key, process.env[key]]),
+  );
+  const archiveCalls = {
+    instances: 0,
+    append: 0,
+    finish: 0,
+  };
+  const expectedRunId = "a1012e20d61c24be13e9a4c7";
+  const syncValue = {
+    orderTeamTot: {
+      orderTeam: {
+        status: 0,
+        storedOrders: [{
+          npcId: 1,
+          expireTime: 1_900_000_000_000,
+          startTime: 1_800_000_000_000,
+          activeTime: 1_800_000_000_125,
+        }],
+      },
+    },
+    $usrTot: {
+      data: {
+        id: "uid-main",
+        bag: {},
+      },
+    },
+  };
+  try {
+    process.env.STATUS_DOC_DIR = dir;
+    process.env.STATUS_JSON_PATH = path.join(dir, "garden-status.json");
+    process.env.STATUS_HTML_PATH = path.join(dir, "garden-status.html");
+    process.env.STATUS_MD_PATH = path.join(dir, "garden-status.md");
+    process.env.PROFILE_ID = "main";
+    const runtime = automation.createTeamOrderSessionRuntime(syncValue, {
+      profileId: "main",
+      statusDir: dir,
+      teamOrderConfig: {
+        durationSeconds: 50,
+        maxOrderNum: 160,
+        refreshPerSecond: 4,
+        orders: new Map(),
+      },
+      createTeamOrderArchive(options) {
+        archiveCalls.instances++;
+        const archive = createTeamOrderArchive(options);
+        return {
+          start: (value) => archive.start(value),
+          append(value) {
+            archiveCalls.append++;
+            return archive.append(value);
+          },
+          finish(value) {
+            archiveCalls.finish++;
+            return archive.finish(value);
+          },
+          flush: () => archive.flush(),
+        };
+      },
+    });
+
+    runtime.requestStop("user-stop");
+    const stopped = await runtime.handle(syncValue, {
+      trigger: "cycle",
+      config: runtime.config,
+      capability: { ready: true },
+      experienceGuard: { blocked: false },
+    });
+    assert.equal(stopped.finalReason, "user-stop");
+
+    await automation.finalizeUserStopped(syncValue, runtime, { cycle: 7 });
+
+    assert.deepEqual(archiveCalls, {
+      instances: 1,
+      append: 1,
+      finish: 1,
+    });
+    const archiveDir = path.join(dir, "team-orders");
+    const archiveNames = (await fs.readdir(archiveDir)).filter((name) => name.endsWith(".json"));
+    assert.deepEqual(archiveNames, [`${expectedRunId}.json`]);
+    const ledger = JSON.parse(await fs.readFile(path.join(archiveDir, archiveNames[0]), "utf8"));
+    assert.equal(ledger.runId, expectedRunId);
+    assert.equal(ledger.finalStatus, "user-stopped");
+    assert.equal(ledger.events.filter((event) => event.reason === "user-stopped").length, 1);
+  } finally {
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value == null) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

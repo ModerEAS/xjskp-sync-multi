@@ -104,6 +104,8 @@ import {
 import {
   evaluateTeamOrderCapability,
   loadTeamOrderConfig,
+  selectEarliestStoredOrder,
+  summarizeTeamOrder,
 } from "./team-order-state.mjs";
 import { createTeamOrderRunner } from "./team-order-runner.mjs";
 import {
@@ -4239,30 +4241,47 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
   let latestSyncValue = syncValue;
   let latestContext = {};
   const terminalTeamOrderRunIds = new Set();
+  const teamOrderArchiveStates = new Map();
 
   const currentTeamOrderRunId = (currentSync) => {
     const order = currentSync?.orderTeamTot?.orderTeam;
-    const startTime = order?.startTime;
-    const activeTime = order?.activeTime;
-    const createdTime = order?.createTime ?? order?.createdTime;
     const validTime = (value) => {
       if (value instanceof Date) return Number.isFinite(value.getTime());
       if (typeof value === "number") return Number.isFinite(value);
-      if (typeof value !== "string" || !value.trim()) return false;
-      const numeric = Number(value);
-      return Number.isFinite(numeric) || Number.isFinite(Date.parse(value));
+      if (typeof value === "string") {
+        const text = value.trim();
+        return text.length > 0 && Number.isFinite(Date.parse(text));
+      }
+      return false;
     };
-    const archiveActiveTime = validTime(activeTime) ? activeTime : null;
-    const archiveCreatedTime = validTime(createdTime) ? createdTime : null;
-    if (!validTime(startTime) || (archiveActiveTime == null && archiveCreatedTime == null)) {
+    const firstValidTime = (...values) => {
+      for (const value of values) {
+        if (validTime(value)) return value;
+      }
+      return null;
+    };
+    const nowMs = Date.now();
+    const summary = summarizeTeamOrder(currentSync, { config, nowMs });
+    const storedOrder = summary.effectiveStatus === 0
+      ? selectEarliestStoredOrder(order?.storedOrders || null, nowMs)
+      : null;
+    const startTime = firstValidTime(order?.startTime, storedOrder?.startTime);
+    const activeTime = firstValidTime(order?.activeTime, storedOrder?.activeTime);
+    const createdTime = firstValidTime(
+      order?.createTime,
+      order?.createdTime,
+      storedOrder?.createTime,
+      storedOrder?.createdTime,
+    );
+    if (startTime == null || (activeTime == null && createdTime == null)) {
       return null;
     }
     return createTeamOrderRunId({
       profileId,
       uid,
       startTime,
-      activeTime: archiveActiveTime,
-      createdTime: archiveCreatedTime,
+      activeTime,
+      createdTime,
     });
   };
 
@@ -4314,6 +4333,8 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     createArchive: (identity) => {
       const archiveFactory = options.createTeamOrderArchive || createTeamOrderArchive;
       const runId = createTeamOrderRunId(identity);
+      const existingState = teamOrderArchiveStates.get(runId);
+      if (existingState) return existingState.wrapper;
       const archive = archiveFactory({
         statusDir: options.statusDir || process.env.STATUS_DOC_DIR || "outputs",
         profileId: identity.profileId,
@@ -4322,34 +4343,49 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
         label: process.env.PROFILE_NAME || "",
         serverIdx: latestSyncValue?.$loginServerIdx ?? "",
       });
-      return {
+      const state = {
+        archive,
+        finishSucceeded: false,
+        finishValue: null,
+        userStoppedAppendSucceeded: false,
+        wrapper: null,
+      };
+      state.wrapper = {
         start: (value) => archive.start(value),
-        append(value) {
+        async append(value) {
           if (value?.reason !== "user-stop") {
             return archive.append(value);
           }
-          return archive.append({
+          if (state.userStoppedAppendSucceeded) return undefined;
+          const result = await archive.append({
             ...value,
             status: "user-stopped",
             reason: "user-stopped",
             message: "用户停止",
           });
+          state.userStoppedAppendSucceeded = true;
+          return result;
         },
         async finish(value) {
-          const result = await archive.finish(
+          const finishValue =
             value?.stopReason === "user-stop"
               ? {
                   ...value,
                   finalStatus: "user-stopped",
                   stopReason: "用户停止",
                 }
-              : value,
-          );
+              : value;
+          state.finishValue = finishValue;
+          if (state.finishSucceeded) return undefined;
+          const result = await archive.finish(finishValue);
+          state.finishSucceeded = true;
           terminalTeamOrderRunIds.add(runId);
           return result;
         },
         flush: () => archive.flush(),
       };
+      teamOrderArchiveStates.set(runId, state);
+      return state.wrapper;
     },
     nowMs: () => Date.now(),
     monotonicMs: () => performance.now(),
@@ -4415,9 +4451,17 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     async finalizeUserStop(currentSync = latestSyncValue) {
       runner.requestStop("user-stop");
       const runId = currentTeamOrderRunId(currentSync);
+      const archiveState = runId ? teamOrderArchiveStates.get(runId) : null;
+      if (archiveState?.finishValue && !archiveState.finishSucceeded) {
+        await archiveState.wrapper.finish(archiveState.finishValue);
+        await archiveState.wrapper.flush();
+      }
       if (
         currentSync?.orderTeamTot?.orderTeam != null
-        && (!runId || !terminalTeamOrderRunIds.has(runId))
+        && (!runId || (
+          !terminalTeamOrderRunIds.has(runId)
+          && !archiveState?.finishValue
+        ))
       ) {
         latestSyncValue = currentSync;
         await runner.handle(currentSync, {
