@@ -1962,6 +1962,42 @@ test("next mutation waits for the preceding business event JSON append", async (
   assert.equal(result.finalReason, "server-ended");
 });
 
+test("persistent archive start failure is bounded and isolated before the next mutation", async () => {
+  const archiveFixture = createRecordingArchive({
+    start: async () => {
+      throw new Error("disk start failed");
+    },
+  });
+  const startAttemptsBeforeRequest = [];
+  const { runner } = createFixtureRunner({
+    archiveFixture,
+    request: async () => {
+      startAttemptsBeforeRequest.push(archiveFixture.calls.start.length);
+      return startAttemptsBeforeRequest.length === 1
+        ? response(activeOrder({
+            orderNum: 2,
+            flowerId: 23_002,
+            bag: { 23_002: 15 },
+          }))
+        : response(syncWithTeam({ status: 0 }));
+    },
+  });
+
+  const result = await runner.handle(activeOrder(), {
+    trigger: "startup",
+    config: fixtureRunnerConfig(),
+  });
+
+  assert.equal(startAttemptsBeforeRequest.length, 2);
+  assert.ok(startAttemptsBeforeRequest[1] >= 2);
+  assert.deepEqual(result.archiveErrors, [{
+    method: "start",
+    kind: "error",
+    message: "disk start failed",
+  }]);
+  assert.equal(result.finalReason, "server-ended");
+});
+
 test("archive append failure isolates the archive, records the path, and lets business continue", async () => {
   const archiveFixture = createRecordingArchive({
     append: async () => {

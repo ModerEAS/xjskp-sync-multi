@@ -12,6 +12,7 @@ export const TEAM_ORDER_LIMITS = Object.freeze({
 });
 
 const ARCHIVE_CALL_TIMEOUT_MS = 2_000;
+const MAX_ARCHIVE_START_ATTEMPTS = 2;
 const SENSITIVE_TEXT_PATTERN =
   /\b(?:token|cookie|authorization|password|session(?:id)?|credential|login)\b(?=\s|[:=]|$)/i;
 
@@ -438,6 +439,7 @@ export function createTeamOrderRunner(deps = {}) {
     let safety = resultInDoubt?.safety || provisionalSafety;
     let archive = null;
     let archiveStarted = false;
+    let archiveStartAttempts = 0;
     let archiveCreationAttempted = false;
     let archiveQuarantined = false;
     let archiveOperation = null;
@@ -584,11 +586,21 @@ export function createTeamOrderRunner(deps = {}) {
       if (archiveQuarantined || !archive) return;
 
       if (!archiveStarted) {
+        archiveStartAttempts += 1;
         const started = await archiveCall("start", {
           trigger: context.trigger || "unknown",
           initialOrderNum: initialSummary.orderNum,
         });
-        if (started.kind !== "success") return;
+        if (started.kind !== "success") {
+          if (
+            started.kind === "error"
+            && archiveStartAttempts >= MAX_ARCHIVE_START_ATTEMPTS
+          ) {
+            archiveQuarantined = true;
+            recordArchiveFailure("start", "error", started.error);
+          }
+          return;
+        }
         archiveStarted = true;
       }
 
@@ -674,9 +686,15 @@ export function createTeamOrderRunner(deps = {}) {
       ) {
         return;
       }
-      queueArchiveWork();
-      const worker = archiveWorker;
-      await worker?.catch(() => {});
+      while (
+        !archiveQuarantined
+        && pendingArchiveEvents.length > 0
+      ) {
+        queueArchiveWork();
+        const worker = archiveWorker;
+        if (!worker) return;
+        await worker.catch(() => {});
+      }
     }
 
     async function waitForArchiveClose() {
