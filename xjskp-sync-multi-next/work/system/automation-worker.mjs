@@ -7,12 +7,18 @@ import { parentPort, workerData } from "node:worker_threads";
 applyWorkerEnv(workerData?.env || {});
 const statusWriter = installAsyncStatusArtifactWriter(process.env);
 installParentLogBridge();
+const stopController = new AbortController();
+parentPort?.on("message", (message) => {
+  if (message?.type === "stop") {
+    stopController.abort(message.reason || "user-stop");
+  }
+});
 
 let exitCode = 1;
 try {
   const automation = await import("../inspect-garden-dryrun.mjs");
   try {
-    await automation.runAutomationSession();
+    await automation.runAutomationSession({ signal: stopController.signal });
     exitCode = 0;
   } catch (err) {
     const classified = typeof automation.classifyAutomationError === "function"
@@ -32,7 +38,7 @@ try {
       rawMessage: classified.rawMessage,
       stack: err?.stack?.split("\n").slice(0, 3),
     }, null, 2));
-    exitCode = classified.exitCode || 1;
+    exitCode = Number.isInteger(classified.exitCode) ? classified.exitCode : 1;
   }
 } catch (err) {
   console.error(JSON.stringify({

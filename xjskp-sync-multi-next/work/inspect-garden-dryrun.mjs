@@ -110,6 +110,7 @@ import {
   createTeamOrderArchive,
   createTeamOrderRunId,
 } from "./team-order-archive.mjs";
+import { readAutomationStopRequest } from "./automation-stop.mjs";
 
 const PLANT_SELECTION_RULE_TEXT = "palace order flower shortages first, then owned flower inventory count ascending, then flowerId ascending";
 const DEFAULT_PROFILE_SETTINGS = {
@@ -610,8 +611,52 @@ function isSessionExpiredError(err) {
   return isSessionExpiredPayload(err);
 }
 
+function createUserStoppedError(reason = "user-stop") {
+  const error = new Error("用户停止");
+  error.reason = "user-stopped";
+  error.category = "operator";
+  error.stopReason = reason;
+  return error;
+}
+
+function isUserStoppedError(error) {
+  return error?.reason === "user-stopped";
+}
+
+async function throwIfAutomationStopped(options = {}) {
+  if (options.signal?.aborted) {
+    throw createUserStoppedError(options.signal.reason || "user-stop");
+  }
+  const stopPath = options.stopPath || process.env.TEAM_ORDER_STOP_PATH;
+  if (!stopPath) return;
+  const request = await readAutomationStopRequest(stopPath);
+  if (request) throw createUserStoppedError(request.reason);
+}
+
+function createStopGuardedWs(ws, options = {}) {
+  return {
+    ...ws,
+    async request(...args) {
+      await throwIfAutomationStopped(options);
+      return await ws.request(...args);
+    },
+    close() {
+      return ws.close?.();
+    },
+  };
+}
+
 function classifyAutomationError(err) {
   const rawMessage = err?.message || String(err || "");
+  if (isUserStoppedError(err)) {
+    return {
+      reason: "user-stopped",
+      category: "operator",
+      exitCode: 0,
+      message: "用户停止",
+      rawMessage,
+    };
+  }
   if (isExperienceGuardError(err)) {
     return {
       reason: "experience-guard",
@@ -3915,6 +3960,8 @@ async function autoHarvestFmlLand(ws, gsToken, syncValue, cycle) {
 }
 
 async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options = {}) {
+  await throwIfAutomationStopped(options);
+  ws = createStopGuardedWs(ws, options);
   let next = syncValue;
   const nowFn = options.nowFn || Date.now;
   const waitFn = options.waitFn || wait;
@@ -3931,6 +3978,7 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
   let nextAssetSyncAtMs = assetSyncIntervalMs > 0 ? nowFn() + assetSyncIntervalMs : Infinity;
   let lastCustomerOrderGenerationAttemptAtMs = 0;
   while (nowFn() < endMs) {
+    await throwIfAutomationStopped(options);
     const nowMs = nowFn();
     const intervalMs = getOnlineHeartTickIntervalMs();
     const dueInMs = lastOnlineHeartTickAttemptAtMs
@@ -3944,6 +3992,7 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
     if (waitMs > 0 || remainingMs <= 0) {
       await waitFn(waitMs);
     }
+    await throwIfAutomationStopped(options);
     const afterWaitMs = nowFn();
     if (afterWaitMs >= endMs) break;
 
@@ -3960,7 +4009,7 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
       try {
         next = await customerOrderRefresher(ws, gsToken, next, "customerOrderGenDuringWait");
       } catch (err) {
-        if (isSessionExpiredError(err) || isWsRequestTimeoutError(err)) throw err;
+        if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isUserStoppedError(err)) throw err;
         console.log(JSON.stringify({
           step: "customerOrderGenDuringWaitError",
           cycle: options.cycle ?? null,
@@ -3973,7 +4022,7 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
       try {
         next = await assetSyncRefresher(ws, gsToken, next, "assetSync");
       } catch (err) {
-        if (isSessionExpiredError(err) || isWsRequestTimeoutError(err)) throw err;
+        if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isUserStoppedError(err)) throw err;
         console.log(JSON.stringify({
           step: "assetSyncError",
           cycle: options.cycle ?? null,
@@ -4008,7 +4057,7 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
           log: false,
         });
       } catch (err) {
-        if (isSessionExpiredError(err) || isExperienceGuardError(err)) throw err;
+        if (isSessionExpiredError(err) || isExperienceGuardError(err) || isUserStoppedError(err)) throw err;
         const summary = {
           ...(options.summary || {}),
           loopError: err.message,
@@ -4056,6 +4105,19 @@ function getCustomerOrderGenerationDuringWaitDueInMs(syncValue, nowMs, lastAttem
 
 function shouldGenerateCustomerOrdersDuringWait(syncValue, nowMs, lastAttemptAtMs = 0, retryIntervalMs = 30_000) {
   return getCustomerOrderGenerationDuringWaitDueInMs(syncValue, nowMs, lastAttemptAtMs, retryIntervalMs) <= 0;
+}
+
+async function finalizeUserStopped(syncValue, teamOrderRuntime, options = {}) {
+  teamOrderRuntime?.requestStop("user-stop");
+  await teamOrderRuntime?.flush();
+  writeStatusDocuments(syncValue, {
+    step: "userStopped",
+    cycle: options.cycle ?? null,
+    summary: buildAutomationStoppedSummary(createUserStoppedError(), {
+      cycle: options.cycle ?? null,
+      step: "userStopped",
+    }),
+  });
 }
 
 function getTeamOrderUserId(syncValue) {
@@ -4141,11 +4203,23 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     monotonicMs: () => performance.now(),
     sleep: wait,
     signal: options.signal || null,
-    shouldStop: async () => fatalError && { reason: "fatal-error" },
+    shouldStop: async () => {
+      if (fatalError) return { reason: "fatal-error" };
+      try {
+        await throwIfAutomationStopped(options);
+        return null;
+      } catch (error) {
+        if (isUserStoppedError(error)) return { reason: "user-stop" };
+        throw error;
+      }
+    },
   });
+  const onAbort = () => runner.requestStop("user-stop");
+  options.signal?.addEventListener("abort", onAbort, { once: true });
 
   return {
     runner,
+    signal: options.signal || null,
     bind(ws, gsToken) {
       connection.ws = ws;
       connection.gsToken = gsToken;
@@ -4177,6 +4251,13 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       const err = fatalError;
       fatalError = null;
       return err;
+    },
+    requestStop(reason = "user-stop") {
+      runner.requestStop(reason);
+    },
+    async flush() {
+      await runner.flush();
+      options.signal?.removeEventListener("abort", onAbort);
     },
   };
 }
@@ -7994,9 +8075,15 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
 }
 
 async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
+  options = {
+    ...options,
+    signal: options.signal || options.teamOrderRuntime?.signal || null,
+  };
+  await throwIfAutomationStopped(options);
+  ws = createStopGuardedWs(ws, options);
   const cycleErrors = [];
   const recordCycleError = (step, err) => {
-    if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
+    if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err) || isUserStoppedError(err)) throw err;
     const entry = {
       step,
       message: err?.message || String(err),
@@ -8903,7 +8990,8 @@ async function reopenGameWsSessionWithRetry(options = {}) {
   }
 }
 
-async function main() {
+async function main(options = {}) {
+  await throwIfAutomationStopped(options);
   validateConfig();
   console.log(JSON.stringify({
     step: "schemas",
@@ -9109,7 +9197,7 @@ async function main() {
   if (["auto-loop", "loop", "watch"].includes(process.env.ACTION)) {
     const intervalConfig = getLoopIntervalConfig(process.env);
     const maxCycles = Math.max(0, Number(process.env.MAX_CYCLES || 0));
-    const teamOrderRuntime = createTeamOrderSessionRuntime(syncValue);
+    const teamOrderRuntime = createTeamOrderSessionRuntime(syncValue, options);
     let cycle = 0;
     console.log(JSON.stringify({ step: "loopIntervalConfig", ...intervalConfig }));
     while (!maxCycles || cycle < maxCycles) {
@@ -9119,6 +9207,11 @@ async function main() {
         syncValue = await runGardenCycle(ws, gsToken, syncValue, cycle, { teamOrderRuntime });
       } catch (err) {
         console.log(JSON.stringify({ step: "cycleError", cycle, message: err.message }));
+        if (isUserStoppedError(err)) {
+          await finalizeUserStopped(syncValue, teamOrderRuntime, { cycle });
+          ws.close();
+          return;
+        }
         const summary = isSessionExpiredError(err) || isExperienceGuardError(err)
           ? buildAutomationStoppedSummary(err, { cycle, step: "cycleError" })
           : {
@@ -9155,9 +9248,17 @@ async function main() {
       const sleepSeconds = getLoopSleepSeconds(process.env);
       console.log(JSON.stringify({ step: "loopSleep", cycle, seconds: sleepSeconds, intervalMode: intervalConfig.mode }));
       try {
-        syncValue = await waitWithOnlineHeartTick(ws, gsToken, syncValue, sleepSeconds * 1000, { cycle });
+        syncValue = await waitWithOnlineHeartTick(ws, gsToken, syncValue, sleepSeconds * 1000, {
+          ...options,
+          cycle,
+        });
       } catch (err) {
         console.log(JSON.stringify({ step: "loopWaitError", cycle, message: err.message }));
+        if (isUserStoppedError(err)) {
+          await finalizeUserStopped(syncValue, teamOrderRuntime, { cycle });
+          ws.close();
+          return;
+        }
         const summary = isSessionExpiredError(err) || isExperienceGuardError(err)
           ? buildAutomationStoppedSummary(err, { cycle, step: "loopWaitError" })
           : {
@@ -9186,6 +9287,7 @@ async function main() {
         await wait(3000);
       }
     }
+    await teamOrderRuntime.flush();
     await wait(100);
     ws.close();
     return;

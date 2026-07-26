@@ -16,6 +16,10 @@ import {
 import { createRotatingLogWriter } from "./status-store.mjs";
 import { createStartAdmission } from "./start-admission.mjs";
 import { createRuntimeSettingsStore } from "./runtime-settings-store.mjs";
+import {
+  clearAutomationStopRequest,
+  writeAutomationStopRequest,
+} from "../automation-stop.mjs";
 
 const SESSION_EXPIRED_EXIT_CODE = 42;
 const EXPERIENCE_GUARD_EXIT_CODE = 43;
@@ -59,6 +63,7 @@ export function buildAutomationEnv({
     STATUS_MD_PATH: pathDirJoin(statusDir, "garden-status.md"),
     STATUS_JSON_PATH: path.join(statusDir, "garden-status.json"),
     ORDER_STATUS_JSON_PATH: path.join(statusDir, "order-status.json"),
+    TEAM_ORDER_STOP_PATH: path.join(statusDir, "team-order-stop.json"),
     ...(profileId ? { PROFILE_ID: profileId } : {}),
     ...(settingsPath ? { PROFILE_SETTINGS_PATH: settingsPath, FLOWER_RACK_SETTINGS_PATH: settingsPath } : {}),
     LOOP_INTERVAL_MIN_SECONDS: String(loopMinIntervalSeconds),
@@ -146,6 +151,7 @@ export function createAutomationRunner(options = {}) {
   const recentExits = new Map();
   const pendingExits = new Map();
   const runtimeSettingsStore = options.runtimeSettingsStore || createRuntimeSettingsStore({ runtimeDir });
+  const gracefulStopMs = normalizeNonNegativeInteger(options.gracefulStopMs, 2_000);
 
   async function runtime() {
     await settlePendingExits();
@@ -402,6 +408,7 @@ export function createAutomationRunner(options = {}) {
       logPath,
       baseEnv: process.env,
     });
+    await clearAutomationStopRequest(env.TEAM_ORDER_STOP_PATH);
     recentExits.delete(profileId);
     await clearLastTaskExit(runtimeDir, profileId);
     await fsp.writeFile(logPath, "", "utf8");
@@ -750,6 +757,15 @@ export function createAutomationRunner(options = {}) {
 
   async function stopActiveRun(run, stopped = null) {
     if (stopped) run.stopOverride = stopped;
+    if (stopped?.reason === "user-stopped") {
+      const stopPath = path.join(run.statusDir, "team-order-stop.json");
+      await writeAutomationStopRequest(stopPath, "user-stop");
+      if (run.runtimeMode === "worker" && run.worker?.postMessage) {
+        run.worker.postMessage({ type: "stop", reason: "user-stop" });
+      }
+      const canRequestGracefulStop = run.runtimeMode !== "worker" || Boolean(run.worker?.postMessage);
+      if (canRequestGracefulStop && await waitForGracefulExit(run, gracefulStopMs)) return;
+    }
     if (run.runtimeMode === "worker" && run.worker?.terminate) {
       await run.worker.terminate();
       return;
@@ -787,6 +803,22 @@ function waitForExit(run) {
     run.handle.once("exit", () => {
       Promise.resolve(run.exitPromise).then(() => resolve(summarizeActive(run)));
     });
+  });
+}
+
+async function waitForGracefulExit(run, timeoutMs) {
+  if (run.finalized || run.exitCode != null || run.signal) return true;
+  if (timeoutMs <= 0) return false;
+  return await new Promise((resolve) => {
+    const onExit = () => {
+      clearTimeout(timeout);
+      resolve(true);
+    };
+    const timeout = setTimeout(() => {
+      run.handle.off?.("exit", onExit);
+      resolve(false);
+    }, timeoutMs);
+    run.handle.once("exit", onExit);
   });
 }
 
@@ -926,9 +958,9 @@ function buildStartupPersistenceCleanupError(persistenceError, cleanupError, run
 
 function buildOperatorStop(now) {
   return {
-    reason: "stopped",
+    reason: "user-stopped",
     category: "operator",
-    message: "任务已停止。",
+    message: "用户停止。",
     stoppedAt: formatDateTime(now),
   };
 }

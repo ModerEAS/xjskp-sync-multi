@@ -18,6 +18,10 @@ import {
   readLastTaskExits,
   writeActiveTask,
 } from "./system/runtime-lock.mjs";
+import {
+  readAutomationStopRequest,
+  writeAutomationStopRequest,
+} from "./automation-stop.mjs";
 
 test("detectLegacyAutomationProcesses ignores self and known managed child but reports old loops", () => {
   const rootDir = "E:\\00__company_code\\Codex\\xjskp";
@@ -64,6 +68,7 @@ test("buildAutomationEnv routes one profile into isolated runtime paths", () => 
   assert.equal(env.STATUS_DOC_DIR, "runtime/status/main");
   assert.equal(env.STATUS_JSON_PATH, path.join("runtime/status/main", "garden-status.json"));
   assert.equal(env.ORDER_STATUS_JSON_PATH, path.join("runtime/status/main", "order-status.json"));
+  assert.equal(env.TEAM_ORDER_STOP_PATH, path.join("runtime/status/main", "team-order-stop.json"));
   assert.equal(env.AUTO_PLANT_LOG_PATH, undefined);
   assert.equal(env.XJSKP_MANAGED_LOGGING, "1");
   assert.equal(env.PROFILE_ID, "main");
@@ -71,6 +76,78 @@ test("buildAutomationEnv routes one profile into isolated runtime paths", () => 
   assert.equal(env.FLOWER_RACK_SETTINGS_PATH, "runtime/settings/main.json");
   assert.equal(env.PC_USER_ID, "2088");
   assert.equal(env.PATH, "C:\\node");
+});
+
+test("createAutomationRunner clears a stale profile stop request before worker start", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-stale-stop-"));
+  try {
+    const runtimeDir = path.join(dir, "runtime");
+    const stopPath = path.join(runtimeDir, "status", "main", "team-order-stop.json");
+    await writeAutomationStopRequest(stopPath, "user-stop");
+    const worker = new EventEmitter();
+    worker.threadId = 23;
+    worker.pid = process.pid;
+    worker.terminate = async () => {
+      setImmediate(() => worker.emit("exit", 1));
+      return 1;
+    };
+    const runner = createAutomationRunner({
+      rootDir: dir,
+      runtimeDir,
+      workerFactory: () => worker,
+      processProvider: async () => [],
+    });
+
+    await runner.startLoop(makeProfile("main"));
+
+    assert.equal(await readAutomationStopRequest(stopPath), null);
+    worker.emit("exit", 0);
+    await waitForLastTaskExit(runtimeDir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("createAutomationRunner marks and messages a worker before graceful stop without terminate", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-graceful-stop-"));
+  try {
+    const runtimeDir = path.join(dir, "runtime");
+    const worker = new EventEmitter();
+    worker.threadId = 24;
+    worker.pid = process.pid;
+    worker.terminateCalls = 0;
+    worker.messages = [];
+    worker.postMessage = (message) => {
+      worker.messages.push(message);
+      setImmediate(() => worker.emit("exit", 0));
+    };
+    worker.terminate = async () => {
+      worker.terminateCalls++;
+      worker.emit("exit", 1);
+      return 1;
+    };
+    const runner = createAutomationRunner({
+      rootDir: dir,
+      runtimeDir,
+      workerFactory: () => worker,
+      processProvider: async () => [],
+      now: () => new Date("2026-07-26T00:00:00.000Z"),
+    });
+
+    await runner.startLoop(makeProfile("main"));
+    const stopped = await runner.stop("main");
+    const marker = await readAutomationStopRequest(
+      path.join(runtimeDir, "status", "main", "team-order-stop.json"),
+    );
+
+    assert.deepEqual(worker.messages, [{ type: "stop", reason: "user-stop" }]);
+    assert.equal(worker.terminateCalls, 0);
+    assert.equal(marker.reason, "user-stop");
+    assert.equal(stopped.reason, "user-stopped");
+    assert.equal(await readActiveTask(runtimeDir, "main"), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("createAutomationRunner defaults to worker runtime and sends logs through the parent writer", async () => {
@@ -1120,10 +1197,10 @@ test("createAutomationRunner records operator stop instead of runtime error when
     const stopped = await runner.stop("main");
 
     assert.equal(stopped.stopped, true);
-    assert.equal(stopped.reason, "stopped");
+    assert.equal(stopped.reason, "user-stopped");
     assert.equal(stopped.category, "operator");
     const exit = await readLastTaskExit(runtimeDir, "main");
-    assert.equal(exit.reason, "stopped");
+    assert.equal(exit.reason, "user-stopped");
     assert.equal(exit.category, "operator");
     assert.notStrictEqual(exit.reason, "error");
   } finally {
