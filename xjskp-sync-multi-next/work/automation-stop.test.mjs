@@ -728,3 +728,193 @@ test("stored-order-only identity remains idempotent after stop finalization", as
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test("session archive lifecycle retains only the current identity across repeated rotations", async () => {
+  const archiveCalls = {
+    instances: 0,
+    append: 0,
+    finish: 0,
+  };
+  const syncForIdentity = (index) => ({
+    orderTeamTot: {
+      orderTeam: {
+        status: 2,
+        startTime: 1_800_000_000_000 + index * 1_000,
+        activeTime: 1_800_000_000_125 + index * 1_000,
+        orderNum: 161,
+        flowerId: 23_001,
+      },
+    },
+    $usrTot: {
+      data: {
+        id: "uid-main",
+        bag: {},
+      },
+    },
+  });
+  const syncValues = Array.from({ length: 6 }, (_, index) => syncForIdentity(index));
+  const runtime = automation.createTeamOrderSessionRuntime(syncValues[0], {
+    profileId: "main",
+    teamOrderConfig: {
+      durationSeconds: 50,
+      maxOrderNum: 160,
+      refreshPerSecond: 4,
+      orders: new Map(),
+    },
+    createTeamOrderArchive() {
+      archiveCalls.instances++;
+      return {
+        async start() {},
+        async append() {
+          archiveCalls.append++;
+        },
+        async finish() {
+          archiveCalls.finish++;
+        },
+        async flush() {},
+      };
+    },
+  });
+
+  for (const syncValue of syncValues) {
+    const completed = await runtime.handle(syncValue, {
+      trigger: "cycle",
+      config: runtime.config,
+      capability: { ready: true },
+      experienceGuard: { blocked: false },
+    });
+    assert.equal(completed.finalReason, "order-max-reached");
+  }
+
+  assert.deepEqual(archiveCalls, {
+    instances: 6,
+    append: 6,
+    finish: 6,
+  });
+  assert.deepEqual(runtime.archiveLifecycleState(), {
+    activeIdentityCount: 1,
+    pendingFinishCompensationCount: 0,
+    retainedArchiveStateCount: 1,
+  });
+
+  await runtime.handle(syncValues[0], {
+    trigger: "cycle",
+    config: runtime.config,
+    capability: { ready: true },
+    experienceGuard: { blocked: false },
+  });
+  assert.deepEqual(archiveCalls, {
+    instances: 7,
+    append: 7,
+    finish: 7,
+  });
+});
+
+test("a new identity with a colliding runId gets a fresh wrapper and is not suppressed by the old terminal", async () => {
+  const archiveCalls = {
+    instances: 0,
+    append: [],
+    finish: [],
+  };
+  const startTime = 1_800_000_000_000;
+  const collidingTime = 1_800_000_000_125;
+  const completedSync = {
+    orderTeamTot: {
+      orderTeam: {
+        status: 2,
+        startTime,
+        activeTime: collidingTime,
+        createdTime: 1_800_000_000_050,
+        orderNum: 161,
+        flowerId: 23_001,
+      },
+    },
+    $usrTot: {
+      data: {
+        id: "uid-main",
+        bag: {},
+      },
+    },
+  };
+  const newSyncWithSameRunId = {
+    orderTeamTot: {
+      orderTeam: {
+        status: 2,
+        startTime,
+        activeTime: "",
+        createdTime: collidingTime,
+        orderNum: 1,
+        flowerId: 23_001,
+      },
+    },
+    $usrTot: {
+      data: {
+        id: "uid-main",
+        bag: { 23_001: 15 },
+      },
+    },
+  };
+  const completedRunId = createTeamOrderRunId({
+    profileId: "main",
+    uid: "uid-main",
+    startTime,
+    activeTime: collidingTime,
+    createdTime: 1_800_000_000_050,
+  });
+  const newRunId = createTeamOrderRunId({
+    profileId: "main",
+    uid: "uid-main",
+    startTime,
+    activeTime: null,
+    createdTime: collidingTime,
+  });
+  assert.equal(newRunId, completedRunId);
+
+  const runtime = automation.createTeamOrderSessionRuntime(completedSync, {
+    profileId: "main",
+    teamOrderConfig: {
+      durationSeconds: 50,
+      maxOrderNum: 160,
+      refreshPerSecond: 4,
+      orders: new Map([[1, { orderNum: 1, flowerNum: 15 }]]),
+    },
+    createTeamOrderArchive() {
+      const wrapperId = ++archiveCalls.instances;
+      return {
+        async start() {},
+        async append(value) {
+          archiveCalls.append.push({ wrapperId, reason: value.reason });
+        },
+        async finish(value) {
+          archiveCalls.finish.push({ wrapperId, finalStatus: value.finalStatus });
+        },
+        async flush() {},
+      };
+    },
+  });
+
+  const completed = await runtime.handle(completedSync, {
+    trigger: "cycle",
+    config: runtime.config,
+    capability: { ready: true },
+    experienceGuard: { blocked: false },
+  });
+  assert.equal(completed.finalReason, "order-max-reached");
+
+  await runtime.finalizeUserStop(newSyncWithSameRunId);
+
+  assert.equal(archiveCalls.instances, 2);
+  assert.deepEqual(archiveCalls.append, [
+    { wrapperId: 1, reason: "order-max-reached" },
+    { wrapperId: 2, reason: "user-stopped" },
+  ]);
+  assert.deepEqual(archiveCalls.finish, [
+    { wrapperId: 1, finalStatus: "completed" },
+    { wrapperId: 2, finalStatus: "user-stopped" },
+  ]);
+  assert.deepEqual(runtime.archiveLifecycleState(), {
+    activeIdentityCount: 1,
+    pendingFinishCompensationCount: 0,
+    retainedArchiveStateCount: 1,
+  });
+});

@@ -4240,10 +4240,11 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
   }
   let latestSyncValue = syncValue;
   let latestContext = {};
-  const terminalTeamOrderRunIds = new Set();
-  const teamOrderArchiveStates = new Map();
+  let activeArchiveIdentityKey = null;
+  let activeArchiveState = null;
+  let pendingFinishCompensation = null;
 
-  const currentTeamOrderRunId = (currentSync) => {
+  const currentTeamOrderArchiveIdentity = (currentSync) => {
     const order = currentSync?.orderTeamTot?.orderTeam;
     const validTime = (value) => {
       if (value instanceof Date) return Number.isFinite(value.getTime());
@@ -4276,13 +4277,45 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     if (startTime == null || (activeTime == null && createdTime == null)) {
       return null;
     }
-    return createTeamOrderRunId({
+    return {
       profileId,
       uid,
       startTime,
       activeTime,
       createdTime,
-    });
+    };
+  };
+  const archiveIdentityKey = (identity) => {
+    if (!identity) return null;
+    const keyPart = (value) => {
+      if (value instanceof Date) return `date:${value.toISOString()}`;
+      return `${typeof value}:${String(value ?? "")}`;
+    };
+    return JSON.stringify([
+      keyPart(identity.profileId),
+      keyPart(identity.uid),
+      keyPart(identity.startTime),
+      keyPart(identity.activeTime),
+      keyPart(identity.createdTime),
+    ]);
+  };
+  const activateArchiveIdentity = (identity) => {
+    const identityKey = archiveIdentityKey(identity);
+    if (identityKey === activeArchiveIdentityKey) return identityKey;
+    if (activeArchiveState?.finishValue && !activeArchiveState.finishSucceeded) {
+      pendingFinishCompensation = activeArchiveState;
+    }
+    activeArchiveState = null;
+    activeArchiveIdentityKey = identityKey;
+    return identityKey;
+  };
+  const retryArchiveFinish = async (state) => {
+    if (!state?.finishValue || state.finishSucceeded) return;
+    await state.wrapper.finish(state.finishValue);
+    await state.wrapper.flush();
+    if (pendingFinishCompensation === state && state.finishSucceeded) {
+      pendingFinishCompensation = null;
+    }
   };
 
   const rememberFatalError = (err) => {
@@ -4333,8 +4366,10 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     createArchive: (identity) => {
       const archiveFactory = options.createTeamOrderArchive || createTeamOrderArchive;
       const runId = createTeamOrderRunId(identity);
-      const existingState = teamOrderArchiveStates.get(runId);
-      if (existingState) return existingState.wrapper;
+      const identityKey = activateArchiveIdentity(identity);
+      if (activeArchiveState?.identityKey === identityKey) {
+        return activeArchiveState.wrapper;
+      }
       const archive = archiveFactory({
         statusDir: options.statusDir || process.env.STATUS_DOC_DIR || "outputs",
         profileId: identity.profileId,
@@ -4345,6 +4380,7 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       });
       const state = {
         archive,
+        identityKey,
         finishSucceeded: false,
         finishValue: null,
         userStoppedAppendSucceeded: false,
@@ -4379,12 +4415,14 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
           if (state.finishSucceeded) return undefined;
           const result = await archive.finish(finishValue);
           state.finishSucceeded = true;
-          terminalTeamOrderRunIds.add(runId);
+          if (pendingFinishCompensation === state) {
+            pendingFinishCompensation = null;
+          }
           return result;
         },
         flush: () => archive.flush(),
       };
-      teamOrderArchiveStates.set(runId, state);
+      activeArchiveState = state;
       return state.wrapper;
     },
     nowMs: () => Date.now(),
@@ -4443,25 +4481,39 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     requestStop(reason = "user-stop") {
       runner.requestStop(reason);
     },
+    archiveLifecycleState() {
+      const retainedStates = new Set(
+        [activeArchiveState, pendingFinishCompensation].filter(Boolean),
+      );
+      return {
+        activeIdentityCount: activeArchiveState ? 1 : 0,
+        pendingFinishCompensationCount:
+          pendingFinishCompensation?.finishValue
+          && !pendingFinishCompensation.finishSucceeded
+            ? 1
+            : 0,
+        retainedArchiveStateCount: retainedStates.size,
+      };
+    },
     handle(currentSync, context = {}) {
       latestSyncValue = currentSync;
       latestContext = context;
+      activateArchiveIdentity(currentTeamOrderArchiveIdentity(currentSync));
       return runner.handle(currentSync, context);
     },
     async finalizeUserStop(currentSync = latestSyncValue) {
       runner.requestStop("user-stop");
-      const runId = currentTeamOrderRunId(currentSync);
-      const archiveState = runId ? teamOrderArchiveStates.get(runId) : null;
-      if (archiveState?.finishValue && !archiveState.finishSucceeded) {
-        await archiveState.wrapper.finish(archiveState.finishValue);
-        await archiveState.wrapper.flush();
-      }
+      const identity = currentTeamOrderArchiveIdentity(currentSync);
+      const identityKey = activateArchiveIdentity(identity);
+      await retryArchiveFinish(pendingFinishCompensation);
+      await retryArchiveFinish(activeArchiveState);
       if (
         currentSync?.orderTeamTot?.orderTeam != null
-        && (!runId || (
-          !terminalTeamOrderRunIds.has(runId)
-          && !archiveState?.finishValue
-        ))
+        && (
+          !identityKey
+          || activeArchiveState?.identityKey !== identityKey
+          || !activeArchiveState.finishValue
+        )
       ) {
         latestSyncValue = currentSync;
         await runner.handle(currentSync, {
