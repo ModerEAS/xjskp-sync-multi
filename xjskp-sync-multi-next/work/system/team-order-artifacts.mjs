@@ -3,6 +3,7 @@ import path from "node:path";
 
 const MAX_PAGE = 100000;
 const MAX_PAGE_SIZE = 50;
+const SAFE_RUN_ID = /^[a-f0-9]{24}$/i;
 const SAFE_LEDGER_NAME = /^[A-Za-z0-9_-]+\.json$/;
 
 export function isSafeTeamOrderHtmlName(name) {
@@ -13,41 +14,74 @@ export async function listTeamOrderArtifacts(dir, options = {}) {
   const page = boundedInteger(options.page, 1, MAX_PAGE, 1);
   const pageSize = boundedInteger(options.pageSize, 1, MAX_PAGE_SIZE, 20);
   let entries;
+  let canonicalDir;
   try {
-    entries = await fs.readdir(dir, { withFileTypes: true });
+    canonicalDir = await resolveRealPathWithinRoot(options.containmentRoot || dir, dir);
+    entries = await fs.readdir(canonicalDir, { withFileTypes: true });
   } catch (error) {
     if (error?.code === "ENOENT") {
-      return { items: [], page, pageSize, total: 0 };
+      return { items: [], page, pageSize, total: 0, summary: emptySummary() };
     }
     throw error;
   }
 
   const items = await Promise.all(entries
     .filter((entry) => entry.isFile() && SAFE_LEDGER_NAME.test(entry.name))
-    .map((entry) => readArtifactSummary(path.join(dir, entry.name), entry.name)));
+    .map((entry) => readArtifactSummary(canonicalDir, entry.name)));
   items.sort((left, right) => (
     right.sortTime - left.sortTime
     || right.sourceName.localeCompare(left.sourceName)
   ));
 
   const start = (page - 1) * pageSize;
+  const current = items.find((item) => !item.readError && !item.finishedAt) || null;
+  const recent = items.find((item) => !item.readError && item.finishedAt) || null;
   return {
-    items: items.slice(start, start + pageSize).map(({ sortTime, sourceName, ...item }) => item),
+    items: items.slice(start, start + pageSize).map(publicItem),
     page,
     pageSize,
     total: items.length,
+    summary: {
+      current: current ? publicItem(current) : null,
+      recent: recent ? publicItem(recent) : null,
+    },
   };
 }
 
-async function readArtifactSummary(filePath, sourceName) {
+export async function resolveRealPathWithinRoot(rootDir, targetPath) {
+  const canonicalRoot = await fs.realpath(rootDir);
+  const canonicalTarget = await fs.realpath(targetPath);
+  const relative = path.relative(canonicalRoot, canonicalTarget);
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    const error = new Error("Team order artifact path escapes its profile root");
+    error.code = "INVALID_PATH";
+    error.statusCode = 400;
+    throw error;
+  }
+  return canonicalTarget;
+}
+
+async function readArtifactSummary(canonicalDir, sourceName) {
+  const filePath = path.join(canonicalDir, sourceName);
   const runId = sourceName.slice(0, -".json".length);
-  const stat = await fs.stat(filePath);
+  let stat;
   try {
-    const ledger = JSON.parse(await fs.readFile(filePath, "utf8"));
+    const canonicalFilePath = await resolveRealPathWithinRoot(canonicalDir, filePath);
+    stat = await fs.stat(canonicalFilePath);
+    const ledger = JSON.parse(await fs.readFile(canonicalFilePath, "utf8"));
     const startedAt = valueOrNull(ledger?.startedAt);
-    const htmlName = isSafeTeamOrderHtmlName(ledger?.htmlFile) ? ledger.htmlFile : null;
+    const ledgerRunId = String(ledger?.runId || "");
+    const htmlName = String(ledger?.htmlFile || "");
+    if (
+      !SAFE_RUN_ID.test(runId)
+      || ledgerRunId.toLowerCase() !== runId.toLowerCase()
+      || htmlName.toLowerCase() !== canonicalHtmlName(startedAt, ledgerRunId).toLowerCase()
+      || !isSafeTeamOrderHtmlName(htmlName)
+    ) {
+      return invalidArtifactSummary(runId, stat, sourceName, startedAt);
+    }
     return {
-      runId: valueOrNull(ledger?.runId) || runId,
+      runId,
       profileId: valueOrNull(ledger?.profileId),
       uid: valueOrNull(ledger?.uid),
       label: valueOrNull(ledger?.label),
@@ -68,18 +102,44 @@ async function readArtifactSummary(filePath, sourceName) {
       sourceName,
     };
   } catch {
-    return {
-      runId,
-      profileId: null,
-      startedAt: null,
-      finishedAt: null,
-      finalStatus: null,
-      htmlName: null,
-      readError: true,
-      sortTime: stat.mtimeMs,
-      sourceName,
-    };
+    if (!stat) {
+      stat = await fs.lstat(filePath).catch(() => ({ mtimeMs: 0 }));
+    }
+    return invalidArtifactSummary(runId, stat, sourceName);
   }
+}
+
+function invalidArtifactSummary(runId, stat, sourceName, startedAt = null) {
+  return {
+    runId,
+    profileId: null,
+    startedAt,
+    finishedAt: null,
+    finalStatus: null,
+    htmlName: null,
+    readError: true,
+    sortTime: validTime(startedAt, stat.mtimeMs),
+    sourceName,
+  };
+}
+
+function publicItem({ sortTime, sourceName, ...item }) {
+  return item;
+}
+
+function emptySummary() {
+  return { current: null, recent: null };
+}
+
+function canonicalHtmlName(startedAt, runId) {
+  if (startedAt === null || startedAt === undefined || startedAt === "") return "";
+  const timestamp = new Date(startedAt);
+  if (!Number.isFinite(timestamp.getTime()) || !SAFE_RUN_ID.test(runId)) return "";
+  const fileTimestamp = timestamp.toISOString()
+    .replaceAll("-", "")
+    .replaceAll(":", "")
+    .replace(".", "");
+  return `team-order-${fileTimestamp}-${runId}.html`;
 }
 
 function boundedInteger(value, minimum, maximum, fallback) {

@@ -47,6 +47,13 @@ const state = {
     pageSize: 20,
     total: 0,
   },
+  teamOrderSummary: {
+    current: null,
+    recent: null,
+  },
+  teamOrderLoading: false,
+  teamOrderLoadError: null,
+  statusLoadError: null,
   validationError: null,
   pendingAction: null,
 };
@@ -141,6 +148,10 @@ async function refreshAll() {
       orderData: null,
       logs: [],
       teamOrders: emptyTeamOrderPage(),
+      teamOrderSummary: emptyTeamOrderSummary(),
+      teamOrderLoading: false,
+      teamOrderLoadError: null,
+      statusLoadError: null,
     };
   const snapshot = {
     runtime,
@@ -155,8 +166,7 @@ async function refreshAll() {
   return true;
 }
 
-async function loadProfileStatus(profileId) {
-  const generation = beginRefreshGeneration();
+async function loadProfileStatus(profileId, generation = beginRefreshGeneration()) {
   const profileStatus = await fetchProfileStatus(profileId);
   if (!isCurrentRefreshGeneration(generation) || state.selectedProfileId !== profileId) return false;
   Object.assign(state, profileStatus);
@@ -165,16 +175,28 @@ async function loadProfileStatus(profileId) {
 
 async function fetchProfileStatus(profileId) {
   const encodedProfileId = encodeURIComponent(profileId);
-  const [status, teamOrders] = await Promise.all([
+  const [statusResult, teamOrderResult] = await Promise.allSettled([
     api(`/api/profiles/${encodedProfileId}/status`),
     api(`/api/profiles/${encodedProfileId}/team-orders?page=1&pageSize=20`),
   ]);
+  const status = statusResult.status === "fulfilled" ? statusResult.value : {};
+  const teamOrders = teamOrderResult.status === "fulfilled"
+    ? teamOrderResult.value
+    : emptyTeamOrderPage();
   return {
     status: status.summary || null,
     gardenData: status.gardenStatus?.data || null,
     orderData: status.orderStatus?.data || null,
     logs: status.logs || status.summary?.logs || [],
     teamOrders,
+    teamOrderSummary: teamOrders.summary || emptyTeamOrderSummary(),
+    teamOrderLoading: false,
+    teamOrderLoadError: teamOrderResult.status === "rejected"
+      ? errorMessage(teamOrderResult.reason)
+      : null,
+    statusLoadError: statusResult.status === "rejected"
+      ? errorMessage(statusResult.reason)
+      : null,
   };
 }
 
@@ -186,7 +208,13 @@ async function loadTeamOrderPage(page) {
     `/api/profiles/${encodeURIComponent(profileId)}/team-orders?page=${encodeURIComponent(page)}&pageSize=${encodeURIComponent(state.teamOrders.pageSize)}`,
   );
   if (!isCurrentRefreshGeneration(generation) || state.selectedProfileId !== profileId) return false;
-  state.teamOrders = teamOrders;
+  state.teamOrders = {
+    items: Array.isArray(teamOrders.items) ? teamOrders.items : [],
+    page: teamOrders.page,
+    pageSize: teamOrders.pageSize,
+    total: teamOrders.total,
+  };
+  state.teamOrderLoadError = null;
   renderTeamOrders();
   return true;
 }
@@ -532,10 +560,13 @@ function renderProfiles() {
   for (const card of document.querySelectorAll(".profile-card")) {
     card.addEventListener("click", () => {
       const profileId = card.dataset.profileId;
+      const generation = beginRefreshGeneration();
       state.selectedProfileId = profileId;
       state.validationError = null;
+      clearSelectedProfileView();
+      renderAll();
       guarded(async () => {
-        const loaded = await loadProfileStatus(profileId);
+        const loaded = await loadProfileStatus(profileId, generation);
         if (!loaded) return;
         renderAll();
       });
@@ -1211,13 +1242,22 @@ function renderTeamOrders() {
   const items = Array.isArray(page.items)
     ? page.items.filter((item) => item?.readError === true || item?.profileId === state.selectedProfileId)
     : [];
-  const current = items.find((item) => !item.readError && !item.finishedAt) || null;
-  const recent = items.find((item) => !item.readError && item.finishedAt) || null;
+  const summary = state.teamOrderSummary || emptyTeamOrderSummary();
+  const current = summary.current?.profileId === state.selectedProfileId ? summary.current : null;
+  const recent = summary.recent?.profileId === state.selectedProfileId ? summary.recent : null;
   $("teamOrderCurrent").innerHTML = renderTeamOrderHighlight(profile, current, "当前没有进行中的挑战");
   $("teamOrderRecent").innerHTML = renderTeamOrderHighlight(profile, recent, "暂无已结束挑战");
-  $("teamOrderArchiveList").innerHTML = items.length
-    ? items.map((item) => renderTeamOrderArchiveItem(profile, item)).join("")
-    : `<div class="empty-state">当前账号暂无组团订单归档。</div>`;
+  if (state.teamOrderLoading) {
+    $("teamOrderArchiveList").innerHTML = `<div class="empty-state">正在加载当前账号归档…</div>`;
+  } else if (state.teamOrderLoadError) {
+    $("teamOrderArchiveList").innerHTML = `
+      <div class="empty-state">组团归档加载失败：${escapeHtml(state.teamOrderLoadError)}</div>
+    `;
+  } else {
+    $("teamOrderArchiveList").innerHTML = items.length
+      ? items.map((item) => renderTeamOrderArchiveItem(profile, item)).join("")
+      : `<div class="empty-state">当前账号暂无组团订单归档。</div>`;
+  }
 
   const pageSize = Math.max(1, Number(page.pageSize) || 20);
   const currentPage = Math.max(1, Number(page.page) || 1);
@@ -1233,6 +1273,7 @@ function renderTeamOrderHighlight(profile, item, emptyText) {
   const status = item.finishedAt ? (item.finalStatus || "已结束") : "进行中";
   const time = item.finishedAt || item.startedAt || "-";
   return `
+    <strong>${escapeHtml(item.runId || "未知挑战")}</strong>
     <span>${escapeHtml(status)}</span>
     <small>${escapeHtml(formatDateTime(time))}</small>
     ${renderTeamOrderLink(profile, item, "查看归档")}
@@ -1274,6 +1315,29 @@ function emptyTeamOrderPage() {
     pageSize: 20,
     total: 0,
   };
+}
+
+function emptyTeamOrderSummary() {
+  return {
+    current: null,
+    recent: null,
+  };
+}
+
+function clearSelectedProfileView() {
+  state.status = null;
+  state.gardenData = null;
+  state.orderData = null;
+  state.logs = [];
+  state.teamOrders = emptyTeamOrderPage();
+  state.teamOrderSummary = emptyTeamOrderSummary();
+  state.teamOrderLoading = true;
+  state.teamOrderLoadError = null;
+  state.statusLoadError = null;
+}
+
+function errorMessage(error) {
+  return error?.message || String(error || "未知错误");
 }
 
 function chooseProfile() {

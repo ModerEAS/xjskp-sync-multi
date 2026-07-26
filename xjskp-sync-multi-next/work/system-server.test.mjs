@@ -141,6 +141,39 @@ test("team order artifact routes paginate one profile and reject traversal", asy
   }
 });
 
+test("team order list and HTML routes reject a p1 junction that resolves into p2", async () => {
+  const fixture = await createGuardedServerFixture({ localRequestToken: "test-local-token" });
+  const p1StatusDir = path.join(fixture.runtimeDir, "status", "p1");
+  const p1Dir = path.join(p1StatusDir, "team-orders");
+  const p2Dir = path.join(fixture.runtimeDir, "status", "p2", "team-orders");
+  const runId = "eeeeeeeeeeeeeeeeeeeeeeee";
+  const htmlName = `team-order-20260725T000000000Z-${runId}.html`;
+  try {
+    await mkdir(p1StatusDir, { recursive: true });
+    await mkdir(p2Dir, { recursive: true });
+    await writeFile(path.join(p2Dir, `${runId}.json`), JSON.stringify({
+      runId,
+      profileId: "p2",
+      startedAt: "2026-07-25T00:00:00.000Z",
+      finishedAt: null,
+      finalStatus: "running",
+      htmlFile: htmlName,
+    }), "utf8");
+    await writeFile(path.join(p2Dir, htmlName), "<h1>p2 junction secret</h1>", "utf8");
+    await fsPromises.symlink(p2Dir, p1Dir, process.platform === "win32" ? "junction" : "dir");
+
+    const listedRsp = await fetch(`${fixture.base}/api/profiles/p1/team-orders`);
+    assert.equal(listedRsp.status, 400);
+    assert.doesNotMatch(await listedRsp.text(), /p2|junction secret/);
+
+    const artifactRsp = await fetch(`${fixture.base}/artifacts/p1/team-orders/${htmlName}`);
+    assert.equal(artifactRsp.status, 400);
+    assert.doesNotMatch(await artifactRsp.text(), /junction secret/);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("system server rejects invalid Host before API, artifact, and static dispatch", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-host-guard-"));
   const publicDir = path.join(dir, "public");

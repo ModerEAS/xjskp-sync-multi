@@ -10,7 +10,11 @@ import { createAutomationRunner } from "./process-manager.mjs";
 import { createProfileOperationCoordinator } from "./profile-operation-coordinator.mjs";
 import { createProfileStore, normalizeProfileSettings } from "./profile-store.mjs";
 import { createRuntimeSettingsStore } from "./runtime-settings-store.mjs";
-import { isSafeTeamOrderHtmlName, listTeamOrderArtifacts } from "./team-order-artifacts.mjs";
+import {
+  isSafeTeamOrderHtmlName,
+  listTeamOrderArtifacts,
+  resolveRealPathWithinRoot,
+} from "./team-order-artifacts.mjs";
 import {
   clearServerLock,
   readServerLock,
@@ -273,8 +277,7 @@ export function createSystemServer(options = {}) {
     }
 
     if (req.method === "GET" && action === "team-orders") {
-      const teamOrderDir = resolveWithinRoot(runtimeDir, "status", profileId, "team-orders");
-      sendJson(res, 200, await listTeamOrderArtifacts(teamOrderDir, {
+      sendJson(res, 200, await listProfileTeamOrderArtifacts(profileId, {
         page: url.searchParams.get("page"),
         pageSize: url.searchParams.get("pageSize"),
       }));
@@ -609,6 +612,7 @@ export function createSystemServer(options = {}) {
     const [, profileId, kind, name] = parts;
     const safeProfileId = validateProfileId(profileId);
     let filePath = null;
+    let teamOrderArtifact = false;
     if (kind === "garden-status.html") filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "garden-status.html");
     if (kind === "garden-status.json") filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "garden-status.json");
     if (kind === "order-status.json") filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "order-status.json");
@@ -621,12 +625,17 @@ export function createSystemServer(options = {}) {
         throw invalidPathParameter("Invalid team order artifact file name");
       }
       filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "team-orders", name);
+      teamOrderArtifact = true;
     }
     if (!filePath) {
       sendText(res, 404, "Not found", "text/plain; charset=utf-8");
       return;
     }
     try {
+      if (teamOrderArtifact) {
+        const realProfileStatusDir = await resolveProfileStatusRealDir(safeProfileId);
+        filePath = await resolveRealPathWithinRoot(realProfileStatusDir, filePath);
+      }
       const content = await fs.readFile(filePath);
       sendBuffer(res, 200, content, contentType(filePath));
     } catch (err) {
@@ -636,6 +645,38 @@ export function createSystemServer(options = {}) {
         throw err;
       }
     }
+  }
+
+  async function listProfileTeamOrderArtifacts(profileId, options) {
+    const teamOrderDir = resolveWithinRoot(runtimeDir, "status", profileId, "team-orders");
+    try {
+      const realProfileStatusDir = await resolveProfileStatusRealDir(profileId);
+      const realTeamOrderDir = await resolveRealPathWithinRoot(realProfileStatusDir, teamOrderDir);
+      return await listTeamOrderArtifacts(realTeamOrderDir, {
+        ...options,
+        containmentRoot: realProfileStatusDir,
+      });
+    } catch (error) {
+      if (error?.code === "ENOENT") {
+        return await listTeamOrderArtifacts(teamOrderDir, options);
+      }
+      throw error;
+    }
+  }
+
+  async function resolveProfileStatusRealDir(profileId) {
+    const statusRoot = resolveWithinRoot(runtimeDir, "status");
+    const profileStatusDir = resolveWithinRoot(statusRoot, profileId);
+    const realStatusRoot = await fs.realpath(statusRoot);
+    const realProfileStatusDir = await resolveRealPathWithinRoot(realStatusRoot, profileStatusDir);
+    const expectedProfileStatusDir = path.resolve(realStatusRoot, profileId);
+    if (path.relative(expectedProfileStatusDir, realProfileStatusDir) !== "") {
+      const error = new Error("Profile status path resolves to another profile");
+      error.code = "INVALID_PATH";
+      error.statusCode = 400;
+      throw error;
+    }
+    return realProfileStatusDir;
   }
 }
 
