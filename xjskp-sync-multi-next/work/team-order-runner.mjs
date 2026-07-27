@@ -317,6 +317,7 @@ export function createTeamOrderRunner(deps = {}) {
         startedMonotonicMs + TEAM_ORDER_LIMITS.hardTimeoutMs,
       serverDeadlineMonotonicMs: null,
       refreshTimestamps: [],
+      storeAttempted: false,
     };
   }
 
@@ -512,6 +513,26 @@ export function createTeamOrderRunner(deps = {}) {
     let storedOrder = initialSummary.effectiveStatus === 0
       ? selectEarliestStoredOrder(storedOrdersOf(currentSync), nowMs())
       : null;
+    if (resultInDoubt) {
+      const incomingIdentityKey = stableChallengeIdentityKey(
+        currentSync,
+        storedOrder,
+        { profileId, uid },
+      );
+      const pendingIdentityKey = resultInDoubt.safety?.identityKey || null;
+      const incomingIsTerminal =
+        initialSummary.effectiveStatus === 0 && !storedOrder;
+      const incomingProvesNewIdentity = Boolean(
+        pendingIdentityKey
+          && incomingIdentityKey
+          && pendingIdentityKey !== incomingIdentityKey,
+      );
+      if (incomingIsTerminal || incomingProvesNewIdentity) {
+        resultInDoubt = null;
+        challengeSafety = null;
+        safety = provisionalSafety;
+      }
+    }
     if (!resultInDoubt) {
       adoptChallengeSafety(currentSync, storedOrder);
     }
@@ -846,6 +867,7 @@ export function createTeamOrderRunner(deps = {}) {
         return { kind: "limit", reason: "request-limit" };
       }
 
+      if (action === "store") safety.storeAttempted = true;
       safety.requestCount += 1;
       result.actionCount += 1;
       const operation = beginTransport("request", (options) => request(
@@ -1052,6 +1074,17 @@ export function createTeamOrderRunner(deps = {}) {
       return null;
     }
 
+    function accountConfirmedState(before, after) {
+      if (stateSignature(after) !== stateSignature(before)) {
+        safety.sameStateCount = 0;
+        return null;
+      }
+      safety.sameStateCount += 1;
+      return safety.sameStateCount >= TEAM_ORDER_LIMITS.maxSameState
+        ? "same-state-limit"
+        : null;
+    }
+
     const refreshLimiter = createRefreshLimiter({
       maximum: Math.max(1, Number(config.refreshPerSecond) || 1),
       monotonicMs,
@@ -1120,6 +1153,14 @@ export function createTeamOrderRunner(deps = {}) {
         if (restored.kind === "failed") {
           return finishWith(restored.reason);
         }
+        const restoredLimit = accountConfirmedState(
+          restored.before,
+          restored.after,
+        );
+        if (restoredLimit) {
+          recordStop(restoredLimit, restored.after);
+          return finishWith(restoredLimit);
+        }
       }
 
       while (true) {
@@ -1137,15 +1178,27 @@ export function createTeamOrderRunner(deps = {}) {
         if (before.effectiveStatus === 1) {
           const guard = experienceGuard(currentSync);
           if (guard.blocked) {
-            const stored = await executeAction(
-              "store",
-              TEAM_ORDER_IFACES.storeOrder,
-              {},
-              before,
-            );
-            if (stored.kind === "stop" || stored.kind === "limit") {
-              recordStop(stored.reason, before);
-              return finishWith(stored.reason);
+            if (!safety.storeAttempted) {
+              const stored = await executeAction(
+                "store",
+                TEAM_ORDER_IFACES.storeOrder,
+                {},
+                before,
+              );
+              if (stored.kind === "stop" || stored.kind === "limit") {
+                recordStop(stored.reason, before);
+                return finishWith(stored.reason);
+              }
+              if (stored.kind === "response") {
+                const storedLimit = accountConfirmedState(
+                  stored.before,
+                  stored.after,
+                );
+                if (storedLimit) {
+                  recordStop(storedLimit, stored.after);
+                  return finishWith(storedLimit);
+                }
+              }
             }
             recordStop("experience-guard", before);
             return finishWith("experience-guard");
@@ -1168,11 +1221,17 @@ export function createTeamOrderRunner(deps = {}) {
           ) {
             return finishWith(accepted.reason);
           }
+          const acceptedLimit = accountConfirmedState(
+            accepted.before,
+            accepted.after,
+          );
+          if (acceptedLimit) {
+            recordStop(acceptedLimit, accepted.after);
+            return finishWith(acceptedLimit);
+          }
           if (!accepted.changed) {
-            safety.sameStateCount += 1;
             return finishWith("accept-unconfirmed");
           }
-          safety.sameStateCount = 0;
           continue;
         }
 
@@ -1186,6 +1245,19 @@ export function createTeamOrderRunner(deps = {}) {
           if (settled.kind === "stop" || settled.kind === "limit") {
             recordStop(settled.reason, before);
             return finishWith(settled.reason);
+          }
+          if (
+            ["response", "settlement"].includes(settled.kind)
+            && settled.after
+          ) {
+            const settledLimit = accountConfirmedState(
+              before,
+              settled.after,
+            );
+            if (settledLimit) {
+              recordStop(settledLimit, settled.after);
+              return finishWith(settledLimit);
+            }
           }
           if (
             settled.kind === "settlement"
@@ -1276,16 +1348,17 @@ export function createTeamOrderRunner(deps = {}) {
           return finishWith(outcome.reason);
         }
 
+        const outcomeLimit = accountConfirmedState(
+          outcome.before,
+          outcome.after,
+        );
+        if (outcomeLimit) {
+          recordStop(outcomeLimit, outcome.after);
+          return finishWith(outcomeLimit);
+        }
         if (outcome.changed) {
-          safety.sameStateCount = 0;
           if (action === "submit") result.submittedCount += 1;
           if (action === "refresh") result.refreshedCount += 1;
-        } else {
-          safety.sameStateCount += 1;
-          if (safety.sameStateCount >= TEAM_ORDER_LIMITS.maxSameState) {
-            recordStop("same-state-limit", outcome.after);
-            return finishWith("same-state-limit");
-          }
         }
       }
     } catch (error) {

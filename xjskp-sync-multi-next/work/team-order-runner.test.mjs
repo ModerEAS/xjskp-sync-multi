@@ -441,6 +441,42 @@ test("experience guard stores a pending free order once instead of accepting it"
   );
 });
 
+test("experience guard stores at most once across handles for the same challenge", async () => {
+  const requests = [];
+  const pendingChallenge = syncWithTeam({
+    status: 1,
+    startTime: 7_000,
+    activeTime: 7_125,
+  });
+  const { runner } = createFixtureRunner({
+    createArchive: () => null,
+    getExperienceGuard: () => ({
+      blocked: true,
+      reasonText: "experience threshold",
+    }),
+    request: async (iface, args) => {
+      requests.push({ iface, args });
+      return response(pendingChallenge);
+    },
+  });
+
+  const first = await runner.handle(pendingChallenge, {
+    trigger: "resident-order",
+    config: fixtureRunnerConfig(),
+  });
+  const second = await runner.handle(pendingChallenge, {
+    trigger: "ordinary-order",
+    config: fixtureRunnerConfig(),
+  });
+
+  assert.equal(first.finalReason, "experience-guard");
+  assert.equal(second.finalReason, "experience-guard");
+  assert.deepEqual(requests, [{
+    iface: TEAM_ORDER_IFACES.storeOrder,
+    args: {},
+  }]);
+});
+
 test("status 3 settles once and an unknown response is confirmed by refreshTruth", async () => {
   const requests = [];
   const refreshes = [];
@@ -1779,6 +1815,32 @@ test("no-time stored challenge keeps the original hard deadline across handles",
   assert.equal(second.finalReason, "hard-timeout");
 });
 
+test("no-time stored restore stops after eight confirmed unchanged responses", async () => {
+  let requestCount = 0;
+  const storedChallenge = syncWithTeam({
+    status: 0,
+    storedOrders: [{ npcId: 999, expireTime: 120_000 }],
+  });
+  const { runner } = createFixtureRunner({
+    createArchive: () => null,
+    request: async () => {
+      requestCount += 1;
+      return response(storedChallenge);
+    },
+  });
+
+  let result = null;
+  for (let index = 0; index <= TEAM_ORDER_LIMITS.maxSameState; index += 1) {
+    result = await runner.handle(storedChallenge, {
+      trigger: `stored-checkpoint-${index}`,
+      config: fixtureRunnerConfig(),
+    });
+  }
+
+  assert.equal(requestCount, TEAM_ORDER_LIMITS.maxSameState);
+  assert.equal(result.finalReason, "same-state-limit");
+});
+
 test("cross-handle hard timeout keeps the original monotonic deadline", async () => {
   const clock = { epochMs: 10_000, monotonicMs: 0, sleeps: [] };
   let requestCount = 0;
@@ -1858,6 +1920,107 @@ test("result-in-doubt checks the original hard deadline before another truth ref
   assert.equal(requestCount, 1);
   assert.equal(refreshCount, 1);
   assert.equal(second.finalReason, "hard-timeout");
+});
+
+test("exhausted result-in-doubt yields to a proven new stable challenge", async () => {
+  const clock = { epochMs: 10_000, monotonicMs: 0, sleeps: [] };
+  let requestCount = 0;
+  let refreshCount = 0;
+  const timeout = Object.assign(new Error("submit result unknown"), {
+    code: "ETIMEDOUT",
+  });
+  const { runner } = createFixtureRunner({
+    clock,
+    createArchive: () => null,
+    request: async () => {
+      requestCount += 1;
+      if (requestCount === 1) throw timeout;
+      return response(syncWithTeam({ status: 0 }));
+    },
+    refreshTruth: async () => {
+      refreshCount += 1;
+      throw Object.assign(new Error("truth unavailable"), {
+        code: "ETIMEDOUT",
+      });
+    },
+  });
+
+  const oldChallenge = activeOrder({
+    startTime: 10_000,
+    activeTime: 10_125,
+  });
+  const first = await runner.handle(oldChallenge, {
+    trigger: "old-startup",
+    config: fixtureRunnerConfig(),
+  });
+  assert.equal(first.finalReason, "result-in-doubt");
+
+  clock.monotonicMs = TEAM_ORDER_LIMITS.hardTimeoutMs;
+  const exhausted = await runner.handle(oldChallenge, {
+    trigger: "old-timeout",
+    config: fixtureRunnerConfig(),
+  });
+  assert.equal(exhausted.finalReason, "hard-timeout");
+
+  const newChallenge = activeOrder({
+    startTime: 2_000_000,
+    activeTime: 2_000_125,
+  });
+  const recovered = await runner.handle(newChallenge, {
+    trigger: "new-challenge",
+    config: fixtureRunnerConfig(),
+  });
+
+  assert.equal(recovered.finalReason, "server-ended");
+  assert.equal(requestCount, 2);
+  assert.equal(refreshCount, 1);
+});
+
+test("exhausted result-in-doubt yields to a genuine terminal input", async () => {
+  const clock = { epochMs: 10_000, monotonicMs: 0, sleeps: [] };
+  let requestCount = 0;
+  let refreshCount = 0;
+  const timeout = Object.assign(new Error("submit result unknown"), {
+    code: "ETIMEDOUT",
+  });
+  const { runner } = createFixtureRunner({
+    clock,
+    createArchive: () => null,
+    request: async () => {
+      requestCount += 1;
+      throw timeout;
+    },
+    refreshTruth: async () => {
+      refreshCount += 1;
+      throw Object.assign(new Error("truth unavailable"), {
+        code: "ETIMEDOUT",
+      });
+    },
+  });
+
+  const oldChallenge = activeOrder();
+  const first = await runner.handle(oldChallenge, {
+    trigger: "old-startup",
+    config: fixtureRunnerConfig(),
+  });
+  assert.equal(first.finalReason, "result-in-doubt");
+
+  clock.monotonicMs = TEAM_ORDER_LIMITS.hardTimeoutMs;
+  const exhausted = await runner.handle(oldChallenge, {
+    trigger: "old-timeout",
+    config: fixtureRunnerConfig(),
+  });
+  assert.equal(exhausted.finalReason, "hard-timeout");
+
+  const terminal = await runner.handle(syncWithTeam({ status: 0 }), {
+    trigger: "terminal",
+    config: fixtureRunnerConfig(),
+  });
+
+  assert.equal(terminal.handled, false);
+  assert.equal(terminal.finalReason, "idle");
+  assert.equal(requestCount, 1);
+  assert.equal(refreshCount, 1);
 });
 
 test("failed truth refresh keeps the challenge in doubt until a later truth refresh succeeds", async () => {
@@ -1966,6 +2129,30 @@ test("result-in-doubt recovery reselects the next action from refreshed truth", 
     )),
     false,
   );
+});
+
+test("settlement stops after eight confirmed unchanged responses", async () => {
+  let requestCount = 0;
+  const settlementChallenge = activeOrder({ status: 3 });
+  const { runner } = createFixtureRunner({
+    createArchive: () => null,
+    request: async (iface) => {
+      assert.equal(iface, TEAM_ORDER_IFACES.recvRwd);
+      requestCount += 1;
+      return response(settlementChallenge);
+    },
+  });
+
+  let result = null;
+  for (let index = 0; index <= TEAM_ORDER_LIMITS.maxSameState; index += 1) {
+    result = await runner.handle(settlementChallenge, {
+      trigger: `settlement-checkpoint-${index}`,
+      config: fixtureRunnerConfig(),
+    });
+  }
+
+  assert.equal(requestCount, TEAM_ORDER_LIMITS.maxSameState);
+  assert.equal(result.finalReason, "same-state-limit");
 });
 
 test("recoverable protected rejected and window-deferred handles keep the same-run archive unfinished", async () => {

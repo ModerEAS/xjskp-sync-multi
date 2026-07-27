@@ -40,6 +40,34 @@ The correction now:
 
 Focused correction tests are `5/5`; the complete runner file is `61/61`.
 
+## 2026-07-27 independent correction review
+
+The independent review of `4976625..1ad4ff2` found two additional
+cross-lifecycle gaps and did not approve that range:
+
+1. An exhausted `result-in-doubt` replaced every later handle input with the
+   old pending sync before comparing identities. A proven new stable challenge
+   or a genuine terminal input could therefore never clear the old run.
+2. Confirmed-but-unchanged restore, store and settlement responses did not
+   contribute to `sameStateCount`; `storeOrder` could also be attempted again
+   on later handles despite the frozen once-per-challenge rule.
+
+Five new tests reproduced these failures before implementation:
+
+```text
+new stable identity after exhausted pending: hard-timeout, expected server-ended
+terminal input after exhausted pending: handled true, expected false
+unchanged stored restore requests: 9, expected 8
+unchanged settlement requests: 9, expected 8
+storeOrder calls for one protected challenge: 2, expected 1
+```
+
+The runner now inspects the incoming stable identity or terminal truth before
+restoring old pending state, centralizes confirmed-state accounting across all
+mutation types, and stores the once-per-challenge `storeAttempted` flag in the
+bounded safety record. The five new tests are `5/5`; the complete runner file
+is `66/66`.
+
 ## Scope and safety boundary
 
 - Fixed all 3 Critical and 3 Important findings in
@@ -181,7 +209,7 @@ Finding-focused tests:
 Ten required team-order files:
 
 ```text
-384 tests, 384 pass, 0 fail
+389 tests, 389 pass, 0 fail
 ```
 
 Syntax gate:
@@ -195,7 +223,7 @@ Full suite:
 
 ```text
 npm.cmd test
-576 tests, 576 pass, 0 fail
+581 tests, 581 pass, 0 fail
 ```
 
 Safety scan:
@@ -239,7 +267,7 @@ cannot contain its own final hash.
 - The fix range contains only the eight implementation/test files above plus
   this progress ledger and report.
 - The protected user files are absent from the staged and committed range.
-- The two follow-up final re-review findings were reproduced and corrected;
+- Both rounds of follow-up review findings were reproduced and corrected;
   no unresolved offline regression remains in the verified suite.
 - Real server response shapes, error codes, rate limits, order-number
   transitions, inventory deductions, reward settlement and device usability
