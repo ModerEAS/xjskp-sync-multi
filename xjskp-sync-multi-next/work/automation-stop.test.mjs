@@ -185,32 +185,22 @@ test("GS bootstrap abort wakes a pending connection request", async () => {
   assert.equal(outcome.error.reason, "user-stopped");
 });
 
-test("reconnect retry wait aborts immediately without another open attempt", async () => {
+test("a stop raised by the first reconnect attempt prevents the second attempt", async () => {
   const controller = new AbortController();
   let attempts = 0;
-  let waitStarted;
-  const started = new Promise((resolve) => {
-    waitStarted = resolve;
-  });
   const reopening = automation.reopenGameWsSessionWithRetry({
     ws: { close() {} },
     gsInfo: {},
     gsLoginArg: {},
     syncValue: {},
     signal: controller.signal,
-    retryDelayMs: 3_000,
     openSession: async () => {
       attempts++;
+      controller.abort("user-stop");
       throw new Error("controlled reconnect failure");
-    },
-    waitFn: async () => {
-      waitStarted();
-      await new Promise(() => {});
     },
   });
 
-  await started;
-  controller.abort("user-stop");
   const outcome = await Promise.race([
     reopening.then(
       () => ({ kind: "resolved" }),
@@ -237,8 +227,7 @@ test("user stop finalization writes real status and team archive artifacts after
   const mdPath = path.join(dir, "garden-status.md");
   const archiveCalls = {
     instances: 0,
-    append: 0,
-    finish: 0,
+    commit: 0,
   };
   try {
     process.env.STATUS_DOC_DIR = dir;
@@ -278,16 +267,10 @@ test("user stop finalization writes real status and team archive artifacts after
         archiveCalls.instances++;
         const archive = createTeamOrderArchive(options);
         return {
-          start: (value) => archive.start(value),
-          append(value) {
-            archiveCalls.append++;
-            return archive.append(value);
+          commit(value) {
+            archiveCalls.commit++;
+            return archive.commit(value);
           },
-          finish(value) {
-            archiveCalls.finish++;
-            return archive.finish(value);
-          },
-          flush: () => archive.flush(),
         };
       },
     });
@@ -300,8 +283,7 @@ test("user stop finalization writes real status and team archive artifacts after
     assert.match(statusHtml, /用户停止/);
     assert.deepEqual(archiveCalls, {
       instances: 1,
-      append: 1,
-      finish: 1,
+      commit: 1,
     });
 
     const archiveDir = path.join(dir, "team-orders");
@@ -339,12 +321,15 @@ test("finalizer does not append or finish the same user-stopped run twice", asyn
   );
   const archiveCalls = {
     instances: 0,
-    append: 0,
-    finish: 0,
+    commit: 0,
   };
   const startTime = 1_800_000_000_000;
   const createdTime = 1_800_000_000_125;
-  const expectedRunId = "a1012e20d61c24be13e9a4c7";
+  const expectedRunId = createTeamOrderRunId({
+    profileId: "main",
+    uid: "uid-main",
+    startTime,
+  });
   const syncValue = {
     orderTeamTot: {
       orderTeam: {
@@ -382,16 +367,10 @@ test("finalizer does not append or finish the same user-stopped run twice", asyn
         archiveCalls.instances++;
         const archive = createTeamOrderArchive(options);
         return {
-          start: (value) => archive.start(value),
-          append(value) {
-            archiveCalls.append++;
-            return archive.append(value);
+          commit(value) {
+            archiveCalls.commit++;
+            return archive.commit(value);
           },
-          finish(value) {
-            archiveCalls.finish++;
-            return archive.finish(value);
-          },
-          flush: () => archive.flush(),
         };
       },
     });
@@ -409,8 +388,7 @@ test("finalizer does not append or finish the same user-stopped run twice", asyn
 
     assert.deepEqual(archiveCalls, {
       instances: 1,
-      append: 1,
-      finish: 1,
+      commit: 1,
     });
     const archiveDir = path.join(dir, "team-orders");
     const archiveNames = (await fs.readdir(archiveDir)).filter((name) => name.endsWith(".json"));
@@ -436,12 +414,15 @@ test("finalizer does not pollute an already completed team-order ledger", async 
   );
   const archiveCalls = {
     instances: 0,
-    append: 0,
-    finish: 0,
+    commit: 0,
   };
   const startTime = 1_800_000_000_000;
   const activeTime = 1_800_000_000_125;
-  const expectedRunId = "a1012e20d61c24be13e9a4c7";
+  const expectedRunId = createTeamOrderRunId({
+    profileId: "main",
+    uid: "uid-main",
+    startTime,
+  });
   const syncValue = {
     orderTeamTot: {
       orderTeam: {
@@ -478,16 +459,10 @@ test("finalizer does not pollute an already completed team-order ledger", async 
         archiveCalls.instances++;
         const archive = createTeamOrderArchive(options);
         return {
-          start: (value) => archive.start(value),
-          append(value) {
-            archiveCalls.append++;
-            return archive.append(value);
+          commit(value) {
+            archiveCalls.commit++;
+            return archive.commit(value);
           },
-          finish(value) {
-            archiveCalls.finish++;
-            return archive.finish(value);
-          },
-          flush: () => archive.flush(),
         };
       },
     });
@@ -506,8 +481,7 @@ test("finalizer does not pollute an already completed team-order ledger", async 
     assert.deepEqual(archiveCalls, callsAfterCompletion);
     assert.deepEqual(callsAfterCompletion, {
       instances: 1,
-      append: 1,
-      finish: 1,
+      commit: 1,
     });
     const archiveDir = path.join(dir, "team-orders");
     const archiveNames = (await fs.readdir(archiveDir)).filter((name) => name.endsWith(".json"));
@@ -525,7 +499,7 @@ test("finalizer does not pollute an already completed team-order ledger", async 
   }
 });
 
-test("finalizer retries a failed finish on the same wrapper without replaying append", async () => {
+test("finalizer retries a failed one-shot commit on the same wrapper", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "automation-stop-finish-retry-"));
   const previousEnv = Object.fromEntries(
     ["STATUS_DOC_DIR", "STATUS_JSON_PATH", "STATUS_HTML_PATH", "STATUS_MD_PATH", "PROFILE_ID"]
@@ -533,11 +507,13 @@ test("finalizer retries a failed finish on the same wrapper without replaying ap
   );
   const archiveCalls = {
     instances: 0,
-    append: 0,
-    finish: 0,
-    flush: 0,
+    commit: 0,
   };
-  const expectedRunId = "a1012e20d61c24be13e9a4c7";
+  const expectedRunId = createTeamOrderRunId({
+    profileId: "main",
+    uid: "uid-main",
+    startTime: 1_800_000_000_000,
+  });
   const syncValue = {
     orderTeamTot: {
       orderTeam: {
@@ -574,21 +550,12 @@ test("finalizer retries a failed finish on the same wrapper without replaying ap
         archiveCalls.instances++;
         const archive = createTeamOrderArchive(options);
         return {
-          start: (value) => archive.start(value),
-          append(value) {
-            archiveCalls.append++;
-            return archive.append(value);
-          },
-          finish(value) {
-            archiveCalls.finish++;
-            if (archiveCalls.finish === 1) {
-              throw new Error("controlled first finish failure");
+          commit(value) {
+            archiveCalls.commit++;
+            if (archiveCalls.commit === 1) {
+              throw new Error("controlled first commit failure");
             }
-            return archive.finish(value);
-          },
-          flush() {
-            archiveCalls.flush++;
-            return archive.flush();
+            return archive.commit(value);
           },
         };
       },
@@ -604,18 +571,14 @@ test("finalizer retries a failed finish on the same wrapper without replaying ap
     assert.equal(stopped.finalReason, "user-stop");
     assert.deepEqual(archiveCalls, {
       instances: 1,
-      append: 1,
-      finish: 1,
-      flush: 1,
+      commit: 1,
     });
 
     await automation.finalizeUserStopped(syncValue, runtime, { cycle: 7 });
 
     assert.deepEqual(archiveCalls, {
       instances: 1,
-      append: 1,
-      finish: 2,
-      flush: 2,
+      commit: 2,
     });
     const archiveDir = path.join(dir, "team-orders");
     const archiveNames = (await fs.readdir(archiveDir)).filter((name) => name.endsWith(".json"));
@@ -641,10 +604,13 @@ test("stored-order-only identity remains idempotent after stop finalization", as
   );
   const archiveCalls = {
     instances: 0,
-    append: 0,
-    finish: 0,
+    commit: 0,
   };
-  const expectedRunId = "a1012e20d61c24be13e9a4c7";
+  const expectedRunId = createTeamOrderRunId({
+    profileId: "main",
+    uid: "uid-main",
+    startTime: 1_800_000_000_000,
+  });
   const syncValue = {
     orderTeamTot: {
       orderTeam: {
@@ -683,16 +649,10 @@ test("stored-order-only identity remains idempotent after stop finalization", as
         archiveCalls.instances++;
         const archive = createTeamOrderArchive(options);
         return {
-          start: (value) => archive.start(value),
-          append(value) {
-            archiveCalls.append++;
-            return archive.append(value);
+          commit(value) {
+            archiveCalls.commit++;
+            return archive.commit(value);
           },
-          finish(value) {
-            archiveCalls.finish++;
-            return archive.finish(value);
-          },
-          flush: () => archive.flush(),
         };
       },
     });
@@ -710,8 +670,7 @@ test("stored-order-only identity remains idempotent after stop finalization", as
 
     assert.deepEqual(archiveCalls, {
       instances: 1,
-      append: 1,
-      finish: 1,
+      commit: 1,
     });
     const archiveDir = path.join(dir, "team-orders");
     const archiveNames = (await fs.readdir(archiveDir)).filter((name) => name.endsWith(".json"));
@@ -732,8 +691,7 @@ test("stored-order-only identity remains idempotent after stop finalization", as
 test("session archive lifecycle retains only the current identity across repeated rotations", async () => {
   const archiveCalls = {
     instances: 0,
-    append: 0,
-    finish: 0,
+    commit: 0,
   };
   const syncForIdentity = (index) => ({
     orderTeamTot: {
@@ -764,14 +722,9 @@ test("session archive lifecycle retains only the current identity across repeate
     createTeamOrderArchive() {
       archiveCalls.instances++;
       return {
-        async start() {},
-        async append() {
-          archiveCalls.append++;
+        async commit() {
+          archiveCalls.commit++;
         },
-        async finish() {
-          archiveCalls.finish++;
-        },
-        async flush() {},
       };
     },
   });
@@ -788,8 +741,7 @@ test("session archive lifecycle retains only the current identity across repeate
 
   assert.deepEqual(archiveCalls, {
     instances: 6,
-    append: 6,
-    finish: 6,
+    commit: 6,
   });
   assert.deepEqual(runtime.archiveLifecycleState(), {
     activeIdentityCount: 1,
@@ -805,16 +757,14 @@ test("session archive lifecycle retains only the current identity across repeate
   });
   assert.deepEqual(archiveCalls, {
     instances: 7,
-    append: 7,
-    finish: 7,
+    commit: 7,
   });
 });
 
-test("a new identity with a colliding runId gets a fresh wrapper and is not suppressed by the old terminal", async () => {
+test("active/create time differences cannot split one stable challenge identity", async () => {
   const archiveCalls = {
     instances: 0,
-    append: [],
-    finish: [],
+    commit: [],
   };
   const startTime = 1_800_000_000_000;
   const collidingTime = 1_800_000_000_125;
@@ -881,14 +831,13 @@ test("a new identity with a colliding runId gets a fresh wrapper and is not supp
     createTeamOrderArchive() {
       const wrapperId = ++archiveCalls.instances;
       return {
-        async start() {},
-        async append(value) {
-          archiveCalls.append.push({ wrapperId, reason: value.reason });
+        async commit(value) {
+          archiveCalls.commit.push({
+            wrapperId,
+            reason: value.result.stopReason,
+            finalStatus: value.result.finalStatus,
+          });
         },
-        async finish(value) {
-          archiveCalls.finish.push({ wrapperId, finalStatus: value.finalStatus });
-        },
-        async flush() {},
       };
     },
   });
@@ -903,14 +852,9 @@ test("a new identity with a colliding runId gets a fresh wrapper and is not supp
 
   await runtime.finalizeUserStop(newSyncWithSameRunId);
 
-  assert.equal(archiveCalls.instances, 2);
-  assert.deepEqual(archiveCalls.append, [
-    { wrapperId: 1, reason: "order-max-reached" },
-    { wrapperId: 2, reason: "user-stopped" },
-  ]);
-  assert.deepEqual(archiveCalls.finish, [
-    { wrapperId: 1, finalStatus: "completed" },
-    { wrapperId: 2, finalStatus: "user-stopped" },
+  assert.equal(archiveCalls.instances, 1);
+  assert.deepEqual(archiveCalls.commit, [
+    { wrapperId: 1, reason: "order-max-reached", finalStatus: "completed" },
   ]);
   assert.deepEqual(runtime.archiveLifecycleState(), {
     activeIdentityCount: 1,
@@ -919,12 +863,11 @@ test("a new identity with a colliding runId gets a fresh wrapper and is not supp
   });
 });
 
-test("finalizer recovers every persisted user-stopped ledger when consecutive finishes fail", async () => {
+test("finalizer retries every retained one-shot commit after consecutive failures", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "automation-stop-ledger-recovery-"));
-  const finishAttempts = Object.create(null);
+  const commitAttempts = Object.create(null);
   const archiveCalls = {
-    append: [],
-    finish: [],
+    commit: [],
   };
   const syncForIdentity = (index) => ({
     orderTeamTot: {
@@ -965,24 +908,18 @@ test("finalizer recovers every persisted user-stopped ledger when consecutive fi
       createTeamOrderArchive(options) {
         const archive = createTeamOrderArchive(options);
         return {
-          start: (value) => archive.start(value),
-          append(value) {
-            archiveCalls.append.push(options.runId);
-            return archive.append(value);
-          },
-          finish(value) {
-            const attempt = (finishAttempts[options.runId] || 0) + 1;
-            finishAttempts[options.runId] = attempt;
-            archiveCalls.finish.push({ runId: options.runId, attempt });
+          commit(value) {
+            const attempt = (commitAttempts[options.runId] || 0) + 1;
+            commitAttempts[options.runId] = attempt;
+            archiveCalls.commit.push({ runId: options.runId, attempt });
             if (
               attempt === 1
               || (options.runId === runB && attempt === 2)
             ) {
-              throw new Error(`controlled finish failure ${options.runId}:${attempt}`);
+              throw new Error(`controlled commit failure ${options.runId}:${attempt}`);
             }
-            return archive.finish(value);
+            return archive.commit(value);
           },
-          flush: () => archive.flush(),
         };
       },
     });
@@ -1001,15 +938,11 @@ test("finalizer recovers every persisted user-stopped ledger when consecutive fi
     await runtime.finalizeUserStop(syncValues[2]);
 
     assert.deepEqual(
-      runIds.map((runId) => archiveCalls.append.filter((value) => value === runId).length),
-      [1, 1, 1],
-    );
-    assert.deepEqual(
-      runIds.map((runId) => finishAttempts[runId]),
+      runIds.map((runId) => commitAttempts[runId]),
       [2, 3, 2],
     );
     assert.equal(
-      archiveCalls.finish.some(({ runId, attempt }) => runId === runC && attempt === 1),
+      archiveCalls.commit.some(({ runId, attempt }) => runId === runC && attempt === 1),
       true,
     );
 

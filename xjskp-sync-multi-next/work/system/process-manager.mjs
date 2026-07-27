@@ -165,7 +165,13 @@ export function createAutomationRunner(options = {}) {
       reconciledStatuses.push(nextStatus);
     }
     const activeStatuses = reconciledStatuses.filter((status) => status.healthy);
-    const activeTasks = activeStatuses.map(summarizePersistedTask);
+    const activeTasks = activeStatuses.map((status) => {
+      const task = summarizePersistedTask(status);
+      const managedRun = activeRuns.get(task.profileId);
+      return managedRun
+        ? { ...task, teamOrderStatus: managedRun.teamOrderStatus || null }
+        : task;
+    });
     const activeTaskProfiles = new Set(activeTasks.map((task) => task.profileId));
     const memoryManagedTasks = Array.from(activeRuns.values())
       .filter((run) => run.registrationStatus === "startup-persistence-failed-pending-cleanup")
@@ -218,7 +224,13 @@ export function createAutomationRunner(options = {}) {
     const observedStatuses = [];
     for (const status of statuses) observedStatuses.push(await observePersistedTask(status));
     const activeStatuses = observedStatuses.filter((status) => status.healthy);
-    const activeTasks = activeStatuses.map(summarizePersistedTask);
+    const activeTasks = activeStatuses.map((status) => {
+      const task = summarizePersistedTask(status);
+      const managedRun = activeRuns.get(task.profileId);
+      return managedRun
+        ? { ...task, teamOrderStatus: managedRun.teamOrderStatus || null }
+        : task;
+    });
     const activeTaskProfiles = new Set(activeTasks.map((task) => task.profileId));
     const memoryManagedTasks = Array.from(activeRuns.values())
       .filter((run) => run.registrationStatus === "startup-persistence-failed-pending-cleanup")
@@ -530,6 +542,12 @@ export function createAutomationRunner(options = {}) {
       }
       if (message?.type === "automationReady") {
         markAutomationReady(run, message);
+      }
+      if (
+        message?.type === "teamOrderStatus"
+        && message.profileId === run.profileId
+      ) {
+        run.teamOrderStatus = message.status || null;
       }
     });
     worker.once("error", (err) => {
@@ -855,6 +873,7 @@ function summarizeActive(run) {
     startupState: run.startupState || (run.readyAt ? "ready" : undefined),
     readyAt: run.readyAt || null,
     readyStep: run.readyStep || null,
+    teamOrderStatus: run.teamOrderStatus || null,
     exitedAt: run.exitedAt || null,
     exitCode: run.exitCode ?? null,
     signal: run.signal || null,

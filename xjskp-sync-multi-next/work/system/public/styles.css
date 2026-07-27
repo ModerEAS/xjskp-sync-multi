@@ -1164,6 +1164,10 @@ th {
   padding-top: 12px;
 }
 
+.team-order-console[hidden] {
+  display: none;
+}
+
 .team-order-heading,
 .team-order-heading > div,
 .team-order-highlights,
@@ -1192,6 +1196,31 @@ th {
   font-size: 12px;
 }
 
+.team-order-protection-control {
+  min-width: 0;
+}
+
+.team-order-protection-switch {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 9px;
+  border: 1px solid rgba(225, 170, 69, 0.38);
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: rgba(225, 170, 69, 0.055);
+}
+
+.team-order-protection-switch > span {
+  display: grid;
+  gap: 3px;
+}
+
+.team-order-protection-switch small {
+  color: var(--muted);
+  line-height: 1.45;
+}
+
 .team-order-highlights {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1214,6 +1243,25 @@ th {
 
 .team-order-highlight {
   margin-top: 6px;
+}
+
+.team-order-metrics {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.team-order-metrics b {
+  color: #dff8f3;
+  font-weight: 600;
+}
+
+.team-order-metrics .warning,
+.team-order-metrics .warning b {
+  color: #ffd98f;
 }
 
 .team-order-highlight a,

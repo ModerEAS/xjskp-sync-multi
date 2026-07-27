@@ -75,6 +75,10 @@ test("createTeamOrderRunId is stable and safe archive segments are enforced", as
 
   assert.equal(first, second);
   assert.equal(first, createdTimeFallback);
+  assert.equal(
+    first,
+    createTeamOrderRunId({ ...identity, activeTime: 123_456 }),
+  );
   assert.match(first, /^[a-f0-9]{24}$/);
   assert.notEqual(first, createTeamOrderRunId({ ...identity, uid: "uid-2" }));
 
@@ -175,6 +179,75 @@ test("start append finish writes one durable ledger with paid renew disabled", a
     assert.equal(ledger.paidRenew, false);
     assert.match(ledger.htmlFile, new RegExp(`^team-order-[A-Za-z0-9_-]+-${options.runId}\\.html$`));
     await fs.access(path.join(statusDir, "team-orders", ledger.htmlFile));
+  });
+});
+
+test("commit writes the completed JSON and HTML once without active-challenge files", async () => {
+  await withTempDir("team-order-one-shot-", async (statusDir) => {
+    const renames = [];
+    const fileSystem = {
+      ...fs,
+      async rename(fromPath, toPath) {
+        renames.push({ fromPath, toPath });
+        return fs.rename(fromPath, toPath);
+      },
+    };
+    const options = archiveOptions(statusDir, { fileSystem });
+    const archive = createTeamOrderArchive(options);
+    const archiveDir = path.join(statusDir, "team-orders");
+
+    await assert.rejects(fs.access(archiveDir));
+
+    await archive.commit({
+      initial: {
+        trigger: "resident-board-50",
+        initialOrderNum: 1,
+        startedAt: "2026-07-24T00:00:00.000Z",
+      },
+      events: [{
+        action: "submit",
+        status: "success",
+        flowerId: 23001,
+        flowerName: "白百合",
+        need: 15,
+        inventoryBefore: 20,
+        inventoryAfter: 5,
+        orderNumBefore: 1,
+        orderNumAfter: 2,
+        timestampMs: Date.parse("2026-07-24T00:00:00.250Z"),
+      }],
+      result: {
+        finalStatus: "completed",
+        finalOrderNum: 2,
+        serverOrderNum: 2,
+        completedOrderCount: 1,
+        multiplier: 1.2,
+        reward: { 11: 12000, 2: 9600 },
+        stopReason: "server-ended",
+        paidRenewAvailable: true,
+        paidRenewSkipped: true,
+      },
+    });
+
+    const ledger = await readLedger(statusDir, options.runId);
+    const jsonTarget = path.join(archiveDir, `${options.runId}.json`);
+    const htmlTarget = path.join(archiveDir, ledger.htmlFile);
+    assert.deepEqual(
+      renames.map(({ toPath }) => toPath).sort(),
+      [htmlTarget, jsonTarget].sort(),
+    );
+    assert.equal(ledger.events.length, 1);
+    assert.equal(ledger.events[0].timestamp, "2026-07-24T00:00:00.250Z");
+    assert.equal(ledger.finishedAt, "2026-07-24T00:00:00.000Z");
+    assert.equal(ledger.serverOrderNum, 2);
+    assert.equal(ledger.completedOrderCount, 1);
+    assert.equal(ledger.paidRenewAvailable, true);
+    assert.equal(ledger.paidRenewSkipped, true);
+    assert.equal(ledger.paidRenew, false);
+    const html = await fs.readFile(htmlTarget, "utf8");
+    assert.match(html, /完成订单数/);
+    assert.match(html, />1</);
+    assert.match(html, /检测到并已跳过/);
   });
 });
 

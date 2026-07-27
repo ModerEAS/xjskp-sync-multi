@@ -34,7 +34,6 @@ export async function listTeamOrderArtifacts(dir, options = {}) {
   ));
 
   const start = (page - 1) * pageSize;
-  const current = items.find((item) => !item.readError && !item.finishedAt) || null;
   const recent = items.find((item) => !item.readError && item.finishedAt) || null;
   return {
     items: items.slice(start, start + pageSize).map(publicItem),
@@ -42,7 +41,7 @@ export async function listTeamOrderArtifacts(dir, options = {}) {
     pageSize,
     total: items.length,
     summary: {
-      current: current ? publicItem(current) : null,
+      current: null,
       recent: recent ? publicItem(recent) : null,
     },
   };
@@ -80,6 +79,14 @@ async function readArtifactSummary(canonicalDir, sourceName) {
     ) {
       return invalidArtifactSummary(runId, stat, sourceName, startedAt);
     }
+    const eventSummary = summarizeEvents(ledger?.events);
+    const serverOrderNum = valueOrNull(
+      ledger?.serverOrderNum ?? ledger?.finalOrderNum,
+    );
+    const completedOrderCount = valueOrNull(
+      ledger?.completedOrderCount
+      ?? completedCountFromServerOrderNum(serverOrderNum),
+    );
     return {
       runId,
       profileId: valueOrNull(ledger?.profileId),
@@ -91,11 +98,16 @@ async function readArtifactSummary(canonicalDir, sourceName) {
       finishedAt: valueOrNull(ledger?.finishedAt),
       initialOrderNum: valueOrNull(ledger?.initialOrderNum),
       finalOrderNum: valueOrNull(ledger?.finalOrderNum),
+      serverOrderNum,
+      completedOrderCount,
       finalStatus: valueOrNull(ledger?.finalStatus),
       stopReason: valueOrNull(ledger?.stopReason),
       multiplier: valueOrNull(ledger?.multiplier),
       reward: valueOrNull(ledger?.reward),
       paidRenew: ledger?.paidRenew === true,
+      paidRenewAvailable: ledger?.paidRenewAvailable === true,
+      paidRenewSkipped: ledger?.paidRenewSkipped === true,
+      ...eventSummary,
       htmlName,
       readError: false,
       sortTime: validTime(startedAt, stat.mtimeMs),
@@ -107,6 +119,38 @@ async function readArtifactSummary(canonicalDir, sourceName) {
     }
     return invalidArtifactSummary(runId, stat, sourceName);
   }
+}
+
+function summarizeEvents(events) {
+  const source = Array.isArray(events) ? events : [];
+  const latestOrderEvent = [...source].reverse().find((event) => (
+    event?.flowerId != null
+    || event?.flowerName != null
+    || event?.need != null
+  )) || null;
+  return {
+    flowerId: valueOrNull(latestOrderEvent?.flowerId),
+    flowerName: valueOrNull(latestOrderEvent?.flowerName),
+    need: valueOrNull(latestOrderEvent?.need),
+    have: valueOrNull(
+      latestOrderEvent?.inventoryAfter
+      ?? latestOrderEvent?.inventoryBefore,
+    ),
+    submittedCount: source.filter((event) => (
+      event?.action === "submit" && event?.status === "success"
+    )).length,
+    refreshedCount: source.filter((event) => (
+      event?.action === "refresh" && event?.status === "success"
+    )).length,
+    errorCount: source.filter((event) => (
+      event?.action === "failure"
+      || ["failure", "timeout", "server-rejected"].includes(event?.status)
+    )).length,
+    inventoryShortageCount: source.filter((event) => (
+      event?.action === "inventory-shortage"
+      || event?.inventoryShortage === true
+    )).length,
+  };
 }
 
 function invalidArtifactSummary(runId, stat, sourceName, startedAt = null) {
@@ -151,6 +195,12 @@ function boundedInteger(value, minimum, maximum, fallback) {
 
 function valueOrNull(value) {
   return value === undefined || value === "" ? null : value;
+}
+
+function completedCountFromServerOrderNum(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(0, number - 1) : null;
 }
 
 function validTime(value, fallback) {

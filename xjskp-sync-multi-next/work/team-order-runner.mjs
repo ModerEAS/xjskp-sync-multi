@@ -1,14 +1,21 @@
 import {
+  calculateTeamOrderReward,
   selectEarliestStoredOrder,
   summarizeTeamOrder,
   TEAM_ORDER_IFACES,
 } from "./team-order-state.mjs";
 
 export const TEAM_ORDER_LIMITS = Object.freeze({
-  safetyMarginMs: 1_500,
-  hardTimeoutMs: 55_000,
+  safetyMarginMs: 0,
   maxRequests: 400,
-  maxSameState: 8,
+  maxUnknownState: 8,
+});
+
+export const TEAM_ORDER_UI_TIMINGS = Object.freeze({
+  dialogReadyMs: 200,
+  nextActionMs: 300,
+  maxCompleteMs: 600,
+  rewardReadyMs: 1_300,
 });
 
 const ARCHIVE_CALL_TIMEOUT_MS = 2_000;
@@ -84,6 +91,8 @@ function archiveIdentityOf(syncValue, storedOrder, {
   const order = getOrder(syncValue);
   const startTime = firstValidArchiveTime(
     order?.startTime,
+    order?.activeTime,
+    order?.cTime,
     storedOrder?.startTime,
   );
   const activeTime = firstValidArchiveTime(
@@ -91,14 +100,12 @@ function archiveIdentityOf(syncValue, storedOrder, {
     storedOrder?.activeTime,
   );
   const createdTime = firstValidArchiveTime(
-    order?.createTime,
-    order?.createdTime,
+    order?.cTime,
+    storedOrder?.cTime,
     storedOrder?.createTime,
     storedOrder?.createdTime,
   );
-  if (startTime == null || (activeTime == null && createdTime == null)) {
-    return null;
-  }
+  if (startTime == null) return null;
   return {
     profileId,
     uid,
@@ -123,7 +130,6 @@ function stableChallengeIdentityKey(syncValue, storedOrder, identity) {
     stablePart(value.profileId),
     stablePart(value.uid),
     stablePart(value.startTime),
-    stablePart(value.activeTime ?? value.createdTime),
   ]);
 }
 
@@ -143,12 +149,6 @@ function stateSignature(summary) {
   ]);
 }
 
-function explicitProgressChanged(beforeOrder, afterOrder) {
-  return beforeOrder?.remainingNum != null
-    && afterOrder?.remainingNum != null
-    && beforeOrder.remainingNum !== afterOrder.remainingNum;
-}
-
 function actionResponseConfirmed(
   action,
   before,
@@ -159,21 +159,7 @@ function actionResponseConfirmed(
   if (!["submit", "refresh"].includes(action)) {
     return stateSignature(after) !== stateSignature(before);
   }
-  if (!afterOrder || typeof afterOrder !== "object") return false;
-  if (
-    (after.status != null && after.status !== before.status)
-    || (
-      after.effectiveStatus != null
-      && after.effectiveStatus !== before.effectiveStatus
-    )
-    || (after.orderNum != null && after.orderNum !== before.orderNum)
-  ) {
-    return true;
-  }
-  if (explicitProgressChanged(beforeOrder, afterOrder)) return true;
-  return action === "refresh"
-    && after.flowerId != null
-    && after.flowerId !== before.flowerId;
+  return Boolean(afterOrder && typeof afterOrder === "object");
 }
 
 function eventFields(before, after = null) {
@@ -189,15 +175,24 @@ function eventFields(before, after = null) {
 }
 
 function responseHasTeamState(result) {
-  return Boolean(
-    result
-      && typeof result === "object"
-      && result.value
-      && typeof result.value === "object"
-      && result.value.orderTeamTot
-      && typeof result.value.orderTeamTot === "object"
-      && Object.hasOwn(result.value.orderTeamTot, "orderTeam"),
-  );
+  const order = result?.value?.orderTeamTot?.orderTeam;
+  if (!order || typeof order !== "object") return false;
+  return [
+    "status",
+    "startTime",
+    "orderNum",
+    "flowerId",
+    "remainingNum",
+    "rwd",
+    "storedOrders",
+    "highCntMap",
+  ].some((field) => Object.hasOwn(order, field));
+}
+
+function completedCountFromServerOrderNum(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(0, number - 1) : null;
 }
 
 function finalStatusFor(reason) {
@@ -226,9 +221,19 @@ function createRefreshLimiter({
   monotonicMs,
   sleep,
   beforeWait,
-  timestamps,
+  state,
 }) {
   const windowMs = 1_000;
+
+  function resetWindowIfNeeded(current) {
+    if (
+      state.refreshWindowStartedMs == null
+      || current - state.refreshWindowStartedMs >= windowMs
+    ) {
+      state.refreshWindowStartedMs = current;
+      state.refreshSuccessCount = 0;
+    }
+  }
 
   return {
     async acquire() {
@@ -236,23 +241,23 @@ function createRefreshLimiter({
         const stop = await beforeWait();
         if (stop) return stop;
         const current = monotonicMs();
-        const rollingTimestamps = timestamps();
-        while (
-          rollingTimestamps.length > 0
-          && current - rollingTimestamps[0] >= windowMs
-        ) {
-          rollingTimestamps.shift();
-        }
-        if (rollingTimestamps.length < maximum) {
-          rollingTimestamps.push(current);
-          return null;
-        }
+        resetWindowIfNeeded(current);
+        if (state.refreshSuccessCount < maximum) return null;
         const waitMs = Math.max(
           1,
-          windowMs - (current - rollingTimestamps[0]),
+          windowMs - (current - state.refreshWindowStartedMs),
         );
         await sleep(waitMs);
       }
+    },
+    recordSuccess() {
+      const current = monotonicMs();
+      resetWindowIfNeeded(current);
+      state.refreshSuccessCount += 1;
+    },
+    resetAt(current = monotonicMs()) {
+      state.refreshWindowStartedMs = current;
+      state.refreshSuccessCount = 0;
     },
   };
 }
@@ -261,11 +266,11 @@ function shouldFinishArchive(reason) {
   return [
     "server-ended",
     "order-max-reached",
-    "hard-timeout",
     "request-limit",
-    "same-state-limit",
+    "unknown-state-limit",
     "unknown-status",
     "missing-order-config",
+    "experience-guard",
     "runner-error",
   ].includes(reason)
     || reason === "aborted"
@@ -297,27 +302,34 @@ export function createTeamOrderRunner(deps = {}) {
       (resolve) => setTimeout(resolve, milliseconds),
     ),
     archiveCallTimeoutMs = ARCHIVE_CALL_TIMEOUT_MS,
+    uiTimings = TEAM_ORDER_UI_TIMINGS,
     signal = null,
     shouldStop,
+    onStatus,
   } = deps;
 
   let inFlight = null;
   let stopReason = null;
   let transportLane = null;
+  let settlementLane = null;
+  let pendingMutation = null;
   let challengeSafety = null;
   let resultInDoubt = null;
+  let oneShotArchiveSession = null;
 
   function createChallengeSafety(identityKey = null) {
-    const startedMonotonicMs = monotonicMs();
     return {
       identityKey,
       requestCount: 0,
-      sameStateCount: 0,
-      hardDeadlineMonotonicMs:
-        startedMonotonicMs + TEAM_ORDER_LIMITS.hardTimeoutMs,
+      unknownStateCount: 0,
       serverDeadlineMonotonicMs: null,
-      refreshTimestamps: [],
+      refreshWindowStartedMs: null,
+      refreshSuccessCount: 0,
       storeAttempted: false,
+      dialogReadyWaited: false,
+      rewardReadyWaited: false,
+      rewardReadyOrderNum: null,
+      finishCantBuy: null,
     };
   }
 
@@ -331,23 +343,30 @@ export function createTeamOrderRunner(deps = {}) {
     }
   }
 
-  function beginTransport(kind, invoke) {
-    if (transportLane && !transportLane.settled) return null;
+  function beginTransport(kind, invoke, lane = "primary") {
+    const current = lane === "settlement" ? settlementLane : transportLane;
+    if (current && !current.settled) {
+      return lane === "settlement" ? current : null;
+    }
     const controller = new AbortController();
     const operation = {
       kind,
+      lane,
       controller,
       settled: false,
       quarantined: false,
       value: undefined,
       error: null,
     };
-    transportLane = operation;
+    if (lane === "settlement") settlementLane = operation;
+    else transportLane = operation;
 
     const settle = (field, value) => {
       operation[field] = value;
       operation.settled = true;
-      if (transportLane === operation) transportLane = null;
+      if (lane === "primary" && transportLane === operation) {
+        transportLane = null;
+      }
     };
 
     let source;
@@ -364,7 +383,11 @@ export function createTeamOrderRunner(deps = {}) {
     return operation;
   }
 
-  async function waitForTransport(operation, deadlineState) {
+  async function waitForTransport(
+    operation,
+    deadlineState,
+    { yieldIfPending = false } = {},
+  ) {
     if (!operation) {
       return { kind: "blocked", reason: "transport-in-doubt" };
     }
@@ -372,14 +395,22 @@ export function createTeamOrderRunner(deps = {}) {
     // Let already-fulfilled Promises publish their result before advancing the
     // injected monotonic clock.
     await Promise.resolve();
+    if (yieldIfPending && !operation.settled) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
     while (!operation.settled) {
       const stop = await externalStopReason();
       if (operation.settled) break;
+      if (yieldIfPending && !stop) {
+        return { kind: "pending", reason: "settlement-pending" };
+      }
       const deadline = deadlineState();
       const reason = stop || deadline.reason;
       if (reason) {
         operation.quarantined = true;
-        operation.controller.abort(reason);
+        if (reason !== "server-window-ended") {
+          operation.controller.abort(reason);
+        }
         return { kind: "pending", reason };
       }
       const waitMs = Math.max(1, Math.min(50, deadline.remainingMs));
@@ -404,7 +435,7 @@ export function createTeamOrderRunner(deps = {}) {
     return summarizeTeamOrder(syncValue, stateOptions(config, context));
   }
 
-  function experienceGuard(syncValue) {
+    function experienceGuard(syncValue) {
     try {
       return getExperienceGuard?.(syncValue) || {
         blocked: false,
@@ -430,15 +461,15 @@ export function createTeamOrderRunner(deps = {}) {
       finalReason: "idle",
       capability,
       archiveErrors: [],
+      paidRenewAvailable: false,
+      paidRenewSkipped: false,
     };
-    if (transportLane && !transportLane.settled) {
-      result.finalReason = "transport-in-doubt";
-      return result;
-    }
     let currentSync = syncValue;
     const provisionalSafety = createChallengeSafety();
     let safety = resultInDoubt?.safety || provisionalSafety;
     let archive = null;
+    let oneShotArchive = false;
+    let archiveInitial = null;
     let archiveStarted = false;
     let archiveStartAttempts = 0;
     let archiveCreationAttempted = false;
@@ -451,7 +482,8 @@ export function createTeamOrderRunner(deps = {}) {
     let archiveFinishValue = null;
     let archiveFinishAttempted = false;
     let archiveFlushAttempted = false;
-    const pendingArchiveEvents = [];
+    let settlementOrderSnapshot = null;
+    let pendingArchiveEvents = [];
 
     function adoptChallengeSafety(candidateSync, candidateStoredOrder = null) {
       const identityKey = stableChallengeIdentityKey(
@@ -484,10 +516,20 @@ export function createTeamOrderRunner(deps = {}) {
     }
 
     function deadlineState() {
-      const remainingMs =
-        safety.hardDeadlineMonotonicMs - monotonicMs();
       return {
-        reason: remainingMs <= 0 ? "hard-timeout" : null,
+        reason: null,
+        remainingMs: Number.POSITIVE_INFINITY,
+      };
+    }
+
+    function activeMutationDeadlineState() {
+      if (safety.serverDeadlineMonotonicMs == null) {
+        return deadlineState();
+      }
+      const remainingMs =
+        safety.serverDeadlineMonotonicMs - monotonicMs();
+      return {
+        reason: remainingMs <= 0 ? "server-window-ended" : null,
         remainingMs: Math.max(0, remainingMs),
       };
     }
@@ -509,10 +551,31 @@ export function createTeamOrderRunner(deps = {}) {
           : Math.min(safety.serverDeadlineMonotonicMs, candidate);
     }
 
+    function applyServerDeadline(summary) {
+      observeServerDeadline(summary);
+      if (
+        summary?.effectiveStatus === 2
+        && safety.serverDeadlineMonotonicMs != null
+        && monotonicMs() >= safety.serverDeadlineMonotonicMs
+      ) {
+        summary.effectiveStatus = 3;
+        summary.expiredByServerTime = true;
+        summary.remainingMs = 0;
+      }
+      return summary;
+    }
+
     const initialSummary = summarize(currentSync, config, context);
     let storedOrder = initialSummary.effectiveStatus === 0
       ? selectEarliestStoredOrder(storedOrdersOf(currentSync), nowMs())
       : null;
+    const terminalSettlementConfirmed = Boolean(
+      initialSummary.effectiveStatus === 0
+      && !storedOrder
+      && oneShotArchiveSession
+      && settlementLane
+      && !settlementLane.consumed,
+    );
     if (resultInDoubt) {
       const incomingIdentityKey = stableChallengeIdentityKey(
         currentSync,
@@ -536,11 +599,15 @@ export function createTeamOrderRunner(deps = {}) {
     if (!resultInDoubt) {
       adoptChallengeSafety(currentSync, storedOrder);
     }
+    if (safety.finishCantBuy == null) {
+      safety.finishCantBuy = initialSummary.effectiveStatus === 3;
+    }
     observeServerDeadline(initialSummary);
     if (
       !resultInDoubt
       && initialSummary.effectiveStatus === 0
       && !storedOrder
+      && !terminalSettlementConfirmed
     ) {
       challengeSafety = null;
       return result;
@@ -603,7 +670,7 @@ export function createTeamOrderRunner(deps = {}) {
         await archiveSleep(Math.max(1, Math.min(50, remainingMs)));
       }
       if (operation.error == null) return { kind: "success" };
-      if (method === "append") {
+      if (method === "append" || method === "commit") {
         archiveQuarantined = true;
         recordArchiveFailure(method, "error", operation.error);
       }
@@ -684,6 +751,14 @@ export function createTeamOrderRunner(deps = {}) {
       if (archiveQuarantined) return false;
       if (!archive) {
         if (archiveCreationAttempted) return false;
+        if (terminalSettlementConfirmed && oneShotArchiveSession) {
+          archiveCreationAttempted = true;
+          archive = oneShotArchiveSession.archive;
+          oneShotArchive = true;
+          archiveInitial = oneShotArchiveSession.initial;
+          pendingArchiveEvents = oneShotArchiveSession.events;
+          return true;
+        }
         const identity = archiveIdentityOf(currentSync, storedOrder, {
           profileId,
           uid,
@@ -691,24 +766,129 @@ export function createTeamOrderRunner(deps = {}) {
         });
         if (!identity) return false;
         archiveCreationAttempted = true;
+        const identityKey = stableChallengeIdentityKey(
+          currentSync,
+          storedOrder,
+          { profileId, uid },
+        );
+        if (
+          identityKey
+          && oneShotArchiveSession?.identityKey === identityKey
+        ) {
+          archive = oneShotArchiveSession.archive;
+          oneShotArchive = true;
+          archiveInitial = oneShotArchiveSession.initial;
+          pendingArchiveEvents = oneShotArchiveSession.events;
+          return true;
+        }
         try {
           archive = createArchive?.(identity) || null;
         } catch {
           archive = null;
         }
         if (!archive) return false;
+        oneShotArchive = typeof archive.commit === "function";
+        archiveInitial = {
+          trigger: context.trigger || "unknown",
+          initialOrderNum: initialSummary.orderNum,
+          startedAt: identity.startTime,
+        };
+        if (oneShotArchive && identityKey) {
+          oneShotArchiveSession = {
+            identityKey,
+            archive,
+            initial: archiveInitial,
+            events: pendingArchiveEvents,
+          };
+        }
       }
-      queueArchiveWork();
+      if (!oneShotArchive) queueArchiveWork();
       return true;
     }
 
+    async function waitForUi(milliseconds) {
+      const waitMs = Math.max(0, Number(milliseconds) || 0);
+      if (waitMs <= 0) return null;
+      const stop = await externalStopReason();
+      if (stop) return stop;
+      await sleep(waitMs);
+      return externalStopReason();
+    }
+
+    async function ensureDialogReady() {
+      if (safety.dialogReadyWaited) return null;
+      if (safety.refreshWindowStartedMs == null) {
+        safety.refreshWindowStartedMs = monotonicMs();
+        safety.refreshSuccessCount = 0;
+      }
+      const stop = await waitForUi(uiTimings.dialogReadyMs);
+      if (!stop) {
+        safety.dialogReadyWaited = true;
+      }
+      return stop;
+    }
+
+    async function waitForNextAction(after = null) {
+      const waitMs = after?.effectiveStatus === 3
+        && after?.orderNum === config.maxOrderNum
+          ? uiTimings.maxCompleteMs
+          : uiTimings.nextActionMs;
+      return waitForUi(waitMs);
+    }
+
+    async function ensureRewardReady() {
+      const rawOrderNum = getOrder(currentSync)?.orderNum;
+      const numericOrderNum = Number(rawOrderNum);
+      const rewardOrderNum = Number.isFinite(numericOrderNum)
+        ? numericOrderNum
+        : rawOrderNum ?? null;
+      if (
+        safety.rewardReadyWaited
+        && safety.rewardReadyOrderNum === rewardOrderNum
+      ) {
+        return null;
+      }
+      const stop = await waitForUi(uiTimings.rewardReadyMs);
+      if (!stop) {
+        safety.rewardReadyWaited = true;
+        safety.rewardReadyOrderNum = rewardOrderNum;
+      }
+      return stop;
+    }
+
     function append(event) {
-      pendingArchiveEvents.push(event);
+      const timestampMs = nowMs();
+      const timestampedEvent = {
+        ...event,
+        timestampMs,
+        timestamp: Number.isFinite(timestampMs)
+          ? new Date(timestampMs).toISOString()
+          : null,
+      };
+      pendingArchiveEvents.push(timestampedEvent);
       ensureArchive();
+      publishActiveStatus(null, timestampedEvent);
+    }
+
+    function recordPaidRenewSkip() {
+      if (safety.finishCantBuy) return;
+      const remainingNum = Number(getOrder(currentSync)?.remainingNum);
+      if (!Number.isFinite(remainingNum) || remainingNum <= 0) return;
+      result.paidRenewAvailable = true;
+      if (result.paidRenewSkipped) return;
+      result.paidRenewSkipped = true;
+      append({
+        action: "paid-renew-skipped",
+        status: "skipped",
+        reason: "paid-resource-disabled",
+        description: `检测到 ${remainingNum} 次付费续开机会，已按策略跳过`,
+      });
     }
 
     async function waitForBusinessEvents() {
       if (
+        oneShotArchive
+        ||
         archiveQuarantined
         || pendingArchiveEvents.length === 0
       ) {
@@ -789,21 +969,24 @@ export function createTeamOrderRunner(deps = {}) {
         syncValue: currentSync,
         safety,
       };
-      append({
-        action,
-        status: "timeout",
-        reason: "request-result-unknown",
-        ...eventFields(before),
-      });
-      append({
-        action: "failure",
-        status: "timeout",
-        reason: action,
-        error: safeErrorSummary(error),
-        ...eventFields(before),
-      });
+      const recordUnknownResult = () => {
+        append({
+          action,
+          status: "timeout",
+          reason: "request-result-unknown",
+          ...eventFields(before),
+        });
+        append({
+          action: "failure",
+          status: "timeout",
+          reason: action,
+          error: safeErrorSummary(error),
+          ...eventFields(before),
+        });
+      };
       const stop = await externalStopReason();
       if (stop) {
+        recordUnknownResult();
         return { kind: "stop", reason: stop, syncValue: currentSync };
       }
       const refreshed = await refreshTruthOnce(action, before);
@@ -811,6 +994,7 @@ export function createTeamOrderRunner(deps = {}) {
         return refreshed;
       }
       if (refreshed.kind === "refresh-error") {
+        recordUnknownResult();
         resultInDoubt.syncValue = currentSync;
         resultInDoubt.safety = safety;
         return {
@@ -821,6 +1005,30 @@ export function createTeamOrderRunner(deps = {}) {
       }
       resultInDoubt = null;
       const after = summarize(currentSync, config, context);
+      const stateChanged =
+        stateSignature(after) !== stateSignature(before);
+      if (!stateChanged) {
+        recordUnknownResult();
+        safety.unknownStateCount += 1;
+        if (
+          safety.unknownStateCount
+          >= TEAM_ORDER_LIMITS.maxUnknownState
+        ) {
+          return {
+            kind: "limit",
+            reason: "unknown-state-limit",
+            syncValue: currentSync,
+          };
+        }
+      } else {
+        safety.unknownStateCount = 0;
+        append({
+          action,
+          status: "success",
+          reason: "truth-confirmed",
+          ...eventFields(before, after),
+        });
+      }
       const limitReason = activeLimitReason(after);
       if (limitReason) {
         return {
@@ -829,22 +1037,11 @@ export function createTeamOrderRunner(deps = {}) {
           syncValue: currentSync,
         };
       }
-      if (stateSignature(after) === stateSignature(before)) {
-        safety.sameStateCount += 1;
-        if (safety.sameStateCount >= TEAM_ORDER_LIMITS.maxSameState) {
-          return {
-            kind: "limit",
-            reason: "same-state-limit",
-            syncValue: currentSync,
-          };
-        }
-      } else {
-        safety.sameStateCount = 0;
-      }
       return {
         kind: "resynced",
         reason: "request-timeout-resynced",
         syncValue: currentSync,
+        stateChanged,
       };
     }
 
@@ -856,27 +1053,57 @@ export function createTeamOrderRunner(deps = {}) {
       if (stoppedAfterArchive) {
         return { kind: "stop", reason: stoppedAfterArchive };
       }
-      const deadline = deadlineState();
+      const isSettlement = action === "settle";
+      const deadline = isSettlement
+        ? { reason: null, remainingMs: Number.POSITIVE_INFINITY }
+        : deadlineState();
       if (deadline.reason) {
         return { kind: "limit", reason: deadline.reason };
       }
-      if (safety.sameStateCount >= TEAM_ORDER_LIMITS.maxSameState) {
-        return { kind: "limit", reason: "same-state-limit" };
+      if (
+        safety.unknownStateCount
+        >= TEAM_ORDER_LIMITS.maxUnknownState
+      ) {
+        return { kind: "limit", reason: "unknown-state-limit" };
       }
       if (safety.requestCount >= TEAM_ORDER_LIMITS.maxRequests) {
         return { kind: "limit", reason: "request-limit" };
       }
 
       if (action === "store") safety.storeAttempted = true;
-      safety.requestCount += 1;
-      result.actionCount += 1;
-      const operation = beginTransport("request", (options) => request(
-        iface,
-        args,
-        `team-order:${action}`,
-        options,
-      ));
-      const transported = await waitForTransport(operation, deadlineState);
+      const existingSettlement =
+        isSettlement && settlementLane && !settlementLane.consumed
+          ? settlementLane
+          : null;
+      if (!existingSettlement) {
+        safety.requestCount += 1;
+        result.actionCount += 1;
+      }
+      const operation = existingSettlement || beginTransport(
+        "request",
+        (options) => request(
+          iface,
+          args,
+          `team-order:${action}`,
+          options,
+        ),
+        isSettlement ? "settlement" : "primary",
+      );
+      const transported = await waitForTransport(
+        operation,
+        ["submit", "refresh"].includes(action)
+          ? activeMutationDeadlineState
+          : deadlineState,
+        { yieldIfPending: isSettlement },
+      );
+      if (
+        isSettlement
+        && operation
+        && !["blocked", "pending"].includes(transported.kind)
+      ) {
+        operation.consumed = true;
+        if (settlementLane === operation) settlementLane = null;
+      }
       if (transported.kind === "blocked" || transported.kind === "pending") {
         return { kind: "stop", reason: transported.reason };
       }
@@ -897,8 +1124,9 @@ export function createTeamOrderRunner(deps = {}) {
       if (safety.identityKey == null) {
         adoptChallengeSafety(currentSync);
       }
-      const after = summarize(currentSync, config, context);
-      observeServerDeadline(after);
+      const after = applyServerDeadline(
+        summarize(currentSync, config, context),
+      );
       ensureArchive();
       const afterOrder = getOrder(currentSync);
       const changed = actionResponseConfirmed(
@@ -929,9 +1157,39 @@ export function createTeamOrderRunner(deps = {}) {
       };
     }
 
+    async function waitAfterConfirmedSparseMutation(outcome) {
+      if (outcome.kind !== "resynced" || !outcome.stateChanged) {
+        return outcome;
+      }
+      const after = applyServerDeadline(
+        summarize(currentSync, config, context),
+      );
+      const uiStop = await waitForNextAction(after);
+      return uiStop
+        ? { kind: "stop", reason: uiStop }
+        : outcome;
+    }
+
     async function executeAction(action, iface, args, before) {
       const requested = await requestOnce(action, iface, args);
       if (requested.kind === "stop" || requested.kind === "limit") {
+        if (
+          requested.reason === "server-window-ended"
+          && ["submit", "refresh"].includes(action)
+        ) {
+          pendingMutation = {
+            action,
+            before,
+            operation: transportLane,
+          };
+          append({
+            action,
+            status: "pending",
+            reason: "server-window-ended",
+            ...eventFields(before),
+          });
+          return { kind: "window-ended", reason: requested.reason };
+        }
         return requested;
       }
       if (requested.kind === "error") {
@@ -949,17 +1207,80 @@ export function createTeamOrderRunner(deps = {}) {
           }),
           ...eventFields(before),
         });
+        if (["submit", "refresh"].includes(action)) {
+          const refreshed = await refreshTruthOnce(action, before);
+          if (refreshed.kind === "stop") return refreshed;
+          if (refreshed.kind === "refresh-error") {
+            return { kind: "failed", reason: "server-rejected" };
+          }
+          const uiStop = await waitForNextAction(
+            summarize(currentSync, config, context),
+          );
+          if (uiStop) return { kind: "stop", reason: uiStop };
+          return {
+            kind: "retry",
+            reason: "server-rejected-recovered",
+            syncValue: currentSync,
+          };
+        }
         return { kind: "failed", reason: "server-rejected" };
       }
+      if (action === "refresh") refreshLimiter.recordSuccess();
       if (!responseHasTeamState(response)) {
-        return resyncAfterUnknown(
-          action,
-          before,
-          new Error("Team order response state is unknown"),
+        return waitAfterConfirmedSparseMutation(
+          await resyncAfterUnknown(
+            action,
+            before,
+            new Error("Team order response state is unknown"),
+          ),
         );
       }
 
-      return mergeActionResponse(action, before, response);
+      return waitAfterConfirmedSparseMutation(
+        await mergeActionResponse(action, before, response),
+      );
+    }
+
+    async function consumePendingMutationIfSettled() {
+      const pending = pendingMutation;
+      if (!pending?.operation?.settled) return null;
+      pendingMutation = null;
+      if (pending.operation.error != null) {
+        append({
+          action: "failure",
+          status: "failure",
+          reason: `${pending.action}-late-response`,
+          error: safeErrorSummary(pending.operation.error),
+          ...eventFields(pending.before),
+        });
+        return null;
+      }
+      const response = pending.operation.value;
+      if (response?.errMsg || !responseHasTeamState(response)) {
+        append({
+          action: "failure",
+          status: response?.errMsg ? "server-rejected" : "failure",
+          reason: `${pending.action}-late-response`,
+          error: safeErrorSummary(
+            response?.errMsg || "Team order late response state is unknown",
+          ),
+          ...eventFields(pending.before),
+        });
+        return null;
+      }
+      const outcome = await mergeActionResponse(
+        pending.action,
+        pending.before,
+        response,
+      );
+      if (outcome.changed) {
+        if (pending.action === "submit") result.submittedCount += 1;
+        if (pending.action === "refresh") {
+          result.refreshedCount += 1;
+          refreshLimiter.recordSuccess();
+        }
+      }
+      return outcome;
     }
 
     async function confirmSettlementTruth(before, error, rejected) {
@@ -984,7 +1305,9 @@ export function createTeamOrderRunner(deps = {}) {
         return { kind: "in-doubt", reason: "result-in-doubt" };
       }
       resultInDoubt = null;
-      const after = summarize(currentSync, config, context);
+      const after = applyServerDeadline(
+        summarize(currentSync, config, context),
+      );
       if (after.effectiveStatus !== 3) {
         append({
           action: "settle",
@@ -1008,6 +1331,19 @@ export function createTeamOrderRunner(deps = {}) {
         {},
       );
       if (requested.kind === "stop" || requested.kind === "limit") {
+        if (
+          requested.reason === "settlement-pending"
+          && settlementLane
+          && !settlementLane.pendingRecorded
+        ) {
+          settlementLane.pendingRecorded = true;
+          append({
+            action: "settle",
+            status: "pending",
+            reason: "request-pending",
+            ...eventFields(before),
+          });
+        }
         return requested;
       }
       if (requested.kind === "error") {
@@ -1044,21 +1380,15 @@ export function createTeamOrderRunner(deps = {}) {
           false,
         );
       }
-      return mergeActionResponse("settle", before, response);
+      const outcome = await mergeActionResponse("settle", before, response);
+      if (outcome.after?.effectiveStatus !== 3) {
+        pendingMutation = null;
+      }
+      return outcome;
     }
 
     function activeLimitReason(before) {
       observeServerDeadline(before);
-      const currentMonotonicMs = monotonicMs();
-      if (currentMonotonicMs >= safety.hardDeadlineMonotonicMs) {
-        return "hard-timeout";
-      }
-      if (
-        safety.serverDeadlineMonotonicMs != null
-        && currentMonotonicMs >= safety.serverDeadlineMonotonicMs
-      ) {
-        return "server-window-ended";
-      }
       if (
         before.orderNum != null
         && before.orderNum > config.maxOrderNum
@@ -1068,21 +1398,11 @@ export function createTeamOrderRunner(deps = {}) {
       if (safety.requestCount >= TEAM_ORDER_LIMITS.maxRequests) {
         return "request-limit";
       }
-      if (safety.sameStateCount >= TEAM_ORDER_LIMITS.maxSameState) {
-        return "same-state-limit";
-      }
       return null;
     }
 
     function accountConfirmedState(before, after) {
-      if (stateSignature(after) !== stateSignature(before)) {
-        safety.sameStateCount = 0;
-        return null;
-      }
-      safety.sameStateCount += 1;
-      return safety.sameStateCount >= TEAM_ORDER_LIMITS.maxSameState
-        ? "same-state-limit"
-        : null;
+      return null;
     }
 
     const refreshLimiter = createRefreshLimiter({
@@ -1090,8 +1410,72 @@ export function createTeamOrderRunner(deps = {}) {
       monotonicMs,
       sleep,
       beforeWait: externalStopReason,
-      timestamps: () => safety.refreshTimestamps,
+      state: safety,
     });
+
+    function publishStatus(status) {
+      if (typeof onStatus !== "function") return;
+      try {
+        onStatus(status);
+      } catch {
+        // Live console telemetry must never interrupt the 50-second business path.
+      }
+    }
+
+    function publishActiveStatus(summary = null, lastEvent = null) {
+      const currentSummary = summary
+        || applyServerDeadline(summarize(currentSync, config, context));
+      if (currentSummary.effectiveStatus === 0 && !storedOrder) return;
+      const successfulSubmits = pendingArchiveEvents.filter((event) => (
+        event.action === "submit" && event.status === "success"
+      )).length;
+      const successfulRefreshes = pendingArchiveEvents.filter((event) => (
+        event.action === "refresh" && event.status === "success"
+      )).length;
+      const failedEvents = pendingArchiveEvents.filter((event) => (
+        event.action === "failure"
+        || ["failure", "timeout", "server-rejected"].includes(event.status)
+      ));
+      const serverOrderNum = currentSummary.orderNum ?? null;
+      const completedOrderCount =
+        completedCountFromServerOrderNum(serverOrderNum);
+      const remainingMs = currentSummary.effectiveStatus === 2
+        && safety.serverDeadlineMonotonicMs != null
+          ? Math.max(0, safety.serverDeadlineMonotonicMs - monotonicMs())
+          : Math.max(0, Number(currentSummary.remainingMs) || 0);
+      const updatedAtMs = nowMs();
+      publishStatus({
+        active: true,
+        profileId,
+        uid,
+        trigger: context.trigger || "unknown",
+        startedAt: currentSummary.startTimeMs ?? currentSummary.startTime ?? null,
+        updatedAt: Number.isFinite(updatedAtMs)
+          ? new Date(updatedAtMs).toISOString()
+          : null,
+        status: currentSummary.status ?? null,
+        effectiveStatus: currentSummary.effectiveStatus ?? null,
+        serverOrderNum,
+        completedOrderCount,
+        flowerId: currentSummary.flowerId ?? null,
+        flowerName: currentSummary.flowerName ?? null,
+        need: currentSummary.need ?? null,
+        have: currentSummary.have ?? null,
+        submittedCount: successfulSubmits,
+        refreshedCount: successfulRefreshes,
+        errorCount: failedEvents.length,
+        inventoryShortageCount: pendingArchiveEvents.filter(
+          (event) => event.action === "inventory-shortage",
+        ).length,
+        remainingMs,
+        paidRenewAvailable: result.paidRenewAvailable,
+        paidRenewSkipped: result.paidRenewSkipped,
+        lastAction: lastEvent?.action ?? null,
+        lastStatus: lastEvent?.status ?? null,
+        lastReason: lastEvent?.reason ?? null,
+        lastError: failedEvents.at(-1)?.error ?? null,
+      });
+    }
 
     async function finishWith(reason) {
       result.finalReason = reason;
@@ -1102,6 +1486,21 @@ export function createTeamOrderRunner(deps = {}) {
     try {
       result.handled = true;
       ensureArchive();
+      publishActiveStatus(initialSummary);
+
+      if (terminalSettlementConfirmed) {
+        settlementLane.consumed = true;
+        settlementLane = null;
+        pendingMutation = null;
+        append({
+          action: "settle",
+          status: "success",
+          reason: "truth-confirmed",
+          ...eventFields(initialSummary),
+        });
+        recordPaidRenewSkip();
+        return finishWith("server-ended");
+      }
 
       if (resultInDoubt) {
         const pending = resultInDoubt;
@@ -1136,7 +1535,9 @@ export function createTeamOrderRunner(deps = {}) {
       }
 
       if (storedOrder) {
-        const before = summarize(currentSync, config, context);
+        const before = applyServerDeadline(
+          summarize(currentSync, config, context),
+        );
         const restored = await executeAction(
           "restore",
           TEAM_ORDER_IFACES.takeStoredOrder,
@@ -1147,7 +1548,10 @@ export function createTeamOrderRunner(deps = {}) {
           recordStop(restored.reason, before);
           return finishWith(restored.reason);
         }
-        if (restored.kind === "resynced" || restored.kind === "in-doubt") {
+        if (restored.kind === "in-doubt") {
+          return finishWith(restored.reason);
+        }
+        if (restored.kind === "resynced" && !restored.stateChanged) {
           return finishWith(restored.reason);
         }
         if (restored.kind === "failed") {
@@ -1161,11 +1565,20 @@ export function createTeamOrderRunner(deps = {}) {
           recordStop(restoredLimit, restored.after);
           return finishWith(restoredLimit);
         }
+        if (restored.changed) {
+          const uiStop = await ensureDialogReady();
+          if (uiStop) {
+            recordStop(uiStop, restored.after);
+            return finishWith(uiStop);
+          }
+        }
       }
 
       while (true) {
         const stop = await externalStopReason();
-        const before = summarize(currentSync, config, context);
+        const before = applyServerDeadline(
+          summarize(currentSync, config, context),
+        );
         if (stop) {
           recordStop(stop, before);
           return finishWith(stop);
@@ -1214,6 +1627,9 @@ export function createTeamOrderRunner(deps = {}) {
             recordStop(accepted.reason, before);
             return finishWith(accepted.reason);
           }
+          if (accepted.kind === "resynced" && accepted.stateChanged) {
+            continue;
+          }
           if (
             accepted.kind === "resynced"
             || accepted.kind === "in-doubt"
@@ -1232,6 +1648,11 @@ export function createTeamOrderRunner(deps = {}) {
           if (!accepted.changed) {
             return finishWith("accept-unconfirmed");
           }
+          const uiStop = await ensureDialogReady();
+          if (uiStop) {
+            recordStop(uiStop, accepted.after);
+            return finishWith(uiStop);
+          }
           continue;
         }
 
@@ -1241,8 +1662,26 @@ export function createTeamOrderRunner(deps = {}) {
             recordStop("experience-guard", before);
             return finishWith("experience-guard");
           }
+          const uiStop = await ensureRewardReady();
+          if (uiStop) {
+            recordStop(uiStop, before);
+            return finishWith(uiStop);
+          }
+          await consumePendingMutationIfSettled();
+          const lateMutationUiStop = await ensureRewardReady();
+          if (lateMutationUiStop) {
+            recordStop(lateMutationUiStop, before);
+            return finishWith(lateMutationUiStop);
+          }
+          settlementOrderSnapshot = {
+            ...(getOrder(currentSync) || {}),
+            rwd: { ...(getOrder(currentSync)?.rwd || {}) },
+          };
           const settled = await executeSettlement(before);
           if (settled.kind === "stop" || settled.kind === "limit") {
+            if (settled.reason === "settlement-pending") {
+              return finishWith(settled.reason);
+            }
             recordStop(settled.reason, before);
             return finishWith(settled.reason);
           }
@@ -1264,7 +1703,13 @@ export function createTeamOrderRunner(deps = {}) {
             || settled.kind === "in-doubt"
             || settled.kind === "failed"
           ) {
+            if (settled.reason === "server-ended") {
+              recordPaidRenewSkip();
+            }
             return finishWith(settled.reason);
+          }
+          if (settled.after.effectiveStatus !== 3) {
+            recordPaidRenewSkip();
           }
           return finishWith(
             settled.after.effectiveStatus === 3
@@ -1302,6 +1747,11 @@ export function createTeamOrderRunner(deps = {}) {
           recordStop("experience-guard", before);
           return finishWith("experience-guard");
         }
+        const dialogStop = await ensureDialogReady();
+        if (dialogStop) {
+          recordStop(dialogStop, before);
+          return finishWith(dialogStop);
+        }
 
         let action;
         let iface;
@@ -1321,7 +1771,10 @@ export function createTeamOrderRunner(deps = {}) {
             recordStop(limiterStop, before);
             return finishWith(limiterStop);
           }
-          const afterWait = summarize(currentSync, config, context);
+          const afterWait = applyServerDeadline(
+            summarize(currentSync, config, context),
+          );
+          if (afterWait.effectiveStatus === 3) continue;
           const afterWaitLimit = activeLimitReason(afterWait);
           if (afterWaitLimit) {
             recordStop(afterWaitLimit, afterWait);
@@ -1332,18 +1785,25 @@ export function createTeamOrderRunner(deps = {}) {
         }
 
         const outcome = await executeAction(action, iface, {}, before);
+        if (outcome.kind === "window-ended") {
+          continue;
+        }
         if (outcome.kind === "stop" || outcome.kind === "limit") {
           recordStop(outcome.reason, before);
           return finishWith(outcome.reason);
         }
-        if (outcome.kind === "resynced" || outcome.kind === "in-doubt") {
-          const afterResync = summarize(currentSync, config, context);
-          if (stateSignature(afterResync) !== stateSignature(before)) {
+        if (outcome.kind === "resynced") {
+          if (outcome.stateChanged) {
             if (action === "submit") result.submittedCount += 1;
             if (action === "refresh") result.refreshedCount += 1;
+            continue;
           }
           return finishWith(outcome.reason);
         }
+        if (outcome.kind === "in-doubt") {
+          return finishWith(outcome.reason);
+        }
+        if (outcome.kind === "retry") continue;
         if (outcome.kind === "failed") {
           return finishWith(outcome.reason);
         }
@@ -1356,9 +1816,12 @@ export function createTeamOrderRunner(deps = {}) {
           recordStop(outcomeLimit, outcome.after);
           return finishWith(outcomeLimit);
         }
-        if (outcome.changed) {
-          if (action === "submit") result.submittedCount += 1;
-          if (action === "refresh") result.refreshedCount += 1;
+        if (action === "submit") result.submittedCount += 1;
+        if (action === "refresh") result.refreshedCount += 1;
+        const uiStop = await waitForNextAction(outcome.after);
+        if (uiStop) {
+          recordStop(uiStop, outcome.after);
+          return finishWith(uiStop);
         }
       }
     } catch (error) {
@@ -1376,23 +1839,53 @@ export function createTeamOrderRunner(deps = {}) {
       }
       if (archive && !archiveQuarantined) {
         const finalSummary = summarize(currentSync, config, context);
+        const rewardOrder =
+          settlementOrderSnapshot || getOrder(currentSync) || null;
+        const calculatedReward = calculateTeamOrderReward(
+          rewardOrder,
+          config,
+          { nobleExpAdd: context.nobleExpAdd },
+        );
+        const serverOrderNum =
+          finalSummary.orderNum ?? rewardOrder?.orderNum ?? null;
+        const completedOrderCount =
+          completedCountFromServerOrderNum(serverOrderNum);
         archiveFinishValue = shouldFinishArchive(result.finalReason)
           ? {
               finalStatus: finalStatusFor(result.finalReason),
-              finalOrderNum: finalSummary.orderNum,
-              multiplier:
-                getOrder(currentSync)?.magnification
-                ?? getOrder(currentSync)?.multiplier
-                ?? null,
-              reward: getOrder(currentSync)?.rwd ?? null,
+              finalOrderNum: serverOrderNum,
+              serverOrderNum,
+              completedOrderCount,
+              multiplier: calculatedReward.multiplier,
+              reward: {
+                raw: rewardOrder?.rwd ?? null,
+                calculated: calculatedReward,
+              },
               stopReason: result.finalReason,
+              paidRenewAvailable: result.paidRenewAvailable,
+              paidRenewSkipped: result.paidRenewSkipped,
             }
           : null;
-        archiveCloseRequested = true;
-        archiveCloseDeadlineMs =
-          archiveMonotonicMs() + archiveCallTimeoutMs;
-        queueArchiveWork();
-        await waitForArchiveClose();
+        if (oneShotArchive) {
+          if (archiveFinishValue != null) {
+            archiveCloseDeadlineMs =
+              archiveMonotonicMs() + archiveCallTimeoutMs;
+            await archiveCall("commit", {
+              initial: archiveInitial,
+              events: pendingArchiveEvents,
+              result: archiveFinishValue,
+            });
+            if (oneShotArchiveSession?.archive === archive) {
+              oneShotArchiveSession = null;
+            }
+          }
+        } else {
+          archiveCloseRequested = true;
+          archiveCloseDeadlineMs =
+            archiveMonotonicMs() + archiveCallTimeoutMs;
+          queueArchiveWork();
+          await waitForArchiveClose();
+        }
       }
       if (
         !resultInDoubt
@@ -1401,6 +1894,18 @@ export function createTeamOrderRunner(deps = {}) {
         && !selectEarliestStoredOrder(storedOrdersOf(currentSync), nowMs())
       ) {
         challengeSafety = null;
+      }
+      const finalSummary = summarize(currentSync, config, context);
+      if (
+        shouldFinishArchive(result.finalReason)
+        || (
+          finalSummary.effectiveStatus === 0
+          && !selectEarliestStoredOrder(storedOrdersOf(currentSync), nowMs())
+        )
+      ) {
+        publishStatus(null);
+      } else {
+        publishActiveStatus(finalSummary);
       }
     }
   }
@@ -1416,6 +1921,7 @@ export function createTeamOrderRunner(deps = {}) {
     requestStop(reason = "user-stop") {
       stopReason = reason;
       transportLane?.controller.abort(reason);
+      settlementLane?.controller.abort(reason);
     },
     async flush() {
       await inFlight?.catch(() => {});

@@ -1,3 +1,9 @@
+import {
+  beginProfileSettingsUpdate,
+  getTeamOrderProtectionView,
+  rollbackProfileSettingsUpdate,
+} from "./profile-settings-state.js";
+
 const QUEUE_MODULE_GROUPS = {
   common: [
     { label: "经验保护" },
@@ -17,6 +23,8 @@ const QUEUE_MODULE_GROUPS = {
     { label: "材料商城" },
   ],
 };
+
+const QUEUE_TAB_KEYS = new Set(["common", "secondary", "team-orders"]);
 
 const QUEUE_MODULES = [
   ...QUEUE_MODULE_GROUPS.common,
@@ -86,7 +94,7 @@ on("teamOrderNextButton", "click", () => guarded(() => loadTeamOrderPage(state.t
 
 document.querySelectorAll("[data-queue-tab]").forEach((button) => {
   button.addEventListener("click", () => {
-    const nextTab = button.dataset.queueTab === "secondary" ? "secondary" : "common";
+    const nextTab = QUEUE_TAB_KEYS.has(button.dataset.queueTab) ? button.dataset.queueTab : "common";
     if (state.queueTab === nextTab) return;
     state.queueTab = nextTab;
     renderQueue();
@@ -94,6 +102,25 @@ document.querySelectorAll("[data-queue-tab]").forEach((button) => {
 });
 
 document.addEventListener("change", (event) => {
+  if (event.target?.id === "teamOrderProtectionToggle") {
+    const teamOrderTriggerProtectionEnabled = event.target.checked;
+    if (
+      !teamOrderTriggerProtectionEnabled
+      && !confirm("关闭 49/99 组团触发保护？下一笔符合条件的免费居民订单可能立即触发 50 秒组团挑战；付费行为仍会永久跳过。")
+    ) {
+      event.target.checked = true;
+      return;
+    }
+    guarded(() => updateProfileSettings(
+      { teamOrderTriggerProtectionEnabled },
+      {
+        successMessage: teamOrderTriggerProtectionEnabled
+          ? "49/99 组团触发保护已开启，下一次提交决策生效。"
+          : "49/99 组团触发保护已关闭，下一次提交决策生效。",
+      },
+    ));
+    return;
+  }
   if (event.target?.id === "ordinaryAutoSubmitToggle") {
     guarded(() => updateProfileSettings({ autoSubmitOrdinaryResidentOrdersForLevelUp: event.target.checked }));
     return;
@@ -446,17 +473,13 @@ async function updateProfileSettings(nextSettings, options = {}) {
     return;
   }
   const profileId = profile.id;
-  const previousSettings = { ...(profile.settings || {}) };
-  const requestSettings = {
-    ...previousSettings,
-    ...nextSettings,
-  };
-  profile.settings = requestSettings;
+  const transaction = beginProfileSettingsUpdate(profile, nextSettings);
   renderQueue();
+  renderTeamOrders();
   try {
     const data = await api(`/api/profiles/${encodeURIComponent(profileId)}/settings`, {
       method: "POST",
-      body: requestSettings,
+      body: transaction.requestSettings,
     });
     const nextProfile = data.profile || profile;
     state.profiles = state.profiles.map((item) => (
@@ -473,8 +496,11 @@ async function updateProfileSettings(nextSettings, options = {}) {
       ? "等级提升自动提交普通居民订单已开启。"
       : "等级提升自动提交普通居民订单已关闭。");
   } catch (err) {
-    profile.settings = previousSettings;
-    if (state.selectedProfileId === profileId) renderQueue();
+    rollbackProfileSettingsUpdate(profile, transaction);
+    if (state.selectedProfileId === profileId) {
+      renderQueue();
+      renderTeamOrders();
+    }
     showToast(`设置保存失败：${err.message || "未知错误"}`);
   }
 }
@@ -694,9 +720,16 @@ function renderSummary() {
 function renderQueue() {
   const rows = state.status?.queue || [];
   renderAutomationStopBanner();
-  const activeTab = state.queueTab === "secondary" ? "secondary" : "common";
+  const activeTab = QUEUE_TAB_KEYS.has(state.queueTab) ? state.queueTab : "common";
+  const teamOrdersActive = activeTab === "team-orders";
   updateQueueTabs(activeTab);
   $("cycleLine").textContent = `周期 ${valueOrDash(state.status?.cycle)} / 步骤 ${state.status?.step || "-"}`;
+  $("queueMatrix").hidden = teamOrdersActive;
+  $("teamOrderPanel").hidden = !teamOrdersActive;
+  if (teamOrdersActive) {
+    renderTeamOrders();
+    return;
+  }
   $("queueMatrix").className = `queue-matrix queue-matrix-${activeTab}`;
   if (!state.status?.ok) {
     $("queueMatrix").innerHTML = `
@@ -1238,12 +1271,33 @@ function renderArtifactLinks() {
 
 function renderTeamOrders() {
   const profile = currentProfile();
+  const protection = getTeamOrderProtectionView(profile?.settings);
+  $("teamOrderProtectionControl").innerHTML = profile
+    ? `
+      <label class="queue-switch team-order-protection-switch" for="teamOrderProtectionToggle">
+        <input
+          id="teamOrderProtectionToggle"
+          type="checkbox"
+          ${protection.enabled ? "checked" : ""}
+        />
+        <span>
+          <strong>49/99 组团触发保护</strong>
+          <small>${escapeHtml(protection.description)}</small>
+        </span>
+      </label>
+    `
+    : `<span class="muted">选择账号后可查看和修改组团触发保护。</span>`;
   const page = state.teamOrders || emptyTeamOrderPage();
   const items = Array.isArray(page.items)
     ? page.items.filter((item) => item?.readError === true || item?.profileId === state.selectedProfileId)
     : [];
   const summary = state.teamOrderSummary || emptyTeamOrderSummary();
-  const current = summary.current?.profileId === state.selectedProfileId ? summary.current : null;
+  const teamOrderStatus = getProfileRun(profile?.id)?.teamOrderStatus || null;
+  const current = teamOrderStatus?.profileId === state.selectedProfileId
+    ? teamOrderStatus
+    : summary.current?.profileId === state.selectedProfileId
+      ? summary.current
+      : null;
   const recent = summary.recent?.profileId === state.selectedProfileId ? summary.recent : null;
   $("teamOrderCurrent").innerHTML = renderTeamOrderHighlight(profile, current, "当前没有进行中的挑战");
   $("teamOrderRecent").innerHTML = renderTeamOrderHighlight(profile, recent, "暂无已结束挑战");
@@ -1270,12 +1324,17 @@ function renderTeamOrders() {
 
 function renderTeamOrderHighlight(profile, item, emptyText) {
   if (!profile || !item) return `<span>${escapeHtml(emptyText)}</span>`;
-  const status = item.finishedAt ? (item.finalStatus || "已结束") : "进行中";
+  const status = item.active === true
+    ? teamOrderStatusText(item)
+    : item.finishedAt
+      ? (item.finalStatus || "已结束")
+      : "进行中";
   const time = item.finishedAt || item.startedAt || "-";
   return `
-    <strong>${escapeHtml(item.runId || "未知挑战")}</strong>
+    <strong>${escapeHtml(item.flowerName || (item.flowerId ? `花朵 ${item.flowerId}` : item.runId || "当前挑战"))}</strong>
     <span>${escapeHtml(status)}</span>
     <small>${escapeHtml(formatDateTime(time))}</small>
+    ${renderTeamOrderMetrics(item)}
     ${renderTeamOrderLink(profile, item, "查看归档")}
   `;
 }
@@ -1293,13 +1352,49 @@ function renderTeamOrderArchiveItem(profile, item) {
   return `
     <article class="team-order-archive-item">
       <div>
-        <strong>${escapeHtml(item.runId || "未知挑战")}</strong>
+        <strong>${escapeHtml(item.flowerName || item.runId || "未知挑战")}</strong>
         <span>${escapeHtml(status)}</span>
       </div>
       <small>${escapeHtml(formatDateTime(item.startedAt))}</small>
+      ${renderTeamOrderMetrics(item)}
       ${renderTeamOrderLink(profile, item, "打开 HTML")}
     </article>
   `;
+}
+
+function renderTeamOrderMetrics(item) {
+  const remainingMs = Number(item.remainingMs);
+  const remainingText = Number.isFinite(remainingMs)
+    ? `${Math.max(0, Math.ceil(remainingMs / 1000))} 秒`
+    : "-";
+  const reward = item.reward?.calculated || item.reward || {};
+  const displayedReward = reward.displayed || {};
+  const rewardGold = reward.gold ?? displayedReward[11] ?? null;
+  const rewardExp = reward.exp ?? displayedReward[2] ?? null;
+  const rewardText = [
+    rewardGold != null ? `金币 ${rewardGold}` : null,
+    rewardExp != null ? `经验 ${rewardExp}` : null,
+  ].filter(Boolean).join(" / ");
+  return `
+    <div class="team-order-metrics">
+      <span>服务端单号 <b>${escapeHtml(valueOrDash(item.serverOrderNum ?? item.finalOrderNum))}</b></span>
+      <span>完成 <b>${escapeHtml(valueOrDash(item.completedOrderCount))}</b></span>
+      <span>需求/拥有 <b>${escapeHtml(valueOrDash(item.need))}/${escapeHtml(valueOrDash(item.have))}</b></span>
+      <span>提交 <b>${escapeHtml(valueOrDash(item.submittedCount ?? 0))}</b></span>
+      <span>刷新 <b>${escapeHtml(valueOrDash(item.refreshedCount ?? 0))}</b></span>
+      <span>错误 <b>${escapeHtml(valueOrDash(item.errorCount ?? 0))}</b></span>
+      ${item.active === true ? `<span>剩余 <b>${escapeHtml(remainingText)}</b></span>` : ""}
+      ${rewardText ? `<span>奖励 <b>${escapeHtml(rewardText)}</b></span>` : ""}
+      ${item.paidRenewSkipped === true ? `<span class="warning">付费续开 <b>检测到并已跳过</b></span>` : ""}
+    </div>
+  `;
+}
+
+function teamOrderStatusText(item) {
+  if (item.effectiveStatus === 1) return "等待免费接受";
+  if (item.effectiveStatus === 2) return "挑战进行中";
+  if (item.effectiveStatus === 3) return "等待免费结算";
+  return "进行中";
 }
 
 function renderTeamOrderLink(profile, item, label) {

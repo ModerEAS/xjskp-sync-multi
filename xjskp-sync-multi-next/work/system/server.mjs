@@ -8,7 +8,11 @@ import { createLegacyCredentialMigrator } from "./legacy-credentials.mjs";
 import { createLocalRequestGuard } from "./local-request-guard.mjs";
 import { createAutomationRunner } from "./process-manager.mjs";
 import { createProfileOperationCoordinator } from "./profile-operation-coordinator.mjs";
-import { createProfileStore, normalizeProfileSettings } from "./profile-store.mjs";
+import {
+  PROFILE_SETTING_INPUT_KEYS,
+  createProfileStore,
+  normalizeProfileSettings,
+} from "./profile-store.mjs";
 import { createRuntimeSettingsStore } from "./runtime-settings-store.mjs";
 import {
   isSafeTeamOrderHtmlName,
@@ -204,14 +208,42 @@ export function createSystemServer(options = {}) {
         return;
       }
       const body = await requestGuard.readJsonBody(req);
-      if (!Object.hasOwn(body || {}, "flowerRackTargetArtId") && !Object.hasOwn(body || {}, "pearlHireItemReserveCount")) {
-        sendJson(res, 400, { error: "INVALID_PROFILE_SETTINGS", message: "Missing supported profile setting" });
+      const settingKeys = Object.keys(body || {});
+      const supportedSettingKeys = new Set(PROFILE_SETTING_INPUT_KEYS);
+      if (
+        settingKeys.length === 0
+        || settingKeys.some((key) => !supportedSettingKeys.has(key))
+      ) {
+        sendJson(res, 400, {
+          error: "INVALID_PROFILE_SETTINGS",
+          message: "Missing or unsupported profile setting",
+        });
         return;
       }
       const { profile, settings } = await profileOperationCoordinator.run(profileId, async () => {
+        const previousSettings = profileStore.getProfileSettings
+          ? normalizeProfileSettings(
+              await profileStore.getProfileSettings(profileId),
+            )
+          : null;
         const updatedProfile = await profileStore.updateProfileSettings(profileId, body || {});
         const updatedSettings = normalizeProfileSettings(updatedProfile.settings);
-        await writeRuntimeProfileSettings(profileId, updatedSettings);
+        try {
+          await writeRuntimeProfileSettings(profileId, updatedSettings);
+        } catch (error) {
+          if (previousSettings) {
+            try {
+              await profileStore.updateProfileSettings(
+                profileId,
+                previousSettings,
+              );
+            } catch (rollbackError) {
+              error.profileSettingsRollbackError =
+                rollbackError?.message || String(rollbackError);
+            }
+          }
+          throw error;
+        }
         return { profile: updatedProfile, settings: updatedSettings };
       });
       sendJson(res, 200, { profile, settings });

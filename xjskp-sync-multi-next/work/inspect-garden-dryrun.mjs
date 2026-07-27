@@ -104,6 +104,7 @@ import {
 } from "./cyclic-note-state.mjs";
 import {
   evaluateTeamOrderCapability,
+  getTeamOrderNobleExpAdd,
   loadTeamOrderConfig,
   selectEarliestStoredOrder,
   summarizeTeamOrder,
@@ -119,6 +120,7 @@ const PLANT_SELECTION_RULE_TEXT = "palace order flower shortages first, then own
 const DEFAULT_PROFILE_SETTINGS = {
   autoSubmitOrdinaryResidentOrdersForLevelUp: false,
   pearlHireItemReserveCount: 100,
+  teamOrderTriggerProtectionEnabled: true,
 };
 const WATER_DROP_AUTHORITY_FIELD = "__xjskpWaterDropAuthority";
 
@@ -165,6 +167,8 @@ function normalizeProfileSettings(settings = {}) {
     autoSubmitOrdinaryResidentOrdersForLevelUp: levelUpEnabled,
     autoSubmitOrdinaryResidentOrders: levelUpEnabled,
     pearlHireItemReserveCount: normalizePearlHireItemReserveCount(settings?.pearlHireItemReserveCount),
+    teamOrderTriggerProtectionEnabled:
+      settings?.teamOrderTriggerProtectionEnabled !== false,
   };
 }
 
@@ -829,8 +833,14 @@ function isWsRequestTimeoutError(err) {
   const message = err?.message || String(err || "");
   return message.includes("WS request timeout ")
     || message.includes("WS connect timeout ")
+    || message.includes("WS closed while waiting for ")
+    || message.includes("WS error while waiting for ")
     || message.includes("WebSocket is not open")
     || message.includes("WS stale sync ");
+}
+
+function getTeamOrderTriggerProtectionEnabled() {
+  return readProfileAutomationSettings().teamOrderTriggerProtectionEnabled !== false;
 }
 
 function sampleObjectMap(map, limit = 5) {
@@ -998,10 +1008,22 @@ class GameWs {
     this.seq = 1;
     this.pending = new Map();
   }
+  rejectPending(kind) {
+    for (const [key, pending] of this.pending) {
+      this.pending.delete(key);
+      pending.reject(new Error(`WS ${kind} while waiting for ${pending.iface}`));
+    }
+  }
   async connect() {
     this.ws = new WebSocket(this.url);
     this.ws.addEventListener("message", (event) => {
       this.onMessage(event.data).catch((err) => console.error(JSON.stringify({ step: "wsMessage", warn: err.message })));
+    });
+    this.ws.addEventListener("close", () => {
+      this.rejectPending("closed");
+    });
+    this.ws.addEventListener("error", () => {
+      this.rejectPending("error");
     });
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`WS connect timeout ${this.url}`)), 15000);
@@ -1045,18 +1067,14 @@ class GameWs {
       k,
     };
     const payload = SPLIT + JSON.stringify({ e: "request", d });
-    this.ws.send(payload);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      this.pending.set(k, { iface, resolve, reject });
+      try {
+        this.ws.send(payload);
+      } catch (error) {
         this.pending.delete(k);
-        reject(new Error(`WS request timeout ${iface}`));
-      }, 20000);
-      this.pending.set(k, {
-        resolve: (value) => {
-          clearTimeout(timer);
-          resolve(value);
-        },
-      });
+        reject(error);
+      }
     });
   }
   close() {
@@ -4243,6 +4261,7 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
   let latestContext = {};
   let activeArchiveIdentityKey = null;
   let activeArchiveState = null;
+  const pendingArchiveStates = new Map();
   const archiveStatusDir =
     options.statusDir || process.env.STATUS_DOC_DIR || "outputs";
   const archiveFactory =
@@ -4270,17 +4289,23 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     const storedOrder = summary.effectiveStatus === 0
       ? selectEarliestStoredOrder(order?.storedOrders || null, nowMs)
       : null;
-    const startTime = firstValidTime(order?.startTime, storedOrder?.startTime);
-    const activeTime = firstValidTime(order?.activeTime, storedOrder?.activeTime);
+    const startTime = firstValidTime(
+      order?.startTime,
+      order?.activeTime,
+      order?.cTime,
+      storedOrder?.startTime,
+    );
+    const activeTime = firstValidTime(
+      order?.activeTime,
+      storedOrder?.activeTime,
+    );
     const createdTime = firstValidTime(
-      order?.createTime,
-      order?.createdTime,
+      order?.cTime,
+      storedOrder?.cTime,
       storedOrder?.createTime,
       storedOrder?.createdTime,
     );
-    if (startTime == null || (activeTime == null && createdTime == null)) {
-      return null;
-    }
+    if (startTime == null) return null;
     return {
       profileId,
       uid,
@@ -4299,13 +4324,21 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       keyPart(identity.profileId),
       keyPart(identity.uid),
       keyPart(identity.startTime),
-      keyPart(identity.activeTime),
-      keyPart(identity.createdTime),
     ]);
   };
   const activateArchiveIdentity = (identity) => {
     const identityKey = archiveIdentityKey(identity);
     if (identityKey === activeArchiveIdentityKey) return identityKey;
+    if (
+      activeArchiveState?.identityKey
+      && activeArchiveState.finishValue
+      && !activeArchiveState.finishSucceeded
+    ) {
+      pendingArchiveStates.set(
+        activeArchiveState.identityKey,
+        activeArchiveState,
+      );
+    }
     activeArchiveState = null;
     activeArchiveIdentityKey = identityKey;
     return identityKey;
@@ -4313,8 +4346,12 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
   const retryArchiveFinish = async (state) => {
     if (!state?.finishValue || state.finishSucceeded) return true;
     try {
-      await state.wrapper.finish(state.finishValue);
-      await state.wrapper.flush();
+      if (state.commitPayload) {
+        await state.wrapper.commit(state.commitPayload);
+      } else {
+        await state.wrapper.finish(state.finishValue);
+        await state.wrapper.flush();
+      }
       return state.finishSucceeded;
     } catch (error) {
       logStructured({
@@ -4325,6 +4362,14 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
         message: error?.message || String(error),
       });
       return false;
+    }
+  };
+  const retryPendingArchiveFinishes = async () => {
+    for (const [identityKey, state] of pendingArchiveStates) {
+      await retryArchiveFinish(state);
+      if (state.finishSucceeded) {
+        pendingArchiveStates.delete(identityKey);
+      }
     }
   };
   const recoverPersistedUserStoppedArchives = async ({
@@ -4490,10 +4535,45 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
         runId,
         finishSucceeded: false,
         finishValue: null,
+        commitPayload: null,
         userStoppedAppendSucceeded: false,
         wrapper: null,
       };
       state.wrapper = {
+        async commit(payload) {
+          const finishValue =
+            payload?.result?.stopReason === "user-stop"
+              ? {
+                  ...payload.result,
+                  finalStatus: "user-stopped",
+                  stopReason: "用户停止",
+                }
+              : payload?.result;
+          const events = Array.isArray(payload?.events)
+            ? payload.events.map((event) => (
+                event?.reason === "user-stop"
+                  ? {
+                      ...event,
+                      status: "user-stopped",
+                      reason: "user-stopped",
+                      message: "用户停止",
+                    }
+                  : event
+              ))
+            : payload?.events;
+          const commitPayload = {
+            ...payload,
+            events,
+            result: finishValue,
+          };
+          state.finishValue = finishValue;
+          state.commitPayload = commitPayload;
+          if (state.finishSucceeded) return undefined;
+          const result = await archive.commit(commitPayload);
+          state.finishSucceeded = true;
+          pendingArchiveStates.delete(state.identityKey);
+          return result;
+        },
         start: (value) => archive.start(value),
         async append(value) {
           if (value?.reason !== "user-stop") {
@@ -4533,6 +4613,7 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     monotonicMs: () => performance.now(),
     sleep: wait,
     signal: options.signal || null,
+    onStatus: options.onTeamOrderStatus,
     shouldStop: async () => {
       if (fatalError) return { reason: "fatal-error" };
       try {
@@ -4555,11 +4636,14 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       connection.gsToken = gsToken;
     },
     capability(currentSync) {
+      const teamOrderTriggerProtectionEnabled =
+        getTeamOrderTriggerProtectionEnabled();
       if (process.env.AUTO_HANDLE_TEAM_ORDERS === "0") {
         return {
           ready: false,
           realValidated: false,
           enabled: false,
+          teamOrderTriggerProtectionEnabled,
           reason: "disabled",
         };
       }
@@ -4569,6 +4653,7 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
           realValidated: false,
           enabled: true,
           configReady: false,
+          teamOrderTriggerProtectionEnabled,
           reason: "config-load-failed",
           message: configError.message,
         };
@@ -4576,6 +4661,7 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       return {
         ...evaluateTeamOrderCapability(currentSync, config, { schemas }),
         enabled: true,
+        teamOrderTriggerProtectionEnabled,
       };
     },
     config,
@@ -4590,8 +4676,9 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     archiveLifecycleState() {
       return {
         activeIdentityCount: activeArchiveState ? 1 : 0,
-        pendingFinishCompensationCount: 0,
-        retainedArchiveStateCount: activeArchiveState ? 1 : 0,
+        pendingFinishCompensationCount: pendingArchiveStates.size,
+        retainedArchiveStateCount:
+          (activeArchiveState ? 1 : 0) + pendingArchiveStates.size,
       };
     },
     handle(currentSync, context = {}) {
@@ -4607,6 +4694,7 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       await recoverPersistedUserStoppedArchives({
         excludeRunId: activeArchiveState?.runId ?? null,
       });
+      await retryPendingArchiveFinishes();
       await retryArchiveFinish(activeArchiveState);
       if (
         currentSync?.orderTeamTot?.orderTeam != null
@@ -4627,10 +4715,12 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       }
       await retryArchiveFinish(activeArchiveState);
       await runner.flush();
+      await retryPendingArchiveFinishes();
       await recoverPersistedUserStoppedArchives();
     },
     async flush() {
       await runner.flush();
+      await retryPendingArchiveFinishes();
       await recoverPersistedUserStoppedArchives();
       options.signal?.removeEventListener("abort", onAbort);
     },
@@ -4658,20 +4748,11 @@ async function handleTeamOrderCheckpoint(ws, gsToken, syncValue, context = {}) {
     return { syncValue, capability, handled: false };
   }
 
-  if (syncValue?.orderTeamTot?.orderTeam == null) {
-    return {
-      syncValue,
-      capability,
-      handled: false,
-      finalReason: "idle",
-    };
-  }
-
   const handle = typeof runtime.handle === "function"
     ? runtime.handle.bind(runtime)
     : runtime.runner.handle.bind(runtime.runner);
   const result = await handle(syncValue, {
-    ...context,
+    ...buildTeamOrderRunnerContext(syncValue, runtime.config, context),
     config: runtime.config,
     capability,
     experienceGuard: summarizeExperienceGuard(syncValue),
@@ -4680,7 +4761,14 @@ async function handleTeamOrderCheckpoint(ws, gsToken, syncValue, context = {}) {
   if (fatalError) throw fatalError;
   if (
     result.handled
-    && !["idle", "server-ended", "order-max-reached", "accepted", "restored"].includes(result.finalReason)
+    && ![
+      "idle",
+      "server-ended",
+      "order-max-reached",
+      "accepted",
+      "restored",
+      "settlement-pending",
+    ].includes(result.finalReason)
   ) {
     context.recordCycleError?.(
       "teamOrderCheckpointError",
@@ -4688,6 +4776,18 @@ async function handleTeamOrderCheckpoint(ws, gsToken, syncValue, context = {}) {
     );
   }
   return result;
+}
+
+function buildTeamOrderRunnerContext(syncValue, config, context = {}) {
+  return {
+    ...context,
+    flowerNames: context.flowerNames || loadFlowerNameMap(),
+    nobleExpAdd: context.nobleExpAdd ?? getTeamOrderNobleExpAdd(
+      syncValue,
+      config,
+      { nowMs: Date.now() },
+    ),
+  };
 }
 
 async function autoSubmitSpecialOrders(
@@ -4704,7 +4804,10 @@ async function autoSubmitSpecialOrders(
   }
 
   let next = await refreshSpecialOrders(ws, gsToken, syncValue, "specialOrderRefreshBeforeSubmit");
-  const teamOrderCapability = teamOrderRuntime?.capability(next) || { ready: false };
+  const teamOrderCapability = teamOrderRuntime?.capability(next) || {
+    ready: false,
+    teamOrderTriggerProtectionEnabled: true,
+  };
   let orderStatus = logOrderStatusParsed(next, {
     cycle,
     mode: process.env.ACTION || "once",
@@ -4737,8 +4840,40 @@ async function autoSubmitSpecialOrders(
   const failedActions = [];
   const attemptedKinds = new Set();
   const actionQueue = [...actions];
+  const currentActionPlan = (excludeKinds = []) => {
+    const capability = teamOrderRuntime?.capability(next) || teamOrderCapability;
+    const status = summarizeOrderFlowerStatus(next, {
+      nameMap: loadFlowerNameMap(),
+      teamOrderCapability: capability,
+    });
+    return {
+      capability,
+      status,
+      actions: getAutoSubmitOrderActions(status, {
+        teamOrderCapability: capability,
+        excludeKinds,
+      }),
+    };
+  };
   for (let idx = 0; idx < actionQueue.length; idx++) {
-    const action = actionQueue[idx];
+    let action = actionQueue[idx];
+    const preflight = currentActionPlan([...attemptedKinds]);
+    const currentAction = preflight.actions.find(
+      (candidate) => candidate.kind === action.kind,
+    );
+    if (!currentAction) {
+      console.log(JSON.stringify({
+        step: "specialOrderSubmitSkip",
+        cycle,
+        kind: action.kind,
+        reason: "preflight-plan-changed",
+        teamOrderTriggerProtectionEnabled:
+          preflight.capability.teamOrderTriggerProtectionEnabled !== false,
+        teamOrderReady: preflight.status.residentBoard?.teamOrderReady === true,
+      }));
+      continue;
+    }
+    action = currentAction;
     attemptedKinds.add(action.kind);
     try {
       const rsp = await requestSync(ws, gsToken, action.iface, {}, `${action.kind} order submit failed`);
@@ -4772,7 +4907,7 @@ async function autoSubmitSpecialOrders(
         message: err.message,
       }));
       if (!submittedActions.length) {
-        const fallbackActions = getAutoSubmitOrderActions(orderStatus, { excludeKinds: [...attemptedKinds] })
+        const fallbackActions = currentActionPlan([...attemptedKinds]).actions
           .filter((candidate) => !actionQueue.slice(idx + 1).some((queued) => queued.kind === candidate.kind));
         if (fallbackActions.length) {
           actionQueue.push(fallbackActions[0]);
@@ -4792,7 +4927,12 @@ async function autoSubmitSpecialOrders(
 
   if (submittedActions.length) {
     next = await refreshSpecialOrders(ws, gsToken, next, "specialOrderRefreshAfterSubmit");
-    orderStatus = logOrderStatusParsed(next, { cycle, mode: process.env.ACTION || "once", phase: "afterSubmit" });
+    orderStatus = logOrderStatusParsed(next, {
+      cycle,
+      mode: process.env.ACTION || "once",
+      phase: "afterSubmit",
+      teamOrderCapability: teamOrderRuntime?.capability(next) || teamOrderCapability,
+    });
   }
 
   return {
@@ -4833,6 +4973,20 @@ function removeOrdinaryResidentOrder(syncValue, boxId) {
     };
   }
   return out;
+}
+
+function getOrdinaryResidentPreflightActions(
+  orderStatus,
+  mainTaskStatus,
+  teamOrderCapability,
+  autoSubmitSetting,
+) {
+  return getAutoSubmitOrderActions(orderStatus, {
+    mainTaskStatus,
+    teamOrderCapability,
+    allowLevelUpOrdinaryResidentOrders:
+      autoSubmitSetting?.levelUpEnabled === true,
+  }).filter((action) => action.kind === "ordinary");
 }
 
 async function autoSubmitOrdinaryResidentOrders(
@@ -4893,10 +5047,15 @@ async function autoSubmitOrdinaryResidentOrders(
   }
 
   next = await refreshSpecialOrders(ws, gsToken, next, "ordinaryResidentOrderRefreshBeforeSubmit");
+  let teamOrderCapability = teamOrderRuntime?.capability(next) || {
+    ready: false,
+    teamOrderTriggerProtectionEnabled: true,
+  };
   let orderStatus = logOrderStatusParsed(next, {
     cycle,
     mode: process.env.ACTION || "once",
     phase: "ordinaryResidentBeforeSubmit",
+    teamOrderCapability,
   });
   mainTaskStatus = summarizeMainTaskStatus(next);
   const submittedActions = [];
@@ -4904,9 +5063,20 @@ async function autoSubmitOrdinaryResidentOrders(
   const maxSteps = Math.max(1, Number(process.env.ORDINARY_RESIDENT_ORDER_MAX_STEPS_PER_CYCLE || 20));
 
   for (let stepIndex = 1; stepIndex <= maxSteps; stepIndex++) {
-    const actions = getAutoSubmitOrdinaryResidentOrderActions(orderStatus, mainTaskStatus, {
-      allowLevelUpOrdinaryResidentOrders: autoSubmitSetting.levelUpEnabled,
+    teamOrderCapability = teamOrderRuntime?.capability(next) || {
+      ready: false,
+      teamOrderTriggerProtectionEnabled: true,
+    };
+    orderStatus = summarizeOrderFlowerStatus(next, {
+      nameMap: loadFlowerNameMap(),
+      teamOrderCapability,
     });
+    const actions = getOrdinaryResidentPreflightActions(
+      orderStatus,
+      mainTaskStatus,
+      teamOrderCapability,
+      autoSubmitSetting,
+    );
     console.log(JSON.stringify({
       step: "ordinaryResidentOrderSubmitPlan",
       cycle,
@@ -4961,12 +5131,17 @@ async function autoSubmitOrdinaryResidentOrders(
       }));
       next = await refreshLazySync(ws, gsToken, next, "ordinaryResidentOrderLazySyncAfterSubmit");
       next = await refreshSpecialOrders(ws, gsToken, next, "ordinaryResidentOrderRefreshAfterSubmit");
+      teamOrderCapability = teamOrderRuntime?.capability(next) || {
+        ready: false,
+        teamOrderTriggerProtectionEnabled: true,
+      };
       orderStatus = logOrderStatusParsed(next, {
         cycle,
         mode: process.env.ACTION || "once",
         phase: "ordinaryResidentAfterSubmit",
         ordinaryResidentStep: stepIndex,
         lastOrdinaryResidentAction: action,
+        teamOrderCapability,
       });
       mainTaskStatus = summarizeMainTaskStatus(next);
       if (!mainTaskStatus.canSubmitOrdinaryResidentOrderForMainTask) break;
@@ -9305,13 +9480,7 @@ async function openGameWsSession(gsInfo, gsLoginArg, previousSyncValue = null, o
   };
 }
 
-function getWsReconnectRetryDelayMs(env = process.env) {
-  const seconds = Number(env.WS_RECONNECT_RETRY_SECONDS);
-  if (Number.isFinite(seconds) && seconds > 0) {
-    return Math.max(1, Math.floor(seconds)) * 1000;
-  }
-  return 30_000;
-}
+const CLIENT_GAME_WS_CONNECT_ATTEMPT_LIMIT = 2;
 
 async function reopenGameWsSessionWithRetry(options = {}) {
   const {
@@ -9323,8 +9492,6 @@ async function reopenGameWsSessionWithRetry(options = {}) {
     reason = "ws-timeout",
     openSession = openGameWsSession,
     refreshLandFn = refreshLand,
-    waitFn = wait,
-    retryDelayMs = getWsReconnectRetryDelayMs(),
     connectStep = "wsReconnect",
     loginStep = "gsReconnectLogin",
     debugLabel = "gsReconnectLogin",
@@ -9377,9 +9544,9 @@ async function reopenGameWsSessionWithRetry(options = {}) {
         reason,
         attempt,
         message: err.message,
-        retryInSeconds: Math.ceil(retryDelayMs / 1000),
+        retryInSeconds: 0,
       }));
-      await waitForAutomationDelay(retryDelayMs, { ...options, waitFn });
+      if (attempt >= CLIENT_GAME_WS_CONNECT_ATTEMPT_LIMIT) throw err;
     }
   }
 }
@@ -9664,8 +9831,7 @@ async function main(options = {}) {
         }
         if (maxCycles && cycle >= maxCycles) break;
         if (retryAfterReconnect) {
-          console.log(JSON.stringify({ step: "loopReconnectRetry", cycle, seconds: 3 }));
-          await waitForAutomationDelay(3000, options);
+          console.log(JSON.stringify({ step: "loopReconnectRetry", cycle, seconds: 0 }));
           continue;
         }
         const sleepSeconds = getLoopSleepSeconds(process.env);
@@ -9707,8 +9873,7 @@ async function main(options = {}) {
           ws = reopened.ws;
           gsToken = reopened.gsToken;
           syncValue = reopened.syncValue;
-          console.log(JSON.stringify({ step: "loopReconnectRetry", cycle, seconds: 3 }));
-          await waitForAutomationDelay(3000, options);
+          console.log(JSON.stringify({ step: "loopReconnectRetry", cycle, seconds: 0 }));
         }
       }
     } catch (err) {
@@ -9895,6 +10060,8 @@ export {
   readPackageAppVersionFromManifest,
   getLoginPackageInfo,
   resolveGatewayServerIndex,
+  buildTeamOrderRunnerContext,
+  getOrdinaryResidentPreflightActions,
   isExperienceRewardIface,
   runGardenCycle,
   createTeamOrderSessionRuntime,
@@ -9907,6 +10074,7 @@ export {
   summarizeExperienceGuard,
   normalizeProfileSettings as normalizeProfileAutomationSettings,
   writeStatusArtifacts,
+  GameWs,
 };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

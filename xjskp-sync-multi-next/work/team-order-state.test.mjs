@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {
   TEAM_ORDER_IFACES,
   TEAM_ORDER_SCHEMA_NAMES,
+  calculateTeamOrderReward,
   evaluateTeamOrderCapability,
+  getTeamOrderNobleExpAdd,
   loadTeamOrderConfig,
   selectEarliestStoredOrder,
   summarizeTeamOrder,
@@ -31,6 +33,75 @@ test("loadTeamOrderConfig decodes the current c_orderTeam contract", () => {
   assert.equal(config.storeSeconds, 1800);
   assert.deepEqual(config.paidRenewCost, [1, 60]);
   assert.equal(config.orders.get(1).flowerNum, 15);
+  assert.equal(config.nobleExpAdd, 0.25);
+});
+
+test("getTeamOrderNobleExpAdd follows the client recharge-card validity rule", () => {
+  const config = { nobleExpAdd: 0.25 };
+  const nowMs = Date.parse("2026-07-27T00:00:00.000Z");
+
+  assert.equal(getTeamOrderNobleExpAdd({
+    rchgTot: { cardMap: { 1: { type: 1, isMain: true } } },
+  }, config, { nowMs }), 0.25);
+  assert.equal(getTeamOrderNobleExpAdd({
+    rchgTot: {
+      cardMap: {
+        1: { type: 1, invalidTime: "2026-07-28T00:00:00.000Z" },
+      },
+    },
+  }, config, { nowMs }), 0.25);
+  assert.equal(getTeamOrderNobleExpAdd({
+    rchgTot: {
+      cardMap: {
+        1: { type: 1, invalidTime: "2026-07-26T00:00:00.000Z" },
+      },
+    },
+  }, config, { nowMs }), 0);
+  assert.equal(getTeamOrderNobleExpAdd({}, config, { nowMs }), 0);
+});
+
+test("calculateTeamOrderReward follows the finish dialog config formula", () => {
+  const config = {
+    rewardBase: [[2, 8_000], [11, 10_000]],
+    orders: new Map([[
+      12,
+      { orderNum: 12, flowerNum: 30, magnification: 120 },
+    ]]),
+  };
+
+  assert.deepEqual(calculateTeamOrderReward({
+    orderNum: 12,
+    rwd: { 2: 500, 11: 1_000 },
+  }, config, {
+    nobleExpAdd: 0.1,
+  }), {
+    orderNum: 12,
+    multiplier: 1.2,
+    magnification: 120,
+    base: { 2: 8_000, 11: 10_000 },
+    bonus: { 2: 500, 11: 1_000 },
+    nobleExpAdd: 0.1,
+    displayed: { 2: 11_220, 11: 13_200 },
+  });
+});
+
+test("calculateTeamOrderReward does not invent noble experience when account truth is absent", () => {
+  const config = {
+    rewardBase: [[2, 8_000], [11, 10_000]],
+    orders: new Map([[
+      1,
+      { orderNum: 1, flowerNum: 15, magnification: 100 },
+    ]]),
+  };
+
+  const reward = calculateTeamOrderReward({
+    orderNum: 1,
+    rwd: { 2: 25, 11: 50 },
+  }, config);
+
+  assert.equal(reward.displayed[11], 10_050);
+  assert.equal(reward.displayed[2], null);
+  assert.equal(reward.nobleExpAdd, null);
 });
 
 test("summarizeTeamOrder treats a timed-out status 2 as status 3", () => {
@@ -47,6 +118,19 @@ test("summarizeTeamOrder treats a timed-out status 2 as status 3", () => {
   assert.equal(status.expiredByServerTime, true);
   assert.equal(status.flowerName, "白百合");
   assert.equal(status.have, 20);
+});
+
+test("summarizeTeamOrder treats a missing order object as idle status 0", () => {
+  const status = summarizeTeamOrder({
+    orderTeamTot: {},
+  }, {
+    config: fixtureTeamConfig(),
+    nowMs: 10_000,
+  });
+
+  assert.equal(status.status, 0);
+  assert.equal(status.effectiveStatus, 0);
+  assert.equal(status.expiredByServerTime, false);
 });
 
 test("summarizeTeamOrder accepts ISO, millisecond, and current second timestamps", () => {

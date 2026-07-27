@@ -137,7 +137,7 @@ test("console lays out account sidebar, right workspace, and removes inline deta
   assert.match(styles, /\.task-artifact-links\s+a\s*{[^}]*min-height:\s*30px/s);
 });
 
-test("console monitor uses queue data with common and secondary tabs", async () => {
+test("console monitor uses common, secondary, and team-order tabs", async () => {
   const [html, script, styles] = await Promise.all([
     readFile(path.join(publicDir, "index.html"), "utf8"),
     readFile(path.join(publicDir, "app.js"), "utf8"),
@@ -147,7 +147,18 @@ test("console monitor uses queue data with common and secondary tabs", async () 
   assert.match(html, /id="queueTabs"/);
   assert.match(html, /data-queue-tab="common"[^>]*aria-selected="true"[^>]*>常用/);
   assert.match(html, /data-queue-tab="secondary"[^>]*>不常用/);
+  assert.match(html, /data-queue-tab="team-orders"[^>]*>组团订单/);
+  assert.match(html, /id="teamOrderPanel"[^>]*class="team-order-console"[^>]*hidden/);
+  assert.ok(
+    html.indexOf('id="teamOrderPanel"') > html.indexOf('<section class="monitor-panel">'),
+    "team-order panel must live inside automation monitor",
+  );
+  assert.equal((html.match(/class="team-order-console"/g) || []).length, 1);
   assert.match(script, /queueTab:\s*"common"/);
+  assert.match(script, /QUEUE_TAB_KEYS\s*=\s*new Set\(\["common",\s*"secondary",\s*"team-orders"\]\)/);
+  assert.match(script, /const teamOrdersActive = activeTab === "team-orders"/);
+  assert.match(script, /\$\("queueMatrix"\)\.hidden = teamOrdersActive/);
+  assert.match(script, /\$\("teamOrderPanel"\)\.hidden = !teamOrdersActive/);
   assert.match(script, /QUEUE_MODULE_GROUPS\s*=\s*{[\s\S]*common:\s*\[[\s\S]*水车水滴[\s\S]*挑水工水滴[\s\S]*土地补种[\s\S]*主线任务[\s\S]*普通居民订单[\s\S]*丝绸建材/s);
   assert.match(script, /secondary:\s*\[[\s\S]*宫廷订单[\s\S]*顾客订单[\s\S]*公会土地[\s\S]*花架金币[\s\S]*珍珠采集[\s\S]*材料商城/s);
   assert.match(script, /QUEUE_MODULE_GROUPS\[activeTab\]/);
@@ -155,6 +166,7 @@ test("console monitor uses queue data with common and secondary tabs", async () 
   assert.match(script, /updateQueueTabs\(activeTab\)/);
   assert.match(styles, /\.queue-tabs\s*{/);
   assert.match(styles, /\.queue-tabs\s+button\.active/);
+  assert.match(styles, /\.team-order-console\[hidden\]\s*{\s*display:\s*none/);
   assert.match(styles, /\.queue-matrix\s+\.queue-card\s*{[\s\S]*grid-column:\s*span\s+3/s);
   assert.doesNotMatch(styles, /\.queue-matrix-common\s+\.queue-layout-common-4[\s\S]*grid-column:\s*span\s+6/s);
   assert.doesNotMatch(styles, /\.queue-matrix-secondary\s+\.queue-layout-secondary-5[\s\S]*grid-column:\s*span\s+(?:6|8)/s);
@@ -268,6 +280,9 @@ test("console monitor explains ordinary resident order gate separately from exec
   assert.match(script, /autoSubmitOrdinaryResidentOrdersForLevelUp/);
   assert.match(script, /pearlHireItemReserveCount/);
   assert.match(script, /pearlHireItemReserveInput/);
+  assert.match(script, /teamOrderTriggerProtectionEnabled/);
+  assert.match(script, /teamOrderProtectionToggle/);
+  assert.match(script, /49\/99 组团触发保护/);
   assert.match(script, /珍珠雇佣卡保留量/);
   assert.match(script, /levelUpAutoSubmitEnabled/);
   assert.match(script, /ordinaryAutoSubmitToggle/);

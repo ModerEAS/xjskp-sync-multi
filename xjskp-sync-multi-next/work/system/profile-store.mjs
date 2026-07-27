@@ -18,7 +18,15 @@ export const DEFAULT_PROFILE_SETTINGS = {
   autoSubmitOrdinaryResidentOrdersForLevelUp: false,
   flowerRackTargetArtId: null,
   pearlHireItemReserveCount: 100,
+  teamOrderTriggerProtectionEnabled: true,
 };
+export const PROFILE_SETTING_INPUT_KEYS = Object.freeze([
+  "autoSubmitOrdinaryResidentOrdersForLevelUp",
+  "autoSubmitOrdinaryResidentOrders",
+  "flowerRackTargetArtId",
+  "pearlHireItemReserveCount",
+  "teamOrderTriggerProtectionEnabled",
+]);
 
 export function normalizePearlHireItemReserveCount(value, fallback = 100) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
@@ -216,15 +224,35 @@ export function normalizeProfileSettings(settings = {}) {
     autoSubmitOrdinaryResidentOrders: levelUpEnabled,
     flowerRackTargetArtId: normalizeFlowerRackTargetArtId(settings?.flowerRackTargetArtId),
     pearlHireItemReserveCount: normalizePearlHireItemReserveCount(settings?.pearlHireItemReserveCount),
+    teamOrderTriggerProtectionEnabled:
+      typeof settings?.teamOrderTriggerProtectionEnabled === "boolean"
+        ? settings.teamOrderTriggerProtectionEnabled
+        : true,
   };
 }
 
 export function mergeProfileSettings(existing = {}, input = {}) {
   const settings = normalizeProfileSettings(existing);
   if (Object.hasOwn(input || {}, "autoSubmitOrdinaryResidentOrdersForLevelUp")) {
-    settings.autoSubmitOrdinaryResidentOrdersForLevelUp = input.autoSubmitOrdinaryResidentOrdersForLevelUp === true;
+    if (typeof input.autoSubmitOrdinaryResidentOrdersForLevelUp !== "boolean") {
+      const err = new Error(
+        "Invalid autoSubmitOrdinaryResidentOrdersForLevelUp",
+      );
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.autoSubmitOrdinaryResidentOrdersForLevelUp =
+      input.autoSubmitOrdinaryResidentOrdersForLevelUp;
   } else if (Object.hasOwn(input || {}, "autoSubmitOrdinaryResidentOrders")) {
-    settings.autoSubmitOrdinaryResidentOrdersForLevelUp = input.autoSubmitOrdinaryResidentOrders === true;
+    if (typeof input.autoSubmitOrdinaryResidentOrders !== "boolean") {
+      const err = new Error("Invalid autoSubmitOrdinaryResidentOrders");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.autoSubmitOrdinaryResidentOrdersForLevelUp =
+      input.autoSubmitOrdinaryResidentOrders;
   }
   if (Object.hasOwn(input || {}, "flowerRackTargetArtId")) {
     if (!isAllowedFlowerRackTargetArtId(input.flowerRackTargetArtId)) {
@@ -244,6 +272,18 @@ export function mergeProfileSettings(existing = {}, input = {}) {
       throw err;
     }
     settings.pearlHireItemReserveCount = value;
+  }
+  if (Object.hasOwn(input || {}, "teamOrderTriggerProtectionEnabled")) {
+    if (typeof input.teamOrderTriggerProtectionEnabled !== "boolean") {
+      const err = new Error(
+        "Invalid teamOrderTriggerProtectionEnabled",
+      );
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.teamOrderTriggerProtectionEnabled =
+      input.teamOrderTriggerProtectionEnabled;
   }
   settings.autoSubmitOrdinaryResidentOrders = settings.autoSubmitOrdinaryResidentOrdersForLevelUp;
   return settings;

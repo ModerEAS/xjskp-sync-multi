@@ -18,7 +18,16 @@ let exitCode = 1;
 try {
   const automation = await import("../inspect-garden-dryrun.mjs");
   try {
-    await automation.runAutomationSession({ signal: stopController.signal });
+    await automation.runAutomationSession({
+      signal: stopController.signal,
+      onTeamOrderStatus(status) {
+        parentPort?.postMessage({
+          type: "teamOrderStatus",
+          profileId: workerData?.profileId,
+          status,
+        });
+      },
+    });
     exitCode = 0;
   } catch (err) {
     const classified = typeof automation.classifyAutomationError === "function"
@@ -49,6 +58,7 @@ try {
   exitCode = 1;
 } finally {
   await statusWriter.flush();
+  parentPort?.close();
   process.exitCode = exitCode;
 }
 

@@ -521,7 +521,7 @@ function syncAtResidentTotal(total) {
   };
 }
 
-test("offline team capability readiness alone keeps the 49 and 99 stops", () => {
+test("default trigger protection keeps the 49 and 99 stops", () => {
   for (const total of [49, 99]) {
     const status = summarizeOrderFlowerStatus(syncAtResidentTotal(total), {
       teamOrderCapability: { ready: true },
@@ -529,14 +529,19 @@ test("offline team capability readiness alone keeps the 49 and 99 stops", () => 
 
     assert.equal(status.residentBoard.completedCount, total);
     assert.equal(status.residentBoard.teamOrderReady, false);
+    assert.equal(status.residentBoard.teamOrderTriggerProtectionEnabled, true);
     assert.equal(status.residentBoard.pauseSpecialOrders, true);
     assert.deepEqual(getAutoSubmitOrderActions(status), []);
   }
 });
 
-test("future explicit real validation removes the 49 and 99 stops", () => {
+test("user-disabled trigger protection removes the 49 and 99 stops when capability is ready", () => {
   for (const total of [49, 99]) {
-    const capability = { ready: true, realValidated: true };
+    const capability = {
+      ready: true,
+      realValidated: false,
+      teamOrderTriggerProtectionEnabled: false,
+    };
     const status = summarizeOrderFlowerStatus(syncAtResidentTotal(total), {
       teamOrderCapability: capability,
     });
@@ -550,29 +555,36 @@ test("future explicit real validation removes the 49 and 99 stops", () => {
   }
 });
 
-test("unrelated version and config notices cannot change either real-validation gate outcome", () => {
-  for (const realValidated of [false, true]) {
-    const capability = { ready: true, realValidated };
+test("unrelated version and config notices cannot change the user protection setting", () => {
+  for (const protectionEnabled of [false, true]) {
+    const capability = {
+      ready: true,
+      realValidated: false,
+      teamOrderTriggerProtectionEnabled: protectionEnabled,
+    };
     const status = summarizeOrderFlowerStatus(syncAtResidentTotal(49), {
       teamOrderCapability: capability,
       gameVersionNotice: { updateAvailable: true },
       staticConfigNotice: { updatedTables: ["c_flower"] },
     });
 
-    assert.equal(status.residentBoard.teamOrderReady, realValidated);
-    assert.equal(status.residentBoard.pauseSpecialOrders, !realValidated);
+    assert.equal(status.residentBoard.teamOrderReady, !protectionEnabled);
+    assert.equal(status.residentBoard.pauseSpecialOrders, protectionEnabled);
     assert.equal(getAutoSubmitOrderActions(status, {
       teamOrderCapability: capability,
       gameVersionNotice: { updateAvailable: true },
       staticConfigNotice: { updatedTables: ["c_flower"] },
-    }).length, realValidated ? 2 : 0);
+    }).length, protectionEnabled ? 0 : 2);
   }
 });
 
-test("failed team capability restores the 49 and 99 stop", () => {
+test("failed team capability keeps the 49 and 99 stop even when the user disables protection", () => {
   for (const total of [49, 99]) {
     const status = summarizeOrderFlowerStatus(syncAtResidentTotal(total), {
-      teamOrderCapability: { ready: false },
+      teamOrderCapability: {
+        ready: false,
+        teamOrderTriggerProtectionEnabled: false,
+      },
     });
 
     assert.equal(status.residentBoard.completedCount, total);
@@ -824,6 +836,29 @@ test("getAutoSubmitOrderActions submits ordinary resident orders only under resi
       canProgressResidentOrderMainTask: false,
     },
   }), []);
+
+  const protectedStatus = {
+    ...status,
+    residentBoard: {
+      ...status.residentBoard,
+      completedCount: 49,
+      teamOrderReady: false,
+    },
+  };
+  assert.deepEqual(getAutoSubmitOrderActions(protectedStatus, {
+    mainTaskStatus,
+    teamOrderCapability: {
+      ready: true,
+      teamOrderTriggerProtectionEnabled: true,
+    },
+  }), []);
+  assert.equal(getAutoSubmitOrderActions(protectedStatus, {
+    mainTaskStatus,
+    teamOrderCapability: {
+      ready: true,
+      teamOrderTriggerProtectionEnabled: false,
+    },
+  }).filter((action) => action.kind === "ordinary").length, 2);
 });
 
 test("getAutoSubmitOrderActions submits ordinary resident orders under unfinished level-up main task gate only when enabled", () => {

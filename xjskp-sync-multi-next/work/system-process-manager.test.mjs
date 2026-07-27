@@ -398,6 +398,16 @@ test("createAutomationRunner defaults to worker runtime and sends logs through t
   }
 });
 
+test("automation worker closes its parent port after flushing status so one-shot runs can exit", async () => {
+  const source = await readFile("work/system/automation-worker.mjs", "utf8");
+  const finallyBlock = source.match(/finally\s*\{([\s\S]*?)\n\}/)?.[1] || "";
+  const flushIndex = finallyBlock.indexOf("await statusWriter.flush()");
+  const closeIndex = finallyBlock.indexOf("parentPort?.close()");
+
+  assert.ok(flushIndex >= 0, "worker must flush pending status artifacts");
+  assert.ok(closeIndex > flushIndex, "worker must close the parent port after the final flush");
+});
+
 test("createAutomationRunner can explicitly use process fallback mode", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-process-runner-"));
   try {
@@ -519,6 +529,7 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
       autoSubmitOrdinaryResidentOrders: true,
       flowerRackTargetArtId: 302003,
       pearlHireItemReserveCount: 100,
+      teamOrderTriggerProtectionEnabled: true,
     });
     const runtime = await runner.runtime();
     assert.equal(runtime.active.profileId, "main");
@@ -1319,6 +1330,33 @@ test("createAutomationRunner waits for worker automationReady before confirming 
     assert.equal(started.readyAt, "2026-07-07T04:12:03.000Z");
     assert.equal(started.startupState, "ready");
     assert.equal((await readActiveTask(runtimeDir, "main")).readyAt, "2026-07-07T04:12:03.000Z");
+
+    const teamOrderStatus = {
+      active: true,
+      profileId: "main",
+      flowerName: "白玫瑰",
+      need: 15,
+      remainingMs: 31_000,
+    };
+    worker.emit("message", {
+      type: "teamOrderStatus",
+      profileId: "main",
+      status: teamOrderStatus,
+    });
+    assert.deepEqual(
+      (await runner.runtime()).activeByProfile.main.teamOrderStatus,
+      teamOrderStatus,
+    );
+
+    worker.emit("message", {
+      type: "teamOrderStatus",
+      profileId: "main",
+      status: null,
+    });
+    assert.equal(
+      (await runner.runtime()).activeByProfile.main.teamOrderStatus,
+      null,
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

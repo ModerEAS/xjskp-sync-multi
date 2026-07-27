@@ -33,7 +33,10 @@ test("runtime settings store serializes one profile and drains the newest queued
   try {
     const first = store.write("main", { pearlHireItemReserveCount: 6 });
     await firstWriteStartedPromise;
-    const second = store.write("main", { pearlHireItemReserveCount: 20 });
+    const second = store.write("main", {
+      pearlHireItemReserveCount: 20,
+      teamOrderTriggerProtectionEnabled: false,
+    });
     releaseFirstWrite();
     await first;
     await store.drain("main");
@@ -41,6 +44,7 @@ test("runtime settings store serializes one profile and drains the newest queued
 
     const settings = JSON.parse(await fsPromises.readFile(store.settingsPath("main"), "utf8"));
     assert.equal(settings.pearlHireItemReserveCount, 20);
+    assert.equal(settings.teamOrderTriggerProtectionEnabled, false);
   } finally {
     releaseFirstWrite();
     await rm(dir, { recursive: true, force: true });

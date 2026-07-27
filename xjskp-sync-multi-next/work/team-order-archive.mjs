@@ -199,7 +199,6 @@ export function createTeamOrderRunId(identity = {}) {
     identity.profileId,
     identity.uid,
     identity.startTime,
-    identity.activeTime ?? identity.createdTime,
   ]
     .map((value) => String(value ?? ""))
     .join("|");
@@ -379,7 +378,8 @@ function renderHtml(ledger) {
     ${item("结束时间", ledger.finishedAt)}
     ${item("持续时间", duration)}
     ${item("初始订单号", ledger.initialOrderNum)}
-    ${item("最终订单号", ledger.finalOrderNum)}
+    ${item("服务端最终订单号", ledger.serverOrderNum ?? ledger.finalOrderNum)}
+    ${item("完成订单数", ledger.completedOrderCount)}
     ${item("成功提交", summary.successfulSubmissions)}
     ${item("库存不足", summary.shortages)}
     ${item("刷新次数", summary.refreshes)}
@@ -389,7 +389,14 @@ function renderHtml(ledger) {
     ${item("奖励", ledger.reward)}
     ${item("最终状态", ledger.finalStatus)}
     ${item("停止原因", ledger.stopReason)}
-    ${item("付费续单", "否")}
+    ${item(
+      "付费续单",
+      ledger.paidRenewSkipped
+        ? "检测到并已跳过"
+        : ledger.paidRenewAvailable
+          ? "可用但未执行"
+          : "否",
+    )}
   </dl>
   <table>
     <thead>
@@ -582,11 +589,19 @@ export function createTeamOrderArchive(options = {}) {
               restored.initialOrderNum ?? null,
             ),
             finalOrderNum: jsonSafeSnapshot(restored.finalOrderNum ?? null),
+            serverOrderNum: jsonSafeSnapshot(
+              restored.serverOrderNum ?? restored.finalOrderNum ?? null,
+            ),
+            completedOrderCount: jsonSafeSnapshot(
+              restored.completedOrderCount ?? null,
+            ),
             finalStatus: jsonSafeSnapshot(restored.finalStatus ?? "running"),
             stopReason: jsonSafeSnapshot(restored.stopReason ?? null),
             multiplier: jsonSafeSnapshot(restored.multiplier ?? null),
             reward: jsonSafeSnapshot(restored.reward ?? null),
             paidRenew: false,
+            paidRenewAvailable: restored.paidRenewAvailable === true,
+            paidRenewSkipped: restored.paidRenewSkipped === true,
             htmlFile: restoredHtmlFile,
             events: Array.isArray(restored.events)
               ? restored.events.map((event, index) =>
@@ -616,11 +631,15 @@ export function createTeamOrderArchive(options = {}) {
             finishedAt: null,
             initialOrderNum: initialSnapshot.initialOrderNum,
             finalOrderNum: initialSnapshot.initialOrderNum,
+            serverOrderNum: initialSnapshot.initialOrderNum,
+            completedOrderCount: null,
             finalStatus: "running",
             stopReason: null,
             multiplier: null,
             reward: null,
             paidRenew: false,
+            paidRenewAvailable: false,
+            paidRenewSkipped: false,
             htmlFile: `team-order-${timestampForFile(startedAt)}-${runId}.html`,
             events: [],
             archiveErrors: [],
@@ -660,9 +679,15 @@ export function createTeamOrderArchive(options = {}) {
     const resultSnapshot = {
       finalStatus: jsonSafeSnapshot(result?.finalStatus),
       finalOrderNum: jsonSafeSnapshot(result?.finalOrderNum),
+      serverOrderNum: jsonSafeSnapshot(result?.serverOrderNum),
+      completedOrderCount: jsonSafeSnapshot(
+        result?.completedOrderCount,
+      ),
       multiplier: jsonSafeSnapshot(result?.multiplier),
       reward: jsonSafeSnapshot(result?.reward),
       stopReason: jsonSafeSnapshot(result?.stopReason),
+      paidRenewAvailable: result?.paidRenewAvailable === true,
+      paidRenewSkipped: result?.paidRenewSkipped === true,
     };
     await enqueueOperation(async () => {
       assertStarted();
@@ -673,10 +698,21 @@ export function createTeamOrderArchive(options = {}) {
           resultSnapshot.finalStatus ?? ledger.finalStatus;
         ledger.finalOrderNum =
           resultSnapshot.finalOrderNum ?? ledger.finalOrderNum;
+        ledger.serverOrderNum =
+          resultSnapshot.serverOrderNum
+          ?? resultSnapshot.finalOrderNum
+          ?? ledger.serverOrderNum;
+        ledger.completedOrderCount =
+          resultSnapshot.completedOrderCount
+          ?? ledger.completedOrderCount;
         ledger.multiplier = resultSnapshot.multiplier ?? ledger.multiplier;
         ledger.reward = resultSnapshot.reward ?? ledger.reward;
         ledger.stopReason = resultSnapshot.stopReason ?? ledger.stopReason;
         ledger.paidRenew = false;
+        ledger.paidRenewAvailable =
+          resultSnapshot.paidRenewAvailable;
+        ledger.paidRenewSkipped =
+          resultSnapshot.paidRenewSkipped;
         finishPersisted = false;
         markLedgerDirty();
       }
@@ -686,6 +722,89 @@ export function createTeamOrderArchive(options = {}) {
       }
     });
     await forceHtmlWrite();
+  }
+
+  async function commit(payload = {}) {
+    const initial = payload?.initial && typeof payload.initial === "object"
+      ? payload.initial
+      : {};
+    const result = payload?.result && typeof payload.result === "object"
+      ? payload.result
+      : {};
+    const sourceEvents = Array.isArray(payload?.events) ? payload.events : [];
+
+    return enqueueOperation(async () => {
+      const finishedAt = asDate(now());
+      const startedAt = asDate(initial.startedAt ?? finishedAt);
+      const htmlFile =
+        `team-order-${timestampForFile(startedAt)}-${runId}.html`;
+      const events = sourceEvents.map((event, index) => {
+        const normalized = normalizeEvent(event);
+        const eventTime = asDate(
+          event?.timestampMs
+          ?? event?.timestamp
+          ?? finishedAt,
+        );
+        return {
+          ...normalized,
+          sequence: index + 1,
+          timestampMs: eventTime.getTime(),
+          timestamp: eventTime.toISOString(),
+        };
+      });
+      const committedLedger = {
+        version: 2,
+        runId,
+        profileId,
+        uid,
+        label,
+        serverIdx,
+        trigger: jsonSafeSnapshot(initial.trigger ?? ""),
+        startedAt: startedAt.toISOString(),
+        finishedAt: finishedAt.toISOString(),
+        initialOrderNum: jsonSafeSnapshot(initial.initialOrderNum ?? null),
+        finalOrderNum: jsonSafeSnapshot(
+          result.finalOrderNum
+          ?? initial.initialOrderNum
+          ?? null,
+        ),
+        serverOrderNum: jsonSafeSnapshot(
+          result.serverOrderNum
+          ?? result.finalOrderNum
+          ?? initial.initialOrderNum
+          ?? null,
+        ),
+        completedOrderCount: jsonSafeSnapshot(
+          result.completedOrderCount ?? null,
+        ),
+        finalStatus: jsonSafeSnapshot(result.finalStatus ?? "completed"),
+        stopReason: jsonSafeSnapshot(result.stopReason ?? null),
+        multiplier: jsonSafeSnapshot(result.multiplier ?? null),
+        reward: jsonSafeSnapshot(result.reward ?? null),
+        paidRenew: false,
+        paidRenewAvailable: result.paidRenewAvailable === true,
+        paidRenewSkipped: result.paidRenewSkipped === true,
+        htmlFile,
+        events,
+        archiveErrors: [],
+      };
+
+      await atomicWrite(
+        jsonPath,
+        `${JSON.stringify(committedLedger, null, 2)}\n`,
+      );
+      await atomicWrite(
+        path.join(archiveDir, htmlFile),
+        renderHtml(committedLedger),
+      );
+
+      ledger = committedLedger;
+      persistedLedger = jsonSafeSnapshot(committedLedger);
+      startPersisted = true;
+      finishPersisted = true;
+      ledgerDirty = false;
+      return jsonSafeSnapshot(committedLedger);
+    });
   }
 
   async function flush() {
@@ -706,6 +825,7 @@ export function createTeamOrderArchive(options = {}) {
     start,
     append,
     finish,
+    commit,
     flush,
   };
 }

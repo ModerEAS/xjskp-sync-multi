@@ -63,6 +63,63 @@ test("fixed runtime settings tmp fails when controlled writes overlap", async ()
   }
 });
 
+test("system API rolls profile settings back when the runtime settings write fails", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-settings-rollback-"));
+  const profileStore = createProfileStore({
+    accountsDir: path.join(dir, "runtime", "accounts"),
+    protect: (value) => `p:${value}`,
+    unprotect: (value) => value.slice(2),
+  });
+  await profileStore.importProfile({
+    id: "main",
+    credentials: {
+      CTOKEN: "ct",
+      PC_USER_ID: "main",
+      PC_TOKEN: "pc",
+      BABI_TOKEN: "babi",
+      OPEN_ID: "open",
+    },
+  });
+  const runtimeSettingsStore = {
+    async write() {
+      throw new Error("controlled runtime settings failure");
+    },
+    async drain() {},
+  };
+  const runner = {
+    async runtime() {
+      return { active: null, activeTasks: [], activeByProfile: {} };
+    },
+    async stop() {
+      return { stopped: false };
+    },
+  };
+  const server = createSystemServer({
+    profileStore,
+    runtimeSettingsStore,
+    runner,
+    rootDir: dir,
+    localRequestToken: "test-local-token",
+  });
+  t.after(async () => {
+    await server.close().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  });
+  await server.listen(0);
+
+  const response = await postJsonResponse(
+    `http://127.0.0.1:${server.port}/api/profiles/main/settings`,
+    { teamOrderTriggerProtectionEnabled: false },
+  );
+
+  assert.equal(response.status, 500);
+  assert.equal(
+    (await profileStore.getProfileSettings("main"))
+      .teamOrderTriggerProtectionEnabled,
+    true,
+  );
+});
+
 test("system API rejects cross-site mutations before invoking the runner", async () => {
   const fixture = await createGuardedServerFixture({ localRequestToken: "test-local-token" });
   try {
@@ -341,12 +398,14 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
         autoSubmitOrdinaryResidentOrders: false,
         flowerRackTargetArtId: null,
         pearlHireItemReserveCount: 100,
+        teamOrderTriggerProtectionEnabled: true,
       });
 
       const savedSettings = await postJson(`${base}/api/profiles/2088/settings/`, {
         autoSubmitOrdinaryResidentOrdersForLevelUp: true,
         flowerRackTargetArtId: null,
         pearlHireItemReserveCount: 20,
+        teamOrderTriggerProtectionEnabled: false,
       });
       assert.equal(savedSettings.profile.settings.autoSubmitOrdinaryResidentOrdersForLevelUp, true);
       assert.deepEqual(savedSettings.settings, {
@@ -354,7 +413,9 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
         autoSubmitOrdinaryResidentOrders: true,
         flowerRackTargetArtId: null,
         pearlHireItemReserveCount: 20,
+        teamOrderTriggerProtectionEnabled: false,
       });
+      assert.equal(savedSettings.settings.teamOrderTriggerProtectionEnabled, false);
 
       const flowerSettings = await postJson(`${base}/api/profiles/2088/settings/`, {
         flowerRackTargetArtId: 305101,
@@ -362,16 +423,62 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
       assert.equal(flowerSettings.settings.flowerRackTargetArtId, 305101);
       assert.equal(flowerSettings.settings.pearlHireItemReserveCount, 20);
 
-      const missingFlowerTargetSettings = await fetch(`${base}/api/profiles/2088/settings/`, {
+      const ordinarySettings = await fetch(`${base}/api/profiles/2088/settings/`, {
         method: "POST",
         headers: { "content-type": "application/json", "x-xjskp-session-token": "test-local-token" },
         body: JSON.stringify({ autoSubmitOrdinaryResidentOrdersForLevelUp: false }),
       });
-      assert.equal(missingFlowerTargetSettings.status, 400);
-      const afterMissingFlowerTarget = await (await fetch(`${base}/api/profiles/2088/settings`)).json();
-      assert.equal(afterMissingFlowerTarget.settings.flowerRackTargetArtId, 305101);
-      assert.equal(afterMissingFlowerTarget.settings.autoSubmitOrdinaryResidentOrdersForLevelUp, true);
-      assert.equal(afterMissingFlowerTarget.settings.pearlHireItemReserveCount, 20);
+      assert.equal(ordinarySettings.status, 200);
+      const afterOrdinarySettings = await (await fetch(`${base}/api/profiles/2088/settings`)).json();
+      assert.equal(afterOrdinarySettings.settings.flowerRackTargetArtId, 305101);
+      assert.equal(afterOrdinarySettings.settings.autoSubmitOrdinaryResidentOrdersForLevelUp, false);
+      assert.equal(afterOrdinarySettings.settings.pearlHireItemReserveCount, 20);
+      assert.equal(afterOrdinarySettings.settings.teamOrderTriggerProtectionEnabled, false);
+
+      const teamProtectionSettings = await postJsonResponse(
+        `${base}/api/profiles/2088/settings/`,
+        { teamOrderTriggerProtectionEnabled: true },
+      );
+      assert.equal(teamProtectionSettings.status, 200);
+      assert.equal(
+        teamProtectionSettings.json.settings.teamOrderTriggerProtectionEnabled,
+        true,
+      );
+      assert.equal(
+        JSON.parse(await fsPromises.readFile(
+          path.join(dir, "runtime", "settings", "2088.json"),
+          "utf8",
+        )).teamOrderTriggerProtectionEnabled,
+        true,
+      );
+
+      const invalidTeamProtection = await postJsonResponse(
+        `${base}/api/profiles/2088/settings/`,
+        { teamOrderTriggerProtectionEnabled: "false" },
+      );
+      assert.equal(invalidTeamProtection.status, 400);
+      assert.equal(
+        (await profileStore.getProfileSettings("2088"))
+          .teamOrderTriggerProtectionEnabled,
+        true,
+      );
+
+      const invalidOrdinarySwitch = await postJsonResponse(
+        `${base}/api/profiles/2088/settings/`,
+        { autoSubmitOrdinaryResidentOrdersForLevelUp: "true" },
+      );
+      assert.equal(invalidOrdinarySwitch.status, 400);
+      assert.equal(
+        (await profileStore.getProfileSettings("2088"))
+          .autoSubmitOrdinaryResidentOrdersForLevelUp,
+        false,
+      );
+
+      const unknownSettings = await postJsonResponse(
+        `${base}/api/profiles/2088/settings/`,
+        { unsupportedSetting: true },
+      );
+      assert.equal(unknownSettings.status, 400);
 
       const badSettings = await fetch(`${base}/api/profiles/2088/settings/`, {
         method: "POST",

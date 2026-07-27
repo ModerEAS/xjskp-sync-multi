@@ -1,5 +1,9 @@
 # 组团订单自动化实施计划
 
+> 2026-07-27 修订：本文件保留最初实施任务的历史记录。凡涉及 1.5 秒提前截止、
+> 55 秒客户端规则、滚动刷新窗口、WebSocket 固定业务超时和逐事件文件写入的内容，
+> 均已由 `source-alignment.md` 与更新后的 `spec.md` 替换，不得按旧步骤恢复。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在 `xjskp-sync-multi-next` 中实现免费、可恢复、不会堵塞普通循环的组团订单自动化，并为每次挑战生成账号隔离的 JSON 账本和自包含 HTML。

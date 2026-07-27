@@ -19,6 +19,18 @@ const EXPECTED_DEFAULT_RACK_ART_ID = 301722;
 const EXPECTED_DEFAULT_RACK_VASE_ID = 3017;
 const EXPECTED_DEFAULT_RACK_FLOWER_IDS = [23126, 23104, 23105];
 
+test("successful WebSocket reconnect resumes the loop without a fixed three-second delay", () => {
+  const source = fs.readFileSync(
+    new URL("./inspect-garden-dryrun.mjs", import.meta.url),
+    "utf8",
+  );
+
+  assert.doesNotMatch(
+    source,
+    /loopReconnectRetry", cycle, seconds: 3[\s\S]{0,120}waitForAutomationDelay\(3000, options\)/,
+  );
+});
+
 test("runtime pearl reserve settings normalize only numeric non-negative safe integers", async () => {
   const { normalizeProfileAutomationSettings } = await import(`./inspect-garden-dryrun.mjs?profile-settings-normalization=${Date.now()}`);
   for (const value of [undefined, "20", 1.5, -1, Number.MAX_SAFE_INTEGER + 1]) {
@@ -28,6 +40,116 @@ test("runtime pearl reserve settings normalize only numeric non-negative safe in
     normalizeProfileAutomationSettings({ pearlHireItemReserveCount: Number.MAX_SAFE_INTEGER }).pearlHireItemReserveCount,
     Number.MAX_SAFE_INTEGER,
   );
+});
+
+test("runtime team-order trigger protection reloads the current profile settings without restart", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "team-order-runtime-settings-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  process.env.PROFILE_SETTINGS_PATH = settingsPath;
+  process.env.PROFILE_ID = "p1";
+  process.env.AUTO_HANDLE_TEAM_ORDERS = "1";
+  try {
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      teamOrderTriggerProtectionEnabled: true,
+    }), "utf8");
+    const {
+      createTeamOrderSessionRuntime,
+      normalizeProfileAutomationSettings,
+    } = await import(`./inspect-garden-dryrun.mjs?team-order-runtime-settings=${Date.now()}`);
+    assert.equal(
+      normalizeProfileAutomationSettings({})
+        .teamOrderTriggerProtectionEnabled,
+      true,
+    );
+    assert.equal(
+      normalizeProfileAutomationSettings({
+        teamOrderTriggerProtectionEnabled: false,
+      }).teamOrderTriggerProtectionEnabled,
+      false,
+    );
+    const config = {
+      durationSeconds: 50,
+      maxOrderNum: 160,
+      refreshPerSecond: 4,
+      orders: new Map(Array.from({ length: 160 }, (_, index) => [
+        index + 1,
+        { orderNum: index + 1, flowerNum: 15 },
+      ])),
+    };
+    const sync = {
+      orderTeamTot: { orderTeam: { status: 0 } },
+      $usrTot: { data: { id: "u1", bag: {} } },
+    };
+    const runtime = createTeamOrderSessionRuntime(sync, {
+      profileId: "p1",
+      teamOrderConfig: config,
+    });
+
+    assert.equal(
+      runtime.capability(sync).teamOrderTriggerProtectionEnabled,
+      true,
+    );
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      teamOrderTriggerProtectionEnabled: false,
+    }), "utf8");
+    assert.equal(
+      runtime.capability(sync).teamOrderTriggerProtectionEnabled,
+      false,
+    );
+    await runtime.flush();
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("ordinary resident preflight cannot bypass the current 49/99 protection capability", async () => {
+  const { getOrdinaryResidentPreflightActions } = await import(
+    `./inspect-garden-dryrun.mjs?ordinary-team-protection=${Date.now()}`
+  );
+  const orderStatus = {
+    residentBoard: {
+      completedCount: 49,
+      teamOrderReady: false,
+    },
+    satin: { dailyLimitReached: true },
+    decorate: { dailyLimitReached: true },
+    ordinary: {
+      orders: [{
+        boxId: 301,
+        canFinish: true,
+        isVideo: false,
+      }],
+    },
+  };
+  const mainTaskStatus = {
+    taskId: 12,
+    canProgressResidentOrderMainTask: true,
+    ordinaryResidentOrderGateReason: "resident-order-main-task",
+    curValue: 1,
+    targetValue: 2,
+    remainingValue: 1,
+  };
+
+  assert.deepEqual(getOrdinaryResidentPreflightActions(
+    orderStatus,
+    mainTaskStatus,
+    {
+      ready: true,
+      teamOrderTriggerProtectionEnabled: true,
+    },
+    { levelUpEnabled: false },
+  ), []);
+  assert.equal(getOrdinaryResidentPreflightActions(
+    orderStatus,
+    mainTaskStatus,
+    {
+      ready: true,
+      teamOrderTriggerProtectionEnabled: false,
+    },
+    { levelUpEnabled: false },
+  ).length, 1);
 });
 
 function raw(value) {
@@ -2577,64 +2699,201 @@ test("waitWithOnlineHeartTick rethrows websocket heart tick timeouts for reconne
   }
 });
 
-test("reopenGameWsSessionWithRetry retries a transient reconnect failure with stop-aware delay slices", async () => {
+test("reopenGameWsSessionWithRetry retries one transient failure immediately and refreshes truth", async () => {
   const { reopenGameWsSessionWithRetry } = await import(`./inspect-garden-dryrun.mjs?reconnect-retry-test=${Date.now()}`);
   let closed = false;
   let attempts = 0;
   const waits = [];
   let refreshCount = 0;
-  const retryDelayMs = 123;
-  let nowMs = 0;
-  const stopDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-reconnect-retry-stop-"));
+  const result = await reopenGameWsSessionWithRetry({
+    ws: {
+      close() {
+        closed = true;
+      },
+    },
+    gsInfo: { idx: 730 },
+    gsLoginArg: { token: "old-token" },
+    syncValue: { marker: "old-sync" },
+    cycle: 9,
+    reason: "WS request timeout gs.usrLand.refresh",
+    waitFn: async (ms) => {
+      waits.push(ms);
+    },
+    openSession: async () => {
+      attempts++;
+      if (attempts === 1) throw new Error("WS connect timeout wss://example");
+      return {
+        ws: { marker: "new-ws" },
+        gsToken: "new-token",
+        syncValue: { marker: "new-sync" },
+      };
+    },
+    refreshLandFn: async (ws, gsToken, syncValue) => {
+      refreshCount++;
+      return { ...syncValue, refreshed: true };
+    },
+  });
 
+  assert.equal(closed, true);
+  assert.equal(attempts, 2);
+  assert.equal(refreshCount, 1);
+  assert.deepEqual(waits, []);
+  assert.deepEqual(result, {
+    ws: { marker: "new-ws" },
+    gsToken: "new-token",
+    syncValue: { marker: "new-sync", refreshed: true },
+  });
+});
+
+test("WS_RECONNECT_RETRY_SECONDS cannot delay the client's second connect attempt", async () => {
+  const { reopenGameWsSessionWithRetry } = await import(
+    `./inspect-garden-dryrun.mjs?reconnect-immediate-test=${Date.now()}`
+  );
+  let attempts = 0;
+  const waits = [];
+  let nowMs = 0;
+  const oldValue = process.env.WS_RECONNECT_RETRY_SECONDS;
+  process.env.WS_RECONNECT_RETRY_SECONDS = "30";
   try {
     const result = await reopenGameWsSessionWithRetry({
-      ws: {
-        close() {
-          closed = true;
-        },
-      },
+      ws: { close() {} },
       gsInfo: { idx: 730 },
       gsLoginArg: { token: "old-token" },
       syncValue: { marker: "old-sync" },
-      cycle: 9,
-      reason: "WS request timeout gs.usrLand.refresh",
-      retryDelayMs,
-      stopPath: path.join(stopDir, "stop-request.json"),
-      delayNowFn: () => nowMs,
-      waitFn: async (ms) => {
-        waits.push(ms);
-        nowMs += ms;
+      waitFn: async (milliseconds) => {
+        waits.push(milliseconds);
+        nowMs += milliseconds;
       },
+      delayNowFn: () => nowMs,
       openSession: async () => {
-        attempts++;
-        if (attempts === 1) throw new Error("WS connect timeout wss://example");
+        attempts += 1;
+        if (attempts === 1) throw new Error("first connect failed");
         return {
           ws: { marker: "new-ws" },
           gsToken: "new-token",
           syncValue: { marker: "new-sync" },
         };
       },
-      refreshLandFn: async (ws, gsToken, syncValue) => {
-        refreshCount++;
-        return { ...syncValue, refreshed: true };
-      },
+      refreshLandFn: async (_ws, _token, syncValue) => syncValue,
     });
 
-    assert.equal(closed, true);
     assert.equal(attempts, 2);
-    assert.equal(refreshCount, 1);
-    assert.ok(waits.length > 1, "stop-aware retry delay must poll in multiple slices");
-    assert.ok(waits.every((ms) => Number.isFinite(ms) && ms > 0 && ms <= 50));
-    assert.equal(waits.reduce((total, ms) => total + ms, 0), retryDelayMs);
-    assert.deepEqual(result, {
-      ws: { marker: "new-ws" },
-      gsToken: "new-token",
-      syncValue: { marker: "new-sync", refreshed: true },
-    });
+    assert.deepEqual(waits, []);
+    assert.equal(result.gsToken, "new-token");
   } finally {
-    fs.rmSync(stopDir, { recursive: true, force: true });
+    if (oldValue == null) delete process.env.WS_RECONNECT_RETRY_SECONDS;
+    else process.env.WS_RECONNECT_RETRY_SECONDS = oldValue;
   }
+});
+
+test("reconnect stops after the client's second failed connect attempt", async () => {
+  const { reopenGameWsSessionWithRetry } = await import(
+    `./inspect-garden-dryrun.mjs?reconnect-attempt-limit-test=${Date.now()}`
+  );
+  const controller = new AbortController();
+  let attempts = 0;
+  const waits = [];
+
+  await assert.rejects(
+    () => reopenGameWsSessionWithRetry({
+      ws: { close() {} },
+      gsInfo: { idx: 730 },
+      gsLoginArg: { token: "old-token" },
+      syncValue: { marker: "old-sync" },
+      signal: controller.signal,
+      waitFn: async (milliseconds) => {
+        waits.push(milliseconds);
+      },
+      openSession: async () => {
+        attempts += 1;
+        if (attempts === 2) controller.abort("test-stop-after-second-failure");
+        throw new Error(`connect failed ${attempts}`);
+      },
+      refreshLandFn: async (_ws, _token, syncValue) => syncValue,
+    }),
+    /connect failed 2/,
+  );
+
+  assert.equal(attempts, 2);
+  assert.deepEqual(waits, []);
+});
+
+test("GameWs keeps requests pending without a business timeout and rejects them on socket close", async () => {
+  const previousWebSocket = globalThis.WebSocket;
+  class FakeWebSocket extends EventTarget {
+    constructor() {
+      super();
+      queueMicrotask(() => this.dispatchEvent(new Event("open")));
+    }
+
+    send() {}
+
+    close() {
+      this.dispatchEvent(new Event("close"));
+    }
+  }
+  globalThis.WebSocket = FakeWebSocket;
+  try {
+    const { GameWs } = await import(
+      `./inspect-garden-dryrun.mjs?game-ws-close-test=${Date.now()}`
+    );
+    const ws = new GameWs("ws://test");
+    await ws.connect();
+    let settled = false;
+    const pending = ws.request("gs.orderTeam.submitOrder", {})
+      .finally(() => {
+        settled = true;
+      });
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(settled, false);
+    ws.close();
+    await assert.rejects(
+      pending,
+      /WS closed while waiting for gs\.orderTeam\.submitOrder/,
+    );
+    assert.equal(ws.pending.size, 0);
+  } finally {
+    globalThis.WebSocket = previousWebSocket;
+  }
+});
+
+test("socket close and error while a request is pending are classified as recoverable network failures", async () => {
+  const { classifyAutomationError } = await import(
+    `./inspect-garden-dryrun.mjs?game-ws-classify-test=${Date.now()}`
+  );
+
+  for (const message of [
+    "WS closed while waiting for gs.orderTeam.submitOrder",
+    "WS error while waiting for gs.orderTeam.refreshOrder",
+  ]) {
+    const classified = classifyAutomationError(new Error(message));
+    assert.equal(classified.category, "network", message);
+    assert.equal(classified.exitCode, 1, message);
+  }
+});
+
+test("team-order runtime context uses the real flower names and client noble-card rule", async () => {
+  const { buildTeamOrderRunnerContext } = await import(
+    `./inspect-garden-dryrun.mjs?team-order-context-test=${Date.now()}`
+  );
+  assert.equal(typeof buildTeamOrderRunnerContext, "function");
+
+  const context = buildTeamOrderRunnerContext({
+    rchgTot: {
+      cardMap: {
+        1: { type: 1, isMain: true },
+      },
+    },
+  }, {
+    nobleExpAdd: 0.25,
+  }, {
+    trigger: "test",
+  });
+
+  assert.equal(context.flowerNames[23_001], "白百合");
+  assert.equal(context.nobleExpAdd, 0.25);
+  assert.equal(context.trigger, "test");
 });
 
 test("resolveGatewayServerIndex requires gateway lastGsIdx and never falls back to default server", async () => {
@@ -4237,6 +4496,98 @@ test("runGardenCycle tries decorate at trigger-adjacent total when satin fails",
   }
 });
 
+test("runGardenCycle rechecks a newly enabled 49/99 protection switch before an unsent resident action", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-team-protection-preflight-"));
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_TEAM_ORDERS: "1",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?team-protection-preflight=${Date.now()}`
+    );
+    const requestLog = [];
+    const orderSync = {
+      ...makeSync({}, 99),
+      $usrTot: {
+        ...makeSync({}, 99).$usrTot,
+        cntMap: {
+          105: { type: 105, tdyCnt: 42, totCnt: 300 },
+          109: { type: 109, tdyCnt: 4, totCnt: 120 },
+          116: { type: 116, tdyCnt: 5, totCnt: 80 },
+        },
+      },
+      orderFlowerTot: {
+        orderFlower: {
+          orderSatin: {
+            flowers: [[23001, 5]],
+            finishCnt: 63,
+            isVideo: 0,
+            cdTime: "2026-06-16T00:00:00.000Z",
+          },
+          orderDecorate: {},
+        },
+      },
+    };
+    let capabilityCalls = 0;
+    const teamOrderRuntime = {
+      signal: null,
+      config: null,
+      bind() {},
+      capability() {
+        capabilityCalls += 1;
+        return {
+          ready: true,
+          enabled: true,
+          realValidated: false,
+          teamOrderTriggerProtectionEnabled: capabilityCalls !== 2,
+        };
+      },
+      async handle(syncValue) {
+        return {
+          syncValue,
+          handled: false,
+          finalReason: "idle",
+        };
+      },
+      takeFatalError() {
+        return null;
+      },
+    };
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(orderSync);
+        if (iface === "gs.orderFlower.enter") return raw(orderSync);
+        if (iface === "gs.orderFlower.finishSatinOrder") return raw({});
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(
+      withDefaultExperienceLazySync(ws),
+      "test-token",
+      orderSync,
+      1,
+      { teamOrderRuntime },
+    );
+
+    assert.ok(capabilityCalls >= 3);
+    assert.equal(
+      requestLog.some((entry) => entry.iface === "gs.orderFlower.finishSatinOrder"),
+      false,
+    );
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
 test("runGardenCycle keeps online heartTick on client cadence and merges returned resources", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-hearttick-"));
   const oldEnv = { ...process.env };
@@ -4404,6 +4755,68 @@ test("runGardenCycle resumes an active team order before normal order work", asy
   }
 });
 
+test("team checkpoint forwards a missing order object so pending settlement can close", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-team-missing-terminal-"));
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "1",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?missing-team-order-terminal-test=${Date.now()}`
+    );
+    const baseSync = makeSync({}, 0);
+    const checkpointTriggers = [];
+    const teamOrderRuntime = {
+      bind() {},
+      capability() {
+        return { ready: true, enabled: true };
+      },
+      config: {},
+      runner: {
+        async handle(syncValue, context) {
+          checkpointTriggers.push(context.trigger);
+          return {
+            syncValue,
+            handled: true,
+            finalReason: "server-ended",
+          };
+        },
+      },
+      takeFatalError() {
+        return null;
+      },
+    };
+    const ws = {
+      async request(iface) {
+        if (iface === "gs.usrLand.refresh") return raw(baseSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(
+      withDefaultExperienceLazySync(ws),
+      "test-token",
+      baseSync,
+      1,
+      { teamOrderRuntime },
+    );
+
+    assert.deepEqual(checkpointTriggers, ["startup"]);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
 test("runGardenCycle checkpoints after each satin and decorate response with the latest sync", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-special-team-checkpoints-"));
   const oldEnv = { ...process.env };
@@ -4507,7 +4920,7 @@ test("runGardenCycle checkpoints after each satin and decorate response with the
   }
 });
 
-test("runGardenCycle isolates a team business error and a fresh cycle has no old runner lock", async () => {
+test("runGardenCycle refreshes truth after a team business rejection and continues without an old runner lock", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-team-error-isolation-"));
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
@@ -4575,14 +4988,15 @@ test("runGardenCycle isolates a team business error and a fresh cycle has no old
     );
     const firstTeamIndex = requestLog.findIndex((entry) => entry.iface === "gs.orderTeam.submitOrder");
     const laterGardenIndex = requestLog.findIndex((entry) => entry.iface === "gs.orderFlower.enter");
-    assert.equal(teamRequestCount, 1);
+    assert.equal(teamRequestCount, 2);
     assert.ok(laterGardenIndex > firstTeamIndex);
+    assert.equal(first.orderTeamTot.orderTeam.status, 0);
     const firstStatus = JSON.parse(
       fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"),
     );
     assert.equal(
       firstStatus.summary.cycleErrors.some((entry) => entry.step === "teamOrderCheckpointError"),
-      true,
+      false,
     );
 
     const second = await runGardenCycle(
@@ -5122,9 +5536,10 @@ test("team checkpoint archives use outputs by default and preserve an explicit a
         },
         orderTeamTot: {
           orderTeam: {
-            status: 2,
-            startTime: statusDir == null ? nowMs : nowMs + 1,
-            activeTime: statusDir == null ? nowMs - 1_000 : nowMs - 999,
+            status: statusDir == null ? 2 : 1,
+            ...(statusDir == null
+              ? { startTime: nowMs }
+              : { startTime: null }),
             orderNum: 1,
             flowerId: 23001,
           },
@@ -5136,6 +5551,20 @@ test("team checkpoint archives use outputs by default and preserve an explicit a
           if (iface === "gs.usr.heartTick") return raw({});
           if (iface === "gs.usr.lazySync") return raw({});
           if (iface === "gs.orderFlower.enter") return raw(currentSync);
+          if (iface === "gs.orderTeam.takeOrder") {
+            currentSync = {
+              ...currentSync,
+              orderTeamTot: {
+                orderTeam: {
+                  ...currentSync.orderTeamTot.orderTeam,
+                  status: 2,
+                  activeTime: nowMs - 999,
+                  cTime: nowMs - 1_000,
+                },
+              },
+            };
+            return raw({ orderTeamTot: currentSync.orderTeamTot });
+          }
           if (iface === "gs.orderTeam.submitOrder" || iface === "gs.orderTeam.recvRwd") {
             currentSync = {
               ...currentSync,

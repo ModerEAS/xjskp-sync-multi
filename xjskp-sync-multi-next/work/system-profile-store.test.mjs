@@ -15,6 +15,51 @@ test("profile settings default pearl hire item reserve to one hundred", () => {
   assert.equal(normalizeProfileSettings({}).pearlHireItemReserveCount, 100);
 });
 
+test("profile settings default team-order trigger protection to enabled", () => {
+  assert.equal(
+    normalizeProfileSettings({}).teamOrderTriggerProtectionEnabled,
+    true,
+  );
+});
+
+test("profile settings persist only boolean team-order trigger protection values", () => {
+  assert.equal(
+    mergeProfileSettings({}, {
+      teamOrderTriggerProtectionEnabled: false,
+    }).teamOrderTriggerProtectionEnabled,
+    false,
+  );
+  assert.throws(
+    () => mergeProfileSettings({}, {
+      teamOrderTriggerProtectionEnabled: "false",
+    }),
+    (err) => (
+      err.code === "INVALID_PROFILE_SETTINGS"
+      && err.statusCode === 400
+    ),
+  );
+});
+
+test("profile settings persist only boolean ordinary resident switches", () => {
+  for (const key of [
+    "autoSubmitOrdinaryResidentOrdersForLevelUp",
+    "autoSubmitOrdinaryResidentOrders",
+  ]) {
+    assert.equal(
+      mergeProfileSettings({}, { [key]: true })
+        .autoSubmitOrdinaryResidentOrdersForLevelUp,
+      true,
+    );
+    assert.throws(
+      () => mergeProfileSettings({}, { [key]: "true" }),
+      (err) => (
+        err.code === "INVALID_PROFILE_SETTINGS"
+        && err.statusCode === 400
+      ),
+    );
+  }
+});
+
 test("profile settings accept non-negative safe pearl hire item reserves", () => {
   for (const value of [0, 6, 20, 100, Number.MAX_SAFE_INTEGER]) {
     assert.equal(mergeProfileSettings({}, { pearlHireItemReserveCount: value }).pearlHireItemReserveCount, value);
@@ -99,6 +144,7 @@ test("profile store encrypts sensitive fields and lists profiles without secrets
           autoSubmitOrdinaryResidentOrders: false,
           flowerRackTargetArtId: null,
           pearlHireItemReserveCount: 100,
+          teamOrderTriggerProtectionEnabled: true,
         },
         createdAt: "2026-06-29T08:00:00.000Z",
         updatedAt: "2026-06-29T08:00:00.000Z",
@@ -151,6 +197,7 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitOrdinaryResidentOrders: false,
       flowerRackTargetArtId: null,
       pearlHireItemReserveCount: 100,
+      teamOrderTriggerProtectionEnabled: true,
     });
 
     const updated = await store.updateProfileSettings("main", {
@@ -162,12 +209,14 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitOrdinaryResidentOrders: true,
       flowerRackTargetArtId: null,
       pearlHireItemReserveCount: 100,
+      teamOrderTriggerProtectionEnabled: true,
     });
     assert.deepEqual(await store.getProfileSettings("main"), {
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
       flowerRackTargetArtId: null,
       pearlHireItemReserveCount: 100,
+      teamOrderTriggerProtectionEnabled: true,
     });
     assert.equal((await store.listProfiles())[0].settings.autoSubmitOrdinaryResidentOrdersForLevelUp, true);
 
@@ -179,6 +228,7 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitOrdinaryResidentOrders: false,
       flowerRackTargetArtId: null,
       pearlHireItemReserveCount: 100,
+      teamOrderTriggerProtectionEnabled: true,
     });
   }
   finally {

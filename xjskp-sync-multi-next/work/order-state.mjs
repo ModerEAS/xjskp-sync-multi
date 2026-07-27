@@ -232,7 +232,11 @@ export function getSpecialOrderCompletionCounts(sync, options = {}) {
   const teamOrderOfflineReady = options.teamOrderCapability?.ready === true;
   const teamOrderRealValidated =
     options.teamOrderCapability?.realValidated === true;
-  const teamOrderReady = teamOrderOfflineReady && teamOrderRealValidated;
+  const teamOrderTriggerProtectionEnabled =
+    options.teamOrderCapability
+      ?.teamOrderTriggerProtectionEnabled !== false;
+  const teamOrderReady =
+    teamOrderOfflineReady && !teamOrderTriggerProtectionEnabled;
   const pauseSpecialOrders = !teamOrderReady
     && residentBoardCompletedCount != null
     && RESIDENT_BOARD_SPECIAL_ORDER_STOP_COUNTS.includes(residentBoardCompletedCount);
@@ -253,6 +257,7 @@ export function getSpecialOrderCompletionCounts(sync, options = {}) {
     stopCounts: RESIDENT_BOARD_SPECIAL_ORDER_STOP_COUNTS,
     teamOrderOfflineReady,
     teamOrderRealValidated,
+    teamOrderTriggerProtectionEnabled,
     teamOrderReady,
     pauseSpecialOrders,
     pauseReasonText: pauseSpecialOrders
@@ -1304,7 +1309,8 @@ export function getAutoSubmitOrderActions(orderStatus, options = {}) {
   const teamOrderReady =
     (
       options.teamOrderCapability?.ready === true
-      && options.teamOrderCapability?.realValidated === true
+      && options.teamOrderCapability
+        ?.teamOrderTriggerProtectionEnabled === false
     )
     || orderStatus?.residentBoard?.teamOrderReady === true;
   const readyActions = ["satin", "decorate"]
@@ -1320,13 +1326,15 @@ export function getAutoSubmitOrderActions(orderStatus, options = {}) {
       };
     })
     .filter(Boolean);
+  const ordinaryActions = getAutoSubmitOrdinaryResidentOrderActions(
+    orderStatus,
+    options.mainTaskStatus,
+    options,
+  );
 
   const residentBoardCount = orderStatus?.residentBoard?.completedCount;
   if (residentBoardCount == null || !Number.isFinite(Number(residentBoardCount))) {
-    return [
-      ...readyActions,
-      ...getAutoSubmitOrdinaryResidentOrderActions(orderStatus, options.mainTaskStatus, options),
-    ];
+    return [...readyActions, ...ordinaryActions];
   }
 
   const currentCount = Number(residentBoardCount);
@@ -1340,7 +1348,7 @@ export function getAutoSubmitOrderActions(orderStatus, options = {}) {
           RESIDENT_BOARD_TEAM_TRIGGER_COUNTS.find((count) => currentCount < count) ?? null,
         teamTriggerAvoided: false,
       })),
-      ...getAutoSubmitOrdinaryResidentOrderActions(orderStatus, options.mainTaskStatus, options),
+      ...ordinaryActions,
     ];
   }
   const nextTriggerCount = RESIDENT_BOARD_TEAM_TRIGGER_COUNTS.find((count) => currentCount < count);
@@ -1353,24 +1361,21 @@ export function getAutoSubmitOrderActions(orderStatus, options = {}) {
       residentBoardNextTeamTriggerCount: null,
       teamTriggerAvoided: false,
       })),
-      ...getAutoSubmitOrdinaryResidentOrderActions(orderStatus, options.mainTaskStatus, options),
+      ...ordinaryActions,
     ];
   }
 
   const allowedCount = Math.max(0, nextTriggerCount - currentCount - 1);
-  const cappedActions = readyActions.slice(0, allowedCount);
-  const teamTriggerAvoided = readyActions.length > cappedActions.length;
-  const specialActions = cappedActions.map((action, index) => ({
+  const candidateActions = [...readyActions, ...ordinaryActions];
+  const cappedActions = candidateActions.slice(0, allowedCount);
+  const teamTriggerAvoided = candidateActions.length > cappedActions.length;
+  return cappedActions.map((action, index) => ({
     ...action,
     residentBoardTotalBefore: currentCount + index,
     residentBoardTotalAfter: currentCount + index + 1,
     residentBoardNextTeamTriggerCount: nextTriggerCount,
     teamTriggerAvoided,
   }));
-  return [
-    ...specialActions,
-    ...getAutoSubmitOrdinaryResidentOrderActions(orderStatus, options.mainTaskStatus, options),
-  ];
 }
 
 export function getAutoSubmitOrdinaryResidentOrderActions(orderStatus, mainTaskStatus, options = {}) {

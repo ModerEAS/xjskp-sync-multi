@@ -60,7 +60,19 @@ function getStoredOrderExpireTime(order) {
 export function loadTeamOrderConfig(filePath = getDefaultStaticConfigPath()) {
   const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
   const rows = decodeConfigRows(findConfigTable(raw, "c_orderTeam"), "c_orderTeam");
+  let monthCardRows = [];
+  try {
+    monthCardRows = decodeConfigRows(
+      findConfigTable(raw, "c_monthCard"),
+      "c_monthCard",
+    );
+  } catch {
+    // Older isolated fixtures can omit c_monthCard; client-equivalent default
+    // is no noble experience bonus.
+  }
   const globals = rows.find((row) => Number(row.id) === -1);
+  const monthCardGlobals =
+    monthCardRows.find((row) => Number(row.id) === -1) || {};
   const orders = new Map(
     rows
       .filter((row) => Number(row.id) > 0)
@@ -81,15 +93,33 @@ export function loadTeamOrderConfig(filePath = getDefaultStaticConfigPath()) {
     storeSeconds: Number(globals.$storeTime),
     paidRenewCost: globals.$orderTeamBuyCost,
     rewardBase: globals.$orderRwdBase,
+    nobleExpAdd: toNumber(monthCardGlobals.$expAdd) / 10_000,
     orders,
   };
+}
+
+export function getTeamOrderNobleExpAdd(
+  syncValue,
+  config,
+  options = {},
+) {
+  const card =
+    syncValue?.rchgTot?.cardMap?.[1]
+    ?? syncValue?.rchgTot?.cardMap?.["1"]
+    ?? null;
+  if (!card) return 0;
+  const nowMs = options.nowMs ?? Date.now();
+  const invalidTimeMs = toTimeMs(card.invalidTime);
+  const valid = Boolean(card.isMain)
+    || (invalidTimeMs != null && invalidTimeMs > nowMs);
+  return valid ? toNumber(config?.nobleExpAdd) : 0;
 }
 
 export function summarizeTeamOrder(syncValue, options = {}) {
   const config = options.config || loadTeamOrderConfig(options.configPath);
   const nowMs = options.nowMs ?? Date.now();
   const order = syncValue?.orderTeamTot?.orderTeam || null;
-  const rawStatus = order ? toNumber(order.status, 0) : null;
+  const rawStatus = toNumber(order?.status, 0);
   const startTimeMs = toTimeMs(order?.startTime);
   const durationMs = Math.max(0, toNumber(config?.durationSeconds) * 1000);
   const expiresAtMs = startTimeMs != null && durationMs ? startTimeMs + durationMs : null;
@@ -133,6 +163,51 @@ export function selectEarliestStoredOrder(storedOrders, nowMs = Date.now()) {
     .filter(({ expiresAtMs }) => expiresAtMs > nowMs)
     .sort((left, right) => left.expiresAtMs - right.expiresAtMs);
   return validRows[0]?.order || null;
+}
+
+export function calculateTeamOrderReward(order, config, options = {}) {
+  const orderNum = toNumber(order?.orderNum, null);
+  const row = orderNum == null ? null : config?.orders?.get(orderNum) || null;
+  const magnification = toNumber(row?.magnification, null);
+  const multiplier = magnification == null ? null : magnification / 100;
+  const rewardBase = Object.fromEntries(
+    (Array.isArray(config?.rewardBase) ? config.rewardBase : [])
+      .filter((entry) => Array.isArray(entry) && entry.length >= 2)
+      .map(([itemId, count]) => [Number(itemId), toNumber(count)]),
+  );
+  const base = {
+    2: toNumber(rewardBase[2]),
+    11: toNumber(rewardBase[11]),
+  };
+  const bonus = {
+    2: toNumber(order?.rwd?.[2] ?? order?.rwd?.["2"]),
+    11: toNumber(order?.rwd?.[11] ?? order?.rwd?.["11"]),
+  };
+  const nobleExpAdd = options.nobleExpAdd == null
+    ? null
+    : toNumber(options.nobleExpAdd, null);
+  const displayedGold = multiplier == null
+    ? null
+    : Math.round((base[11] + bonus[11]) * multiplier);
+  const displayedExp = multiplier == null || nobleExpAdd == null
+    ? null
+    : Math.round(
+        Math.round((base[2] + bonus[2]) * (1 + nobleExpAdd))
+        * multiplier,
+      );
+
+  return {
+    orderNum,
+    multiplier,
+    magnification,
+    base,
+    bonus,
+    nobleExpAdd,
+    displayed: {
+      2: displayedExp,
+      11: displayedGold,
+    },
+  };
 }
 
 export function evaluateTeamOrderCapability(syncValue, config, options = {}) {

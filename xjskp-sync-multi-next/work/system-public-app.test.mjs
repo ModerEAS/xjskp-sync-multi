@@ -33,6 +33,36 @@ test("system UI renders and validates per-profile pearl hire item reserve", asyn
   assert.match(styles, /\.queue-switch input\[type="number"\]/);
 });
 
+test("system UI renders an account-scoped 49/99 protection switch with confirmation and rollback", async () => {
+  const [app, index] = await Promise.all([
+    readFile("work/system/public/app.js", "utf8"),
+    readFile("work/system/public/index.html", "utf8"),
+  ]);
+
+  assert.match(index, /id="teamOrderProtectionControl"/);
+  assert.match(app, /teamOrderTriggerProtectionEnabled/);
+  assert.match(app, /teamOrderProtectionToggle/);
+  assert.match(app, /49\/99 组团触发保护/);
+  assert.match(app, /confirm\("关闭 49\/99 组团触发保护/);
+  assert.match(
+    app,
+    /updateProfileSettings\(\s*\{\s*teamOrderTriggerProtectionEnabled/s,
+  );
+  assert.match(app, /rollbackProfileSettingsUpdate/);
+});
+
+test("system UI prefers account-scoped in-memory team-order progress over unfinished archive files", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+
+  assert.match(app, /teamOrderStatus/);
+  assert.match(app, /submittedCount/);
+  assert.match(app, /refreshedCount/);
+  assert.match(app, /errorCount/);
+  assert.match(app, /completedOrderCount/);
+  assert.match(app, /remainingMs/);
+  assert.match(app, /paidRenewSkipped/);
+});
+
 test("system UI bootstraps a local session token and retries one invalid token response", async () => {
   const app = await readFile("work/system/public/app.js", "utf8");
 
