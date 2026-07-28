@@ -38,6 +38,15 @@ test("team-order protection view defaults to safe and explains both states", () 
     teamOrderTriggerProtectionEnabled: false,
   }), {
     enabled: false,
-    description: "关闭：下一笔符合条件的免费居民订单可能立即触发 50 秒组团挑战；付费行为仍永久禁用。",
+    description: "关闭：仅在双倍金币剩余超过3分钟时，才允许跨过 49/99 触发免费组团；付费行为仍永久禁用。",
+  });
+  assert.deepEqual(getTeamOrderProtectionView({
+    teamOrderTriggerProtectionEnabled: false,
+  }, {
+    teamOrderDoubleGoldReady: false,
+    teamOrderDoubleGoldRemainingText: "3分00秒",
+  }), {
+    enabled: false,
+    description: "关闭（当前仍强制保护）：双倍金币剩余 3分00秒，必须超过3分钟才允许跨过 49/99。",
   });
 });

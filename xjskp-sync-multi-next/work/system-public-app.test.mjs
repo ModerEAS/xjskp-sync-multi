@@ -86,6 +86,21 @@ test("system UI shows server before level, formats progress, and avoids duplicat
   assert.doesNotMatch(app, /shortenRule\(row\.rule\)/);
 });
 
+test("system UI formats every status resource count with four-digit comma groups", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+
+  for (const field of [
+    "goldText",
+    "pearlText",
+    "flowerShopCoinText",
+    "satinSilkText",
+    "buildingMaterialText",
+    "yuanbaoText",
+  ]) {
+    assert.match(app, new RegExp(`formatWanNumber\\(summary\\?\\.resources\\?\\.${field}\\)`));
+  }
+});
+
 test("system UI keeps common automation monitor cards in a desktop 4 plus 3 grid", async () => {
   const app = await readFile("work/system/public/app.js", "utf8");
   const styles = await readFile("work/system/public/styles.css", "utf8");

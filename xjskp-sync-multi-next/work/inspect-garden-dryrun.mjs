@@ -45,6 +45,7 @@ import {
   getAutoSubmitCustomerOrderActions,
   getAutoSubmitOrderActions,
   getAutoSubmitPalaceOrderActions,
+  loadItemNameMap,
   loadOrderCustomerNpcConfig,
   summarizeFlowerArtInventory,
   summarizeOrderCustomerStatus,
@@ -4751,14 +4752,30 @@ async function handleTeamOrderCheckpoint(ws, gsToken, syncValue, context = {}) {
   const handle = typeof runtime.handle === "function"
     ? runtime.handle.bind(runtime)
     : runtime.runner.handle.bind(runtime.runner);
-  const result = await handle(syncValue, {
-    ...buildTeamOrderRunnerContext(syncValue, runtime.config, context),
-    config: runtime.config,
-    capability,
-    experienceGuard: summarizeExperienceGuard(syncValue),
-  });
-  const fatalError = runtime.takeFatalError();
-  if (fatalError) throw fatalError;
+  const settlementPollMs = Math.max(
+    10,
+    Math.floor(Number(context.teamOrderSettlementPollMs) || 100),
+  );
+  let currentSyncValue = syncValue;
+  let result;
+  do {
+    result = await handle(currentSyncValue, {
+      ...buildTeamOrderRunnerContext(currentSyncValue, runtime.config, context),
+      config: runtime.config,
+      capability,
+      experienceGuard: summarizeExperienceGuard(currentSyncValue),
+    });
+    const fatalError = runtime.takeFatalError();
+    if (fatalError) throw fatalError;
+    if (result.finalReason !== "settlement-pending") break;
+    currentSyncValue = result.syncValue;
+    await waitForAutomationDelay(settlementPollMs, {
+      signal: context.signal || runtime.signal || null,
+      stopPath: context.stopPath,
+      waitFn: context.waitFn,
+      delayNowFn: context.delayNowFn,
+    });
+  } while (true);
   if (
     result.handled
     && ![
@@ -4782,6 +4799,7 @@ function buildTeamOrderRunnerContext(syncValue, config, context = {}) {
   return {
     ...context,
     flowerNames: context.flowerNames || loadFlowerNameMap(),
+    rewardItemNames: context.rewardItemNames || loadItemNameMap(),
     nobleExpAdd: context.nobleExpAdd ?? getTeamOrderNobleExpAdd(
       syncValue,
       config,
@@ -5842,7 +5860,13 @@ async function refreshCustomerOrders(ws, gsToken, syncValue, label = "customerOr
   }
 }
 
-async function autoSubmitCustomerOrders(ws, gsToken, syncValue, cycle = null) {
+async function autoSubmitCustomerOrders(
+  ws,
+  gsToken,
+  syncValue,
+  cycle = null,
+  teamOrderRuntime = null,
+) {
   if (process.env.AUTO_SUBMIT_CUSTOMER_ORDERS === "0") {
     console.log(JSON.stringify({ step: "customerOrderSubmitSkip", reason: "disabled" }));
     return { syncValue, actionCount: 0, actions: [] };
@@ -5855,6 +5879,7 @@ async function autoSubmitCustomerOrders(ws, gsToken, syncValue, cycle = null) {
     cycle,
     mode: process.env.ACTION || "once",
     phase: "customerBeforeAction",
+    teamOrderCapability: teamOrderRuntime?.capability(next),
   });
   const handledActions = [];
   const skippedCustomerNpcIds = new Set();
@@ -5954,6 +5979,7 @@ async function autoSubmitCustomerOrders(ws, gsToken, syncValue, cycle = null) {
           phase: "customerAfterActionFailure",
           customerStep: stepIndex,
           lastCustomerAction: failedAction,
+          teamOrderCapability: teamOrderRuntime?.capability(next),
         });
         actionFailed = true;
         break;
@@ -6093,6 +6119,7 @@ async function autoSubmitCustomerOrders(ws, gsToken, syncValue, cycle = null) {
       phase: "customerAfterAction",
       customerStep: stepIndex,
       lastCustomerAction: handledAction,
+      teamOrderCapability: teamOrderRuntime?.capability(next),
     });
     if (!finalizesOrder) {
       return { syncValue: next, actionCount: handledActions.length, actions: handledActions, orderStatus };
@@ -8678,6 +8705,11 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     trigger: "startup",
     teamOrderRuntime,
     recordCycleError,
+    teamOrderSettlementPollMs: options.teamOrderSettlementPollMs,
+    signal: options.signal,
+    stopPath: options.stopPath,
+    waitFn: options.waitFn,
+    delayNowFn: options.delayNowFn,
   });
   syncValue = startupTeamOrder.syncValue;
   syncRef.current = syncValue;
@@ -8750,7 +8782,13 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
 
   let customerOrders = { actionCount: 0, actions: [] };
   customerOrders = await runCycleStep("customerOrderSubmitError", customerOrders, async () => {
-    customerOrders = await autoSubmitCustomerOrders(ws, gsToken, syncValue, cycle);
+    customerOrders = await autoSubmitCustomerOrders(
+      ws,
+      gsToken,
+      syncValue,
+      cycle,
+      teamOrderRuntime,
+    );
     syncValue = customerOrders.syncValue;
     return customerOrders;
   });

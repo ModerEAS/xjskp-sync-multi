@@ -999,6 +999,188 @@ test("a pending reward request yields the loop and is consumed later without dup
   );
 });
 
+test("events collected before a server archive time appears survive the pending reward handoff", async () => {
+  const archiveFixture = createRecordingOneShotArchive();
+  const requests = [];
+  let settleReward;
+  const { runner, archive, archiveIdentities } = createFixtureRunner({
+    archiveFixture,
+    request: async (iface) => {
+      requests.push(iface);
+      if (iface === TEAM_ORDER_IFACES.takeOrder) {
+        return response(syncWithTeam({
+          status: 2,
+          orderNum: 1,
+          flowerId: 23_001,
+        }, { 23_001: 15 }));
+      }
+      if (iface === TEAM_ORDER_IFACES.submitOrder) {
+        return response(syncWithTeam({
+          status: 2,
+          orderNum: 2,
+          flowerId: 23_002,
+        }, { 23_002: 0 }));
+      }
+      if (iface === TEAM_ORDER_IFACES.refreshOrder) {
+        return response(syncWithTeam({
+          status: 3,
+          orderNum: 2,
+          flowerId: 23_003,
+          rwd: { 2: 310_135, 11: 222_930 },
+        }));
+      }
+      assert.equal(iface, TEAM_ORDER_IFACES.recvRwd);
+      return await new Promise((resolve) => {
+        settleReward = resolve;
+      });
+    },
+  });
+
+  const pending = await settleWithin(
+    runner.handle(syncWithTeam({ status: 1 }), {
+      trigger: "resident-order",
+      config: fixtureRunnerConfig(),
+      nobleExpAdd: 0,
+    }),
+    "pending reward without archive identity",
+  );
+  assert.equal(pending.finalReason, "settlement-pending");
+  assert.equal(archive.commit.length, 0);
+  assert.deepEqual(archiveIdentities, []);
+
+  settleReward(response(syncWithTeam({ status: 0 })));
+  await Promise.resolve();
+  await Promise.resolve();
+  const completed = await settleWithin(
+    runner.handle(syncWithTeam({
+      status: 3,
+      orderNum: 2,
+      flowerId: 23_003,
+      cTime: "2026-07-27T10:31:05.747Z",
+      rwd: { 2: 310_135, 11: 222_930 },
+    }), {
+      trigger: "reward-response-arrived",
+      config: fixtureRunnerConfig(),
+      nobleExpAdd: 0,
+    }),
+    "completed reward after archive identity appeared",
+  );
+
+  assert.equal(completed.finalReason, "server-ended");
+  assert.deepEqual(requests, [
+    TEAM_ORDER_IFACES.takeOrder,
+    TEAM_ORDER_IFACES.submitOrder,
+    TEAM_ORDER_IFACES.refreshOrder,
+    TEAM_ORDER_IFACES.recvRwd,
+  ]);
+  assert.equal(archive.commit.length, 1);
+  assert.equal(archive.commit[0].initial.trigger, "resident-order");
+  assert.equal(archive.commit[0].initial.initialOrderNum, 1);
+  assert.deepEqual(
+    archive.commit[0].events.map(({ action, status }) => [action, status]),
+    [
+      ["accept", "success"],
+      ["submit", "success"],
+      ["inventory-shortage", "failure"],
+      ["refresh", "success"],
+      ["settle", "pending"],
+      ["settle", "success"],
+    ],
+  );
+});
+
+test("archive events survive when the same challenge upgrades from cTime to startTime", async () => {
+  const archiveFixture = createRecordingOneShotArchive();
+  const requests = [];
+  let settleReward;
+  const cTime = "2026-07-28T01:48:07.633Z";
+  const startTime = "2026-07-28T01:48:08.000Z";
+  const { runner, archive, archiveIdentities } = createFixtureRunner({
+    archiveFixture,
+    request: async (iface) => {
+      requests.push(iface);
+      if (iface === TEAM_ORDER_IFACES.takeOrder) {
+        return response(syncWithTeam({
+          status: 2,
+          orderNum: 1,
+          flowerId: 23_001,
+          cTime,
+        }, { 23_001: 15 }));
+      }
+      if (iface === TEAM_ORDER_IFACES.submitOrder) {
+        return response(syncWithTeam({
+          status: 2,
+          orderNum: 2,
+          flowerId: 23_002,
+          cTime,
+        }, { 23_002: 0 }));
+      }
+      if (iface === TEAM_ORDER_IFACES.refreshOrder) {
+        return response(syncWithTeam({
+          status: 3,
+          orderNum: 2,
+          flowerId: 23_003,
+          cTime,
+          rwd: { 2: 310_135, 11: 222_930 },
+        }));
+      }
+      assert.equal(iface, TEAM_ORDER_IFACES.recvRwd);
+      return await new Promise((resolve) => {
+        settleReward = resolve;
+      });
+    },
+  });
+
+  const pending = await settleWithin(
+    runner.handle(syncWithTeam({ status: 1 }), {
+      trigger: "resident-order",
+      config: fixtureRunnerConfig(),
+      nobleExpAdd: 0,
+    }),
+    "pending reward with fallback archive identity",
+  );
+  assert.equal(pending.finalReason, "settlement-pending");
+  assert.equal(archive.commit.length, 0);
+  assert.equal(archiveIdentities.length, 1);
+  assert.equal(archiveIdentities[0].startTime, cTime);
+
+  settleReward(response(syncWithTeam({ status: 0 })));
+  await Promise.resolve();
+  await Promise.resolve();
+  const completed = await settleWithin(
+    runner.handle(syncWithTeam({
+      status: 3,
+      orderNum: 2,
+      flowerId: 23_003,
+      startTime,
+      cTime,
+      rwd: { 2: 310_135, 11: 222_930 },
+    }), {
+      trigger: "reward-response-arrived",
+      config: fixtureRunnerConfig(),
+      nobleExpAdd: 0,
+    }),
+    "completed reward after archive identity upgrade",
+  );
+
+  assert.equal(completed.finalReason, "server-ended");
+  assert.equal(archiveIdentities.length, 1);
+  assert.equal(archive.commit.length, 1);
+  assert.equal(archive.commit[0].initial.trigger, "resident-order");
+  assert.equal(archive.commit[0].initial.initialOrderNum, 1);
+  assert.deepEqual(
+    archive.commit[0].events.map(({ action, status }) => [action, status]),
+    [
+      ["accept", "success"],
+      ["submit", "success"],
+      ["inventory-shortage", "failure"],
+      ["refresh", "success"],
+      ["settle", "pending"],
+      ["settle", "success"],
+    ],
+  );
+});
+
 test("authoritative terminal sync finalizes a pending reward request without waiting or retrying", async () => {
   const archiveFixture = createRecordingOneShotArchive();
   const requests = [];
@@ -1338,6 +1520,50 @@ test("runner publishes account-scoped live status in memory and clears it after 
   assert.equal(liveStatuses.at(-1), null);
 });
 
+test("inventory shortage increments refresh telemetry without becoming an error", async () => {
+  const liveStatuses = [];
+  const { runner } = createFixtureRunner({
+    archiveFixture: createRecordingOneShotArchive(),
+    onStatus(status) {
+      liveStatuses.push(status);
+    },
+    request: async (iface) => (
+      iface === TEAM_ORDER_IFACES.refreshOrder
+        ? response(activeOrder({
+            status: 3,
+            orderNum: 1,
+            flowerId: 23_002,
+            bag: { 23_002: 0 },
+          }))
+        : response(syncWithTeam({ status: 0 }))
+    ),
+  });
+
+  const result = await runner.handle(activeOrder({
+    bag: { 23_001: 0 },
+  }), {
+    trigger: "inventory-shortage",
+    config: fixtureRunnerConfig(),
+  });
+
+  assert.equal(result.finalReason, "server-ended");
+  const refreshed = liveStatuses.find((status) => (
+    status?.active === true
+    && status.refreshedCount === 1
+  ));
+  assert.deepEqual({
+    refreshedCount: refreshed?.refreshedCount,
+    inventoryShortageCount: refreshed?.inventoryShortageCount,
+    errorCount: refreshed?.errorCount,
+    lastError: refreshed?.lastError,
+  }, {
+    refreshedCount: 1,
+    inventoryShortageCount: 1,
+    errorCount: 0,
+    lastError: null,
+  });
+});
+
 test("runner does not report zero completed orders when the server order number is unknown", async () => {
   const liveStatuses = [];
   const { runner } = createFixtureRunner({
@@ -1634,6 +1860,10 @@ test("archive receives each business event and always finishes then flushes", as
     archive.append.map((event) => event.action),
     ["accept", "submit", "inventory-shortage", "refresh", "settle"],
   );
+  assert.equal(
+    archive.append.find((event) => event.action === "submit")?.flowerConsumed,
+    15,
+  );
   assert.equal(archive.start.length, 1);
   assert.equal(archive.finish.length, 1);
   assert.equal(archive.flush, 1);
@@ -1686,6 +1916,7 @@ test("one-shot archive buffers challenge events and commits only after settlemen
   const result = await runner.handle(activeOrder({ status: 3 }), {
     trigger: "server-ended",
     config: fixtureRunnerConfig(),
+    nobleExpAdd: 0,
   });
 
   assert.equal(result.finalReason, "server-ended");
@@ -1703,6 +1934,24 @@ test("one-shot archive buffers challenge events and commits only after settlemen
   assert.equal(
     archive.commit[0].result.reward.calculated.displayed[11],
     10_000,
+  );
+  assert.deepEqual(archive.commit[0].result.reward.items, [
+    {
+      itemId: 2,
+      itemName: "经验",
+      rawAmount: 0,
+      displayedAmount: 8_000,
+    },
+    {
+      itemId: 11,
+      itemName: "金币",
+      rawAmount: 0,
+      displayedAmount: 10_000,
+    },
+  ]);
+  assert.equal(
+    archive.commit[0].result.reward.displayText,
+    "经验 8000；金币 1,0000",
   );
 });
 

@@ -20,6 +20,10 @@ export const TEAM_ORDER_UI_TIMINGS = Object.freeze({
 
 const ARCHIVE_CALL_TIMEOUT_MS = 2_000;
 const MAX_ARCHIVE_START_ATTEMPTS = 2;
+const DEFAULT_REWARD_ITEM_NAMES = Object.freeze({
+  2: "经验",
+  11: "金币",
+});
 const SENSITIVE_TEXT_PATTERN =
   /\b(?:token|cookie|authorization|password|session(?:id)?|credential|login)\b(?=\s|[:=]|$)/i;
 
@@ -52,6 +56,63 @@ function safeErrorSummary(error) {
   return Object.keys(summary).length > 0
     ? summary
     : { message: safeText(String(error)) };
+}
+
+function rewardAmount(source, itemId, fallback = null) {
+  const value = source?.[itemId] ?? source?.[String(itemId)];
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : fallback;
+}
+
+function formatRewardAmount(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return String(value ?? "—");
+  const [integerPart, fractionPart] = String(numeric).split(".");
+  const sign = integerPart.startsWith("-") ? "-" : "";
+  const digits = sign ? integerPart.slice(1) : integerPart;
+  const grouped = digits.replace(/\B(?=(\d{4})+(?!\d))/g, ",");
+  return `${sign}${grouped}${fractionPart ? `.${fractionPart}` : ""}`;
+}
+
+function buildRewardDetails(rawReward, calculatedReward, itemNames = {}) {
+  const raw = rawReward && typeof rawReward === "object" ? rawReward : {};
+  const displayed = calculatedReward?.displayed || {};
+  const itemIds = new Set([
+    ...Object.keys(raw),
+    ...Object.keys(displayed),
+    ...Object.keys(DEFAULT_REWARD_ITEM_NAMES),
+  ]);
+  const items = [...itemIds]
+    .map((value) => Number(value))
+    .filter((value) => Number.isFinite(value) && value > 0)
+    .sort((left, right) => {
+      const preferred = [2, 11];
+      const leftIndex = preferred.indexOf(left);
+      const rightIndex = preferred.indexOf(right);
+      if (leftIndex >= 0 || rightIndex >= 0) {
+        return (leftIndex >= 0 ? leftIndex : preferred.length)
+          - (rightIndex >= 0 ? rightIndex : preferred.length);
+      }
+      return left - right;
+    })
+    .map((itemId) => ({
+      itemId,
+      itemName:
+        itemNames?.[itemId]
+        ?? itemNames?.[String(itemId)]
+        ?? DEFAULT_REWARD_ITEM_NAMES[itemId]
+        ?? `物品 #${itemId}`,
+      rawAmount: rewardAmount(raw, itemId, 0),
+      displayedAmount: rewardAmount(displayed, itemId, null),
+    }));
+  const displayText = items
+    .map((item) => (
+      `${item.itemName} ${formatRewardAmount(
+        item.displayedAmount ?? item.rawAmount,
+      )}`
+    ))
+    .join("；");
+  return { items, displayText };
 }
 
 function getOrder(syncValue) {
@@ -316,6 +377,7 @@ export function createTeamOrderRunner(deps = {}) {
   let challengeSafety = null;
   let resultInDoubt = null;
   let oneShotArchiveSession = null;
+  let provisionalArchiveSession = null;
 
   function createChallengeSafety(identityKey = null) {
     return {
@@ -483,7 +545,10 @@ export function createTeamOrderRunner(deps = {}) {
     let archiveFinishAttempted = false;
     let archiveFlushAttempted = false;
     let settlementOrderSnapshot = null;
-    let pendingArchiveEvents = [];
+    let pendingArchiveEvents =
+      oneShotArchiveSession?.events
+      || provisionalArchiveSession?.events
+      || [];
 
     function adoptChallengeSafety(candidateSync, candidateStoredOrder = null) {
       const identityKey = stableChallengeIdentityKey(
@@ -491,6 +556,10 @@ export function createTeamOrderRunner(deps = {}) {
         candidateStoredOrder,
         { profileId, uid },
       );
+      if (oneShotArchiveSession && challengeSafety) {
+        safety = challengeSafety;
+        return safety;
+      }
       if (!identityKey) {
         if (challengeSafety) {
           safety = challengeSafety;
@@ -610,6 +679,7 @@ export function createTeamOrderRunner(deps = {}) {
       && !terminalSettlementConfirmed
     ) {
       challengeSafety = null;
+      provisionalArchiveSession = null;
       return result;
     }
 
@@ -751,7 +821,7 @@ export function createTeamOrderRunner(deps = {}) {
       if (archiveQuarantined) return false;
       if (!archive) {
         if (archiveCreationAttempted) return false;
-        if (terminalSettlementConfirmed && oneShotArchiveSession) {
+        if (oneShotArchiveSession) {
           archiveCreationAttempted = true;
           archive = oneShotArchiveSession.archive;
           oneShotArchive = true;
@@ -788,9 +858,19 @@ export function createTeamOrderRunner(deps = {}) {
         }
         if (!archive) return false;
         oneShotArchive = typeof archive.commit === "function";
+        const provisionalInitial = provisionalArchiveSession?.initial || {};
+        const firstArchivedOrderNum = pendingArchiveEvents
+          .map((event) => event?.orderNumBefore ?? event?.orderNumAfter)
+          .find((value) => value != null);
         archiveInitial = {
-          trigger: context.trigger || "unknown",
-          initialOrderNum: initialSummary.orderNum,
+          trigger:
+            provisionalInitial.trigger
+            ?? context.trigger
+            ?? "unknown",
+          initialOrderNum:
+            provisionalInitial.initialOrderNum
+            ?? firstArchivedOrderNum
+            ?? initialSummary.orderNum,
           startedAt: identity.startTime,
         };
         if (oneShotArchive && identityKey) {
@@ -800,6 +880,9 @@ export function createTeamOrderRunner(deps = {}) {
             initial: archiveInitial,
             events: pendingArchiveEvents,
           };
+        }
+        if (provisionalArchiveSession?.events === pendingArchiveEvents) {
+          provisionalArchiveSession = null;
         }
       }
       if (!oneShotArchive) queueArchiveWork();
@@ -857,6 +940,19 @@ export function createTeamOrderRunner(deps = {}) {
     }
 
     function append(event) {
+      if (
+        !archive
+        && !oneShotArchiveSession
+        && !provisionalArchiveSession
+      ) {
+        provisionalArchiveSession = {
+          initial: {
+            trigger: context.trigger || "unknown",
+            initialOrderNum: initialSummary.orderNum,
+          },
+          events: pendingArchiveEvents,
+        };
+      }
       const timestampMs = nowMs();
       const timestampedEvent = {
         ...event,
@@ -865,6 +961,23 @@ export function createTeamOrderRunner(deps = {}) {
           ? new Date(timestampMs).toISOString()
           : null,
       };
+      const firstEventOrderNum =
+        timestampedEvent.orderNumBefore
+        ?? timestampedEvent.orderNumAfter
+        ?? null;
+      if (
+        archiveInitial
+        && archiveInitial.initialOrderNum == null
+        && firstEventOrderNum != null
+      ) {
+        archiveInitial = {
+          ...archiveInitial,
+          initialOrderNum: firstEventOrderNum,
+        };
+        if (oneShotArchiveSession?.archive === archive) {
+          oneShotArchiveSession.initial = archiveInitial;
+        }
+      }
       pendingArchiveEvents.push(timestampedEvent);
       ensureArchive();
       publishActiveStatus(null, timestampedEvent);
@@ -1027,6 +1140,9 @@ export function createTeamOrderRunner(deps = {}) {
           status: "success",
           reason: "truth-confirmed",
           ...eventFields(before, after),
+          ...(action === "submit"
+            ? { flowerConsumed: before?.need ?? null }
+            : {}),
         });
       }
       const limitReason = activeLimitReason(after);
@@ -1147,6 +1263,9 @@ export function createTeamOrderRunner(deps = {}) {
         action,
         status: changed ? "success" : "unchanged",
         ...eventFields(before, after),
+        ...(action === "submit" && changed
+          ? { flowerConsumed: before?.need ?? null }
+          : {}),
       });
       return {
         kind: "response",
@@ -1433,8 +1552,11 @@ export function createTeamOrderRunner(deps = {}) {
         event.action === "refresh" && event.status === "success"
       )).length;
       const failedEvents = pendingArchiveEvents.filter((event) => (
-        event.action === "failure"
-        || ["failure", "timeout", "server-rejected"].includes(event.status)
+        event.action !== "inventory-shortage"
+        && (
+          event.action === "failure"
+          || ["failure", "timeout", "server-rejected"].includes(event.status)
+        )
       ));
       const serverOrderNum = currentSummary.orderNum ?? null;
       const completedOrderCount =
@@ -1850,6 +1972,11 @@ export function createTeamOrderRunner(deps = {}) {
           finalSummary.orderNum ?? rewardOrder?.orderNum ?? null;
         const completedOrderCount =
           completedCountFromServerOrderNum(serverOrderNum);
+        const rewardDetails = buildRewardDetails(
+          rewardOrder?.rwd,
+          calculatedReward,
+          context.rewardItemNames,
+        );
         archiveFinishValue = shouldFinishArchive(result.finalReason)
           ? {
               finalStatus: finalStatusFor(result.finalReason),
@@ -1860,6 +1987,7 @@ export function createTeamOrderRunner(deps = {}) {
               reward: {
                 raw: rewardOrder?.rwd ?? null,
                 calculated: calculatedReward,
+                ...rewardDetails,
               },
               stopReason: result.finalReason,
               paidRenewAvailable: result.paidRenewAvailable,
@@ -1878,6 +2006,9 @@ export function createTeamOrderRunner(deps = {}) {
             if (oneShotArchiveSession?.archive === archive) {
               oneShotArchiveSession = null;
             }
+            if (provisionalArchiveSession?.events === pendingArchiveEvents) {
+              provisionalArchiveSession = null;
+            }
           }
         } else {
           archiveCloseRequested = true;
@@ -1894,6 +2025,13 @@ export function createTeamOrderRunner(deps = {}) {
         && !selectEarliestStoredOrder(storedOrdersOf(currentSync), nowMs())
       ) {
         challengeSafety = null;
+      }
+      if (
+        !archive
+        && shouldFinishArchive(result.finalReason)
+        && result.finalReason !== "settlement-pending"
+      ) {
+        provisionalArchiveSession = null;
       }
       const finalSummary = summarize(currentSync, config, context);
       if (

@@ -106,7 +106,7 @@ document.addEventListener("change", (event) => {
     const teamOrderTriggerProtectionEnabled = event.target.checked;
     if (
       !teamOrderTriggerProtectionEnabled
-      && !confirm("关闭 49/99 组团触发保护？下一笔符合条件的免费居民订单可能立即触发 50 秒组团挑战；付费行为仍会永久跳过。")
+      && !confirm("关闭 49/99 组团触发保护？只有双倍金币剩余超过3分钟时才会跨过 49/99 并触发免费组团；否则仍强制保护。付费行为仍会永久跳过。")
     ) {
       event.target.checked = true;
       return;
@@ -116,7 +116,7 @@ document.addEventListener("change", (event) => {
       {
         successMessage: teamOrderTriggerProtectionEnabled
           ? "49/99 组团触发保护已开启，下一次提交决策生效。"
-          : "49/99 组团触发保护已关闭，下一次提交决策生效。",
+          : "49/99 组团触发保护已关闭；双倍金币超过3分钟门禁仍强制生效。",
       },
     ));
     return;
@@ -699,11 +699,11 @@ function renderSummary() {
 
   const resources = [
     ["金币", formatWanNumber(summary?.resources?.goldText)],
-    ["珍珠", summary?.resources?.pearlText],
-    ["花坊币", summary?.resources?.flowerShopCoinText],
-    ["丝绸", summary?.resources?.satinSilkText],
-    ["建材", summary?.resources?.buildingMaterialText],
-    ["元宝", summary?.resources?.yuanbaoText],
+    ["珍珠", formatWanNumber(summary?.resources?.pearlText)],
+    ["花坊币", formatWanNumber(summary?.resources?.flowerShopCoinText)],
+    ["丝绸", formatWanNumber(summary?.resources?.satinSilkText)],
+    ["建材", formatWanNumber(summary?.resources?.buildingMaterialText)],
+    ["元宝", formatWanNumber(summary?.resources?.yuanbaoText)],
   ];
   $("resourceGrid").innerHTML = resources.map(([label, value]) => metric(label, value)).join("");
 
@@ -1165,8 +1165,8 @@ function renderSatinMaterialStats() {
   const satin = specialOrders?.satin || {};
   const decorate = specialOrders?.decorate || {};
   return renderQueueStats([
-    ["丝绸", resources.satinSilkText || state.gardenData?.summary?.satinSilkText],
-    ["建材", resources.buildingMaterialText || state.gardenData?.summary?.buildingMaterialText],
+    ["丝绸", formatWanNumber(resources.satinSilkText || state.gardenData?.summary?.satinSilkText)],
+    ["建材", formatWanNumber(resources.buildingMaterialText || state.gardenData?.summary?.buildingMaterialText)],
     ["丝绸完成", formatOrderCompletion(satin)],
     ["建材完成", formatOrderCompletion(decorate)],
     ["丝绸冷却", formatOrderCooldown(satin)],
@@ -1271,7 +1271,10 @@ function renderArtifactLinks() {
 
 function renderTeamOrders() {
   const profile = currentProfile();
-  const protection = getTeamOrderProtectionView(profile?.settings);
+  const protection = getTeamOrderProtectionView(
+    profile?.settings,
+    state.orderData?.residentBoard,
+  );
   $("teamOrderProtectionControl").innerHTML = profile
     ? `
       <label class="queue-switch team-order-protection-switch" for="teamOrderProtectionToggle">

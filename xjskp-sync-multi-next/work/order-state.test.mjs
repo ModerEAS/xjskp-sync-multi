@@ -502,8 +502,8 @@ test("summarizeOrderFlowerStatus pauses satin and decorate at resident board tri
   }
 });
 
-function syncAtResidentTotal(total) {
-  return {
+function syncAtResidentTotal(total, doubleGoldRemainingMs = null) {
+  const sync = {
     $usrTot: {
       data: { bag: { 23001: 99 } },
       cntMap: {
@@ -519,6 +519,12 @@ function syncAtResidentTotal(total) {
       },
     },
   };
+  if (doubleGoldRemainingMs != null) {
+    sync.videoDouble = {
+      eTime: new Date(NOW + doubleGoldRemainingMs).toISOString(),
+    };
+  }
+  return sync;
 }
 
 test("default trigger protection keeps the 49 and 99 stops", () => {
@@ -535,23 +541,55 @@ test("default trigger protection keeps the 49 and 99 stops", () => {
   }
 });
 
-test("user-disabled trigger protection removes the 49 and 99 stops when capability is ready", () => {
+test("user-disabled trigger protection removes the 49 and 99 stops only above three double-gold minutes", () => {
   for (const total of [49, 99]) {
     const capability = {
       ready: true,
       realValidated: false,
       teamOrderTriggerProtectionEnabled: false,
     };
-    const status = summarizeOrderFlowerStatus(syncAtResidentTotal(total), {
+    const status = summarizeOrderFlowerStatus(syncAtResidentTotal(total, 180_001), {
+      nowMs: NOW,
       teamOrderCapability: capability,
     });
 
     assert.equal(status.residentBoard.completedCount, total);
+    assert.equal(status.residentBoard.teamOrderDoubleGoldReady, true);
+    assert.equal(status.residentBoard.teamOrderEffectiveProtectionEnabled, false);
     assert.equal(status.residentBoard.teamOrderReady, true);
     assert.equal(status.residentBoard.pauseSpecialOrders, false);
     assert.equal(getAutoSubmitOrderActions(status, {
       teamOrderCapability: capability,
     }).length, 2);
+  }
+});
+
+test("three double-gold minutes or less forces the 49 and 99 stops even when protection is disabled", () => {
+  for (const total of [49, 99]) {
+    for (const remainingMs of [null, 179_999, 180_000]) {
+      const capability = {
+        ready: true,
+        realValidated: false,
+        teamOrderTriggerProtectionEnabled: false,
+      };
+      const status = summarizeOrderFlowerStatus(
+        syncAtResidentTotal(total, remainingMs),
+        {
+          nowMs: NOW,
+          teamOrderCapability: capability,
+        },
+      );
+
+      assert.equal(status.residentBoard.completedCount, total);
+      assert.equal(status.residentBoard.teamOrderDoubleGoldReady, false);
+      assert.equal(status.residentBoard.teamOrderEffectiveProtectionEnabled, true);
+      assert.equal(status.residentBoard.teamOrderReady, false);
+      assert.equal(status.residentBoard.pauseSpecialOrders, true);
+      assert.match(status.residentBoard.pauseReasonText, /必须超过3分钟/);
+      assert.deepEqual(getAutoSubmitOrderActions(status, {
+        teamOrderCapability: capability,
+      }), []);
+    }
   }
 });
 
@@ -562,7 +600,8 @@ test("unrelated version and config notices cannot change the user protection set
       realValidated: false,
       teamOrderTriggerProtectionEnabled: protectionEnabled,
     };
-    const status = summarizeOrderFlowerStatus(syncAtResidentTotal(49), {
+    const status = summarizeOrderFlowerStatus(syncAtResidentTotal(49, 180_001), {
+      nowMs: NOW,
       teamOrderCapability: capability,
       gameVersionNotice: { updateAvailable: true },
       staticConfigNotice: { updatedTables: ["c_flower"] },
@@ -853,6 +892,19 @@ test("getAutoSubmitOrderActions submits ordinary resident orders only under resi
     },
   }), []);
   assert.equal(getAutoSubmitOrderActions(protectedStatus, {
+    mainTaskStatus,
+    teamOrderCapability: {
+      ready: true,
+      teamOrderTriggerProtectionEnabled: false,
+    },
+  }).filter((action) => action.kind === "ordinary").length, 0);
+  assert.equal(getAutoSubmitOrderActions({
+    ...protectedStatus,
+    residentBoard: {
+      ...protectedStatus.residentBoard,
+      teamOrderReady: true,
+    },
+  }, {
     mainTaskStatus,
     teamOrderCapability: {
       ready: true,

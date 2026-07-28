@@ -50,6 +50,7 @@ const PALACE_DOUBLE_GOLD_MIN_REMAINING_MS = 60_000;
 const RESIDENT_BOARD_COUNT_TYPE = 105;
 const RESIDENT_BOARD_TEAM_TRIGGER_COUNTS = [50, 100];
 const RESIDENT_BOARD_SPECIAL_ORDER_STOP_COUNTS = RESIDENT_BOARD_TEAM_TRIGGER_COUNTS.map((count) => count - 1);
+const TEAM_ORDER_DOUBLE_GOLD_MIN_REMAINING_MS = 180_000;
 const SPECIAL_ORDER_COUNT_TYPES = {
   satin: 109,
   decorate: 116,
@@ -146,6 +147,14 @@ function getTodayStatistics(sync, nowMs = Date.now()) {
 export function getSpecialOrderCompletionCounts(sync, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
   const statistics = getTodayStatistics(sync, nowMs);
+  const doubleGold = options.doubleGold || getDoubleGoldStatus(sync, nowMs);
+  const teamOrderDoubleGoldRemainingMs = Number(doubleGold.remainingMs) || 0;
+  const teamOrderDoubleGoldReady =
+    doubleGold.active === true
+    && teamOrderDoubleGoldRemainingMs > TEAM_ORDER_DOUBLE_GOLD_MIN_REMAINING_MS;
+  const teamOrderDoubleGoldRemainingText = doubleGold.active
+    ? formatDuration(teamOrderDoubleGoldRemainingMs)
+    : "未开启或已结束";
   const out = {
     sourceRule: "home-popup cntMap count first, business-statistics fallback only; never fallback to order finishCnt and never self-increment",
     homePopupSourcePath: "$usrTot.cntMap[105].tdyCnt + max($usrTot.cntMap[109].tdyCnt - 1, 0) + max($usrTot.cntMap[116].tdyCnt - 1, 0)",
@@ -236,10 +245,24 @@ export function getSpecialOrderCompletionCounts(sync, options = {}) {
     options.teamOrderCapability
       ?.teamOrderTriggerProtectionEnabled !== false;
   const teamOrderReady =
-    teamOrderOfflineReady && !teamOrderTriggerProtectionEnabled;
+    teamOrderOfflineReady
+    && !teamOrderTriggerProtectionEnabled
+    && teamOrderDoubleGoldReady;
+  const teamOrderEffectiveProtectionEnabled =
+    !teamOrderReady;
   const pauseSpecialOrders = !teamOrderReady
     && residentBoardCompletedCount != null
     && RESIDENT_BOARD_SPECIAL_ORDER_STOP_COUNTS.includes(residentBoardCompletedCount);
+  let pauseReasonText = null;
+  if (pauseSpecialOrders) {
+    if (!teamOrderOfflineReady) {
+      pauseReasonText = `居民订单板总数 ${residentBoardCompletedCount}，组团运行能力未就绪，停在 49/99`;
+    } else if (!teamOrderDoubleGoldReady) {
+      pauseReasonText = `居民订单板总数 ${residentBoardCompletedCount}，双倍金币剩余 ${teamOrderDoubleGoldRemainingText}，必须超过3分钟才允许跨过 49/99`;
+    } else {
+      pauseReasonText = `居民订单板总数 ${residentBoardCompletedCount}，49/99 组团触发保护已开启`;
+    }
+  }
   out.residentBoard = {
     completedCount: residentBoardCompletedCount,
     completedCountSource: residentBoardCompletedCountSource,
@@ -258,11 +281,17 @@ export function getSpecialOrderCompletionCounts(sync, options = {}) {
     teamOrderOfflineReady,
     teamOrderRealValidated,
     teamOrderTriggerProtectionEnabled,
+    teamOrderEffectiveProtectionEnabled,
+    teamOrderDoubleGoldReady,
+    teamOrderDoubleGoldMinRemainingMs: TEAM_ORDER_DOUBLE_GOLD_MIN_REMAINING_MS,
+    teamOrderDoubleGoldRemainingMs,
+    teamOrderDoubleGoldRemainingText,
+    teamOrderDoubleGoldReasonText: teamOrderDoubleGoldReady
+      ? "双倍金币剩余超过3分钟"
+      : "双倍金币必须剩余超过3分钟",
     teamOrderReady,
     pauseSpecialOrders,
-    pauseReasonText: pauseSpecialOrders
-      ? `居民订单板总数 ${residentBoardCompletedCount}，暂停丝绸/建材订单`
-      : null,
+    pauseReasonText,
   };
 
   return out;
@@ -1307,12 +1336,7 @@ export function summarizeOrderCustomerStatus(sync, options = {}) {
 export function getAutoSubmitOrderActions(orderStatus, options = {}) {
   const excludeKinds = new Set(options.excludeKinds || []);
   const teamOrderReady =
-    (
-      options.teamOrderCapability?.ready === true
-      && options.teamOrderCapability
-        ?.teamOrderTriggerProtectionEnabled === false
-    )
-    || orderStatus?.residentBoard?.teamOrderReady === true;
+    orderStatus?.residentBoard?.teamOrderReady === true;
   const readyActions = ["satin", "decorate"]
     .filter((kind) => !excludeKinds.has(kind))
     .map((kind) => {

@@ -104,7 +104,7 @@ test("runtime team-order trigger protection reloads the current profile settings
   }
 });
 
-test("ordinary resident preflight cannot bypass the current 49/99 protection capability", async () => {
+test("ordinary resident preflight cannot bypass the current effective 49/99 gate", async () => {
   const { getOrdinaryResidentPreflightActions } = await import(
     `./inspect-garden-dryrun.mjs?ordinary-team-protection=${Date.now()}`
   );
@@ -143,6 +143,21 @@ test("ordinary resident preflight cannot bypass the current 49/99 protection cap
   ), []);
   assert.equal(getOrdinaryResidentPreflightActions(
     orderStatus,
+    mainTaskStatus,
+    {
+      ready: true,
+      teamOrderTriggerProtectionEnabled: false,
+    },
+    { levelUpEnabled: false },
+  ).length, 0);
+  assert.equal(getOrdinaryResidentPreflightActions(
+    {
+      ...orderStatus,
+      residentBoard: {
+        ...orderStatus.residentBoard,
+        teamOrderReady: true,
+      },
+    },
     mainTaskStatus,
     {
       ready: true,
@@ -775,7 +790,6 @@ test("runGardenCycle leaves video waterwheel bucket untouched below threshold", 
         throw new Error(`unexpected iface ${iface}`);
       },
     };
-
     await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", baseSync, 1);
 
     assert.equal(requestLog.some((item) => item.iface === "gs.waterwheel.enter"), true);
@@ -3429,7 +3443,6 @@ test("runGardenCycle generates customer orders before deciding there are no cust
         throw new Error(`unexpected iface ${iface}`);
       },
     };
-
     await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", baseSync, 1);
 
     assert.deepEqual(
@@ -3742,8 +3755,42 @@ test("runGardenCycle keeps refreshed inactive flower art list when customer orde
         throw new Error(`unexpected iface ${iface}`);
       },
     };
+    const teamOrderCapability = {
+      ready: true,
+      enabled: true,
+      realValidated: true,
+      teamOrderTriggerProtectionEnabled: false,
+    };
+    const teamOrderRuntime = {
+      config: {
+        durationSeconds: 50,
+        maxOrderNum: 160,
+        refreshPerSecond: 4,
+        orders: new Map(),
+      },
+      bind() {},
+      capability() {
+        return teamOrderCapability;
+      },
+      async handle(currentSync) {
+        return {
+          syncValue: currentSync,
+          handled: false,
+          finalReason: "idle",
+        };
+      },
+      takeFatalError() {
+        return null;
+      },
+    };
 
-    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", baseSync, 1);
+    await runGardenCycle(
+      withDefaultExperienceLazySync(ws),
+      "test-token",
+      baseSync,
+      1,
+      { teamOrderRuntime },
+    );
 
     assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.finishOrder"), false);
     assert.equal(requestLog.some((item) => item.iface === "gs.flowerArt.makeFlowerArt"), false);
@@ -3754,6 +3801,10 @@ test("runGardenCycle keeps refreshed inactive flower art list when customer orde
     assert.equal(orderStatusJson.customer.config.activeArtCount, 0);
     assert.equal(orderStatusJson.customer.orders[0].status, "inactive-art");
     assert.equal(orderStatusJson.customer.orders[0].actionText, "跳过：花艺未激活");
+    assert.equal(orderStatusJson.residentBoard.teamOrderOfflineReady, true);
+    assert.equal(orderStatusJson.residentBoard.teamOrderRealValidated, true);
+    assert.equal(orderStatusJson.residentBoard.teamOrderTriggerProtectionEnabled, false);
+    assert.equal(orderStatusJson.residentBoard.teamOrderReady, true);
   } finally {
     process.env = oldEnv;
     fs.rmSync(outDir, { recursive: true, force: true });
@@ -4514,6 +4565,10 @@ test("runGardenCycle rechecks a newly enabled 49/99 protection switch before an 
     const requestLog = [];
     const orderSync = {
       ...makeSync({}, 99),
+      videoDouble: {
+        videoCnt: 1,
+        eTime: "2099-01-01T00:00:00.000Z",
+      },
       $usrTot: {
         ...makeSync({}, 99).$usrTot,
         cntMap: {
@@ -4811,6 +4866,93 @@ test("team checkpoint forwards a missing order object so pending settlement can 
     );
 
     assert.deepEqual(checkpointTriggers, ["startup"]);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle consumes a pending team settlement before continuing normal cycle work", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-team-settlement-poll-"));
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "1",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?pending-team-settlement-poll=${Date.now()}`
+    );
+    const baseSync = makeSync({}, 0);
+    const timeline = [];
+    let handleCount = 0;
+    let nowMs = 0;
+    const teamOrderRuntime = {
+      signal: null,
+      bind() {},
+      capability() {
+        return { ready: true, enabled: true };
+      },
+      config: {},
+      async handle(syncValue) {
+        handleCount += 1;
+        timeline.push(`team:${handleCount}`);
+        return {
+          syncValue,
+          handled: true,
+          finalReason:
+            handleCount < 3
+              ? "settlement-pending"
+              : "server-ended",
+        };
+      },
+      takeFatalError() {
+        return null;
+      },
+    };
+    const ws = {
+      async request(iface) {
+        timeline.push(iface);
+        if (iface === "gs.usrLand.refresh") return raw(baseSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({});
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(
+      withDefaultExperienceLazySync(ws),
+      "test-token",
+      baseSync,
+      1,
+      {
+        teamOrderRuntime,
+        teamOrderSettlementPollMs: 25,
+        delayNowFn: () => nowMs,
+        waitFn: async (milliseconds) => {
+          timeline.push(`wait:${milliseconds}`);
+          nowMs += milliseconds;
+        },
+      },
+    );
+
+    assert.equal(handleCount, 3);
+    assert.deepEqual(timeline.slice(0, 7), [
+      "gs.usrLand.refresh",
+      "gs.usr.heartTick",
+      "team:1",
+      "wait:25",
+      "team:2",
+      "wait:25",
+      "team:3",
+    ]);
   } finally {
     process.env = oldEnv;
     fs.rmSync(outDir, { recursive: true, force: true });

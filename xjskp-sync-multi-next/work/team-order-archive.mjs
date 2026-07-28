@@ -261,6 +261,181 @@ function eventDescription(event) {
   );
 }
 
+function actionText(action) {
+  return {
+    accept: "接取订单",
+    submit: "提交订单",
+    refresh: "刷新订单",
+    "inventory-shortage": "库存不足",
+    shortage: "库存不足",
+    settle: "结算奖励",
+    failure: "执行错误",
+    stop: "停止任务",
+    "paid-renew-skipped": "跳过付费续单",
+  }[action] || displayValue(action);
+}
+
+function statusText(status) {
+  return {
+    success: "成功",
+    failure: "失败",
+    timeout: "超时",
+    "server-rejected": "服务端拒绝",
+    unchanged: "状态未变化",
+    pending: "等待确认",
+    skipped: "已跳过",
+    stopped: "已停止",
+  }[status] || displayValue(status);
+}
+
+function descriptionText(event) {
+  const description = eventDescription(event);
+  if (
+    !description
+    && ["inventory-shortage", "shortage"].includes(event?.action)
+  ) {
+    return "库存不足";
+  }
+  return {
+    "paid-resource-disabled": "付费续单已禁用",
+    "user-stopped": "用户停止任务",
+    "request-result-unknown": "请求结果暂无法确认",
+    "truth-confirmed": "已由服务端状态确认",
+    "result-in-doubt": "请求结果等待确认",
+    "unknown-state-limit": "未知状态次数达到上限",
+    "request-limit": "请求次数达到上限",
+    "server-window-ended": "服务端挑战窗口已结束",
+    "server-rejected": "服务端拒绝请求",
+    "server-rejected-recovered": "服务端拒绝后已恢复",
+    settle: "结算奖励",
+    "idempotent-confirmed": "已确认重复结算结果",
+    "request-pending": "请求仍在处理中",
+    "unknown-status": "服务端返回未知状态",
+    "missing-order-config": "缺少当前订单配置",
+    "insufficient-inventory": "库存不足",
+    "runner-error": "组团订单执行异常",
+  }[description] || displayValue(description, "");
+}
+
+function detailResultText(detail) {
+  if (detail.action === "submit" && detail.status === "success") {
+    return "已提交";
+  }
+  if (["inventory-shortage", "shortage"].includes(detail.action)) {
+    return "库存不足";
+  }
+  if (detail.action === "refresh" && detail.status === "success") {
+    return "刷新成功";
+  }
+  return statusText(detail.status);
+}
+
+function consumedFlowerCount(event) {
+  const explicit = Number(event?.flowerConsumed);
+  if (Number.isFinite(explicit) && explicit >= 0) return explicit;
+  if (event?.action !== "submit" || event?.status !== "success") return 0;
+  const before = Number(event?.inventoryBefore);
+  const after = Number(event?.inventoryAfter);
+  if (!Number.isFinite(before) || !Number.isFinite(after)) return 0;
+  return Math.max(0, before - after);
+}
+
+function buildOrderDetails(events = []) {
+  return events
+    .filter((event) => [
+      "submit",
+      "refresh",
+      "inventory-shortage",
+    ].includes(String(event?.action ?? "")))
+    .map((event, index) => ({
+      sequence: index + 1,
+      eventSequence: event.sequence ?? null,
+      timestamp: event.timestamp ?? null,
+      orderNum: event.orderNumBefore ?? event.orderNumAfter ?? null,
+      orderNumAfter: event.orderNumAfter ?? null,
+      flowerId: event.flowerId ?? null,
+      flowerName: event.flowerName ?? null,
+      need: event.need ?? null,
+      inventoryBefore: event.inventoryBefore ?? null,
+      inventoryAfter: event.inventoryAfter ?? null,
+      flowerConsumed: consumedFlowerCount(event),
+      action: event.action ?? null,
+      actionText: actionText(event.action),
+      status: event.status ?? null,
+      statusText: statusText(event.status),
+      submitted:
+        event.action === "submit"
+        && event.status === "success",
+      description: displayValue(eventDescription(event), ""),
+      descriptionText: descriptionText(event),
+    }));
+}
+
+function formatChineseNumericGroup(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return displayValue(value);
+  const [integerPart, fractionPart] = String(numeric).split(".");
+  const sign = integerPart.startsWith("-") ? "-" : "";
+  const digits = sign ? integerPart.slice(1) : integerPart;
+  const grouped = digits.replace(/\B(?=(\d{4})+(?!\d))/g, ",");
+  return `${sign}${grouped}${fractionPart ? `.${fractionPart}` : ""}`;
+}
+
+function rewardDisplayText(reward) {
+  if (Array.isArray(reward?.items) && reward.items.length > 0) {
+    return reward.items
+      .map((item) => (
+        `${displayValue(item.itemName, `物品 #${displayValue(item.itemId)}`)} ${
+          formatChineseNumericGroup(item.displayedAmount ?? item.rawAmount)
+        }`
+      ))
+      .join("；");
+  }
+  if (reward?.displayText) return String(reward.displayText);
+  return displayValue(reward);
+}
+
+const BEIJING_DATE_TIME_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
+function formatBeijingDateTime(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) return displayValue(value);
+  const parts = Object.fromEntries(
+    BEIJING_DATE_TIME_FORMATTER
+      .formatToParts(date)
+      .filter((part) => part.type !== "literal")
+      .map((part) => [part.type, part.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
+}
+
+function formatDuration(milliseconds) {
+  let remainingSeconds = Math.floor(
+    Math.max(0, Number(milliseconds) || 0) / 1_000,
+  );
+  const days = Math.floor(remainingSeconds / 86_400);
+  remainingSeconds %= 86_400;
+  const hours = Math.floor(remainingSeconds / 3_600);
+  remainingSeconds %= 3_600;
+  const minutes = Math.floor(remainingSeconds / 60);
+  const seconds = remainingSeconds % 60;
+  return [
+    days ? `${days}天` : "",
+    hours ? `${hours}小时` : "",
+    minutes ? `${minutes}分` : "",
+    seconds || (!days && !hours && !minutes) ? `${seconds}秒` : "",
+  ].join("");
+}
+
 function summarize(ledger) {
   let successfulSubmissions = 0;
   let shortages = 0;
@@ -295,7 +470,11 @@ function summarize(ledger) {
     if (action === "refresh") {
       refreshes += 1;
     }
-    if (FAILED_STATUSES.has(status)) {
+    if (
+      !["inventory-shortage", "shortage"].includes(action)
+      && event.inventoryShortage !== true
+      && FAILED_STATUSES.has(status)
+    ) {
       failures += 1;
     }
   }
@@ -309,13 +488,13 @@ function summarize(ledger) {
   };
 }
 
-function renderHtml(ledger) {
+export function renderTeamOrderArchiveHtml(ledger) {
   const summary = summarize(ledger);
   const startedMs = Date.parse(ledger.startedAt);
   const finishedMs = ledger.finishedAt ? Date.parse(ledger.finishedAt) : NaN;
   const duration =
     Number.isFinite(startedMs) && Number.isFinite(finishedMs)
-      ? `${Math.max(0, finishedMs - startedMs)} ms`
+      ? formatDuration(finishedMs - startedMs)
       : "进行中";
   const account = ledger.label
     ? `${displayValue(ledger.label)} (${displayValue(ledger.uid)})`
@@ -332,18 +511,17 @@ function renderHtml(ledger) {
           : `${displayValue(event.flowerName)} (#${displayValue(event.flowerId)})`;
       return `<tr>
         <td>${escapeHtml(event.sequence)}</td>
-        <td>${escapeHtml(displayValue(event.timestamp))}</td>
+        <td>${escapeHtml(formatBeijingDateTime(event.timestamp))}</td>
         <td>${escapeHtml(orderProgress)}</td>
         <td>${escapeHtml(flower)}</td>
         <td>${escapeHtml(displayValue(event.need))}</td>
         <td>${escapeHtml(displayValue(event.inventoryBefore))}</td>
-        <td>${escapeHtml(displayValue(event.action))}</td>
-        <td>${escapeHtml(displayValue(event.status))}</td>
-        <td>${escapeHtml(displayValue(eventDescription(event), ""))}</td>
+        <td>${escapeHtml(actionText(event.action))}</td>
+        <td>${escapeHtml(statusText(event.status))}</td>
+        <td>${escapeHtml(descriptionText(event))}</td>
       </tr>`;
     })
     .join("\n");
-
   const item = (label, value) =>
     `<dt>${label}</dt><dd>${escapeHtml(displayValue(value))}</dd>`;
 
@@ -374,8 +552,11 @@ function renderHtml(ledger) {
     ${item("账号", account)}
     ${item("区服", ledger.serverIdx)}
     ${item("触发来源", ledger.trigger)}
-    ${item("开始时间", ledger.startedAt)}
-    ${item("结束时间", ledger.finishedAt)}
+    ${item("开始时间", formatBeijingDateTime(ledger.startedAt))}
+    ${item(
+      "结束时间",
+      ledger.finishedAt ? formatBeijingDateTime(ledger.finishedAt) : "进行中",
+    )}
     ${item("持续时间", duration)}
     ${item("初始订单号", ledger.initialOrderNum)}
     ${item("服务端最终订单号", ledger.serverOrderNum ?? ledger.finalOrderNum)}
@@ -386,7 +567,7 @@ function renderHtml(ledger) {
     ${item("失败次数", summary.failures)}
     ${item("累计消耗鲜花", summary.flowersConsumed)}
     ${item("最终倍率", ledger.multiplier)}
-    ${item("奖励", ledger.reward)}
+    ${item("奖励", rewardDisplayText(ledger.reward))}
     ${item("最终状态", ledger.finalStatus)}
     ${item("停止原因", ledger.stopReason)}
     ${item(
@@ -398,6 +579,7 @@ function renderHtml(ledger) {
           : "否",
     )}
   </dl>
+  <h2>完整操作流水</h2>
   <table>
     <thead>
       <tr><th>序号</th><th>时间</th><th>订单进度</th><th>花朵</th><th>数量</th><th>提交前库存</th><th>操作</th><th>状态</th><th>说明</th></tr>
@@ -471,6 +653,7 @@ export function createTeamOrderArchive(options = {}) {
   function writeJsonSnapshot() {
     const revision = ledgerRevision;
     const snapshot = jsonSafeSnapshot(ledger);
+    snapshot.orderDetails = buildOrderDetails(snapshot.events);
     const content = `${JSON.stringify(snapshot, null, 2)}\n`;
     const current = jsonWriteTail
       .catch(() => {})
@@ -512,7 +695,10 @@ export function createTeamOrderArchive(options = {}) {
         if (!persistedLedger) {
           return;
         }
-        await atomicWrite(htmlPath(), renderHtml(persistedLedger));
+        await atomicWrite(
+          htmlPath(),
+          renderTeamOrderArchiveHtml(persistedLedger),
+        );
       } catch (error) {
         recordArchiveError(error);
         await writeJsonSnapshot().catch(() => {});
@@ -786,6 +972,7 @@ export function createTeamOrderArchive(options = {}) {
         paidRenewSkipped: result.paidRenewSkipped === true,
         htmlFile,
         events,
+        orderDetails: buildOrderDetails(events),
         archiveErrors: [],
       };
 
@@ -795,7 +982,7 @@ export function createTeamOrderArchive(options = {}) {
       );
       await atomicWrite(
         path.join(archiveDir, htmlFile),
-        renderHtml(committedLedger),
+        renderTeamOrderArchiveHtml(committedLedger),
       );
 
       ledger = committedLedger;

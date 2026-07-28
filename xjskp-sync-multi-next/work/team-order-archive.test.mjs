@@ -222,7 +222,27 @@ test("commit writes the completed JSON and HTML once without active-challenge fi
         serverOrderNum: 2,
         completedOrderCount: 1,
         multiplier: 1.2,
-        reward: { 11: 12000, 2: 9600 },
+        reward: {
+          raw: { 11: 2_000, 2: 1_600 },
+          calculated: {
+            displayed: { 11: 481_700, 2: 644_600 },
+          },
+          items: [
+            {
+              itemId: 2,
+              itemName: "经验",
+              rawAmount: 1_600,
+              displayedAmount: 644_600,
+            },
+            {
+              itemId: 11,
+              itemName: "金币",
+              rawAmount: 2_000,
+              displayedAmount: 481_700,
+            },
+          ],
+          displayText: "经验 644,600；金币 481,700",
+        },
         stopReason: "server-ended",
         paidRenewAvailable: true,
         paidRenewSkipped: true,
@@ -244,10 +264,128 @@ test("commit writes the completed JSON and HTML once without active-challenge fi
     assert.equal(ledger.paidRenewAvailable, true);
     assert.equal(ledger.paidRenewSkipped, true);
     assert.equal(ledger.paidRenew, false);
+    assert.deepEqual(ledger.orderDetails, [{
+      sequence: 1,
+      eventSequence: 1,
+      timestamp: "2026-07-24T00:00:00.250Z",
+      orderNum: 1,
+      orderNumAfter: 2,
+      flowerId: 23001,
+      flowerName: "白百合",
+      need: 15,
+      inventoryBefore: 20,
+      inventoryAfter: 5,
+      flowerConsumed: 15,
+      action: "submit",
+      actionText: "提交订单",
+      status: "success",
+      statusText: "成功",
+      submitted: true,
+      description: "",
+      descriptionText: "",
+    }]);
     const html = await fs.readFile(htmlTarget, "utf8");
     assert.match(html, /完成订单数/);
     assert.match(html, />1</);
     assert.match(html, /检测到并已跳过/);
+    assert.doesNotMatch(html, /每轮订单与提交明细/);
+    assert.doesNotMatch(html, /<th>处理后库存<\/th>/);
+    assert.match(
+      html,
+      /<dt>开始时间<\/dt><dd>2026-07-24 08:00:00<\/dd>/,
+    );
+    assert.match(html, /<td>2026-07-24 08:00:00<\/td>/);
+    assert.match(html, /<dt>持续时间<\/dt><dd>0秒<\/dd>/);
+    assert.doesNotMatch(html, /2026-07-24T00:00:00/);
+    assert.match(html, /白百合/);
+    assert.match(html, /经验 64,4600；金币 48,1700/);
+    assert.doesNotMatch(html, /经验 644,600；金币 481,700/);
+    assert.match(html, /<td>提交订单<\/td>/);
+    assert.match(html, /<td>成功<\/td>/);
+  });
+});
+
+test("inventory shortage stays separate from errors in the completed archive summary", async () => {
+  await withTempDir("team-order-shortage-summary-", async (statusDir) => {
+    const options = archiveOptions(statusDir);
+    const archive = createTeamOrderArchive(options);
+    await archive.commit({
+      initial: {
+        trigger: "resident-board-50",
+        initialOrderNum: 1,
+        startedAt: "2026-07-24T00:00:00.000Z",
+      },
+      events: [
+        {
+          action: "submit",
+          status: "success",
+          flowerId: 23001,
+          flowerName: "白百合",
+          need: 15,
+          inventoryBefore: 20,
+          inventoryAfter: 5,
+          flowerConsumed: 15,
+          orderNumBefore: 1,
+          orderNumAfter: 2,
+        },
+        {
+          action: "inventory-shortage",
+          status: "failure",
+          inventoryShortage: true,
+          flowerId: 23002,
+          flowerName: "粉玫瑰",
+          need: 30,
+          inventoryBefore: 10,
+          inventoryAfter: 10,
+          orderNumBefore: 2,
+          orderNumAfter: 2,
+        },
+        {
+          action: "refresh",
+          status: "success",
+          flowerId: 23002,
+          flowerName: "粉玫瑰",
+          need: 30,
+          inventoryBefore: 10,
+          inventoryAfter: 18,
+          orderNumBefore: 2,
+          orderNumAfter: 2,
+        },
+      ],
+      result: {
+        finalStatus: "completed",
+        finalOrderNum: 3,
+        serverOrderNum: 3,
+        completedOrderCount: 2,
+        multiplier: 1,
+        reward: null,
+        stopReason: "server-ended",
+      },
+    });
+
+    const ledger = await readLedger(statusDir, options.runId);
+    const html = await fs.readFile(
+      path.join(statusDir, "team-orders", ledger.htmlFile),
+      "utf8",
+    );
+    assert.match(html, /<dt>成功提交<\/dt><dd>1<\/dd>/);
+    assert.match(html, /<dt>库存不足<\/dt><dd>1<\/dd>/);
+    assert.match(html, /<dt>刷新次数<\/dt><dd>1<\/dd>/);
+    assert.match(html, /<dt>失败次数<\/dt><dd>0<\/dd>/);
+    assert.match(html, /<dt>累计消耗鲜花<\/dt><dd>15<\/dd>/);
+    assert.equal(ledger.orderDetails.length, 3);
+    assert.equal(ledger.orderDetails[1].actionText, "库存不足");
+    assert.equal(ledger.orderDetails[1].statusText, "失败");
+    assert.equal(ledger.orderDetails[1].descriptionText, "库存不足");
+    assert.doesNotMatch(html, /<th>处理结果<\/th>/);
+    assert.match(
+      html,
+      /<th>操作<\/th><th>状态<\/th><th>说明<\/th>/,
+    );
+    assert.match(html, /<td>刷新订单<\/td>/);
+    assert.match(html, /<td>库存不足<\/td>/);
+    assert.doesNotMatch(html, /<td>inventory-shortage<\/td>/);
+    assert.doesNotMatch(html, /<td>insufficient-inventory<\/td>/);
   });
 });
 
@@ -291,8 +429,8 @@ test("each append atomically writes JSON and schedules one 225ms HTML refresh", 
     fakeTimers.timers[0].callback();
     await archive.flush();
     const htmlWrites = writes.filter(({ content }) => content.startsWith("<!doctype html>"));
-    assert.ok(htmlWrites.some(({ content }) => content.includes("submit")));
-    assert.ok(htmlWrites.some(({ content }) => content.includes("refresh")));
+    assert.ok(htmlWrites.some(({ content }) => content.includes("提交订单")));
+    assert.ok(htmlWrites.some(({ content }) => content.includes("刷新订单")));
   });
 });
 
@@ -336,7 +474,7 @@ test("finish and flush are idempotent and force the final HTML after queued appe
     );
     assert.match(html, /completed/);
     assert.match(html, /server-ended/);
-    assert.match(html, /submit/);
+    assert.match(html, /提交订单/);
   });
 });
 
@@ -482,7 +620,7 @@ test("self-contained HTML escapes every rendered dynamic field and includes summ
     assert.match(html, /成功提交<\/dt><dd>1/);
     assert.match(html, /库存不足<\/dt><dd>1/);
     assert.match(html, /刷新次数<\/dt><dd>1/);
-    assert.match(html, /失败次数<\/dt><dd>1/);
+    assert.match(html, /失败次数<\/dt><dd>0/);
     assert.match(html, /累计消耗鲜花<\/dt><dd>15/);
     assert.match(html, /付费续单<\/dt><dd>否/);
   });
@@ -525,7 +663,7 @@ test("an HTML write failure is recorded and later append plus flush still succee
       path.join(statusDir, "team-orders", ledger.htmlFile),
       "utf8",
     );
-    assert.match(html, /submit/);
+    assert.match(html, /提交订单/);
   });
 });
 

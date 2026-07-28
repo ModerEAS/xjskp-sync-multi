@@ -99,6 +99,37 @@ test("listTeamOrderArtifacts keeps an unknown server order number unknown", asyn
   assert.equal(page.items[0].completedOrderCount, null);
 });
 
+test("listTeamOrderArtifacts does not count an inventory shortage as an error", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "team-order-artifacts-shortage-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const runId = "888888888888888888888888";
+  await writeFile(path.join(dir, `${runId}.json`), JSON.stringify({
+    runId,
+    profileId: "p1",
+    startedAt: "2026-07-24T00:00:00.000Z",
+    finishedAt: "2026-07-24T00:01:00.000Z",
+    finalStatus: "completed",
+    htmlFile: `team-order-20260724T000000000Z-${runId}.html`,
+    events: [
+      {
+        action: "inventory-shortage",
+        status: "failure",
+        inventoryShortage: true,
+      },
+      {
+        action: "refresh",
+        status: "success",
+      },
+    ],
+  }), "utf8");
+
+  const page = await listTeamOrderArtifacts(dir);
+
+  assert.equal(page.items[0].refreshedCount, 1);
+  assert.equal(page.items[0].inventoryShortageCount, 1);
+  assert.equal(page.items[0].errorCount, 0);
+});
+
 test("listTeamOrderArtifacts never links mismatched JSON ledger and HTML identities", async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), "team-order-artifacts-identity-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

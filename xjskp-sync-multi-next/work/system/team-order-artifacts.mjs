@@ -143,8 +143,13 @@ function summarizeEvents(events) {
       event?.action === "refresh" && event?.status === "success"
     )).length,
     errorCount: source.filter((event) => (
-      event?.action === "failure"
-      || ["failure", "timeout", "server-rejected"].includes(event?.status)
+      event?.action !== "inventory-shortage"
+      && event?.action !== "shortage"
+      && event?.inventoryShortage !== true
+      && (
+        event?.action === "failure"
+        || ["failure", "timeout", "server-rejected"].includes(event?.status)
+      )
     )).length,
     inventoryShortageCount: source.filter((event) => (
       event?.action === "inventory-shortage"
