@@ -17,6 +17,13 @@ export const MATERIAL_SHOP_IFACES = {
 
 const DEFAULT_STATIC_CONFIG_PATH = getDefaultStaticConfigPath();
 const MATERIAL_SHOP_TABLE = "c_shop_cultivate";
+export const DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_START = "23:50";
+export const DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_END = "24:00";
+export const MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO_OPTIONS = Object.freeze([
+  0, 1, 2, 4, 8, 12, 16,
+]);
+export const DEFAULT_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO = 4;
+export const HARD_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO = 16;
 
 const materialShopConfigCache = new Map();
 
@@ -24,6 +31,175 @@ function toNumber(value, fallback = 0) {
   if (value == null || value === "") return fallback;
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
+}
+
+function hasOwn(source, key) {
+  return source != null && Object.prototype.hasOwnProperty.call(source, key);
+}
+
+function getExplicitYuanbaoCount(source) {
+  const roots = [
+    source?.$usrTot?.data,
+    source?.$usrTot?.usr,
+    source?.usrTot?.data,
+    source?.usrTot?.usr,
+    source?.usr,
+  ];
+  for (const root of roots) {
+    if (!root || typeof root !== "object") continue;
+    if (hasOwn(root, "dmd")) return toNumber(root.dmd, null);
+    for (const bag of [root.bag, root.oi?.bd]) {
+      if (hasOwn(bag, ITEM_IDS.YUANBAO)) {
+        return toNumber(bag[ITEM_IDS.YUANBAO], null);
+      }
+      if (hasOwn(bag, String(ITEM_IDS.YUANBAO))) {
+        return toNumber(bag[String(ITEM_IDS.YUANBAO)], null);
+      }
+    }
+  }
+  return null;
+}
+
+export function calculateMaterialShopRefreshCost(manualRefreshCount) {
+  const count = Math.max(0, Math.floor(toNumber(manualRefreshCount, 0)));
+  if (count < 3) return 0;
+  if (count < 7) return 2 ** (count - 3);
+  return Math.min(4 * count - 16, 20);
+}
+
+function parseClockMinute(value, { allowEndOfDay = false } = {}) {
+  const text = String(value ?? "").trim();
+  const match = /^(\d{1,2}):(\d{2})$/.exec(text);
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (allowEndOfDay && hour === 24 && minute === 0) return 24 * 60;
+  if (!Number.isInteger(hour) || !Number.isInteger(minute)) return null;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return hour * 60 + minute;
+}
+
+function getRefreshWindowStatus(options = {}) {
+  const now = options.now instanceof Date
+    ? options.now
+    : new Date(options.nowMs ?? Date.now());
+  const windowStart = options.windowStart ?? DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_START;
+  const windowEnd = options.windowEnd ?? DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_END;
+  const startMinute = parseClockMinute(windowStart);
+  const endMinute = parseClockMinute(windowEnd, { allowEndOfDay: true });
+  const valid = startMinute != null
+    && endMinute != null
+    && startMinute < endMinute
+    && endMinute <= 24 * 60;
+  const currentMinute = now.getHours()
+    * 60
+    + now.getMinutes()
+    + now.getSeconds() / 60
+    + now.getMilliseconds() / 60_000;
+  return {
+    valid,
+    withinWindow: valid && currentMinute >= startMinute && currentMinute < endMinute,
+    windowStart: String(windowStart),
+    windowEnd: String(windowEnd),
+    currentMinute,
+  };
+}
+
+export function getMaterialShopMidnightRefreshPlan(sync, options = {}) {
+  const enabled = options.enabled === true;
+  const config = safeLoadMaterialShopConfig(options);
+  const shopState = sync?.shopCultivate || {};
+  const manualRefreshCount = Math.max(0, Math.floor(toNumber(shopState.mrCount, 0)));
+  const freeRefreshTimes = Math.max(0, Math.floor(toNumber(config.freeRefreshTimes, 0)));
+  const remainingFreeRefreshTimes = Math.max(0, freeRefreshTimes - manualRefreshCount);
+  const nextRefreshCostYuanbao = calculateMaterialShopRefreshCost(manualRefreshCount);
+  const maxCostYuanbaoRaw = toNumber(
+    options.maxCostYuanbao,
+    DEFAULT_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO,
+  );
+  const maxCostYuanbao = Number.isFinite(maxCostYuanbaoRaw) && maxCostYuanbaoRaw >= 0
+    ? Math.min(maxCostYuanbaoRaw, HARD_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO)
+    : DEFAULT_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO;
+  const yuanbaoCount = getGardenResourceStatus(sync).yuanbao.count;
+  const window = getRefreshWindowStatus(options);
+  const refreshKind = remainingFreeRefreshTimes > 0 ? "free" : "paid";
+
+  let reason = "ready";
+  if (!enabled) reason = "disabled";
+  else if (!sync?.shopCultivate) reason = "shop-state-missing";
+  else if (!window.valid) reason = "invalid-window";
+  else if (!window.withinWindow) reason = "outside-window";
+  else if (nextRefreshCostYuanbao > maxCostYuanbao) reason = "refresh-cost-limit-reached";
+  else if (nextRefreshCostYuanbao > 0 && yuanbaoCount < nextRefreshCostYuanbao) reason = "yuanbao-insufficient";
+
+  return {
+    enabled,
+    shouldRefresh: reason === "ready",
+    reason,
+    refreshKind,
+    manualRefreshCount,
+    freeRefreshTimes,
+    remainingFreeRefreshTimes,
+    nextRefreshCostYuanbao,
+    maxCostYuanbao,
+    yuanbaoCount,
+    ...window,
+  };
+}
+
+export function verifyMaterialShopRefreshOutcome({
+  beforeSync,
+  afterSync,
+  refreshValue,
+  enterValue,
+  expectedCostYuanbao,
+} = {}) {
+  const beforeManualRefreshCount = Math.max(
+    0,
+    Math.floor(toNumber(beforeSync?.shopCultivate?.mrCount, 0)),
+  );
+  const afterManualRefreshCount = Math.max(
+    0,
+    Math.floor(toNumber(afterSync?.shopCultivate?.mrCount, 0)),
+  );
+  const beforeYuanbao = getGardenResourceStatus(beforeSync).yuanbao.count;
+  const afterYuanbao = getGardenResourceStatus(afterSync).yuanbao.count;
+  const expectedCost = Math.max(0, toNumber(expectedCostYuanbao, 0));
+  const explicitAfterYuanbao = getExplicitYuanbaoCount(enterValue)
+    ?? getExplicitYuanbaoCount(refreshValue);
+  const actualSpentYuanbao = beforeYuanbao - afterYuanbao;
+  const base = {
+    confirmed: false,
+    reason: null,
+    beforeManualRefreshCount,
+    afterManualRefreshCount,
+    beforeYuanbao,
+    afterYuanbao,
+    actualSpentYuanbao,
+    charged: actualSpentYuanbao > 0,
+  };
+
+  if (afterManualRefreshCount !== beforeManualRefreshCount + 1) {
+    return { ...base, reason: "manual-refresh-count-not-confirmed" };
+  }
+  if (expectedCost > 0 && explicitAfterYuanbao == null) {
+    return { ...base, reason: "paid-balance-not-confirmed" };
+  }
+  if (actualSpentYuanbao < 0) {
+    return { ...base, reason: "yuanbao-delta-invalid" };
+  }
+  if (actualSpentYuanbao !== 0 && actualSpentYuanbao !== expectedCost) {
+    return { ...base, reason: "yuanbao-cost-mismatch" };
+  }
+  return {
+    ...base,
+    confirmed: true,
+    reason: actualSpentYuanbao > 0
+      ? "paid-refresh-confirmed"
+      : expectedCost > 0
+        ? "extra-free-refresh-confirmed"
+        : "free-refresh-confirmed",
+  };
 }
 
 function getMapValue(map, key) {
@@ -128,6 +304,8 @@ function getRefreshStatus(shopState = {}, config = {}, nowMs = Date.now()) {
   const intervalMs = toNumber(config.autoRefreshSeconds, 0) * 1000;
   const nextRefreshMs = lastRefreshMs && intervalMs ? lastRefreshMs + intervalMs : 0;
   const remainingMs = nextRefreshMs ? Math.max(0, nextRefreshMs - nowMs) : null;
+  const manualRefreshCount = Math.max(0, Math.floor(toNumber(shopState.mrCount, 0)));
+  const freeRefreshTimes = Math.max(0, Math.floor(toNumber(config.freeRefreshTimes, 0)));
   return {
     lastRefreshTime: shopState.larTime || null,
     lastRefreshTimeText: formatDateTime(shopState.larTime),
@@ -136,8 +314,10 @@ function getRefreshStatus(shopState = {}, config = {}, nowMs = Date.now()) {
     nextRefreshText: nextRefreshMs ? formatDateTime(nextRefreshMs) : "-",
     remainingMs,
     remainingText: remainingMs == null ? "-" : formatDuration(remainingMs),
-    manualRefreshCount: toNumber(shopState.mrCount, 0),
-    freeRefreshTimes: config.freeRefreshTimes ?? 0,
+    manualRefreshCount,
+    freeRefreshTimes,
+    remainingFreeRefreshTimes: Math.max(0, freeRefreshTimes - manualRefreshCount),
+    nextRefreshCostYuanbao: calculateMaterialShopRefreshCost(manualRefreshCount),
   };
 }
 

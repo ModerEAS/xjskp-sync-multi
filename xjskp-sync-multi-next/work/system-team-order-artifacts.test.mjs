@@ -99,6 +99,85 @@ test("listTeamOrderArtifacts keeps an unknown server order number unknown", asyn
   assert.equal(page.items[0].completedOrderCount, null);
 });
 
+test("listTeamOrderArtifacts keeps paid-renew rounds separate and defaults legacy ledgers to ordinary", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "team-order-artifacts-paid-renew-split-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const records = [
+    {
+      runId: "101010101010101010101010",
+      startedAt: "2026-08-02T02:00:00.000Z",
+      finishedAt: "2026-08-02T02:01:00.000Z",
+      paidRenew: false,
+      events: [
+        { action: "submit", status: "success" },
+        { action: "refresh", status: "success" },
+      ],
+      reward: { calculated: { displayed: { 2: 8_100, 11: 10_200 } } },
+    },
+    {
+      runId: "202020202020202020202020",
+      startedAt: "2026-08-02T02:02:00.000Z",
+      finishedAt: "2026-08-02T02:03:00.000Z",
+      paidRenew: true,
+      events: [
+        { action: "paid-renew", status: "success" },
+        { action: "submit", status: "success" },
+        { action: "submit", status: "success" },
+      ],
+      reward: { calculated: { displayed: { 2: 8_300, 11: 10_400 } } },
+    },
+    {
+      runId: "303030303030303030303030",
+      startedAt: "2026-08-02T01:00:00.000Z",
+      finishedAt: "2026-08-02T01:01:00.000Z",
+      events: [],
+      reward: { calculated: { displayed: { 2: 100, 11: 200 } } },
+    },
+  ];
+  for (const record of records) {
+    const fileTimestamp = record.startedAt
+      .replaceAll("-", "")
+      .replaceAll(":", "")
+      .replace(".", "");
+    await writeFile(path.join(dir, `${record.runId}.json`), JSON.stringify({
+      ...record,
+      profileId: "p1",
+      finalStatus: "completed",
+      htmlFile: `team-order-${fileTimestamp}-${record.runId}.html`,
+    }), "utf8");
+  }
+
+  const page = await listTeamOrderArtifacts(dir);
+  const ordinary = page.items.find((item) => item.runId === records[0].runId);
+  const renewed = page.items.find((item) => item.runId === records[1].runId);
+  const legacy = page.items.find((item) => item.runId === records[2].runId);
+
+  assert.equal(page.total, 3);
+  assert.deepEqual({
+    submittedCount: ordinary.submittedCount,
+    refreshedCount: ordinary.refreshedCount,
+    reward: ordinary.reward.calculated.displayed,
+    paidRenew: ordinary.paidRenew,
+  }, {
+    submittedCount: 1,
+    refreshedCount: 1,
+    reward: { 2: 8_100, 11: 10_200 },
+    paidRenew: false,
+  });
+  assert.deepEqual({
+    submittedCount: renewed.submittedCount,
+    refreshedCount: renewed.refreshedCount,
+    reward: renewed.reward.calculated.displayed,
+    paidRenew: renewed.paidRenew,
+  }, {
+    submittedCount: 2,
+    refreshedCount: 0,
+    reward: { 2: 8_300, 11: 10_400 },
+    paidRenew: true,
+  });
+  assert.equal(legacy.paidRenew, false);
+});
+
 test("listTeamOrderArtifacts does not count an inventory shortage as an error", async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), "team-order-artifacts-shortage-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -120,14 +199,55 @@ test("listTeamOrderArtifacts does not count an inventory shortage as an error", 
         action: "refresh",
         status: "success",
       },
+      {
+        action: "protected-flower",
+        status: "skipped",
+      },
     ],
   }), "utf8");
 
   const page = await listTeamOrderArtifacts(dir);
 
   assert.equal(page.items[0].refreshedCount, 1);
+  assert.equal(page.items[0].skippedCount, 1);
   assert.equal(page.items[0].inventoryShortageCount, 1);
   assert.equal(page.items[0].errorCount, 0);
+});
+
+test("listTeamOrderArtifacts sorts completed records by finished time", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "team-order-artifacts-finished-sort-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const records = [
+    {
+      runId: "121212121212121212121212",
+      startedAt: "2026-07-30T01:00:00.000Z",
+      finishedAt: "2026-07-30T01:02:00.000Z",
+    },
+    {
+      runId: "343434343434343434343434",
+      startedAt: "2026-07-30T00:30:00.000Z",
+      finishedAt: "2026-07-30T01:03:00.000Z",
+    },
+  ];
+  for (const record of records) {
+    const fileTimestamp = record.startedAt
+      .replaceAll("-", "")
+      .replaceAll(":", "")
+      .replace(".", "");
+    await writeFile(path.join(dir, `${record.runId}.json`), JSON.stringify({
+      ...record,
+      profileId: "p1",
+      finalStatus: "completed",
+      htmlFile: `team-order-${fileTimestamp}-${record.runId}.html`,
+    }), "utf8");
+  }
+
+  const page = await listTeamOrderArtifacts(dir);
+
+  assert.deepEqual(page.items.map((item) => item.runId), [
+    "343434343434343434343434",
+    "121212121212121212121212",
+  ]);
 });
 
 test("listTeamOrderArtifacts never links mismatched JSON ledger and HTML identities", async (t) => {
@@ -250,45 +370,54 @@ test("system UI clears p1 and keeps it cleared when p2 team orders fail", async 
   assert.match(document.getElementById("selectedProfileLabel").textContent, /P2/);
 });
 
-test("system UI page changes replace only list items and keep account summaries", async (t) => {
-  const current = teamOrderItem("p1", "account-current", null);
-  const recent = teamOrderItem("p1", "account-recent", "2026-07-24T00:01:00.000Z");
+test("system UI hides unfinished and older records while rendering the recent compact fields", async (t) => {
+  const recentTime = new Date(Date.now() - 60_000);
+  const oldTime = new Date(recentTime);
+  oldTime.setDate(oldTime.getDate() - 7);
+  const recent = {
+    ...teamOrderItem("p1", "account-recent", recentTime.toISOString()),
+    submittedCount: 76,
+    refreshedCount: 45,
+    skippedCount: 2,
+    reward: {
+      calculated: {
+        displayed: {
+          2: 697630,
+          11: 497910,
+        },
+      },
+    },
+  };
   const harness = await createUiHarness(t, {
     bootTeamOrders: {
       page: 1,
-      pageSize: 20,
-      total: 21,
-      items: [current, recent],
-      summary: { current, recent },
+      pageSize: 50,
+      total: 3,
+      items: [
+        teamOrderItem("p1", "unfinished", null),
+        recent,
+        teamOrderItem("p1", "too-old", oldTime.toISOString()),
+      ],
+      summary: { current: null, recent },
     },
   });
-  const { document, pending } = harness;
-  assert.match(document.getElementById("teamOrderCurrent").innerHTML, /account-current/);
-  assert.match(document.getElementById("teamOrderRecent").innerHTML, /account-recent/);
-  harness.startRace();
-
-  document.getElementById("teamOrderNextButton").click();
-  await flushTasks();
-  const pageTwoItem = teamOrderItem("p1", "page-two-item", null);
-  const wrongSummary = teamOrderItem("p1", "wrong-page-summary", null);
-  pending.get("p1:team-orders:2").resolve(jsonResponse({
-    page: 2,
-    pageSize: 20,
-    total: 21,
-    items: [pageTwoItem],
-    summary: { current: wrongSummary, recent: null },
-  }));
-  await flushTasks();
-
-  assert.match(document.getElementById("teamOrderArchiveList").innerHTML, /page-two-item/);
-  assert.match(document.getElementById("teamOrderCurrent").innerHTML, /account-current/);
-  assert.match(document.getElementById("teamOrderRecent").innerHTML, /account-recent/);
-  assert.doesNotMatch(document.getElementById("teamOrderCurrent").innerHTML, /wrong-page-summary|page-two-item/);
+  const html = harness.document.getElementById("teamOrderArchiveList").innerHTML;
+  assert.match(html, /team-order-card-heading[\s\S]*<time[^>]*>[^<]+<\/time>[\s\S]*>详情<\/a>/);
+  assert.doesNotMatch(html, /完成时间/);
+  assert.match(html, /提交[\s\S]*76/);
+  assert.match(html, /刷新[\s\S]*45/);
+  assert.match(html, /跳过[\s\S]*2/);
+  assert.match(html, /经验[\s\S]*69,7630/);
+  assert.match(html, /金币[\s\S]*49,7910/);
+  assert.match(html, /href="\/artifacts\/p1\/team-orders\/team-order-20260724T000000000Z-aaaaaaaaaaaaaaaaaaaaaaaa\.html"/);
+  assert.match(html, /target="_blank"[^>]*>详情<\/a>/);
+  assert.doesNotMatch(html, /unfinished|too-old|打开 HTML/);
+  assert.match(harness.document.getElementById("teamOrderPageText").textContent, /最近 7 天 · 1 条/);
 });
 
 test("system UI renders the calculated final reward stored by team-order archives", async (t) => {
   const recent = {
-    ...teamOrderItem("p1", "rewarded-run", "2026-07-24T00:01:00.000Z"),
+    ...teamOrderItem("p1", "rewarded-run", new Date(Date.now() - 60_000).toISOString()),
     reward: {
       calculated: {
         displayed: {
@@ -308,9 +437,59 @@ test("system UI renders the calculated final reward stored by team-order archive
     },
   });
 
-  const html = harness.document.getElementById("teamOrderRecent").innerHTML;
-  assert.match(html, /金币 456/);
-  assert.match(html, /经验 123/);
+  const html = harness.document.getElementById("teamOrderArchiveList").innerHTML;
+  assert.match(html, /经验[\s\S]*123/);
+  assert.match(html, /金币[\s\S]*456/);
+});
+
+test("system UI renders ordinary and paid-renew rounds as two cards with independent values", async (t) => {
+  const finishedAt = new Date(Date.now() - 60_000).toISOString();
+  const ordinary = {
+    ...teamOrderItem("p1", "ordinary-round", finishedAt),
+    paidRenew: false,
+    submittedCount: 1,
+    refreshedCount: 2,
+    skippedCount: 3,
+    reward: { calculated: { displayed: { 2: 8_100, 11: 10_200 } } },
+  };
+  const renewed = {
+    ...teamOrderItem("p1", "paid-renew-round", new Date(Date.parse(finishedAt) + 1_000).toISOString()),
+    paidRenew: true,
+    submittedCount: 4,
+    refreshedCount: 5,
+    skippedCount: 6,
+    reward: { calculated: { displayed: { 2: 8_300, 11: 10_400 } } },
+  };
+  const harness = await createUiHarness(t, {
+    bootTeamOrders: {
+      page: 1,
+      pageSize: 50,
+      total: 2,
+      items: [ordinary, renewed],
+      summary: { current: null, recent: renewed },
+    },
+  });
+
+  const html = harness.document.getElementById("teamOrderArchiveList").innerHTML;
+  const ordinaryCard = html.match(/<article[^>]*data-team-order-id="ordinary-round"[\s\S]*?<\/article>/)?.[0] || "";
+  const renewedCard = html.match(/<article[^>]*data-team-order-id="paid-renew-round"[\s\S]*?<\/article>/)?.[0] || "";
+
+  assert.equal((html.match(/class="team-order-archive-item"/g) || []).length, 2);
+  assert.match(ordinaryCard, /普通轮/);
+  assert.match(ordinaryCard, /提交[\s\S]*1/);
+  assert.match(ordinaryCard, /刷新[\s\S]*2/);
+  assert.match(ordinaryCard, /跳过[\s\S]*3/);
+  assert.match(ordinaryCard, /经验[\s\S]*8100/);
+  assert.match(ordinaryCard, /金币[\s\S]*1,0200/);
+  assert.doesNotMatch(ordinaryCard, /8300|1,0400/);
+  assert.match(renewedCard, /元宝续开/);
+  assert.match(renewedCard, /提交[\s\S]*4/);
+  assert.match(renewedCard, /刷新[\s\S]*5/);
+  assert.match(renewedCard, /跳过[\s\S]*6/);
+  assert.match(renewedCard, /经验[\s\S]*8300/);
+  assert.match(renewedCard, /金币[\s\S]*1,0400/);
+  assert.doesNotMatch(renewedCard, /8100|1,0200/);
+  assert.match(harness.document.getElementById("teamOrderPageText").textContent, /最近 7 天 · 2 条/);
 });
 
 class FakeElement {
@@ -425,10 +604,10 @@ function profileStatus(profileId) {
 }
 
 function teamOrderPage(profileId, runId) {
-  const item = teamOrderItem(profileId, runId, null);
+  const item = teamOrderItem(profileId, runId, new Date().toISOString());
   return {
     page: 1,
-    pageSize: 20,
+    pageSize: 50,
     total: 1,
     items: [item],
     summary: { current: item, recent: null },
@@ -436,10 +615,13 @@ function teamOrderPage(profileId, runId) {
 }
 
 function teamOrderItem(profileId, runId, finishedAt) {
+  const startedAt = finishedAt
+    ? new Date(Date.parse(finishedAt) - 60_000).toISOString()
+    : new Date().toISOString();
   return {
     runId,
     profileId,
-    startedAt: "2026-07-24T00:00:00.000Z",
+    startedAt,
     finishedAt,
     finalStatus: finishedAt ? "completed" : "running",
     htmlName: "team-order-20260724T000000000Z-aaaaaaaaaaaaaaaaaaaaaaaa.html",
@@ -492,7 +674,7 @@ async function createUiHarness(t, options = {}) {
     if (pathname === "/api/profiles/p1/status") {
       return jsonResponse(profileStatus("p1"));
     }
-    if (pathname === "/api/profiles/p1/team-orders?page=1&pageSize=20") {
+    if (pathname === "/api/profiles/p1/team-orders?page=1&pageSize=50") {
       return jsonResponse(options.bootTeamOrders || teamOrderPage("p1", "boot-p1"));
     }
     throw new Error(`Unexpected fetch ${pathname}`);

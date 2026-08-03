@@ -28,6 +28,7 @@ const FLOWER_RACK_TARGET_OPTIONS = [
   { artId: 305101, label: "藤韵花篮 (305101)", description: "棉花小熊 + 轮生冬青 + 粉红木槿花" },
   { artId: 301722, label: "丹青瓷瓶 (301722)", description: "轻紫大花葱 + 蓝叶苏铁 + 粉鹤芋" },
   { artId: 302003, label: "幽木流芳 (302003)", description: "星河映蕊 + 粉樱月见草 + 金白德鸢" },
+  { artId: 302009, label: "幽木流芳 (302009)", description: "星河映蕊 + 蜜合月见草 + 金白德鸢" },
 ];
 
 const state = {
@@ -41,11 +42,15 @@ const state = {
   orderData: null,
   logs: [],
   validationError: null,
+  pendingAction: null,
 };
 
 const $ = (id) => document.getElementById(id);
 
+const START_CONFIRM_POLL_ATTEMPTS = 8;
+const START_CONFIRM_POLL_INTERVAL_MS = 500;
 let refreshInFlight = null;
+let refreshGeneration = 0;
 
 on("refreshButton", "click", () => guardedRefreshAll());
 on("reloadProfilesButton", "click", () => guardedRefreshAll());
@@ -99,28 +104,63 @@ function guardedRefreshAll(options = {}) {
 }
 
 async function refreshAll() {
-  state.runtime = await api("/api/runtime");
+  const generation = beginRefreshGeneration();
+  const runtime = await api("/api/runtime");
   const profilesData = await api("/api/profiles");
-  state.profiles = sortProfiles(profilesData.profiles || []);
-  chooseProfile();
-  state.migration = await api("/api/migration/legacy-credentials");
-  if (state.selectedProfileId) {
-    await loadProfileStatus(state.selectedProfileId);
-  } else {
-    state.status = null;
-    state.gardenData = null;
-    state.orderData = null;
-    state.logs = [];
-  }
+  const profiles = sortProfiles(profilesData.profiles || []);
+  const selectedProfileId = chooseProfileId(profiles, state.selectedProfileId);
+  const migration = await api("/api/migration/legacy-credentials");
+  const profileStatus = selectedProfileId
+    ? await fetchProfileStatus(selectedProfileId)
+    : {
+      status: null,
+      gardenData: null,
+      orderData: null,
+      logs: [],
+    };
+  const snapshot = {
+    runtime,
+    profiles,
+    selectedProfileId,
+    migration,
+    ...profileStatus,
+  };
+  if (!isCurrentRefreshGeneration(generation)) return false;
+  Object.assign(state, snapshot);
   renderAll();
+  return true;
 }
 
 async function loadProfileStatus(profileId) {
+  Object.assign(state, await fetchProfileStatus(profileId));
+}
+
+async function fetchProfileStatus(profileId) {
   const status = await api(`/api/profiles/${encodeURIComponent(profileId)}/status`);
-  state.status = status.summary || null;
-  state.gardenData = status.gardenStatus?.data || null;
-  state.orderData = status.orderStatus?.data || null;
-  state.logs = status.logs || status.summary?.logs || [];
+  return {
+    status: status.summary || null,
+    gardenData: status.gardenStatus?.data || null,
+    orderData: status.orderStatus?.data || null,
+    logs: status.logs || status.summary?.logs || [],
+  };
+}
+
+function beginRefreshGeneration() {
+  refreshGeneration += 1;
+  return refreshGeneration;
+}
+
+function isCurrentRefreshGeneration(generation) {
+  return generation === refreshGeneration;
+}
+
+async function refreshAfterAction() {
+  try {
+    return await refreshAll();
+  } catch (err) {
+    console.warn("操作已提交，但状态刷新失败", err);
+    return false;
+  }
 }
 
 async function importProfile() {
@@ -146,7 +186,7 @@ async function importProfile() {
   state.validationError = null;
   $("importDialog").close();
   clearImportForm();
-  await refreshAll();
+  await refreshAfterAction();
   showToast("账号已导入，凭据完整后可先验证账号。");
 }
 
@@ -154,7 +194,7 @@ async function migrateLegacyCredentials() {
   const data = await api("/api/migration/legacy-credentials", { method: "POST", body: {} });
   state.selectedProfileId = data.profile.id;
   state.validationError = null;
-  await refreshAll();
+  await refreshAfterAction();
   showToast("迁移完成，旧账号已写入绿色包账号档案。");
 }
 
@@ -164,6 +204,8 @@ async function validateProfile() {
     showToast("请先迁移或导入完整凭据。");
     return;
   }
+  const actionProfileId = profile.id;
+  setPendingAction("validate", actionProfileId);
   try {
     const data = await api(`/api/profiles/${encodeURIComponent(profile.id)}/validate`, {
       method: "POST",
@@ -171,13 +213,15 @@ async function validateProfile() {
     });
     state.selectedProfileId = data.profile.id;
     state.validationError = null;
-    await refreshAll();
-    showToast("验证账号通过，已更新最近验证时间。");
+    const refreshOk = await refreshAfterAction();
+    showToast(refreshOk ? "验证账号通过，已更新最近验证时间。" : "验证账号已提交成功，状态刷新失败，请稍后刷新。");
   } catch (err) {
-    state.validationError = err.message || "验证失败，请重新导入凭据。";
-    await refreshAll();
+    state.validationError = formatValidationErrorMessage(err);
+    await refreshAfterAction();
     renderWizard();
     showToast(state.validationError);
+  } finally {
+    clearPendingAction("validate", actionProfileId);
   }
 }
 
@@ -190,7 +234,7 @@ async function resetCredentials() {
   if (!confirm(`确认重置 ${profile.label} 的凭据？账号卡会保留，启动前需要重新导入。`)) return;
   await api(`/api/profiles/${encodeURIComponent(profile.id)}/reset`, { method: "POST", body: {} });
   state.validationError = null;
-  await refreshAll();
+  await refreshAfterAction();
   showToast("凭据已重置。");
 }
 
@@ -200,18 +244,125 @@ async function runProfileAction(action) {
     showToast("请先迁移或导入完整凭据。");
     return;
   }
-  const result = await api(`/api/profiles/${encodeURIComponent(profile.id)}/${action}`, {
-    method: "POST",
-    body: {},
-  });
-  await refreshAll();
-  const messageMap = {
-    start: "循环已启动。",
-    stop: result.stopped ? "任务已停止。" : "当前没有可停止的任务。",
-    once: "一轮执行完成。",
-    orders: "订单查询完成。",
-  };
-  showToast(messageMap[action] || "操作完成。");
+  const actionProfileId = profile.id;
+  setPendingAction(action, actionProfileId);
+  try {
+    const result = await api(`/api/profiles/${encodeURIComponent(actionProfileId)}/${action}`, {
+      method: "POST",
+      body: {},
+    });
+    const refreshOk = await refreshAfterAction();
+    if (action === "start") {
+      const outcome = await waitForStartOutcome(actionProfileId, result);
+      showToast(getStartOutcomeMessage(outcome, result, actionProfileId, refreshOk));
+      return;
+    }
+    showToast(refreshOk ? getActionResultMessage(action, result, actionProfileId) : "操作已提交，但状态刷新失败，请稍后刷新。");
+  } catch (err) {
+    await guardedRefreshAll({ silent: true }).catch(() => {});
+    showToast(getActionErrorMessage(action, err, actionProfileId));
+  } finally {
+    clearPendingAction(action, actionProfileId);
+  }
+}
+
+async function waitForStartOutcome(profileId, result = {}) {
+  for (let attempt = 0; attempt < START_CONFIRM_POLL_ATTEMPTS; attempt++) {
+    const run = getProfileRun(profileId);
+    if (run?.pid) return { state: "running", run };
+    const lastExit = getProfileLastExit(profileId);
+    if (lastExit?.startedAt === result?.startedAt) return { state: "exited", lastExit };
+    if (attempt < START_CONFIRM_POLL_ATTEMPTS - 1) {
+      await wait(START_CONFIRM_POLL_INTERVAL_MS);
+      await refreshAfterAction();
+    }
+  }
+  return { state: "unknown" };
+}
+
+function getStartOutcomeMessage(outcome, result, actionProfileId, refreshOk = true) {
+  if (outcome?.state === "running") return "循环已启动。";
+  if (outcome?.state === "exited") return getStartFailureMessage(outcome.lastExit || result);
+  if (!refreshOk) return "启动已提交，但状态刷新失败，请稍后刷新。";
+  return getActionResultMessage("start", result, actionProfileId);
+}
+
+function getStartFailureMessage(result = {}) {
+  const reason = result.reason || result.lastExit?.reason;
+  if (reason === "session-expired") return "启动失败：会话失效，请先验证账号。";
+  if (reason === "experience-guard") return `启动失败：${result.message || result.lastExit?.message || "经验保护已停止收益任务。"}`;
+  if (reason === "startup-not-ready") return result.message || "启动确认超时：任务可能仍在启动中，请稍后刷新。";
+  return result.message || "启动失败：未检测到运行中的任务。";
+}
+
+function getActionResultMessage(action, result, actionProfileId) {
+  if (action === "start") {
+    const currentRunAfterAction = getProfileRun(actionProfileId);
+    if (currentRunAfterAction?.pid) return "循环已启动。";
+    const stopped = getProfileAutomationStopped(actionProfileId);
+    const lastExit = getProfileLastExit(actionProfileId);
+    const reason = stopped?.reason || lastExit?.reason || result?.reason;
+    if (reason === "session-expired") return "启动失败：会话失效，请先验证账号。";
+    if (reason === "experience-guard") return `启动失败：${lastExit?.message || stopped?.message || "经验保护已停止收益任务。"}`;
+    return "启动失败：未检测到运行中的任务。";
+  }
+  if (action === "stop") return result.stopped ? "任务已停止。" : "当前没有可停止的任务。";
+  if (action === "once") {
+    if (Number(result?.exitCode ?? 0) !== 0) return formatRunActionFailure("一轮执行失败", result);
+    return "一轮执行完成。";
+  }
+  if (action === "orders") {
+    if (Number(result?.exitCode ?? 0) !== 0) return formatRunActionFailure("订单查询失败", result);
+    return "订单查询完成。";
+  }
+  return "操作完成。";
+}
+
+function formatRunActionFailure(prefix, result = {}) {
+  const reason = result.reason || result.lastExit?.reason;
+  if (reason === "session-expired") return `${prefix}：会话失效，请先验证账号。`;
+  if (reason === "experience-guard") return `${prefix}：经验保护已停止收益任务。`;
+  return `${prefix}：${result.message || reason || `退出码 ${valueOrDash(result.exitCode)}`}`;
+}
+
+function getActionErrorMessage(action, err, actionProfileId) {
+  const data = err?.data || {};
+  const lastExit = data.lastExit || getProfileLastExit(actionProfileId);
+  const reason = data.reason || lastExit?.reason;
+  if (action === "start") {
+    if (reason === "session-expired") return "启动失败：会话失效，请先验证账号。";
+    if (reason === "experience-guard") return `启动失败：${lastExit?.message || data.message || "经验保护已停止收益任务。"}`;
+    return data.message || err?.message || "启动失败。";
+  }
+  if (action === "once") return formatRunActionFailure("一轮执行失败", { ...data, message: data.message || err?.message, lastExit });
+  if (action === "orders") return formatRunActionFailure("订单查询失败", { ...data, message: data.message || err?.message, lastExit });
+  return data.message || err?.message || "操作失败。";
+}
+
+function formatValidationErrorMessage(err) {
+  const data = err?.data || {};
+  const reason = data.reason || data.lastExit?.reason;
+  if (data.error === "SESSION_EXPIRED" || reason === "session-expired") {
+    return "验证失败：会话已过期，请重新导入最新凭据。";
+  }
+  if (data.error === "MISSING_ACCOUNT_SERVER") {
+    return data.message || "验证失败：未能确认账号区服，请重新导入最新凭据。";
+  }
+  return data.message || err?.message || "验证失败，请重新导入凭据。";
+}
+
+function setPendingAction(action, profileId) {
+  beginRefreshGeneration();
+  state.pendingAction = { action, profileId };
+  renderWizard();
+  renderTask();
+}
+
+function clearPendingAction(action, profileId) {
+  if (state.pendingAction?.action !== action || state.pendingAction?.profileId !== profileId) return;
+  state.pendingAction = null;
+  renderWizard();
+  renderTask();
 }
 
 async function updateProfileSettings(nextSettings, options = {}) {
@@ -348,6 +499,7 @@ function renderWizard() {
   const hasReadyProfile = state.profiles.some((item) => item.hasCredentials);
   const migration = state.migration || {};
   const legacyCanMigrate = migration.exists && migration.complete && !hasReadyProfile;
+  const actionPending = Boolean(state.pendingAction);
   let mode = "missing";
   let title = "需要导入账号凭据";
   let text = "粘贴 cURL / HAR / 请求头，或手动补齐 CTOKEN、PC_USER_ID、PC_TOKEN、BABI_TOKEN、OPEN_ID。";
@@ -393,7 +545,7 @@ function renderWizard() {
     ? `<strong>缺少字段</strong><span>${missing.map(escapeHtml).join("</span><span>")}</span>`
     : "";
   $("migrateLegacyButton").disabled = !legacyCanMigrate;
-  $("validateProfileButton").disabled = !profile?.hasCredentials || Boolean(currentProfileRun());
+  $("validateProfileButton").disabled = actionPending || !profile?.hasCredentials || Boolean(currentProfileRun());
   $("openImportButton").classList.toggle("primary", !profile?.hasCredentials && !legacyCanMigrate);
 }
 
@@ -401,6 +553,7 @@ function renderTask() {
   const profile = currentProfile();
   const currentRun = currentProfileRun();
   const canOperate = Boolean(profile?.hasCredentials);
+  const actionPending = Boolean(state.pendingAction);
   const experienceGuardBlocked = currentExperienceGuard()?.blocked === true;
   const canRunNow = canOperate && !currentRun && Boolean(profile?.serverIdx) && !experienceGuardBlocked;
   const canRunOnceNow = canOperate && !currentRun && Boolean(profile?.serverIdx) && !experienceGuardBlocked;
@@ -416,10 +569,10 @@ function renderTask() {
     || state.gardenData?.summary?.doubleGoldRemainingText
     || "-";
 
-  $("startButton").disabled = !canRunNow;
-  $("onceButton").disabled = !canRunOnceNow;
-  $("ordersButton").disabled = !canRunOrdersNow;
-  $("stopButton").disabled = !currentRun;
+  $("startButton").disabled = actionPending || !canRunNow;
+  $("onceButton").disabled = actionPending || !canRunOnceNow;
+  $("ordersButton").disabled = actionPending || !canRunOrdersNow;
+  $("stopButton").disabled = actionPending || !currentRun;
   $("resetCredentialsButton").disabled = !profile;
 }
 
@@ -516,7 +669,8 @@ function getQueueModulesForTab(activeTab, byArea) {
 }
 
 function shouldShowCyclicNoteQueueCard(byArea) {
-  return state.gardenData?.cyclicNote?.active === true || byArea.has("花笺集芳");
+  const cyclicNote = state.gardenData?.cyclicNote;
+  return cyclicNote?.active === true || byArea.has("花笺集芳");
 }
 
 function renderAutomationStopBanner() {
@@ -1003,10 +1157,14 @@ function renderArtifactLinks() {
 }
 
 function chooseProfile() {
-  const current = state.profiles.find((profile) => profile.id === state.selectedProfileId);
-  if (current) return;
-  state.selectedProfileId = state.profiles.find((profile) => profile.hasCredentials)?.id
-    || state.profiles[0]?.id
+  state.selectedProfileId = chooseProfileId(state.profiles, state.selectedProfileId);
+}
+
+function chooseProfileId(profiles, selectedProfileId) {
+  const current = profiles.find((profile) => profile.id === selectedProfileId);
+  if (current) return selectedProfileId;
+  return profiles.find((profile) => profile.hasCredentials)?.id
+    || profiles[0]?.id
     || null;
 }
 
@@ -1041,6 +1199,13 @@ function getProfileLastExit(profileId) {
   return lastExit?.profileId === profileId ? lastExit : null;
 }
 
+function getProfileAutomationStopped(profileId) {
+  if (!profileId || profileId !== state.selectedProfileId) return null;
+  return state.status?.risk?.automationStopped
+    || state.gardenData?.summary?.automationStopped
+    || null;
+}
+
 function getProfileRunBadge(profile) {
   const run = getProfileRun(profile.id);
   if (run) {
@@ -1062,7 +1227,7 @@ function getProfileRunBadge(profile) {
   }
   const lastExit = getProfileLastExit(profile.id);
   if (lastExit?.reason === "session-expired") {
-    return { className: "expired", label: "会话失效", detail: "先验证账号" };
+    return { className: "expired", label: "会话失效", detail: "需重导凭据" };
   }
   if (lastExit?.reason === "experience-guard") {
     return { className: "error", label: "经验保护", detail: lastExit.message || "收益任务已停止" };
@@ -1090,7 +1255,10 @@ async function api(path, options = {}) {
   const text = await rsp.text();
   const data = text ? JSON.parse(text) : {};
   if (!rsp.ok) {
-    throw new Error(data.message || data.error || `HTTP ${rsp.status}`);
+    const err = new Error(data.message || data.error || `HTTP ${rsp.status}`);
+    err.status = rsp.status;
+    err.data = data;
+    throw err;
   }
   return data;
 }
@@ -1102,6 +1270,10 @@ async function guarded(fn, options = {}) {
     if (!options.silent) showToast(err.message || String(err));
     throw err;
   }
+}
+
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function on(id, event, handler) {

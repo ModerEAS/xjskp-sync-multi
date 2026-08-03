@@ -8,6 +8,7 @@ import {
   getTeamOrderNobleExpAdd,
   loadTeamOrderConfig,
   selectEarliestStoredOrder,
+  shouldRefreshProtectedTeamOrderFlower,
   summarizeTeamOrder,
 } from "./team-order-state.mjs";
 
@@ -22,6 +23,25 @@ function fixtureTeamConfig() {
     ])),
   };
 }
+
+test("team order protected flowers use exact refresh-only matching", () => {
+  const cases = [
+    { flowerName: "曼珠沙华", expected: true },
+    { flowerName: "伯利恒之星", expected: true },
+    { flowerName: "白百合", expected: false },
+    { flowerName: "曼珠沙华·稀有", expected: false },
+    { flowerName: "", expected: false },
+    { flowerName: null, expected: false },
+  ];
+
+  for (const { flowerName, expected } of cases) {
+    assert.equal(
+      shouldRefreshProtectedTeamOrderFlower(flowerName),
+      expected,
+      `flowerName=${String(flowerName)}`,
+    );
+  }
+});
 
 test("loadTeamOrderConfig decodes the current c_orderTeam contract", () => {
   const config = loadTeamOrderConfig();

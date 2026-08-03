@@ -53,6 +53,7 @@ export function createSystemServer(options = {}) {
     runtimeDir,
     startupConfirmMs: options.startupConfirmMs ?? process.env.XJSKP_STARTUP_CONFIRM_MS ?? DEFAULT_STARTUP_CONFIRM_MS,
     runtimeSettingsStore,
+    profileLoader: (profileId) => loadExecutableProfile(profileId, { requireServer: true }),
     ...(options.runnerOptions || {}),
   });
   const legacyMigrator = options.legacyMigrator || createLegacyCredentialMigrator({
@@ -585,6 +586,7 @@ export function createSystemServer(options = {}) {
     httpServer = http.createServer(handle);
     port = await listenWithFallback(httpServer, preferredPort);
     await writeServerLock({ runtimeDir, rootDir, port });
+    await runner.restoreDesiredLoops?.();
   }
 
   async function close(options = {}) {
@@ -592,7 +594,8 @@ export function createSystemServer(options = {}) {
     closing = true;
     try {
       if (options.stopRunner !== false && !shutdownRunnerStopped && runner?.stop) {
-        await runner.stop(null);
+        if (runner.shutdown) await runner.shutdown();
+        else await runner.stop(null);
         shutdownRunnerStopped = true;
       }
       if (httpServer) {

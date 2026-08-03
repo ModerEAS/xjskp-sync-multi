@@ -305,9 +305,12 @@ experienceGuard: {
 | 项目 | 默认值 | 规则 |
 | --- | ---: | --- |
 | 自动开关 | 开启，`AUTO_HANDLE_MATERIAL_SHOP=0` 关闭 | 关闭后不进入/购买。 |
+| 午夜前主动刷新 | 关闭 | 在账号卡片中显式开启；开启时按账号设置的起始时间执行，窗口终点固定为 `24:00`。 |
+| 午夜前默认起点 | `23:50` | 账号可配置为 `HH:MM`；运行中读取最新设置，无需重启。 |
 | 当前配置商品行 | `63` 行 | 来自 `c_shop_cultivate`。 |
-| 自动刷新间隔 | `9000` 秒 | 只展示，不自动调用刷新。 |
-| 免费刷新次数 | `3` 次 | 只展示，不自动使用刷新。 |
+| 自动刷新间隔 | `9000` 秒 | 游戏自动刷新倒计时，仅用于状态展示。 |
+| 基础免费刷新次数 | `3` 次 | 午夜流程启用后，根据 `mrCount` 计算剩余次数并逐次使用。 |
+| 主动刷新付费门槛 | 默认单次价格 `≤ 4` 元宝 | 账号可选 `0、1、2、4、8、12、16`，包含所选值；`0` 仅免费，单次硬上限为 `16`。默认累计最多 `7` 元宝，选 `16` 时最多 `43` 元宝。 |
 
 - 每轮处理时先调用 `gs.shopCultivate.enter` 刷新商城状态。
 - 只自动购买价格货币为金币 item id `11` 的材料。
@@ -315,7 +318,10 @@ experienceGuard: {
 - 存在非金币商品时，整轮自动购买跳过。
 - 金币不足覆盖本轮所有可买项总价时，整轮跳过；不做部分购买。
 - 当前没有金币保留数规则；判断是“金币是否足够覆盖本轮计划总成本”。
-- 不调用 `gs.shopCultivate.refresh`、`buyOneKey` 或消耗刷新资源。
+- 午夜前主动刷新默认关闭；账号卡片开启后，流程为“购买当前批次 → 查询剩余免费次数/下一次价格 → 刷新一次 → 重新进入 → 购买新批次”，并逐次重新判定。
+- 官方 `mrCount` 价格公式为 `mrCount < 3 ? 0 : mrCount < 7 ? 2^(mrCount-3) : min(4*mrCount-16, 20)`；单次价格小于或等于账号所选门槛时允许刷新，所选值包含在内，代码硬上限为 `16`。
+- 每次刷新必须确认 `mrCount` 恰好增加 1；付费阶段还必须得到明确的刷新后元宝余额，扣费只能为 `0`（额外免费权益）或预期价格。结果不明、购买未安全完成、余额不足、接口失败或离开窗口时停止且不重试。
+- 单轮最多尝试 16 次刷新，防止异常状态形成无限循环；不调用 `buyOneKey`。
 
 ## 状态与日志
 
@@ -347,6 +353,10 @@ experienceGuard: {
   - `pearlHireDone`
   - `flowerRackActionStepDone`
   - `materialShopActionPlan`
+  - `materialShopRefreshPlan`
+  - `materialShopRefreshDone`
+  - `materialShopRefreshUnknown`
+  - `materialShopRefreshStopped`
 
 ## 常用环境变量
 
@@ -359,6 +369,11 @@ experienceGuard: {
 | `ORDER_STATUS_JSON_PATH` | `outputs/order-status.json` | 订单状态 JSON。 |
 | `AUTO_SPEEDUP_FREE` | 开启 | `0` 关闭免费加速。 |
 | `AUTO_WATER` | 开启 | `0` 关闭浇水。 |
+| `AUTO_REFRESH_MATERIAL_SHOP_BEFORE_MIDNIGHT` | 读取账号设置（默认关闭） | `1` 强制开启，`0` 强制关闭午夜前材料商城主动刷新。 |
+| `MATERIAL_SHOP_REFRESH_WINDOW_START` | 读取账号设置（默认 `23:50`） | 覆盖本地时间窗口起点。 |
+| `MATERIAL_SHOP_REFRESH_WINDOW_END` | `24:00` | 覆盖窗口终点；窗口必须在同一天内且不跨午夜。 |
+| `MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO` | 读取账号设置（默认 `4`） | 覆盖单次元宝价格门槛，包含该值；代码硬上限为 `16`。 |
+| `MATERIAL_SHOP_REFRESH_MAX_COST_EXCLUSIVE` | 未设置 | 兼容旧配置；换算为严格小于该值的最大官方档位，优先级低于新变量。 |
 | `NO_PLANT_FALLBACK` | 未启用 | `1` 禁止种植批量失败后的单块回退；当前整组补种已显式禁用回退。 |
 | `NO_WATER_FALLBACK` | 未启用 | `1` 禁止批量浇水失败后的单块回退。 |
 | `FLOWER_ID` | 自动推荐 | 强制指定种植花朵。 |

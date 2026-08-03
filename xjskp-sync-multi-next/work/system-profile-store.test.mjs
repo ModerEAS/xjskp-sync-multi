@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import {
+  PROFILE_SETTING_INPUT_KEYS,
   createProfileStore,
   mergeProfileSettings,
   normalizeProfileSettings,
@@ -13,6 +14,50 @@ import {
 
 test("profile settings default pearl hire item reserve to one hundred", () => {
   assert.equal(normalizeProfileSettings({}).pearlHireItemReserveCount, 100);
+});
+
+test("profile settings keep material shop midnight refresh disabled with a validated start time", () => {
+  const defaults = normalizeProfileSettings({});
+  assert.equal(defaults.materialShopMidnightRefreshEnabled, false);
+  assert.equal(defaults.materialShopRefreshWindowStart, "23:50");
+  assert.equal(defaults.materialShopRefreshMaxCostYuanbao, 4);
+  assert.equal(PROFILE_SETTING_INPUT_KEYS.includes("materialShopMidnightRefreshEnabled"), true);
+  assert.equal(PROFILE_SETTING_INPUT_KEYS.includes("materialShopRefreshWindowStart"), true);
+  assert.equal(PROFILE_SETTING_INPUT_KEYS.includes("materialShopRefreshMaxCostYuanbao"), true);
+
+  const enabled = mergeProfileSettings({}, {
+    materialShopMidnightRefreshEnabled: true,
+    materialShopRefreshWindowStart: "23:40",
+    materialShopRefreshMaxCostYuanbao: 16,
+  });
+  assert.equal(enabled.materialShopMidnightRefreshEnabled, true);
+  assert.equal(enabled.materialShopRefreshWindowStart, "23:40");
+  assert.equal(enabled.materialShopRefreshMaxCostYuanbao, 16);
+
+  for (const value of [0, 1, 2, 4, 8, 12, 16]) {
+    assert.equal(
+      mergeProfileSettings({}, { materialShopRefreshMaxCostYuanbao: value })
+        .materialShopRefreshMaxCostYuanbao,
+      value,
+    );
+  }
+  for (const value of [-1, 3, 15, 17, "8", null]) {
+    assert.throws(
+      () => mergeProfileSettings({}, { materialShopRefreshMaxCostYuanbao: value }),
+      (err) => err.code === "INVALID_PROFILE_SETTINGS" && err.statusCode === 400,
+    );
+  }
+
+  for (const value of ["24:00", "23:60", "7:30", "invalid", 2350]) {
+    assert.throws(
+      () => mergeProfileSettings({}, { materialShopRefreshWindowStart: value }),
+      (err) => err.code === "INVALID_PROFILE_SETTINGS" && err.statusCode === 400,
+    );
+  }
+  assert.throws(
+    () => mergeProfileSettings({}, { materialShopMidnightRefreshEnabled: "true" }),
+    (err) => err.code === "INVALID_PROFILE_SETTINGS" && err.statusCode === 400,
+  );
 });
 
 test("profile settings default team-order trigger protection to enabled", () => {
@@ -38,6 +83,60 @@ test("profile settings persist only boolean team-order trigger protection values
       && err.statusCode === 400
     ),
   );
+});
+
+test("profile settings default team-order paid-renew protection to enabled", () => {
+  assert.equal(
+    normalizeProfileSettings({}).teamOrderPaidRenewProtectionEnabled,
+    true,
+  );
+  assert.equal(
+    PROFILE_SETTING_INPUT_KEYS.includes("teamOrderPaidRenewProtectionEnabled"),
+    true,
+  );
+});
+
+test("profile settings persist only boolean team-order paid-renew protection values", () => {
+  assert.equal(
+    mergeProfileSettings({}, {
+      teamOrderPaidRenewProtectionEnabled: false,
+    }).teamOrderPaidRenewProtectionEnabled,
+    false,
+  );
+  assert.throws(
+    () => mergeProfileSettings({}, {
+      teamOrderPaidRenewProtectionEnabled: "false",
+    }),
+    (err) => (
+      err.code === "INVALID_PROFILE_SETTINGS"
+      && err.statusCode === 400
+    ),
+  );
+});
+
+test("profile store persists team-order paid-renew protection per account", async () => {
+  const fixture = await createProfileStoreFixture();
+  try {
+    await fixture.store.importProfile(makeCredentialProfile("main"));
+    await fixture.store.importProfile(makeCredentialProfile("alt"));
+
+    await fixture.store.updateProfileSettings("main", {
+      teamOrderPaidRenewProtectionEnabled: false,
+    });
+
+    assert.equal(
+      (await fixture.store.getProfileSettings("main"))
+        .teamOrderPaidRenewProtectionEnabled,
+      false,
+    );
+    assert.equal(
+      (await fixture.store.getProfileSettings("alt"))
+        .teamOrderPaidRenewProtectionEnabled,
+      true,
+    );
+  } finally {
+    await fixture.close();
+  }
 });
 
 test("profile settings persist only boolean ordinary resident switches", () => {
@@ -143,8 +242,12 @@ test("profile store encrypts sensitive fields and lists profiles without secrets
           autoSubmitOrdinaryResidentOrdersForLevelUp: false,
           autoSubmitOrdinaryResidentOrders: false,
           flowerRackTargetArtId: null,
+          materialShopMidnightRefreshEnabled: false,
+          materialShopRefreshWindowStart: "23:50",
+          materialShopRefreshMaxCostYuanbao: 4,
           pearlHireItemReserveCount: 100,
           teamOrderTriggerProtectionEnabled: true,
+          teamOrderPaidRenewProtectionEnabled: true,
         },
         createdAt: "2026-06-29T08:00:00.000Z",
         updatedAt: "2026-06-29T08:00:00.000Z",
@@ -196,8 +299,12 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitOrdinaryResidentOrdersForLevelUp: false,
       autoSubmitOrdinaryResidentOrders: false,
       flowerRackTargetArtId: null,
+      materialShopMidnightRefreshEnabled: false,
+      materialShopRefreshWindowStart: "23:50",
+      materialShopRefreshMaxCostYuanbao: 4,
       pearlHireItemReserveCount: 100,
       teamOrderTriggerProtectionEnabled: true,
+      teamOrderPaidRenewProtectionEnabled: true,
     });
 
     const updated = await store.updateProfileSettings("main", {
@@ -208,15 +315,23 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
       flowerRackTargetArtId: null,
+      materialShopMidnightRefreshEnabled: false,
+      materialShopRefreshWindowStart: "23:50",
+      materialShopRefreshMaxCostYuanbao: 4,
       pearlHireItemReserveCount: 100,
       teamOrderTriggerProtectionEnabled: true,
+      teamOrderPaidRenewProtectionEnabled: true,
     });
     assert.deepEqual(await store.getProfileSettings("main"), {
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
       flowerRackTargetArtId: null,
+      materialShopMidnightRefreshEnabled: false,
+      materialShopRefreshWindowStart: "23:50",
+      materialShopRefreshMaxCostYuanbao: 4,
       pearlHireItemReserveCount: 100,
       teamOrderTriggerProtectionEnabled: true,
+      teamOrderPaidRenewProtectionEnabled: true,
     });
     assert.equal((await store.listProfiles())[0].settings.autoSubmitOrdinaryResidentOrdersForLevelUp, true);
 
@@ -227,8 +342,12 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitOrdinaryResidentOrdersForLevelUp: false,
       autoSubmitOrdinaryResidentOrders: false,
       flowerRackTargetArtId: null,
+      materialShopMidnightRefreshEnabled: false,
+      materialShopRefreshWindowStart: "23:50",
+      materialShopRefreshMaxCostYuanbao: 4,
       pearlHireItemReserveCount: 100,
       teamOrderTriggerProtectionEnabled: true,
+      teamOrderPaidRenewProtectionEnabled: true,
     });
   }
   finally {

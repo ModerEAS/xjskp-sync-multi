@@ -3,16 +3,21 @@ import {
   getTeamOrderProtectionView,
   rollbackProfileSettingsUpdate,
 } from "./profile-settings-state.js";
+import {
+  TEAM_ORDER_VISIBLE_DAY_COUNT,
+  getRecentCompletedTeamOrderGroups,
+  getRecentTeamOrderCutoffMs,
+} from "./team-order-view.js";
 
 const QUEUE_MODULE_GROUPS = {
   common: [
-    { label: "经验保护" },
     { label: "水车水滴", aliases: ["水车水桶"], stats: renderWaterwheelStats },
     { label: "挑水工水滴" },
-    { label: "土地补种" },
-    { label: "主线任务", render: renderMainTaskQueueCard },
     { label: "普通居民订单", render: renderOrdinaryResidentQueueCard },
     { label: "丝绸建材", aliases: ["丝绸/建材"], stats: renderSatinMaterialStats },
+    { label: "经验保护" },
+    { label: "土地补种" },
+    { label: "主线任务", render: renderMainTaskQueueCard },
   ],
   secondary: [
     { label: "宫廷订单" },
@@ -20,7 +25,7 @@ const QUEUE_MODULE_GROUPS = {
     { label: "公会土地" },
     { label: "花架金币" },
     { label: "珍珠采集", render: renderPearlQueueCard },
-    { label: "材料商城" },
+    { label: "材料商城", render: renderMaterialShopQueueCard },
   ],
 };
 
@@ -39,6 +44,14 @@ const FLOWER_RACK_TARGET_OPTIONS = [
   { artId: 302009, label: "幽木流芳 (302009)", description: "星河映蕊 + 蜜合月见草 + 金白德鸢" },
 ];
 
+const MATERIAL_SHOP_REFRESH_MAX_COST_OPTIONS = [0, 1, 2, 4, 8, 12, 16];
+
+function getMaterialShopRefreshMaxSpend(maxCostYuanbao) {
+  return [1, 2, 4, 8, 12, 16]
+    .filter((cost) => cost <= maxCostYuanbao)
+    .reduce((total, cost) => total + cost, 0);
+}
+
 const state = {
   selectedProfileId: null,
   queueTab: "common",
@@ -52,12 +65,8 @@ const state = {
   teamOrders: {
     items: [],
     page: 1,
-    pageSize: 20,
+    pageSize: 50,
     total: 0,
-  },
-  teamOrderSummary: {
-    current: null,
-    recent: null,
   },
   teamOrderLoading: false,
   teamOrderLoadError: null,
@@ -70,6 +79,8 @@ const $ = (id) => document.getElementById(id);
 
 const START_CONFIRM_POLL_ATTEMPTS = 8;
 const START_CONFIRM_POLL_INTERVAL_MS = 500;
+const ORDINARY_RESIDENT_ORDER_SLOT_COUNT = 6;
+const TEAM_ORDER_FETCH_PAGE_SIZE = 50;
 let refreshInFlight = null;
 let refreshGeneration = 0;
 let localSessionToken = null;
@@ -89,8 +100,6 @@ on("ordersButton", "click", () => guarded(() => runProfileAction("orders")));
 on("closeSystemButton", "click", () => guarded(closeSystem));
 on("stopLegacyButton", "click", () => guarded(stopLegacy));
 on("takeoverButton", "click", () => guarded(takeoverLegacy));
-on("teamOrderPrevButton", "click", () => guarded(() => loadTeamOrderPage(state.teamOrders.page - 1)));
-on("teamOrderNextButton", "click", () => guarded(() => loadTeamOrderPage(state.teamOrders.page + 1)));
 
 document.querySelectorAll("[data-queue-tab]").forEach((button) => {
   button.addEventListener("click", () => {
@@ -102,11 +111,67 @@ document.querySelectorAll("[data-queue-tab]").forEach((button) => {
 });
 
 document.addEventListener("change", (event) => {
+  if (event.target?.id === "materialShopMidnightRefreshToggle") {
+    const materialShopMidnightRefreshEnabled = event.target.checked;
+    const maxCostYuanbao = currentProfile()?.settings?.materialShopRefreshMaxCostYuanbao ?? 4;
+    const maxSpendYuanbao = getMaterialShopRefreshMaxSpend(maxCostYuanbao);
+    if (
+      materialShopMidnightRefreshEnabled
+      && !confirm(`开启材料商城午夜前主动刷新？每天先用免费次数，再执行单次价格不超过 ${maxCostYuanbao} 元宝的刷新（包含所选值）；当前公式下最多累计消费 ${maxSpendYuanbao} 元宝。`)
+    ) {
+      event.target.checked = false;
+      return;
+    }
+    guarded(() => updateProfileSettings(
+      { materialShopMidnightRefreshEnabled },
+      {
+        successMessage: materialShopMidnightRefreshEnabled
+          ? "材料商城午夜前主动刷新已开启，下一轮在指定窗口生效。"
+          : "材料商城午夜前主动刷新已关闭。",
+      },
+    ));
+    return;
+  }
+  if (event.target?.id === "materialShopRefreshWindowStartInput") {
+    const materialShopRefreshWindowStart = event.target.value;
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(materialShopRefreshWindowStart)) {
+      showToast("材料商城刷新开始时间必须是 HH:MM。");
+      renderQueue();
+      return;
+    }
+    guarded(() => updateProfileSettings(
+      { materialShopRefreshWindowStart },
+      { successMessage: `材料商城刷新窗口已更新为 ${materialShopRefreshWindowStart}–24:00。` },
+    ));
+    return;
+  }
+  if (event.target?.id === "materialShopRefreshMaxCostSelect") {
+    const materialShopRefreshMaxCostYuanbao = Number(event.target.value);
+    if (!MATERIAL_SHOP_REFRESH_MAX_COST_OPTIONS.includes(materialShopRefreshMaxCostYuanbao)) {
+      showToast("元宝刷新上限不合法。");
+      renderQueue();
+      return;
+    }
+    const previous = currentProfile()?.settings?.materialShopRefreshMaxCostYuanbao ?? 4;
+    const maxSpendYuanbao = getMaterialShopRefreshMaxSpend(materialShopRefreshMaxCostYuanbao);
+    if (
+      materialShopRefreshMaxCostYuanbao > previous
+      && !confirm(`提高元宝刷新上限？单次价格等于 ${materialShopRefreshMaxCostYuanbao} 元宝时也会执行；当前公式下最多累计消费 ${maxSpendYuanbao} 元宝。`)
+    ) {
+      renderQueue();
+      return;
+    }
+    guarded(() => updateProfileSettings(
+      { materialShopRefreshMaxCostYuanbao },
+      { successMessage: `材料商城元宝刷新上限已更新为单次 ≤ ${materialShopRefreshMaxCostYuanbao}，包含所选值；最多累计 ${maxSpendYuanbao} 元宝。` },
+    ));
+    return;
+  }
   if (event.target?.id === "teamOrderProtectionToggle") {
     const teamOrderTriggerProtectionEnabled = event.target.checked;
     if (
       !teamOrderTriggerProtectionEnabled
-      && !confirm("关闭 49/99 组团触发保护？只有双倍金币剩余超过3分钟时才会跨过 49/99 并触发免费组团；否则仍强制保护。付费行为仍会永久跳过。")
+      && !confirm("关闭 49/99 组团触发保护？只有双倍金币剩余超过3分钟时才会跨过 49/99 并触发免费组团；否则仍强制保护。是否付费续开由右侧的元宝续次数保护独立控制。")
     ) {
       event.target.checked = true;
       return;
@@ -117,6 +182,25 @@ document.addEventListener("change", (event) => {
         successMessage: teamOrderTriggerProtectionEnabled
           ? "49/99 组团触发保护已开启，下一次提交决策生效。"
           : "49/99 组团触发保护已关闭；双倍金币超过3分钟门禁仍强制生效。",
+      },
+    ));
+    return;
+  }
+  if (event.target?.id === "teamOrderPaidRenewProtectionToggle") {
+    const teamOrderPaidRenewProtectionEnabled = event.target.checked;
+    if (
+      !teamOrderPaidRenewProtectionEnabled
+      && !confirm("关闭元宝续次数保护？这是按自然触发持续生效的付费授权；当前每次最多消费 60 元宝续开 1 次。每天可能在第 50/100 单触发两次，若都有续开机会，当日最多可能消费 120 元宝。")
+    ) {
+      event.target.checked = true;
+      return;
+    }
+    guarded(() => updateProfileSettings(
+      { teamOrderPaidRenewProtectionEnabled },
+      {
+        successMessage: teamOrderPaidRenewProtectionEnabled
+          ? "元宝续次数保护已开启，不会自动消费元宝续次数。"
+          : "元宝续次数保护已关闭；下一次符合条件的自然触发将最多消费 60 元宝续开 1 次。",
       },
     ));
     return;
@@ -175,7 +259,6 @@ async function refreshAll() {
       orderData: null,
       logs: [],
       teamOrders: emptyTeamOrderPage(),
-      teamOrderSummary: emptyTeamOrderSummary(),
       teamOrderLoading: false,
       teamOrderLoadError: null,
       statusLoadError: null,
@@ -204,7 +287,7 @@ async function fetchProfileStatus(profileId) {
   const encodedProfileId = encodeURIComponent(profileId);
   const [statusResult, teamOrderResult] = await Promise.allSettled([
     api(`/api/profiles/${encodedProfileId}/status`),
-    api(`/api/profiles/${encodedProfileId}/team-orders?page=1&pageSize=20`),
+    fetchRecentTeamOrders(encodedProfileId),
   ]);
   const status = statusResult.status === "fulfilled" ? statusResult.value : {};
   const teamOrders = teamOrderResult.status === "fulfilled"
@@ -216,7 +299,6 @@ async function fetchProfileStatus(profileId) {
     orderData: status.orderStatus?.data || null,
     logs: status.logs || status.summary?.logs || [],
     teamOrders,
-    teamOrderSummary: teamOrders.summary || emptyTeamOrderSummary(),
     teamOrderLoading: false,
     teamOrderLoadError: teamOrderResult.status === "rejected"
       ? errorMessage(teamOrderResult.reason)
@@ -227,23 +309,38 @@ async function fetchProfileStatus(profileId) {
   };
 }
 
-async function loadTeamOrderPage(page) {
-  const profileId = state.selectedProfileId;
-  if (!profileId) return false;
-  const generation = beginRefreshGeneration();
-  const teamOrders = await api(
-    `/api/profiles/${encodeURIComponent(profileId)}/team-orders?page=${encodeURIComponent(page)}&pageSize=${encodeURIComponent(state.teamOrders.pageSize)}`,
-  );
-  if (!isCurrentRefreshGeneration(generation) || state.selectedProfileId !== profileId) return false;
-  state.teamOrders = {
-    items: Array.isArray(teamOrders.items) ? teamOrders.items : [],
-    page: teamOrders.page,
-    pageSize: teamOrders.pageSize,
-    total: teamOrders.total,
+async function fetchRecentTeamOrders(encodedProfileId, now = new Date()) {
+  const cutoffMs = getRecentTeamOrderCutoffMs(now);
+  const items = [];
+  let total = 0;
+  let summary = emptyTeamOrderSummary();
+
+  for (let page = 1; ; page += 1) {
+    const result = await api(
+      `/api/profiles/${encodedProfileId}/team-orders?page=${page}&pageSize=${TEAM_ORDER_FETCH_PAGE_SIZE}`,
+    );
+    const pageItems = Array.isArray(result.items) ? result.items : [];
+    if (page === 1) {
+      total = Math.max(0, Number(result.total) || 0);
+      summary = result.summary || summary;
+    }
+    items.push(...pageItems);
+
+    const reachedCutoff = pageItems.some((item) => {
+      const finishedAtMs = Date.parse(item?.finishedAt);
+      return Number.isFinite(finishedAtMs) && finishedAtMs < cutoffMs;
+    });
+    const reachedEnd = items.length >= total || pageItems.length < TEAM_ORDER_FETCH_PAGE_SIZE;
+    if (reachedCutoff || reachedEnd) break;
+  }
+
+  return {
+    items,
+    page: 1,
+    pageSize: TEAM_ORDER_FETCH_PAGE_SIZE,
+    total,
+    summary,
   };
-  state.teamOrderLoadError = null;
-  renderTeamOrders();
-  return true;
 }
 
 function beginRefreshGeneration() {
@@ -391,7 +488,7 @@ function getStartOutcomeMessage(outcome, result, actionProfileId, refreshOk = tr
 function getStartFailureMessage(result = {}) {
   const reason = result.reason || result.lastExit?.reason;
   if (reason === "session-expired") return "启动失败：会话失效，请先验证账号。";
-  if (reason === "experience-guard") return `启动失败：${result.message || result.lastExit?.message || "经验保护已停止收益任务。"}`;
+  if (reason === "experience-guard") return `启动失败：${result.message || result.lastExit?.message || "经验保护检测到异常经验，已停止后续收益动作。"}`;
   if (reason === "startup-not-ready") return result.message || "启动确认超时：任务可能仍在启动中，请稍后刷新。";
   return result.message || "启动失败：未检测到运行中的任务。";
 }
@@ -404,7 +501,7 @@ function getActionResultMessage(action, result, actionProfileId) {
     const lastExit = getProfileLastExit(actionProfileId);
     const reason = stopped?.reason || lastExit?.reason || result?.reason;
     if (reason === "session-expired") return "启动失败：会话失效，请先验证账号。";
-    if (reason === "experience-guard") return `启动失败：${lastExit?.message || stopped?.message || "经验保护已停止收益任务。"}`;
+    if (reason === "experience-guard") return `启动失败：${lastExit?.message || stopped?.message || "经验保护检测到异常经验，已停止后续收益动作。"}`;
     return "启动失败：未检测到运行中的任务。";
   }
   if (action === "stop") return result.stopped ? "任务已停止。" : "当前没有可停止的任务。";
@@ -422,7 +519,7 @@ function getActionResultMessage(action, result, actionProfileId) {
 function formatRunActionFailure(prefix, result = {}) {
   const reason = result.reason || result.lastExit?.reason;
   if (reason === "session-expired") return `${prefix}：会话失效，请先验证账号。`;
-  if (reason === "experience-guard") return `${prefix}：经验保护已停止收益任务。`;
+  if (reason === "experience-guard") return `${prefix}：经验保护检测到异常经验，已停止后续收益动作。`;
   return `${prefix}：${result.message || reason || `退出码 ${valueOrDash(result.exitCode)}`}`;
 }
 
@@ -432,7 +529,7 @@ function getActionErrorMessage(action, err, actionProfileId) {
   const reason = data.reason || lastExit?.reason;
   if (action === "start") {
     if (reason === "session-expired") return "启动失败：会话失效，请先验证账号。";
-    if (reason === "experience-guard") return `启动失败：${lastExit?.message || data.message || "经验保护已停止收益任务。"}`;
+    if (reason === "experience-guard") return `启动失败：${lastExit?.message || data.message || "经验保护检测到异常经验，已停止后续收益动作。"}`;
     return data.message || err?.message || "启动失败。";
   }
   if (action === "once") return formatRunActionFailure("一轮执行失败", { ...data, message: data.message || err?.message, lastExit });
@@ -660,9 +757,8 @@ function renderTask() {
   const currentRun = currentProfileRun();
   const canOperate = Boolean(profile?.hasCredentials);
   const actionPending = Boolean(state.pendingAction);
-  const experienceGuardBlocked = currentExperienceGuard()?.blocked === true;
-  const canRunNow = canOperate && !currentRun && Boolean(profile?.serverIdx) && !experienceGuardBlocked;
-  const canRunOnceNow = canOperate && !currentRun && Boolean(profile?.serverIdx) && !experienceGuardBlocked;
+  const canRunNow = canOperate && !currentRun && Boolean(profile?.serverIdx);
+  const canRunOnceNow = canOperate && !currentRun && Boolean(profile?.serverIdx);
   const canRunOrdersNow = canOperate && !currentRun && Boolean(profile?.serverIdx);
 
   $("selectedProfileLabel").textContent = profile
@@ -704,13 +800,14 @@ function renderSummary() {
     ["丝绸", formatWanNumber(summary?.resources?.satinSilkText)],
     ["建材", formatWanNumber(summary?.resources?.buildingMaterialText)],
     ["元宝", formatWanNumber(summary?.resources?.yuanbaoText)],
+    ["雇佣卡", formatWanNumber(summary?.resources?.hireItemCountText)],
   ];
   $("resourceGrid").innerHTML = resources.map(([label, value]) => metric(label, value)).join("");
 
   const risk = [
     ["错误数", summary?.risk?.cycleErrorCount ?? 0, Number(summary?.risk?.cycleErrorCount || 0) > 0 ? "danger" : "ok"],
     ["状态", staleStatus ? "状态过期" : summary?.updatedAt ? "已刷新" : "暂无状态", staleStatus ? "warn" : summary?.updatedAt ? "ok" : "warn"],
-    ["经验保护", currentExperienceGuard()?.blocked ? "已停止收益任务" : currentExperienceGuard()?.known ? "正常" : "待刷新", currentExperienceGuard()?.blocked ? "danger" : currentExperienceGuard()?.known ? "ok" : "warn"],
+    ["0.5%经验保护门槛", currentExperienceGuard()?.blocked ? "有经验动作暂停，无经验动作继续" : currentExperienceGuard()?.known ? "正常" : "待刷新", currentExperienceGuard()?.blocked ? "danger" : currentExperienceGuard()?.known ? "ok" : "warn"],
     ["登录态", getLoginStopInfo() ? "已失效" : (summary?.risk?.loginStateText || "待验证"), getLoginStopInfo() ? "danger" : summary?.risk?.loginState === "normal" ? "ok" : "warn"],
     ["凭据", currentProfile()?.hasCredentials ? "完整" : "不完整", currentProfile()?.hasCredentials ? "ok" : "danger"],
   ];
@@ -808,8 +905,8 @@ function getExperienceGuardStopInfo() {
   if (!getCurrentStatusStaleInfo() && stopped?.reason === "experience-guard") {
     return {
       profileId,
-      title: "经验保护已停止收益任务",
-      message: stopped.message || currentExperienceGuard()?.reasonText || "经验接近升级，收益类自动任务已停止。",
+      title: "经验保护检测到异常经验",
+      message: stopped.message || currentExperienceGuard()?.reasonText || "已停止后续收益动作。",
       stoppedAt: stopped.stoppedAt || null,
       source: "status",
     };
@@ -822,8 +919,8 @@ function getExperienceGuardStopInfo() {
   ) {
     return {
       profileId: lastExit.profileId || profileId,
-      title: "经验保护已停止收益任务",
-      message: lastExit.message || "经验接近升级，收益类自动任务已停止。",
+      title: "经验保护检测到异常经验",
+      message: lastExit.message || "已停止后续收益动作。",
       stoppedAt: lastExit.exitedAt || null,
       source: "runtime",
     };
@@ -991,6 +1088,48 @@ function renderFlowerRackQueueCard(row, layoutClass = "") {
   `;
 }
 
+function renderOrdinaryResidentOrderSlots(orders = []) {
+  const orderByBoxId = new Map(
+    (Array.isArray(orders) ? orders : [])
+      .map((order) => [Number(order?.boxId), order])
+      .filter(([boxId]) => Number.isInteger(boxId) && boxId >= 1 && boxId <= ORDINARY_RESIDENT_ORDER_SLOT_COUNT),
+  );
+  const slots = Array.from({ length: ORDINARY_RESIDENT_ORDER_SLOT_COUNT }, (_, index) => {
+    const boxId = index + 1;
+    const order = orderByBoxId.get(boxId);
+    if (!order) {
+      return `<div class="ordinary-resident-order-slot empty" aria-label="普通居民订单槽位 ${boxId}">空槽位</div>`;
+    }
+    if (order.refillPending) {
+      const refillAtMs = Date.parse(order.cdTime);
+      const remainingSeconds = Number.isFinite(refillAtMs)
+        ? Math.max(0, Math.ceil((refillAtMs - Date.now()) / 1000))
+        : Math.max(0, Math.ceil(Number(order.remainingMs || 0) / 1000));
+      const refillText = remainingSeconds > 0
+        ? `等待补位 ${remainingSeconds}秒`
+        : "等待服务端补位";
+      return `<div class="ordinary-resident-order-slot refill" aria-label="普通居民订单槽位 ${boxId}">${refillText}</div>`;
+    }
+    if (order.isVideo) {
+      return `<div class="ordinary-resident-order-slot video" aria-label="普通居民订单槽位 ${boxId}">视频订单</div>`;
+    }
+    const flowers = (Array.isArray(order.requirements) ? order.requirements : [])
+      .map((requirement) => {
+        const name = escapeHtml(requirement.name || requirement.flowerName || `花朵${requirement.itemId ?? ""}`);
+        const need = escapeHtml(requirement.need ?? "-");
+        return `<span>${name}*${need}</span>`;
+      })
+      .join("");
+    const stateClass = order.canFinish ? "ready" : "blocked";
+    return `
+      <div class="ordinary-resident-order-slot ${stateClass}" aria-label="普通居民订单槽位 ${boxId}">
+        ${flowers || "<span>等待刷新</span>"}
+      </div>
+    `;
+  });
+  return `<div class="ordinary-resident-order-slots">${slots.join("")}</div>`;
+}
+
 function renderOrdinaryResidentQueueCard(row, layoutClass = "") {
   const ordinaryResidentOrders = state.gardenData?.ordinaryResidentOrders || {};
   const profile = currentProfile();
@@ -1002,27 +1141,9 @@ function renderOrdinaryResidentQueueCard(row, layoutClass = "") {
   const readyCount = ordinaryResidentOrders.readyCount ?? state.status?.orders?.ordinaryReadyCount;
   const completedCount = ordinaryResidentOrders.completedCount ?? state.status?.orders?.ordinaryCompletedCount;
   const autoSubmitCount = pendingAutoSubmitActions.length || Number(row?.pending || 0);
-  const canSubmitForMainTask = Boolean(
-    mainTaskStatusAfter?.canSubmitOrdinaryResidentOrderForMainTask
-      || mainTaskStatusAfter?.canProgressResidentOrderMainTask
-      || mainTaskStatusAfter?.canProgressLevelUpMainTask,
-  );
   const gateReason = mainTaskStatusAfter?.ordinaryResidentOrderGateReason || row?.gateReason || "";
   const hasReadyOrders = Number(readyCount || 0) > 0;
   const isBlocked = !autoSubmitEnabled || (hasReadyOrders && autoSubmitCount === 0);
-  const statusText = formatOrdinaryResidentStatus({
-    row,
-    mainTaskStatusAfter,
-    ordinaryResidentOrders,
-    readyCount,
-    autoSubmitCount,
-    autoSubmitEnabled,
-    canSubmitForMainTask,
-    gateReason,
-  });
-  const ruleText = row?.rule
-    ? `<em>${escapeHtml(shortenRule(row?.rule))}</em>`
-    : "";
 
   return `
     <div class="queue-card ${autoSubmitCount > 0 ? "pending" : isBlocked ? "blocked" : "idle"} ${layoutClass}">
@@ -1037,9 +1158,7 @@ function renderOrdinaryResidentQueueCard(row, layoutClass = "") {
         ["可完成", formatPair(readyCount, total)],
         ["放行原因", formatOrdinaryResidentGateReason(gateReason)],
       ])}
-      <small>${escapeHtml(statusText)}</small>
-      ${renderQueueNote(formatOrdinaryResidentNote(mainTaskStatusAfter, ordinaryResidentOrders))}
-      ${ruleText}
+      ${renderOrdinaryResidentOrderSlots(ordinaryResidentOrders.orders)}
     </div>
   `;
 }
@@ -1077,49 +1196,6 @@ function getMainTaskStatus() {
     || state.gardenData?.ordinaryResidentOrders?.mainTaskStatusAfter
     || state.gardenData?.mainTasks
     || null;
-}
-
-function formatOrdinaryResidentStatus({
-  row,
-  mainTaskStatusAfter,
-  ordinaryResidentOrders,
-  readyCount,
-  autoSubmitCount,
-  autoSubmitEnabled,
-  canSubmitForMainTask,
-  gateReason,
-}) {
-  if (!autoSubmitEnabled && gateReason === "level-up-main-task") {
-    return "已关闭：等级提升自动提交普通居民订单开关关闭";
-  }
-  if (autoSubmitCount > 0) return `可自动提交：本轮 ${autoSubmitCount} 个动作`;
-  if (!Number(readyCount || 0)) return row?.status || "暂无可完成订单";
-  if (!canSubmitForMainTask) {
-    return mainTaskStatusAfter?.taskType === 3001
-      ? "已阻断：当前主线是种植任务，不是居民订单任务"
-      : "已阻断：当前主线不是居民订单任务";
-  }
-  if (!ordinaryResidentOrders.satinDailyLimitReached || !ordinaryResidentOrders.decorateDailyLimitReached) {
-    return "已阻断：丝绸/建材未同时达到每日上限";
-  }
-  if (gateReason === "level-up-main-task") {
-    return autoSubmitEnabled
-      ? "已放行：等级提升主线未完成，等待可提交订单刷新"
-      : "已阻断：等级提升自动提交普通居民订单开关关闭";
-  }
-  if (gateReason === "resident-order-main-task") {
-    return "已放行：居民订单主线未完成，等待可提交订单刷新";
-  }
-  return row?.status || "暂无自动提交动作";
-}
-
-function formatOrdinaryResidentNote(mainTaskStatusAfter, ordinaryResidentOrders) {
-  const task = mainTaskStatusAfter;
-  if (!task) return "可完成/可处理不等于会自动提交，仍需满足主线和安全门禁。";
-  const desc = stripTaskIndex(task.desc || "");
-  const ready = formatPair(ordinaryResidentOrders.readyCount, ordinaryResidentOrders.total);
-  const gateText = formatOrdinaryResidentGateReason(task.ordinaryResidentOrderGateReason);
-  return `当前主线 ${task.taskId ?? "-"}（type=${task.taskType ?? "-"}）：${desc || task.statusText || "-"}；进度 ${task.progressText || "-"}；可完成 ${ready || "-"}${gateText ? `；放行原因：${gateText}` : ""}`;
 }
 
 function formatOrdinaryResidentGateReason(reason) {
@@ -1210,7 +1286,7 @@ function formatOrderCompletion(order) {
 }
 
 function formatOrderCooldown(order) {
-  if (order?.isVideo) return order?.statusText || "视频订单";
+  if (order?.isVideo) return "视频订单";
   if (order?.dailyLimitReached === true) return "已达上限";
   if (order?.remainingText && order.remainingText !== "-") return order.remainingText;
   if (order?.canFinish) return "可完成";
@@ -1240,7 +1316,7 @@ function renderAccountLevelSummary() {
   const experienceGuard = currentExperienceGuard();
   const guardClass = experienceGuard?.blocked ? "experience-guard blocked" : "experience-guard";
   const guardText = experienceGuard?.reasonText
-    || (experienceGuard?.known ? "经验保护：正常" : "经验保护：待刷新");
+    || (experienceGuard?.known ? "0.5%经验保护门槛：正常" : "0.5%经验保护门槛：待刷新");
   if (!accountLevel || accountLevel.level == null) {
     el.innerHTML = `<span>区服 -</span><span>等级 -</span><span>经验 -</span><span class="${guardClass}">${escapeHtml(guardText)}</span>`;
     return;
@@ -1275,6 +1351,11 @@ function renderTeamOrders() {
     profile?.settings,
     state.orderData?.residentBoard,
   );
+  const paidRenewProtectionEnabled =
+    profile?.settings?.teamOrderPaidRenewProtectionEnabled !== false;
+  const paidRenewProtectionDescription = paidRenewProtectionEnabled
+    ? "已保护，不会自动消费元宝续次数。"
+    : "保护已关闭；当前每个自然触发的组团最多消费 60 元宝续开 1 次，并自动继续组团。";
   $("teamOrderProtectionControl").innerHTML = profile
     ? `
       <label class="queue-switch team-order-protection-switch" for="teamOrderProtectionToggle">
@@ -1288,22 +1369,28 @@ function renderTeamOrders() {
           <small>${escapeHtml(protection.description)}</small>
         </span>
       </label>
+      <label
+        class="queue-switch team-order-protection-switch team-order-paid-renew-switch ${paidRenewProtectionEnabled ? "protected" : "unprotected"}"
+        for="teamOrderPaidRenewProtectionToggle"
+      >
+        <input
+          id="teamOrderPaidRenewProtectionToggle"
+          type="checkbox"
+          ${paidRenewProtectionEnabled ? "checked" : ""}
+        />
+        <span>
+          <strong>元宝续次数保护</strong>
+          <small>${escapeHtml(paidRenewProtectionDescription)}</small>
+        </span>
+      </label>
     `
-    : `<span class="muted">选择账号后可查看和修改组团触发保护。</span>`;
+    : `<span class="muted">选择账号后可查看和修改组团触发保护与元宝续次数保护。</span>`;
   const page = state.teamOrders || emptyTeamOrderPage();
   const items = Array.isArray(page.items)
-    ? page.items.filter((item) => item?.readError === true || item?.profileId === state.selectedProfileId)
+    ? page.items.filter((item) => item?.profileId === state.selectedProfileId)
     : [];
-  const summary = state.teamOrderSummary || emptyTeamOrderSummary();
-  const teamOrderStatus = getProfileRun(profile?.id)?.teamOrderStatus || null;
-  const current = teamOrderStatus?.profileId === state.selectedProfileId
-    ? teamOrderStatus
-    : summary.current?.profileId === state.selectedProfileId
-      ? summary.current
-      : null;
-  const recent = summary.recent?.profileId === state.selectedProfileId ? summary.recent : null;
-  $("teamOrderCurrent").innerHTML = renderTeamOrderHighlight(profile, current, "当前没有进行中的挑战");
-  $("teamOrderRecent").innerHTML = renderTeamOrderHighlight(profile, recent, "暂无已结束挑战");
+  const groups = getRecentCompletedTeamOrderGroups(items);
+  const visibleCount = groups.reduce((count, group) => count + group.items.length, 0);
   if (state.teamOrderLoading) {
     $("teamOrderArchiveList").innerHTML = `<div class="empty-state">正在加载当前账号归档…</div>`;
   } else if (state.teamOrderLoadError) {
@@ -1311,106 +1398,87 @@ function renderTeamOrders() {
       <div class="empty-state">组团归档加载失败：${escapeHtml(state.teamOrderLoadError)}</div>
     `;
   } else {
-    $("teamOrderArchiveList").innerHTML = items.length
-      ? items.map((item) => renderTeamOrderArchiveItem(profile, item)).join("")
-      : `<div class="empty-state">当前账号暂无组团订单归档。</div>`;
+    $("teamOrderArchiveList").innerHTML = groups.length
+      ? groups.map((group) => renderTeamOrderDayGroup(profile, group)).join("")
+      : `<div class="empty-state">最近 ${TEAM_ORDER_VISIBLE_DAY_COUNT} 天暂无已完成的组团订单。</div>`;
   }
 
-  const pageSize = Math.max(1, Number(page.pageSize) || 20);
-  const currentPage = Math.max(1, Number(page.page) || 1);
-  const total = Math.max(0, Number(page.total) || 0);
-  const pageCount = Math.max(1, Math.ceil(total / pageSize));
-  $("teamOrderPageText").textContent = `第 ${currentPage} / ${pageCount} 页，共 ${total} 条`;
-  $("teamOrderPrevButton").disabled = !profile || currentPage <= 1;
-  $("teamOrderNextButton").disabled = !profile || currentPage >= pageCount;
+  $("teamOrderPageText").textContent = `最近 ${TEAM_ORDER_VISIBLE_DAY_COUNT} 天 · ${visibleCount} 条`;
 }
 
-function renderTeamOrderHighlight(profile, item, emptyText) {
-  if (!profile || !item) return `<span>${escapeHtml(emptyText)}</span>`;
-  const status = item.active === true
-    ? teamOrderStatusText(item)
-    : item.finishedAt
-      ? (item.finalStatus || "已结束")
-      : "进行中";
-  const time = item.finishedAt || item.startedAt || "-";
+function renderTeamOrderDayGroup(profile, group) {
   return `
-    <strong>${escapeHtml(item.flowerName || (item.flowerId ? `花朵 ${item.flowerId}` : item.runId || "当前挑战"))}</strong>
-    <span>${escapeHtml(status)}</span>
-    <small>${escapeHtml(formatDateTime(time))}</small>
-    ${renderTeamOrderMetrics(item)}
-    ${renderTeamOrderLink(profile, item, "查看归档")}
+    <section class="team-order-day-group">
+      <header>
+        <strong>${escapeHtml(group.dateLabel)}</strong>
+        <span>${group.items.length} 条</span>
+      </header>
+      <div class="team-order-day-grid">
+        ${group.items.map((item) => renderTeamOrderArchiveItem(profile, item)).join("")}
+      </div>
+    </section>
   `;
 }
 
 function renderTeamOrderArchiveItem(profile, item) {
-  if (item.readError) {
-    return `
-      <article class="team-order-archive-item read-error">
-        <div><strong>${escapeHtml(item.runId || "未知归档")}</strong><span>读取失败</span></div>
-        <small>归档 JSON 已损坏，其他记录仍可查看。</small>
-      </article>
-    `;
-  }
-  const status = item.finishedAt ? (item.finalStatus || "已结束") : "进行中";
+  const reward = item.reward?.calculated || item.reward || {};
+  const displayedReward = reward.displayed || {};
+  const rewardExp = reward.exp ?? displayedReward[2] ?? null;
+  const rewardGold = reward.gold ?? displayedReward[11] ?? null;
   return `
-    <article class="team-order-archive-item">
-      <div>
-        <strong>${escapeHtml(item.flowerName || item.runId || "未知挑战")}</strong>
-        <span>${escapeHtml(status)}</span>
+    <article class="team-order-archive-item" data-team-order-id="${escapeHtml(item.runId || "")}">
+      <div class="team-order-card-heading">
+        <div class="team-order-card-heading-main">
+          <time datetime="${escapeHtml(item.finishedAt)}">${escapeHtml(formatTime(item.finishedAt))}</time>
+          <span class="team-order-renew-badge ${item.paidRenew === true ? "paid" : "ordinary"}">
+            ${item.paidRenew === true ? "元宝续开" : "普通轮"}
+          </span>
+        </div>
+        ${renderTeamOrderDetailLink(profile, item)}
       </div>
-      <small>${escapeHtml(formatDateTime(item.startedAt))}</small>
-      ${renderTeamOrderMetrics(item)}
-      ${renderTeamOrderLink(profile, item, "打开 HTML")}
+      <div class="team-order-card-metrics">
+        <div class="team-order-card-metric-row actions">
+          ${renderTeamOrderCardMetric("提交", item.submittedCount ?? 0)}
+          ${renderTeamOrderCardMetric("刷新", item.refreshedCount ?? 0)}
+          ${renderTeamOrderCardMetric("跳过", item.skippedCount ?? 0)}
+        </div>
+        <div class="team-order-card-metric-row rewards">
+          ${renderTeamOrderCardMetric("经验", formatWanNumber(rewardExp))}
+          ${renderTeamOrderCardMetric("金币", formatWanNumber(rewardGold))}
+        </div>
+      </div>
     </article>
   `;
 }
 
-function renderTeamOrderMetrics(item) {
-  const remainingMs = Number(item.remainingMs);
-  const remainingText = Number.isFinite(remainingMs)
-    ? `${Math.max(0, Math.ceil(remainingMs / 1000))} 秒`
-    : "-";
-  const reward = item.reward?.calculated || item.reward || {};
-  const displayedReward = reward.displayed || {};
-  const rewardGold = reward.gold ?? displayedReward[11] ?? null;
-  const rewardExp = reward.exp ?? displayedReward[2] ?? null;
-  const rewardText = [
-    rewardGold != null ? `金币 ${rewardGold}` : null,
-    rewardExp != null ? `经验 ${rewardExp}` : null,
-  ].filter(Boolean).join(" / ");
+function renderTeamOrderCardMetric(label, value) {
   return `
-    <div class="team-order-metrics">
-      <span>服务端单号 <b>${escapeHtml(valueOrDash(item.serverOrderNum ?? item.finalOrderNum))}</b></span>
-      <span>完成 <b>${escapeHtml(valueOrDash(item.completedOrderCount))}</b></span>
-      <span>需求/拥有 <b>${escapeHtml(valueOrDash(item.need))}/${escapeHtml(valueOrDash(item.have))}</b></span>
-      <span>提交 <b>${escapeHtml(valueOrDash(item.submittedCount ?? 0))}</b></span>
-      <span>刷新 <b>${escapeHtml(valueOrDash(item.refreshedCount ?? 0))}</b></span>
-      <span>错误 <b>${escapeHtml(valueOrDash(item.errorCount ?? 0))}</b></span>
-      ${item.active === true ? `<span>剩余 <b>${escapeHtml(remainingText)}</b></span>` : ""}
-      ${rewardText ? `<span>奖励 <b>${escapeHtml(rewardText)}</b></span>` : ""}
-      ${item.paidRenewSkipped === true ? `<span class="warning">付费续开 <b>检测到并已跳过</b></span>` : ""}
-    </div>
+    <span>
+      <small>${escapeHtml(label)}</small>
+      <b>${escapeHtml(valueOrDash(value))}</b>
+    </span>
   `;
 }
 
-function teamOrderStatusText(item) {
-  if (item.effectiveStatus === 1) return "等待免费接受";
-  if (item.effectiveStatus === 2) return "挑战进行中";
-  if (item.effectiveStatus === 3) return "等待免费结算";
-  return "进行中";
+function renderTeamOrderDetailLink(profile, item) {
+  if (!profile || !item?.htmlName) {
+    return `<span class="team-order-detail-link disabled">详情不可用</span>`;
+  }
+  const href = `/artifacts/${encodeURIComponent(profile.id)}/team-orders/${encodeURIComponent(item.htmlName)}`;
+  return `<a class="team-order-detail-link" href="${href}" target="_blank" rel="noreferrer">详情</a>`;
 }
 
-function renderTeamOrderLink(profile, item, label) {
-  if (!profile || !item?.htmlName) return `<span class="muted">HTML 不可用</span>`;
-  const href = `/artifacts/${encodeURIComponent(profile.id)}/team-orders/${encodeURIComponent(item.htmlName)}`;
-  return `<a href="${href}" target="_blank" rel="noreferrer">${escapeHtml(label)}</a>`;
+function formatTime(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "-";
+  return date.toLocaleTimeString("zh-CN", { hour12: false });
 }
 
 function emptyTeamOrderPage() {
   return {
     items: [],
     page: 1,
-    pageSize: 20,
+    pageSize: TEAM_ORDER_FETCH_PAGE_SIZE,
     total: 0,
   };
 }
@@ -1428,7 +1496,6 @@ function clearSelectedProfileView() {
   state.orderData = null;
   state.logs = [];
   state.teamOrders = emptyTeamOrderPage();
-  state.teamOrderSummary = emptyTeamOrderSummary();
   state.teamOrderLoading = true;
   state.teamOrderLoadError = null;
   state.statusLoadError = null;
@@ -1512,7 +1579,7 @@ function getProfileRunBadge(profile) {
     return { className: "expired", label: "会话失效", detail: "需重导凭据" };
   }
   if (lastExit?.reason === "experience-guard") {
-    return { className: "error", label: "经验保护", detail: lastExit.message || "收益任务已停止" };
+    return { className: "error", label: "经验保护异常", detail: lastExit.message || "检测到未预期经验" };
   }
   if (lastExit && lastExit.reason && !["completed", "stopped"].includes(lastExit.reason)) {
     return { className: "error", label: "异常退出", detail: lastExit.message || lastExit.reason };
@@ -1551,6 +1618,55 @@ function renderPearlQueueCard(row, layoutClass = "") {
       <span>${row ? `${row.pending} 项待处理` : "暂无数据"}</span>
       <small>${escapeHtml(row?.status || "-")}</small>
       ${renderQueueNote(row?.rule || `始终保留 ${reserveCount} 张珍珠雇佣卡`)}
+    </div>
+  `;
+}
+
+function renderMaterialShopQueueCard(row, layoutClass = "") {
+  const profile = currentProfile();
+  const enabled = profile?.settings?.materialShopMidnightRefreshEnabled === true;
+  const windowStart = profile?.settings?.materialShopRefreshWindowStart || "23:50";
+  const maxCostYuanbao = profile?.settings?.materialShopRefreshMaxCostYuanbao ?? 4;
+  const maxSpendYuanbao = getMaterialShopRefreshMaxSpend(maxCostYuanbao);
+  const stateClass = row?.state === "pending" ? "pending" : "idle";
+  return `
+    <div class="queue-card ${stateClass} ${layoutClass}">
+      <strong>材料商城</strong>
+      <label class="queue-switch" for="materialShopMidnightRefreshToggle">
+        <input
+          id="materialShopMidnightRefreshToggle"
+          type="checkbox"
+          ${enabled ? "checked" : ""}
+          ${profile ? "" : "disabled"}
+        >
+        <span>午夜前主动刷新</span>
+        <b>${enabled ? "已启用" : "默认关闭"}</b>
+      </label>
+      <label class="queue-switch" for="materialShopRefreshWindowStartInput">
+        <span>开始时间</span>
+        <input
+          id="materialShopRefreshWindowStartInput"
+          type="time"
+          step="60"
+          value="${escapeHtml(windowStart)}"
+          ${profile ? "" : "disabled"}
+        >
+          <b>至 24:00</b>
+      </label>
+      <label class="queue-switch" for="materialShopRefreshMaxCostSelect">
+        <span>单次元宝价格上限</span>
+        <select id="materialShopRefreshMaxCostSelect" ${profile ? "" : "disabled"}>
+          ${MATERIAL_SHOP_REFRESH_MAX_COST_OPTIONS.map((cost) => `
+            <option value="${cost}" ${cost === maxCostYuanbao ? "selected" : ""}>
+              ${cost === 0 ? "仅免费（0）" : `≤ ${cost} 元宝`}
+            </option>
+          `).join("")}
+        </select>
+        <b>包含所选值</b>
+      </label>
+      <span>${row ? `${row.pending} 项待处理` : "暂无数据"}</span>
+      <small>${escapeHtml(row?.status || "-")}</small>
+      ${renderQueueNote(`先用基础免费次数；付费单次价格 ≤ ${maxCostYuanbao} 元宝（包含所选值），当前公式下最多累计 ${maxSpendYuanbao} 元宝`)}
     </div>
   `;
 }

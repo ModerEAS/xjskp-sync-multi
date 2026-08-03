@@ -43,6 +43,10 @@ export const FLOWER_RACK_ART_PRESETS = Object.freeze({
     artId: 302003,
     name: "幽木流芳：星河映蕊 + 粉樱月见草 + 金白德鸢",
   },
+  302009: {
+    artId: 302009,
+    name: "幽木流芳：星河映蕊 + 蜜合月见草 + 金白德鸢",
+  },
 });
 export const FLOWER_RACK_ALLOWED_TARGET_ART_IDS = Object.freeze(
   Object.keys(FLOWER_RACK_ART_PRESETS).map((value) => Number(value)),

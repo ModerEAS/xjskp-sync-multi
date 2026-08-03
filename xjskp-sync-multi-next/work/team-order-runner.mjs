@@ -1,9 +1,11 @@
 import {
   calculateTeamOrderReward,
   selectEarliestStoredOrder,
+  shouldRefreshProtectedTeamOrderFlower,
   summarizeTeamOrder,
   TEAM_ORDER_IFACES,
 } from "./team-order-state.mjs";
+import { getBag, getGardenResourceStatus } from "./garden-state.mjs";
 
 export const TEAM_ORDER_LIMITS = Object.freeze({
   safetyMarginMs: 0,
@@ -46,6 +48,8 @@ function safeErrorSummary(error) {
     "status",
     "statusCode",
     "reason",
+    "param",
+    "schema",
   ]) {
     if (!Object.hasOwn(error, key) && !(key in error)) continue;
     const value = error[key];
@@ -56,6 +60,14 @@ function safeErrorSummary(error) {
   return Object.keys(summary).length > 0
     ? summary
     : { message: safeText(String(error)) };
+}
+
+function safeServerErrorSummary(response) {
+  const summary = safeErrorSummary(response?.errMsg) || {};
+  const schema = safeText(response?.dsName);
+  return schema == null || schema === ""
+    ? summary
+    : { ...summary, schema };
 }
 
 function rewardAmount(source, itemId, fallback = null) {
@@ -250,14 +262,67 @@ function responseHasTeamState(result) {
   ].some((field) => Object.hasOwn(order, field));
 }
 
+function responseHasInventoryEvidence(value, itemId) {
+  if (itemId == null) return false;
+  const usrTot = value?.$usrTot;
+  if (!usrTot || typeof usrTot !== "object") return false;
+  const hasItem = (itemMap) => Boolean(
+    itemMap
+    && typeof itemMap === "object"
+    && (
+      Object.hasOwn(itemMap, itemId)
+      || Object.hasOwn(itemMap, String(itemId))
+    )
+  );
+  const data = usrTot.data;
+  const usr = usrTot.usr;
+  const maps = [
+    data?.bag,
+    data?.itemMap,
+    usr?.bag,
+    usr?.itemMap,
+    usrTot.bag,
+    usrTot.itemMap,
+    usrTot.itemAddChg?.itemMap,
+    usrTot.oi?.bd,
+    usrTot.oi?.bi,
+    usrTot.oi?.bo,
+  ];
+  if (maps.some(hasItem)) return true;
+  return (usrTot.itemAddChg?.itemAddRcdList || [])
+    .some((record) => hasItem(record?.itemMap));
+}
+
 function completedCountFromServerOrderNum(value) {
   if (value === null || value === undefined || value === "") return null;
   const number = Number(value);
   return Number.isFinite(number) ? Math.max(0, number - 1) : null;
 }
 
+function normalizePaidRenewCost(config) {
+  const raw = config?.paidRenewCost;
+  if (!Array.isArray(raw) || raw.length < 2) return null;
+  const itemId = Number(raw[0]);
+  const amount = Number(raw[1]);
+  if (itemId !== 1 || !Number.isInteger(amount) || amount <= 0) return null;
+  return { itemId, amount };
+}
+
+function paidRenewBalance(syncValue, itemId) {
+  const balance = itemId === 1
+    ? Number(getGardenResourceStatus(syncValue)?.yuanbao?.count ?? 0)
+    : 0;
+  return Number.isFinite(balance) ? Math.max(0, balance) : 0;
+}
+
 function finalStatusFor(reason) {
-  if (["server-ended", "order-max-reached", "accepted", "restored"].includes(reason)) {
+  if ([
+    "server-ended",
+    "order-max-reached",
+    "accepted",
+    "restored",
+    "paid-renew-continued",
+  ].includes(reason)) {
     return "completed";
   }
   if (reason === "experience-guard") return "protected";
@@ -326,12 +391,15 @@ function createRefreshLimiter({
 function shouldFinishArchive(reason) {
   return [
     "server-ended",
+    "paid-renew-continued",
     "order-max-reached",
     "request-limit",
     "unknown-state-limit",
     "unknown-status",
     "missing-order-config",
     "experience-guard",
+    "paid-renew-server-rejected",
+    "paid-renew-result-unknown",
     "runner-error",
   ].includes(reason)
     || reason === "aborted"
@@ -353,7 +421,6 @@ export function createTeamOrderRunner(deps = {}) {
     request,
     mergeSync,
     refreshTruth,
-    getExperienceGuard,
     createArchive,
     nowMs,
     monotonicMs,
@@ -378,6 +445,7 @@ export function createTeamOrderRunner(deps = {}) {
   let resultInDoubt = null;
   let oneShotArchiveSession = null;
   let provisionalArchiveSession = null;
+  let paidRenewArchiveHandoff = null;
 
   function createChallengeSafety(identityKey = null) {
     return {
@@ -392,6 +460,8 @@ export function createTeamOrderRunner(deps = {}) {
       rewardReadyWaited: false,
       rewardReadyOrderNum: null,
       finishCantBuy: null,
+      paidRenewAttempted: false,
+      paidRenewConfirmed: false,
     };
   }
 
@@ -497,23 +567,13 @@ export function createTeamOrderRunner(deps = {}) {
     return summarizeTeamOrder(syncValue, stateOptions(config, context));
   }
 
-    function experienceGuard(syncValue) {
-    try {
-      return getExperienceGuard?.(syncValue) || {
-        blocked: false,
-        reasonText: null,
-      };
-    } catch (error) {
-      return {
-        blocked: true,
-        reasonText: `experience-guard-error:${safeText(error?.message || error)}`,
-      };
-    }
-  }
-
   async function runLocked(syncValue, context = {}) {
     const config = context.config;
     const capability = context.capability || { ready: true };
+    const paidRenewState =
+      oneShotArchiveSession?.paidRenewState
+      || paidRenewArchiveHandoff?.paidRenewState
+      || null;
     const result = {
       syncValue,
       handled: false,
@@ -523,8 +583,16 @@ export function createTeamOrderRunner(deps = {}) {
       finalReason: "idle",
       capability,
       archiveErrors: [],
-      paidRenewAvailable: false,
-      paidRenewSkipped: false,
+      paidRenewAvailable: paidRenewState?.available === true,
+      paidRenewSkipped: paidRenewState?.skipped === true,
+      paidRenewPurchasedCount: Math.max(
+        0,
+        Number(paidRenewState?.purchasedCount) || 0,
+      ),
+      paidRenewConfirmedCost: Math.max(
+        0,
+        Number(paidRenewState?.confirmedCost) || 0,
+      ),
     };
     let currentSync = syncValue;
     const provisionalSafety = createChallengeSafety();
@@ -548,6 +616,7 @@ export function createTeamOrderRunner(deps = {}) {
     let pendingArchiveEvents =
       oneShotArchiveSession?.events
       || provisionalArchiveSession?.events
+      || paidRenewArchiveHandoff?.events
       || [];
 
     function adoptChallengeSafety(candidateSync, candidateStoredOrder = null) {
@@ -635,6 +704,19 @@ export function createTeamOrderRunner(deps = {}) {
     }
 
     const initialSummary = summarize(currentSync, config, context);
+    if (
+      !oneShotArchiveSession
+      && !provisionalArchiveSession
+      && paidRenewArchiveHandoff?.events === pendingArchiveEvents
+    ) {
+      provisionalArchiveSession = {
+        initial: {
+          trigger: "paid-renew",
+          initialOrderNum: initialSummary.orderNum,
+        },
+        events: pendingArchiveEvents,
+      };
+    }
     let storedOrder = initialSummary.effectiveStatus === 0
       ? selectEarliestStoredOrder(storedOrdersOf(currentSync), nowMs())
       : null;
@@ -879,10 +961,19 @@ export function createTeamOrderRunner(deps = {}) {
             archive,
             initial: archiveInitial,
             events: pendingArchiveEvents,
+            paidRenewState: {
+              available: result.paidRenewAvailable,
+              skipped: result.paidRenewSkipped,
+              purchasedCount: result.paidRenewPurchasedCount,
+              confirmedCost: result.paidRenewConfirmedCost,
+            },
           };
         }
         if (provisionalArchiveSession?.events === pendingArchiveEvents) {
           provisionalArchiveSession = null;
+        }
+        if (paidRenewArchiveHandoff?.events === pendingArchiveEvents) {
+          paidRenewArchiveHandoff = null;
         }
       }
       if (!oneShotArchive) queueArchiveWork();
@@ -983,19 +1074,380 @@ export function createTeamOrderRunner(deps = {}) {
       publishActiveStatus(null, timestampedEvent);
     }
 
-    function recordPaidRenewSkip() {
-      if (safety.finishCantBuy) return;
-      const remainingNum = Number(getOrder(currentSync)?.remainingNum);
-      if (!Number.isFinite(remainingNum) || remainingNum <= 0) return;
-      result.paidRenewAvailable = true;
+    function appendPaidRenewSkip(reason, description, extra = {}) {
       if (result.paidRenewSkipped) return;
       result.paidRenewSkipped = true;
       append({
         action: "paid-renew-skipped",
         status: "skipped",
-        reason: "paid-resource-disabled",
-        description: `检测到 ${remainingNum} 次付费续开机会，已按策略跳过`,
+        reason,
+        description,
+        serverConfirmed: false,
+        ...extra,
       });
+    }
+
+    let paidRenewProtectionReadError = null;
+
+    async function readPaidRenewProtectionEnabled() {
+      try {
+        if (typeof context.getPaidRenewProtectionEnabled === "function") {
+          return (await context.getPaidRenewProtectionEnabled()) !== false;
+        }
+        return capability.teamOrderPaidRenewProtectionEnabled !== false;
+      } catch (error) {
+        paidRenewProtectionReadError = safeErrorSummary(error);
+        return true;
+      }
+    }
+
+    async function readPaidRenewExperienceGuard() {
+      try {
+        if (typeof context.getPaidRenewExperienceGuard === "function") {
+          return await context.getPaidRenewExperienceGuard(currentSync);
+        }
+        return context.experienceGuard || { blocked: false };
+      } catch (error) {
+        return {
+          blocked: true,
+          reason: "experience-guard-read-failed",
+          error: safeErrorSummary(error),
+        };
+      }
+    }
+
+    function resetSafetyForPaidChallenge(after) {
+      const identityKey = stableChallengeIdentityKey(
+        currentSync,
+        null,
+        { profileId, uid },
+      );
+      const nextSafety = createChallengeSafety(identityKey);
+      nextSafety.finishCantBuy = true;
+      nextSafety.paidRenewAttempted = true;
+      nextSafety.paidRenewConfirmed = true;
+      challengeSafety = nextSafety;
+      safety = nextSafety;
+      observeServerDeadline(after);
+    }
+
+    function lockPaidRenewAfterUnknownResult() {
+      const identityKey = stableChallengeIdentityKey(
+        currentSync,
+        null,
+        { profileId, uid },
+      );
+      const lockedSafety = identityKey
+        ? createChallengeSafety(identityKey)
+        : safety;
+      lockedSafety.finishCantBuy = true;
+      lockedSafety.paidRenewAttempted = true;
+      lockedSafety.paidRenewConfirmed = false;
+      challengeSafety = lockedSafety;
+      safety = lockedSafety;
+      observeServerDeadline(summarize(currentSync, config, context));
+    }
+
+    function paidRenewConfirmation(
+      after,
+      cost,
+      remainingNumBefore,
+      balanceBefore,
+    ) {
+      if (![2, 3].includes(Number(after?.effectiveStatus))) return null;
+      const remainingNumAfter = Number(getOrder(currentSync)?.remainingNum);
+      const balanceAfter = paidRenewBalance(currentSync, cost.itemId);
+      const confirmationEvidence = [];
+      if (
+        Number.isFinite(remainingNumBefore)
+        && Number.isFinite(remainingNumAfter)
+        && remainingNumAfter >= 0
+        && remainingNumAfter < remainingNumBefore
+      ) {
+        confirmationEvidence.push("remaining-num-decreased");
+      }
+      if (balanceBefore - balanceAfter === cost.amount) {
+        confirmationEvidence.push("yuanbao-cost-debited");
+      }
+      if (confirmationEvidence.length === 0) return null;
+      return {
+        balanceAfter,
+        remainingNumAfter: Number.isFinite(remainingNumAfter)
+          ? remainingNumAfter
+          : null,
+        confirmationEvidence,
+      };
+    }
+
+    function recordPaidRenewSuccess(
+      before,
+      after,
+      cost,
+      remainingNumBefore,
+      balanceBefore,
+      confirmation,
+    ) {
+      const timestampMs = nowMs();
+      const paidRenewEvent = {
+        action: "paid-renew",
+        status: "success",
+        reason: "server-confirmed",
+        description: `服务端已确认消耗 ${cost.amount} 元宝续开组团次数`,
+        costItemId: cost.itemId,
+        costAmount: cost.amount,
+        balanceBefore,
+        balanceAfter: confirmation.balanceAfter,
+        remainingNumBefore,
+        remainingNumAfter: confirmation.remainingNumAfter,
+        confirmationEvidence: confirmation.confirmationEvidence,
+        serverConfirmed: true,
+        ...eventFields(before, after),
+        timestampMs,
+        timestamp: Number.isFinite(timestampMs)
+          ? new Date(timestampMs).toISOString()
+          : null,
+      };
+      paidRenewArchiveHandoff = {
+        events: [paidRenewEvent],
+        paidRenewState: {
+          available: true,
+          skipped: false,
+          purchasedCount: 1,
+          confirmedCost: cost.amount,
+        },
+      };
+      resetSafetyForPaidChallenge(after);
+      return { kind: "rollover" };
+    }
+
+    async function confirmPaidRenewTruth(
+      before,
+      cost,
+      remainingNumBefore,
+      balanceBefore,
+      error,
+    ) {
+      const refreshed = await refreshTruthOnce("paid-renew", before);
+      if (refreshed.kind === "refreshed") {
+        const after = applyServerDeadline(
+          summarize(currentSync, config, context),
+        );
+        const confirmation = paidRenewConfirmation(
+          after,
+          cost,
+          remainingNumBefore,
+          balanceBefore,
+        );
+        if (confirmation) {
+          return recordPaidRenewSuccess(
+            before,
+            after,
+            cost,
+            remainingNumBefore,
+            balanceBefore,
+            confirmation,
+          );
+        }
+      }
+      const remainingNumAfter = Number(getOrder(currentSync)?.remainingNum);
+      lockPaidRenewAfterUnknownResult();
+      append({
+        action: "paid-renew",
+        status: "timeout",
+        reason: "paid-renew-result-unknown",
+        description: "付费续开结果无法由服务端权威状态确认，已停止且不会盲目重试",
+        error: safeErrorSummary(error),
+        costItemId: cost.itemId,
+        costAmount: cost.amount,
+        balanceBefore,
+        balanceAfter: paidRenewBalance(currentSync, cost.itemId),
+        remainingNumBefore,
+        remainingNumAfter: Number.isFinite(remainingNumAfter)
+          ? remainingNumAfter
+          : null,
+        confirmationEvidence: [],
+        serverConfirmed: false,
+        ...eventFields(before),
+      });
+      return {
+        kind: "finish",
+        reason: refreshed.kind === "stop"
+          ? refreshed.reason
+          : "paid-renew-result-unknown",
+      };
+    }
+
+    async function declinePaidRenew(reason, description, extra = {}) {
+      safety.paidRenewAttempted = true;
+      const requested = await requestOnce(
+        "paid-renew-decline",
+        TEAM_ORDER_IFACES.takeOrder,
+        { isAgree: false, isCost: true },
+      );
+      if (requested.kind === "stop" || requested.kind === "limit") {
+        return { kind: "finish", reason: requested.reason, stopped: true };
+      }
+
+      const responseError = requested.kind === "response"
+        && requested.response?.errMsg
+          ? safeErrorSummary({
+              message: requested.response.errMsg,
+              code: requested.response.dsName || undefined,
+            })
+          : null;
+      const requestError = requested.kind === "error"
+        ? safeErrorSummary(requested.error)
+        : responseError;
+      const serverConfirmed = requestError == null;
+      appendPaidRenewSkip(
+        reason,
+        serverConfirmed
+          ? `${description}，已按官方协议拒绝本次付费续开`
+          : `${description}；拒绝通知未确认，已停止且不会重试`,
+        {
+          ...extra,
+          serverConfirmed,
+          ...(requestError ? { error: requestError } : {}),
+        },
+      );
+      return undefined;
+    }
+
+    async function handlePaidRenewAfterSettlement() {
+      if (safety.finishCantBuy) return;
+      const remainingNum = Number(getOrder(currentSync)?.remainingNum);
+      if (!Number.isFinite(remainingNum) || remainingNum <= 0) return;
+      result.paidRenewAvailable = true;
+      if (safety.paidRenewAttempted) return;
+
+      if (await readPaidRenewProtectionEnabled()) {
+        return declinePaidRenew(
+          paidRenewProtectionReadError
+            ? "paid-renew-protection-read-failed"
+            : "paid-renew-protection-enabled",
+          paidRenewProtectionReadError
+            ? "元宝续次数保护读取失败，已按保护开启处理"
+            : `检测到 ${remainingNum} 次付费续开机会，元宝续次数保护已开启`,
+          {
+            remainingNumBefore: remainingNum,
+            ...(paidRenewProtectionReadError
+              ? { error: paidRenewProtectionReadError }
+              : {}),
+          },
+        );
+      }
+      const experienceGuard = await readPaidRenewExperienceGuard();
+      if (experienceGuard?.blocked === true) {
+        return declinePaidRenew(
+          "experience-guard",
+          "经验保护已阻止本次元宝续开",
+          {
+            remainingNumBefore: remainingNum,
+            error: experienceGuard.error,
+          },
+        );
+      }
+      const cost = normalizePaidRenewCost(config);
+      if (!cost) {
+        return declinePaidRenew(
+          "invalid-paid-renew-config",
+          "付费续开配置不是合法的元宝正整数成本，已停止购买",
+          { remainingNumBefore: remainingNum },
+        );
+      }
+      const balance = paidRenewBalance(currentSync, cost.itemId);
+      if (balance < cost.amount) {
+        return declinePaidRenew(
+          "insufficient-yuanbao",
+          `元宝余额 ${balance} 不足以支付 ${cost.amount}，已停止购买`,
+          {
+            costItemId: cost.itemId,
+            costAmount: cost.amount,
+            balanceBefore: balance,
+            remainingNumBefore: remainingNum,
+          },
+        );
+      }
+
+      const stop = await externalStopReason();
+      if (stop) return { kind: "finish", reason: stop, stopped: true };
+      safety.paidRenewAttempted = true;
+      const before = applyServerDeadline(summarize(currentSync, config, context));
+      const requested = await requestOnce(
+        "paid-renew",
+        TEAM_ORDER_IFACES.takeOrder,
+        { isAgree: true, isCost: true },
+      );
+      if (requested.kind === "stop" || requested.kind === "limit") {
+        return { kind: "finish", reason: requested.reason, stopped: true };
+      }
+      if (requested.kind === "error") {
+        return confirmPaidRenewTruth(
+          before,
+          cost,
+          remainingNum,
+          balance,
+          requested.error,
+        );
+      }
+      const response = requested.response;
+      if (response?.errMsg) {
+        append({
+          action: "paid-renew",
+          status: "server-rejected",
+          reason: "paid-renew-server-rejected",
+          description: "服务端拒绝付费续开，已停止且不会重试",
+          error: safeErrorSummary({
+            message: response.errMsg,
+            code: response.dsName || undefined,
+          }),
+          costItemId: cost.itemId,
+          costAmount: cost.amount,
+          remainingNumBefore: remainingNum,
+          remainingNumAfter: remainingNum,
+          serverConfirmed: false,
+          ...eventFields(before),
+        });
+        return { kind: "finish", reason: "paid-renew-server-rejected" };
+      }
+      if (!responseHasTeamState(response)) {
+        return confirmPaidRenewTruth(
+          before,
+          cost,
+          remainingNum,
+          balance,
+          new Error("Paid renewal response state is unknown"),
+        );
+      }
+
+      currentSync = mergeSync(currentSync, response.value);
+      result.syncValue = currentSync;
+      const after = applyServerDeadline(
+        summarize(currentSync, config, context),
+      );
+      const confirmation = paidRenewConfirmation(
+        after,
+        cost,
+        remainingNum,
+        balance,
+      );
+      if (!confirmation) {
+        return confirmPaidRenewTruth(
+          before,
+          cost,
+          remainingNum,
+          balance,
+          new Error("Paid renewal was not confirmed by an active challenge"),
+        );
+      }
+      return recordPaidRenewSuccess(
+        before,
+        after,
+        cost,
+        remainingNum,
+        balance,
+        confirmation,
+      );
     }
 
     async function waitForBusinessEvents() {
@@ -1240,7 +1692,7 @@ export function createTeamOrderRunner(deps = {}) {
       if (safety.identityKey == null) {
         adoptChallengeSafety(currentSync);
       }
-      const after = applyServerDeadline(
+      let after = applyServerDeadline(
         summarize(currentSync, config, context),
       );
       ensureArchive();
@@ -1259,6 +1711,16 @@ export function createTeamOrderRunner(deps = {}) {
           new Error(`Team order ${action} response was not confirmed`),
         );
       }
+      if (
+        action === "submit"
+        && changed
+        && stateSignature(after) !== stateSignature(before)
+      ) {
+        applyConfirmedSubmitInventoryFallback(before, response.value);
+        after = applyServerDeadline(
+          summarize(currentSync, config, context),
+        );
+      }
       append({
         action,
         status: changed ? "success" : "unchanged",
@@ -1274,6 +1736,68 @@ export function createTeamOrderRunner(deps = {}) {
         after,
         syncValue: currentSync,
       };
+    }
+
+    function inventoryCount(flowerId) {
+      if (flowerId == null) return null;
+      const bag = getBag(currentSync);
+      const value = Number(bag?.[flowerId] ?? bag?.[String(flowerId)]);
+      return Number.isFinite(value) ? value : null;
+    }
+
+    function applyInventoryDelta(flowerId, delta) {
+      if (flowerId == null || !Number.isFinite(delta) || delta === 0) {
+        return false;
+      }
+      currentSync = mergeSync(currentSync, {
+        $usrTot: {
+          itemAddChg: {
+            itemMap: { [flowerId]: delta },
+          },
+        },
+      });
+      result.syncValue = currentSync;
+      return true;
+    }
+
+    function applyConfirmedSubmitInventoryFallback(before, responseValue) {
+      const need = Number(before?.need);
+      const priorCount = Number(before?.have);
+      if (
+        before?.flowerId == null
+        || !Number.isFinite(need)
+        || need <= 0
+        || !Number.isFinite(priorCount)
+        || responseHasInventoryEvidence(responseValue, before.flowerId)
+      ) {
+        return false;
+      }
+      const currentCount = inventoryCount(before.flowerId);
+      if (currentCount !== priorCount) return false;
+      return applyInventoryDelta(before.flowerId, -need);
+    }
+
+    function applyRejectedSubmitInventoryCeiling(before) {
+      const need = Number(before?.need);
+      const currentCount = inventoryCount(before?.flowerId);
+      if (
+        !Number.isFinite(need)
+        || need <= 0
+        || !Number.isFinite(currentCount)
+      ) {
+        return false;
+      }
+      const targetCount = Math.min(currentCount, Math.max(0, need - 1));
+      return applyInventoryDelta(before.flowerId, targetCount - currentCount);
+    }
+
+    function isSubmitInventoryRejection(action, before, response) {
+      if (action !== "submit" || Number(response?.errMsg?.code) !== 301) {
+        return false;
+      }
+      const rejectedItemId = Number(response?.errMsg?.param?.iid);
+      return !Number.isFinite(rejectedItemId)
+        || rejectedItemId === Number(before?.flowerId);
     }
 
     async function waitAfterConfirmedSparseMutation(outcome) {
@@ -1320,12 +1844,17 @@ export function createTeamOrderRunner(deps = {}) {
           action: "failure",
           status: "server-rejected",
           reason: action,
-          error: safeErrorSummary({
-            message: response.errMsg,
-            code: response.dsName || undefined,
-          }),
+          error: safeServerErrorSummary(response),
           ...eventFields(before),
         });
+        if (isSubmitInventoryRejection(action, before, response)) {
+          applyRejectedSubmitInventoryCeiling(before);
+          return {
+            kind: "retry",
+            reason: "server-inventory-shortage",
+            syncValue: currentSync,
+          };
+        }
         if (["submit", "refresh"].includes(action)) {
           const refreshed = await refreshTruthOnce(action, before);
           if (refreshed.kind === "stop") return refreshed;
@@ -1380,9 +1909,9 @@ export function createTeamOrderRunner(deps = {}) {
           action: "failure",
           status: response?.errMsg ? "server-rejected" : "failure",
           reason: `${pending.action}-late-response`,
-          error: safeErrorSummary(
-            response?.errMsg || "Team order late response state is unknown",
-          ),
+          error: response?.errMsg
+            ? safeServerErrorSummary(response)
+            : safeErrorSummary("Team order late response state is unknown"),
           ...eventFields(pending.before),
         });
         return null;
@@ -1592,6 +2121,8 @@ export function createTeamOrderRunner(deps = {}) {
         remainingMs,
         paidRenewAvailable: result.paidRenewAvailable,
         paidRenewSkipped: result.paidRenewSkipped,
+        paidRenewPurchasedCount: result.paidRenewPurchasedCount,
+        paidRenewConfirmedCost: result.paidRenewConfirmedCost,
         lastAction: lastEvent?.action ?? null,
         lastStatus: lastEvent?.status ?? null,
         lastReason: lastEvent?.reason ?? null,
@@ -1620,8 +2151,16 @@ export function createTeamOrderRunner(deps = {}) {
           reason: "truth-confirmed",
           ...eventFields(initialSummary),
         });
-        recordPaidRenewSkip();
-        return finishWith("server-ended");
+        const renewal = await handlePaidRenewAfterSettlement();
+        if (renewal?.kind === "rollover") {
+          return finishWith("paid-renew-continued");
+        }
+        if (renewal?.kind !== "continue") {
+          if (renewal?.stopped) {
+            recordStop(renewal.reason, initialSummary);
+          }
+          return finishWith(renewal?.reason || "server-ended");
+        }
       }
 
       if (resultInDoubt) {
@@ -1711,34 +2250,6 @@ export function createTeamOrderRunner(deps = {}) {
         }
 
         if (before.effectiveStatus === 1) {
-          const guard = experienceGuard(currentSync);
-          if (guard.blocked) {
-            if (!safety.storeAttempted) {
-              const stored = await executeAction(
-                "store",
-                TEAM_ORDER_IFACES.storeOrder,
-                {},
-                before,
-              );
-              if (stored.kind === "stop" || stored.kind === "limit") {
-                recordStop(stored.reason, before);
-                return finishWith(stored.reason);
-              }
-              if (stored.kind === "response") {
-                const storedLimit = accountConfirmedState(
-                  stored.before,
-                  stored.after,
-                );
-                if (storedLimit) {
-                  recordStop(storedLimit, stored.after);
-                  return finishWith(storedLimit);
-                }
-              }
-            }
-            recordStop("experience-guard", before);
-            return finishWith("experience-guard");
-          }
-
           const accepted = await executeAction(
             "accept",
             TEAM_ORDER_IFACES.takeOrder,
@@ -1779,11 +2290,6 @@ export function createTeamOrderRunner(deps = {}) {
         }
 
         if (before.effectiveStatus === 3) {
-          const guard = experienceGuard(currentSync);
-          if (guard.blocked) {
-            recordStop("experience-guard", before);
-            return finishWith("experience-guard");
-          }
           const uiStop = await ensureRewardReady();
           if (uiStop) {
             recordStop(uiStop, before);
@@ -1826,12 +2332,24 @@ export function createTeamOrderRunner(deps = {}) {
             || settled.kind === "failed"
           ) {
             if (settled.reason === "server-ended") {
-              recordPaidRenewSkip();
+              const renewal = await handlePaidRenewAfterSettlement();
+              if (renewal?.kind === "rollover") {
+                return finishWith("paid-renew-continued");
+              }
+              if (renewal?.kind === "continue") continue;
+              if (renewal?.stopped) recordStop(renewal.reason, settled.after);
+              return finishWith(renewal?.reason || settled.reason);
             }
             return finishWith(settled.reason);
           }
           if (settled.after.effectiveStatus !== 3) {
-            recordPaidRenewSkip();
+            const renewal = await handlePaidRenewAfterSettlement();
+            if (renewal?.kind === "rollover") {
+              return finishWith("paid-renew-continued");
+            }
+            if (renewal?.kind === "continue") continue;
+            if (renewal?.stopped) recordStop(renewal.reason, settled.after);
+            return finishWith(renewal?.reason || "server-ended");
           }
           return finishWith(
             settled.after.effectiveStatus === 3
@@ -1864,11 +2382,6 @@ export function createTeamOrderRunner(deps = {}) {
           });
           return finishWith("missing-order-config");
         }
-        const guard = experienceGuard(currentSync);
-        if (guard.blocked) {
-          recordStop("experience-guard", before);
-          return finishWith("experience-guard");
-        }
         const dialogStop = await ensureDialogReady();
         if (dialogStop) {
           recordStop(dialogStop, before);
@@ -1877,17 +2390,29 @@ export function createTeamOrderRunner(deps = {}) {
 
         let action;
         let iface;
-        if (before.canSubmit) {
+        const protectedFlowerRefresh =
+          shouldRefreshProtectedTeamOrderFlower(before.flowerName);
+        if (!protectedFlowerRefresh && before.canSubmit) {
           action = "submit";
           iface = TEAM_ORDER_IFACES.submitOrder;
         } else {
-          append({
-            action: "inventory-shortage",
-            status: "failure",
-            reason: "insufficient-inventory",
-            inventoryShortage: true,
-            ...eventFields(before),
-          });
+          if (protectedFlowerRefresh) {
+            append({
+              action: "protected-flower",
+              status: "skipped",
+              reason: "protected-flower-refresh",
+              protectedFlower: true,
+              ...eventFields(before),
+            });
+          } else {
+            append({
+              action: "inventory-shortage",
+              status: "failure",
+              reason: "insufficient-inventory",
+              inventoryShortage: true,
+              ...eventFields(before),
+            });
+          }
           const limiterStop = await refreshLimiter.acquire();
           if (limiterStop) {
             recordStop(limiterStop, before);
@@ -1968,8 +2493,9 @@ export function createTeamOrderRunner(deps = {}) {
           config,
           { nobleExpAdd: context.nobleExpAdd },
         );
-        const serverOrderNum =
-          finalSummary.orderNum ?? rewardOrder?.orderNum ?? null;
+        const serverOrderNum = result.finalReason === "paid-renew-continued"
+          ? rewardOrder?.orderNum ?? finalSummary.orderNum ?? null
+          : finalSummary.orderNum ?? rewardOrder?.orderNum ?? null;
         const completedOrderCount =
           completedCountFromServerOrderNum(serverOrderNum);
         const rewardDetails = buildRewardDetails(
@@ -1992,6 +2518,8 @@ export function createTeamOrderRunner(deps = {}) {
               stopReason: result.finalReason,
               paidRenewAvailable: result.paidRenewAvailable,
               paidRenewSkipped: result.paidRenewSkipped,
+              paidRenewPurchasedCount: result.paidRenewPurchasedCount,
+              paidRenewConfirmedCost: result.paidRenewConfirmedCost,
             }
           : null;
         if (oneShotArchive) {

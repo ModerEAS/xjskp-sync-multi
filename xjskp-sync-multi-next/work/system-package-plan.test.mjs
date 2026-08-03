@@ -29,6 +29,13 @@ test("buildPackagePlan keeps the portable package focused on runtime files", () 
   assert(destinations.includes("work/system/server.mjs"));
   assert(destinations.includes("work/package-system.ps1"));
   assert(destinations.includes("work/inspect-garden-dryrun.mjs"));
+  assert(destinations.includes("work/automation-stop.mjs"));
+  assert(destinations.includes("work/cyclic-note-state.mjs"));
+  assert(destinations.includes("work/team-order-state.mjs"));
+  assert(destinations.includes("work/team-order-runner.mjs"));
+  assert(destinations.includes("work/team-order-archive.mjs"));
+  assert(destinations.includes("work/experience-settlement.mjs"));
+  assert(destinations.includes("work/team-order-experience-history.mjs"));
   assert(destinations.includes("work/g-data.fe15e.text"));
   assert(destinations.includes("work/game-pkg-latest/Manifest.xml"));
   assert(destinations.includes("work/game-pkg-latest/tar/game.js"));
@@ -69,22 +76,32 @@ test("createGreenPackage writes a portable marker and readable Chinese run guide
   await assert.doesNotReject(() => fs.access(path.join(outputDir, "runtime", "accounts")));
 });
 
-test("createGreenPackage preserves runtime settings when overwriting an existing package", async () => {
+test("createGreenPackage preserves runtime settings and desired loops when overwriting an existing package", async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "xjskp-package-"));
   const outputDir = path.join(tempRoot, "release", "xjskp-sync-multi-next");
   const nodeExe = path.join(tempRoot, "node.exe");
   const settingsPath = path.join(outputDir, "runtime", "settings", "main.json");
+  const desiredPath = path.join(outputDir, "runtime", "system", "desired-runs", "main.json");
   await fs.mkdir(path.dirname(settingsPath), { recursive: true });
+  await fs.mkdir(path.dirname(desiredPath), { recursive: true });
   await fs.writeFile(path.join(tempRoot, "package.json"), "{}\n", "utf8");
   await fs.writeFile(path.join(tempRoot, "鍚姩绯荤粺.cmd"), "@echo off\n", "utf8");
   await fs.writeFile(nodeExe, "fake node\n", "utf8");
   await fs.writeFile(settingsPath, JSON.stringify({ flowerRackTargetArtId: 305101 }), "utf8");
+  await fs.writeFile(desiredPath, JSON.stringify({
+    profileId: "main",
+    desiredState: "running",
+  }), "utf8");
 
   await createGreenPackage({ rootDir: tempRoot, outputDir, nodeExe });
 
   assert.deepEqual(JSON.parse(await fs.readFile(settingsPath, "utf8")), {
     flowerRackTargetArtId: 305101,
   });
+  assert.equal(
+    JSON.parse(await fs.readFile(desiredPath, "utf8")).desiredState,
+    "running",
+  );
 });
 
 test("createGreenPackage merges canonical runtime accounts into custom output packages", async () => {

@@ -17,6 +17,11 @@ import { createRotatingLogWriter } from "./status-store.mjs";
 import { createStartAdmission } from "./start-admission.mjs";
 import { createRuntimeSettingsStore } from "./runtime-settings-store.mjs";
 import {
+  createDesiredRunStore,
+  getRecoveryDelayMs,
+  shouldAutoRecover,
+} from "./automation-recovery.mjs";
+import {
   clearAutomationStopRequest,
   writeAutomationStopRequest,
 } from "../automation-stop.mjs";
@@ -150,11 +155,39 @@ export function createAutomationRunner(options = {}) {
   const activeRuns = new Map();
   const recentExits = new Map();
   const pendingExits = new Map();
+  const recoveryJobs = new Map();
+  const runningRecoveryJobs = new Map();
+  let recoveryPaused = false;
   const runtimeSettingsStore = options.runtimeSettingsStore || createRuntimeSettingsStore({ runtimeDir });
+  const desiredRunStore = options.desiredRunStore || createDesiredRunStore({ runtimeDir, now });
+  const profileLoader = options.profileLoader || null;
+  const setRecoveryTimerFn = options.setRecoveryTimerFn || setTimeout;
+  const clearRecoveryTimerFn = options.clearRecoveryTimerFn || clearTimeout;
+  const recoveryHealthyResetMs = normalizeNonNegativeInteger(
+    options.recoveryHealthyResetMs ?? process.env.XJSKP_RECOVERY_HEALTHY_RESET_MS,
+    10 * 60 * 1000,
+  );
   const gracefulStopMs = normalizeNonNegativeInteger(options.gracefulStopMs, 2_000);
+  const watchdogStaleMs = normalizeNonNegativeInteger(
+    options.watchdogStaleMs ?? process.env.XJSKP_WATCHDOG_STALE_MS,
+    180_000,
+  );
+  const watchdogIntervalMs = normalizeNonNegativeInteger(
+    options.watchdogIntervalMs ?? process.env.XJSKP_WATCHDOG_INTERVAL_MS,
+    30_000,
+  );
+  const watchdogTimer = watchdogIntervalMs > 0
+    ? setInterval(() => {
+      checkWatchdogs().catch((err) => warnFn(
+        `[runtime-warning] watchdog check failed: ${err?.message || err}`,
+      ));
+    }, watchdogIntervalMs)
+    : null;
+  watchdogTimer?.unref?.();
 
   async function runtime() {
     await settlePendingExits();
+    await settleProgressWrites();
     const processes = await processProvider();
     await reconcileSessionExpiredActiveRuns();
     const statuses = await getPersistedActiveStatuses(processes);
@@ -178,6 +211,8 @@ export function createAutomationRunner(options = {}) {
       .filter((run) => !activeTaskProfiles.has(run.profileId))
       .map(summarizeUnpersistedManagedRun);
     activeTasks.push(...memoryManagedTasks);
+    const recoverySnapshot = await getRecoverySnapshot();
+    applyRecoverySnapshot(activeTasks, recoverySnapshot.byProfile);
     const activeByProfile = Object.fromEntries(activeTasks.map((task) => [task.profileId, task]));
     const managedPids = getManagedPids(activeStatuses, processes);
     const legacyProcesses = detectLegacy(processes, managedPids);
@@ -199,26 +234,66 @@ export function createAutomationRunner(options = {}) {
       runningCount: activeTasks.length,
       maxParallelTasks,
       legacyProcesses,
+      desiredRuns: recoverySnapshot.records,
+      recoveryByProfile: recoverySnapshot.byProfile,
     };
   }
 
   async function startLoop(profile) {
+    return await startLoopInternal(profile, { recovery: false });
+  }
+
+  async function startLoopInternal(profile, startOptions = {}) {
     const processes = await processProvider();
     const reservation = await reserveStart(profile.id, processes);
+    let desiredWritten = false;
     try {
       const stoppedLegacyProcesses = await stopLegacyProcesses(processes);
+      if (!startOptions.recovery) {
+        cancelRecovery(profile.id);
+        await desiredRunStore.write(profile.id, {
+          desiredState: "running",
+          restartAttempt: 0,
+          recoveryStatus: "starting",
+          nextRetryAt: null,
+          lastReason: null,
+        });
+        desiredWritten = true;
+      }
       const run = await spawnAutomation(profile, "loop");
       const confirmed = await confirmStartup(run);
+      await desiredRunStore.write(profile.id, {
+        desiredState: "running",
+        recoveryStatus: "running",
+        nextRetryAt: null,
+        lastReason: null,
+      });
       return {
         ...confirmed,
         ...(stoppedLegacyProcesses.length ? { stoppedLegacyProcesses } : {}),
       };
+    } catch (err) {
+      if (
+        !startOptions.recovery
+        && desiredWritten
+        && !activeRuns.has(profile.id)
+        && !recoveryJobs.has(profile.id)
+      ) {
+        await desiredRunStore.write(profile.id, {
+          desiredState: "stopped",
+          recoveryStatus: "blocked",
+          nextRetryAt: null,
+          lastReason: err?.reason || err?.code || "start-failed",
+        });
+      }
+      throw err;
     } finally {
       reservation.release();
     }
   }
 
   async function snapshot() {
+    await settleProgressWrites();
     const processes = await processProvider();
     const statuses = await getPersistedActiveStatuses(processes);
     const observedStatuses = [];
@@ -237,6 +312,8 @@ export function createAutomationRunner(options = {}) {
       .filter((run) => !activeTaskProfiles.has(run.profileId))
       .map(summarizeUnpersistedManagedRun);
     activeTasks.push(...memoryManagedTasks);
+    const recoverySnapshot = await getRecoverySnapshot();
+    applyRecoverySnapshot(activeTasks, recoverySnapshot.byProfile);
     const activeByProfile = Object.fromEntries(activeTasks.map((task) => [task.profileId, task]));
     const lastTaskExits = { ...(await readLastTaskExits(runtimeDir)), ...Object.fromEntries(recentExits) };
     return {
@@ -252,6 +329,8 @@ export function createAutomationRunner(options = {}) {
       runningCount: activeTasks.length,
       maxParallelTasks,
       legacyProcesses: detectLegacy(processes, getManagedPids(activeStatuses, processes)),
+      desiredRuns: recoverySnapshot.records,
+      recoveryByProfile: recoverySnapshot.byProfile,
     };
   }
 
@@ -272,16 +351,27 @@ export function createAutomationRunner(options = {}) {
     }
   }
 
-  async function stop(profileId = null) {
+  async function stop(profileId = null, stopOptions = {}) {
     if (profileId == null) {
       const statuses = await getPersistedActiveStatuses(await processProvider());
+      const desiredRecords = await desiredRunStore.list();
       const ids = new Set([
         ...Array.from(activeRuns.keys()),
         ...statuses.filter((status) => status.exists && status.task?.profileId).map((status) => status.task.profileId),
+        ...desiredRecords.map((record) => record.profileId),
       ]);
       const stoppedTasks = [];
       for (const id of ids) {
-        const result = await stopOne(id);
+        const desiredStopped = await stopDesiredRun(id, stopOptions);
+        const result = await stopOne(id, stopOptions);
+        if (desiredStopped && !result.stopped) {
+          stoppedTasks.push({
+            stopped: true,
+            profileId: id,
+            reason: stopOptions.preserveDesiredState ? "system-shutdown" : "desired-state-stopped",
+          });
+          continue;
+        }
         if (result.stopped) stoppedTasks.push(result);
       }
       return {
@@ -290,7 +380,15 @@ export function createAutomationRunner(options = {}) {
         stoppedTasks,
       };
     }
-    return await stopOne(profileId);
+    const desiredStopped = await stopDesiredRun(profileId, stopOptions);
+    const result = await stopOne(profileId, stopOptions);
+    return desiredStopped && !result.stopped
+      ? {
+        stopped: true,
+        profileId,
+        reason: stopOptions.preserveDesiredState ? "system-shutdown" : "desired-state-stopped",
+      }
+      : result;
   }
 
   async function stopLegacy() {
@@ -378,10 +476,12 @@ export function createAutomationRunner(options = {}) {
     });
   }
 
-  async function stopOne(profileId) {
+  async function stopOne(profileId, stopOptions = {}) {
     const run = activeRuns.get(profileId);
     if (run) {
-      const stopped = buildOperatorStop(now());
+      const stopped = stopOptions.preserveDesiredState
+        ? buildShutdownStop(now())
+        : buildOperatorStop(now());
       run.stopOverride = stopped;
       const wait = waitForExit(run);
       await stopActiveRun(run, stopped);
@@ -393,7 +493,9 @@ export function createAutomationRunner(options = {}) {
 
     const persisted = await getPersistedActive(await processProvider(), profileId);
     if (!persisted.exists) return { stopped: false, reason: "not-running", profileId };
-    const stopped = buildOperatorStop(now());
+    const stopped = stopOptions.preserveDesiredState
+      ? buildShutdownStop(now())
+      : buildOperatorStop(now());
     if (persisted.healthy) {
       const statusDir = persisted.task.statusDir
         || path.join(runtimeDir, "status", profileId);
@@ -543,6 +645,12 @@ export function createAutomationRunner(options = {}) {
       if (message?.type === "automationReady") {
         markAutomationReady(run, message);
       }
+      if (message?.type === "automationProgress") {
+        queueAutomationProgress(run, message);
+      }
+      if (message?.type === "automationExit" && message.classification) {
+        run.exitClassification = sanitizeExitClassification(message.classification);
+      }
       if (
         message?.type === "teamOrderStatus"
         && message.profileId === run.profileId
@@ -578,15 +686,261 @@ export function createAutomationRunner(options = {}) {
     run.exitCode = exitCode;
     run.signal = signal;
     run.exitedAt = now().toISOString();
+    await run.progressWritePromise?.catch(() => {});
     await run.logWriter?.settle();
     activeRuns.delete(run.profileId);
-    const statusStopped = stopped || await readAutomationStopped(run.statusDir);
+    const statusStopped = stopped
+      || await readAutomationStopped(run.statusDir)
+      || run.exitClassification;
     const exit = buildLastTaskExit(run, statusStopped);
     run.exitRecord = exit;
     recentExits.set(run.profileId, exit);
     await safeWriteLastTaskExit(exit, run);
     await safeClearActiveTask(run.profileId, run);
+    await handleRunExitRecovery(run, exit);
     return exit;
+  }
+
+  async function handleRunExitRecovery(run, exit) {
+    const desired = await desiredRunStore.read(run.profileId);
+    if (exit.category === "shutdown") return;
+    if (shouldAutoRecover(exit, desired || {})) {
+      await scheduleRecovery(run.profileId, exit, {
+        resetAttempt: didRunStayHealthy(run),
+      });
+      return;
+    }
+    if (desired?.desiredState === "running") {
+      cancelRecovery(run.profileId);
+      await desiredRunStore.write(run.profileId, {
+        desiredState: "stopped",
+        recoveryStatus: "blocked",
+        nextRetryAt: null,
+        lastReason: exit.reason || exit.category || "not-recoverable",
+      });
+    }
+  }
+
+  async function scheduleRecovery(profileId, cause = {}, scheduleOptions = {}) {
+    if (recoveryPaused || recoveryJobs.has(profileId) || activeRuns.has(profileId)) return null;
+    const desired = await desiredRunStore.read(profileId);
+    if (desired?.desiredState !== "running") return null;
+    const previousAttempt = scheduleOptions.resetAttempt ? 0 : desired.restartAttempt;
+    const attempt = Math.max(1, previousAttempt + 1);
+    const delayMs = scheduleOptions.delayMs ?? getRecoveryDelayMs(attempt);
+    const scheduledAt = now();
+    const nextRetryAt = new Date(scheduledAt.getTime() + delayMs).toISOString();
+    await desiredRunStore.write(profileId, {
+      desiredState: "running",
+      restartAttempt: attempt,
+      recoveryStatus: "scheduled",
+      nextRetryAt,
+      lastReason: cause.reason || cause.category || "recovery",
+    });
+
+    const job = {
+      profileId,
+      attempt,
+      delayMs,
+      cause,
+      timer: null,
+      promise: null,
+      cancelled: false,
+    };
+    const runRecovery = () => {
+      if (job.cancelled) return Promise.resolve(null);
+      if (recoveryJobs.get(profileId) === job) recoveryJobs.delete(profileId);
+      runningRecoveryJobs.set(profileId, job);
+      job.promise = performRecovery(job).finally(() => {
+        if (runningRecoveryJobs.get(profileId) === job) {
+          runningRecoveryJobs.delete(profileId);
+        }
+      });
+      return job.promise;
+    };
+    job.timer = setRecoveryTimerFn(runRecovery, delayMs);
+    job.timer?.unref?.();
+    recoveryJobs.set(profileId, job);
+    return {
+      profileId,
+      attempt,
+      delayMs,
+      nextRetryAt,
+    };
+  }
+
+  async function performRecovery(job) {
+    const desired = await desiredRunStore.read(job.profileId);
+    if (recoveryPaused || job.cancelled || desired?.desiredState !== "running") return null;
+    if (activeRuns.has(job.profileId)) return summarizeActive(activeRuns.get(job.profileId));
+    if (!profileLoader) {
+      await blockDesiredRecovery(job.profileId, "profile-loader-unavailable");
+      return null;
+    }
+
+    try {
+      const profile = await profileLoader(job.profileId);
+      const latestDesired = await desiredRunStore.read(job.profileId);
+      if (
+        recoveryPaused
+        || job.cancelled
+        || latestDesired?.desiredState !== "running"
+      ) {
+        return null;
+      }
+      const started = await startLoopInternal(profile, { recovery: true });
+      await desiredRunStore.write(job.profileId, {
+        desiredState: "running",
+        recoveryStatus: "running",
+        nextRetryAt: null,
+        lastReason: null,
+      });
+      return started;
+    } catch (err) {
+      if (recoveryPaused || job.cancelled) return null;
+      if (err?.code === "ACTIVE_AUTOMATION_RUNNING") {
+        await desiredRunStore.write(job.profileId, {
+          desiredState: "running",
+          recoveryStatus: "running",
+          nextRetryAt: null,
+          lastReason: null,
+        });
+        return null;
+      }
+      if (recoveryJobs.has(job.profileId)) return null;
+      if (err?.code === "MAX_PARALLEL_TASKS_REACHED") {
+        return await scheduleRecovery(job.profileId, {
+          reason: "max-parallel-tasks",
+          category: "runtime",
+        });
+      }
+      if (isTransientRecoveryStartError(err)) {
+        return await scheduleRecovery(job.profileId, {
+          reason: err.reason || err.code || "transient-runtime",
+          category: err.category || "runtime",
+        });
+      }
+      await blockDesiredRecovery(
+        job.profileId,
+        err?.reason || err?.code || "recovery-start-failed",
+      );
+      return null;
+    }
+  }
+
+  async function blockDesiredRecovery(profileId, reason) {
+    cancelRecovery(profileId);
+    await desiredRunStore.write(profileId, {
+      desiredState: "stopped",
+      recoveryStatus: "blocked",
+      nextRetryAt: null,
+      lastReason: reason,
+    });
+  }
+
+  function cancelRecovery(profileId) {
+    let cancelled = false;
+    const scheduledJob = recoveryJobs.get(profileId);
+    if (scheduledJob) {
+      scheduledJob.cancelled = true;
+      if (scheduledJob.timer) clearRecoveryTimerFn(scheduledJob.timer);
+      recoveryJobs.delete(profileId);
+      cancelled = true;
+    }
+    const runningJob = runningRecoveryJobs.get(profileId);
+    if (runningJob) {
+      runningJob.cancelled = true;
+      cancelled = true;
+    }
+    return cancelled;
+  }
+
+  async function stopDesiredRun(profileId, stopOptions = {}) {
+    if (stopOptions.preserveDesiredState) {
+      cancelRecovery(profileId);
+      return false;
+    }
+    const previous = await desiredRunStore.read(profileId);
+    cancelRecovery(profileId);
+    if (!previous) return false;
+    await desiredRunStore.write(profileId, {
+      desiredState: "stopped",
+      recoveryStatus: "stopped",
+      nextRetryAt: null,
+      lastReason: "user-stopped",
+    });
+    return previous.desiredState === "running";
+  }
+
+  async function restoreDesiredLoops() {
+    recoveryPaused = false;
+    const desiredRuns = (await desiredRunStore.list())
+      .filter((record) => record.desiredState === "running" && record.mode === "loop");
+    let scheduled = 0;
+    for (const desired of desiredRuns) {
+      if (activeRuns.has(desired.profileId) || recoveryJobs.has(desired.profileId)) continue;
+      const statusStopped = await readAutomationStopped(
+        path.join(runtimeDir, "status", desired.profileId),
+      );
+      const lastExit = await readLastTaskExit(runtimeDir, desired.profileId);
+      const terminalExit = lastExit?.reason
+        ? lastExit
+        : (statusStopped?.reason ? { mode: "loop", ...statusStopped } : null);
+      if (
+        terminalExit
+        && !shouldAutoRecover({ mode: "loop", ...terminalExit }, desired)
+        && !["completed", "system-shutdown"].includes(terminalExit.reason)
+      ) {
+        await blockDesiredRecovery(
+          desired.profileId,
+          terminalExit.reason || terminalExit.category || "not-recoverable",
+        );
+        continue;
+      }
+      const recovery = await scheduleRecovery(
+        desired.profileId,
+        { reason: "server-restart", category: "worker" },
+        { delayMs: 0 },
+      );
+      if (recovery) scheduled += 1;
+    }
+    return {
+      desired: desiredRuns.length,
+      scheduled,
+    };
+  }
+
+  function didRunStayHealthy(run) {
+    if (!recoveryHealthyResetMs) return true;
+    const startedAtMs = Date.parse(run.startedAt || "");
+    const exitedAtMs = Date.parse(run.exitedAt || "");
+    return Number.isFinite(startedAtMs)
+      && Number.isFinite(exitedAtMs)
+      && exitedAtMs - startedAtMs >= recoveryHealthyResetMs;
+  }
+
+  async function getRecoverySnapshot() {
+    const records = await desiredRunStore.list();
+    const byProfile = Object.fromEntries(records.map((record) => [
+      record.profileId,
+      {
+        ...record,
+        recoveryPending: recoveryJobs.has(record.profileId)
+          || runningRecoveryJobs.has(record.profileId),
+      },
+    ]));
+    return { records: Object.values(byProfile), byProfile };
+  }
+
+  function applyRecoverySnapshot(tasks, byProfile) {
+    for (const task of tasks) {
+      const recovery = byProfile[task.profileId];
+      if (!recovery) continue;
+      task.desiredState = recovery.desiredState;
+      task.recoveryStatus = recovery.recoveryStatus;
+      task.restartAttempt = recovery.restartAttempt;
+      task.nextRetryAt = recovery.nextRetryAt;
+    }
   }
 
   function detectLegacy(processes, managedPids = getManagedPids([], processes)) {
@@ -666,6 +1020,7 @@ export function createAutomationRunner(options = {}) {
     recentExits.set(activeTask.task.profileId, exit);
     await safeWriteLastTaskExit(exit, activeTask.task);
     await safeClearActiveTask(activeTask.task.profileId, activeTask.task);
+    await blockDesiredRecovery(activeTask.task.profileId, "session-expired");
     return { exists: false, healthy: false, reason: "session-expired", task: activeTask.task };
   }
 
@@ -700,7 +1055,22 @@ export function createAutomationRunner(options = {}) {
     recentExits.set(activeTask.task.profileId, exit);
     await safeWriteLastTaskExit(exit, activeTask.task);
     await safeClearActiveTask(activeTask.task.profileId, activeTask.task);
+    await handlePersistedExitRecovery(exit);
     return { exists: false, healthy: false, reason: "pid-not-found", task: activeTask.task };
+  }
+
+  async function handlePersistedExitRecovery(exit) {
+    const desired = await desiredRunStore.read(exit.profileId);
+    if (shouldAutoRecover(exit, desired || {})) {
+      await scheduleRecovery(exit.profileId, exit);
+      return;
+    }
+    if (desired?.desiredState === "running") {
+      await blockDesiredRecovery(
+        exit.profileId,
+        exit.reason || exit.category || "not-recoverable",
+      );
+    }
   }
 
   async function safeWriteLastTaskExit(exit, run = {}) {
@@ -751,8 +1121,18 @@ export function createAutomationRunner(options = {}) {
     await Promise.allSettled(Array.from(pendingExits.values()));
   }
 
+  async function settleProgressWrites() {
+    await Promise.allSettled(
+      Array.from(activeRuns.values())
+        .map((run) => run.progressWritePromise)
+        .filter(Boolean),
+    );
+  }
+
   function attachRunReadyState(run) {
     run.startupState = "starting";
+    run.lastProgressAt = run.startedAt;
+    run.lastProgressStep = "worker-started";
     run.readyPromise = new Promise((resolve) => {
       run.resolveReady = resolve;
     });
@@ -767,10 +1147,119 @@ export function createAutomationRunner(options = {}) {
       run.startupState = "ready";
       shouldResolve = true;
     }
-    await writeActiveTask(runtimeDir, buildActiveTaskRecord(run)).catch((err) => (
+    applyAutomationProgress(run, {
+      at: payload.readyAt || run.readyAt,
+      step: payload.step || "automationReady",
+      cycle: payload.cycle,
+    });
+    await writeActiveTaskFn(runtimeDir, buildActiveTaskRecord(run)).catch((err) => (
       reportRuntimePersistenceWarning("write active task ready", run.profileId, err, run)
     ));
     if (shouldResolve) run.resolveReady?.();
+  }
+
+  function applyAutomationProgress(run, payload = {}) {
+    if (!run || run.finalized) return false;
+    const candidate = new Date(payload.at || now());
+    const progressAt = Number.isNaN(candidate.getTime()) ? now() : candidate;
+    const previousMs = Date.parse(run.lastProgressAt || "");
+    if (Number.isFinite(previousMs) && progressAt.getTime() < previousMs) return false;
+    run.lastProgressAt = progressAt.toISOString();
+    run.lastProgressStep = String(payload.step || "worker-progress");
+    run.lastProgressCycle = payload.cycle ?? null;
+    return true;
+  }
+
+  function queueAutomationProgress(run, payload = {}) {
+    if (!applyAutomationProgress(run, payload)) return;
+    run.progressWritePromise = Promise.resolve(run.progressWritePromise)
+      .catch(() => {})
+      .then(async () => {
+        await writeActiveTaskFn(runtimeDir, buildActiveTaskRecord(run));
+        await resetRecoveryAttemptAfterHealthyProgress(run);
+      })
+      .catch((err) => reportRuntimePersistenceWarning(
+        "write active task progress",
+        run.profileId,
+        err,
+        run,
+      ));
+  }
+
+  async function resetRecoveryAttemptAfterHealthyProgress(run) {
+    if (run.recoveryAttemptReset || !recoveryHealthyResetMs) return;
+    const startedAtMs = Date.parse(run.startedAt || "");
+    const progressAtMs = Date.parse(run.lastProgressAt || "");
+    if (
+      !Number.isFinite(startedAtMs)
+      || !Number.isFinite(progressAtMs)
+      || progressAtMs - startedAtMs < recoveryHealthyResetMs
+    ) {
+      return;
+    }
+    const desired = await desiredRunStore.read(run.profileId);
+    if (desired?.desiredState !== "running" || desired.restartAttempt === 0) {
+      run.recoveryAttemptReset = true;
+      return;
+    }
+    await desiredRunStore.write(run.profileId, {
+      desiredState: "running",
+      restartAttempt: 0,
+      recoveryStatus: "running",
+      nextRetryAt: null,
+      lastReason: null,
+    });
+    run.recoveryAttemptReset = true;
+  }
+
+  async function checkWatchdogs(referenceTime = now()) {
+    if (watchdogStaleMs <= 0) return [];
+    const checkedAt = new Date(referenceTime);
+    const checkedAtMs = checkedAt.getTime();
+    const stalledRuns = [];
+    for (const run of Array.from(activeRuns.values())) {
+      if (
+        run.mode !== "loop"
+        || run.finalized
+        || run.watchdogStopping
+        || run.stopOverride
+      ) {
+        continue;
+      }
+      const lastProgressAtMs = Date.parse(run.lastProgressAt || run.startedAt || "");
+      if (!Number.isFinite(lastProgressAtMs)) continue;
+      const staleForMs = checkedAtMs - lastProgressAtMs;
+      if (staleForMs <= watchdogStaleMs) continue;
+      const stalled = {
+        reason: "stalled",
+        category: "stalled",
+        message: `worker 超过 ${Math.ceil(watchdogStaleMs / 1000)} 秒无进展，已停止并等待恢复。`,
+        stoppedAt: formatDateTime(checkedAt),
+        step: run.lastProgressStep || null,
+      };
+      run.watchdogStopping = true;
+      run.stopOverride = stalled;
+      stalledRuns.push({
+        profileId: run.profileId,
+        staleForMs,
+        lastProgressAt: run.lastProgressAt,
+        lastProgressStep: run.lastProgressStep,
+      });
+      await run.logWriter?.write?.(`${JSON.stringify({
+        step: "workerStalled",
+        profileId: run.profileId,
+        staleForMs,
+        lastProgressAt: run.lastProgressAt,
+        lastProgressStep: run.lastProgressStep,
+      })}\n`);
+      try {
+        await stopActiveRun(run, stalled);
+      } catch (err) {
+        run.watchdogStopping = false;
+        throw err;
+      }
+    }
+    return stalledRuns;
   }
 
   function buildActiveTaskRecord(run) {
@@ -788,16 +1277,20 @@ export function createAutomationRunner(options = {}) {
       startupState: run.startupState || "starting",
       readyAt: run.readyAt || undefined,
       readyStep: run.readyStep || undefined,
+      lastProgressAt: run.lastProgressAt || undefined,
+      lastProgressStep: run.lastProgressStep || undefined,
+      ...(run.lastProgressCycle != null ? { lastProgressCycle: run.lastProgressCycle } : {}),
     };
   }
 
   async function stopActiveRun(run, stopped = null) {
     if (stopped) run.stopOverride = stopped;
-    if (stopped?.reason === "user-stopped") {
+    if (["user-stopped", "system-shutdown"].includes(stopped?.reason)) {
       const stopPath = path.join(run.statusDir, "team-order-stop.json");
-      await writeAutomationStopRequest(stopPath, "user-stop");
+      const stopReason = stopped.reason === "system-shutdown" ? "system-shutdown" : "user-stop";
+      await writeAutomationStopRequest(stopPath, stopReason);
       if (run.runtimeMode === "worker" && run.worker?.postMessage) {
-        run.worker.postMessage({ type: "stop", reason: "user-stop" });
+        run.worker.postMessage({ type: "stop", reason: stopReason });
       }
       const canRequestGracefulStop = run.runtimeMode !== "worker" || Boolean(run.worker?.postMessage);
       if (canRequestGracefulStop && await waitForGracefulExit(run, gracefulStopMs)) return;
@@ -809,6 +1302,11 @@ export function createAutomationRunner(options = {}) {
     await killProcessFn(Number(run.pid));
   }
 
+  async function shutdown() {
+    recoveryPaused = true;
+    return await stop(null, { preserveDesiredState: true });
+  }
+
   return {
     runtime,
     snapshot,
@@ -817,6 +1315,9 @@ export function createAutomationRunner(options = {}) {
     runOnce,
     stop,
     stopLegacy,
+    checkWatchdogs,
+    restoreDesiredLoops,
+    shutdown,
   };
 }
 
@@ -873,6 +1374,9 @@ function summarizeActive(run) {
     startupState: run.startupState || (run.readyAt ? "ready" : undefined),
     readyAt: run.readyAt || null,
     readyStep: run.readyStep || null,
+    lastProgressAt: run.lastProgressAt || null,
+    lastProgressStep: run.lastProgressStep || null,
+    lastProgressCycle: run.lastProgressCycle ?? null,
     teamOrderStatus: run.teamOrderStatus || null,
     exitedAt: run.exitedAt || null,
     exitCode: run.exitCode ?? null,
@@ -899,6 +1403,9 @@ function summarizePersistedTask(status) {
     startupState: task.startupState || (task.readyAt ? "ready" : undefined),
     readyAt: task.readyAt || null,
     readyStep: task.readyStep || null,
+    lastProgressAt: task.lastProgressAt || null,
+    lastProgressStep: task.lastProgressStep || null,
+    lastProgressCycle: task.lastProgressCycle ?? null,
     exitedAt: null,
     exitCode: null,
     signal: null,
@@ -1000,6 +1507,29 @@ function buildOperatorStop(now) {
     message: "用户停止。",
     stoppedAt: formatDateTime(now),
   };
+}
+
+function buildShutdownStop(now) {
+  return {
+    reason: "system-shutdown",
+    category: "shutdown",
+    message: "控制端关闭，保留循环任务恢复意图。",
+    stoppedAt: formatDateTime(now),
+  };
+}
+
+function sanitizeExitClassification(value = {}) {
+  return {
+    reason: String(value.reason || "error"),
+    category: String(value.category || "runtime"),
+    message: String(value.message || "任务异常退出。"),
+    ...(value.rawMessage ? { rawMessage: String(value.rawMessage) } : {}),
+  };
+}
+
+function isTransientRecoveryStartError(err) {
+  if (err?.category === "network" || err?.category === "stalled") return true;
+  return ["EBUSY", "EMFILE", "ENFILE"].includes(err?.code);
 }
 
 function createAutomationReadyParser(onReady) {

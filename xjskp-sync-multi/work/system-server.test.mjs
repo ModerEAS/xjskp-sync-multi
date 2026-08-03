@@ -407,6 +407,214 @@ test("system API migrates legacy game-secrets and validates a profile with read-
   }
 });
 
+test("system API rejects single-profile run actions after a session-expired exit but still allows validation", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-api-session-expired-"));
+  const calls = [];
+  try {
+    const profileStore = createProfileStore({
+      accountsDir: path.join(dir, "accounts"),
+      protect: (value) => `p:${value}`,
+      unprotect: (value) => value.slice(2),
+      now: () => new Date("2026-07-07T04:00:00.000Z"),
+    });
+    await profileStore.importProfile({
+      label: "主号",
+      credentialText: "CTOKEN=ct\nPC_USER_ID=2088\nPC_TOKEN=pc\nBABI_TOKEN=babi\nOPEN_ID=open",
+    });
+    await profileStore.markValidated("2088", undefined, { serverIdx: 726 });
+
+    const runner = {
+      runtime: async () => ({
+        active: null,
+        activeTasks: [],
+        activeByProfile: {},
+        lastTaskExits: {
+          2088: {
+            profileId: "2088",
+            reason: "session-expired",
+            exitCode: 42,
+            message: "检测到账号在其他设备登录或会话已失效，自动化循环已自动停止。",
+          },
+        },
+        legacyProcesses: [],
+      }),
+      startLoop: async (profile) => {
+        calls.push(["startLoop", profile.id]);
+        return { pid: 9001, profileId: profile.id, mode: "loop" };
+      },
+      stop: async () => ({ stopped: false }),
+      runOnce: async (profile, mode) => {
+        calls.push(["runOnce", profile.id, mode]);
+        const statusDir = path.join(dir, "runtime", "status", profile.id);
+        await mkdir(statusDir, { recursive: true });
+        await writeFile(path.join(statusDir, "garden-status.json"), JSON.stringify({
+          summary: {
+            accountLevel: {
+              level: 41,
+              currentExp: 100,
+              requiredExp: 1000,
+              serverIdx: 726,
+              serverText: "区服 726",
+            },
+          },
+          automationQueue: { rows: [] },
+        }), "utf8");
+        return { exitCode: 0, logPath: path.join(dir, "orders.log") };
+      },
+    };
+
+    const server = createSystemServer({ profileStore, runner, rootDir: dir });
+    await server.listen(0);
+    try {
+      const base = `http://127.0.0.1:${server.port}`;
+
+      const start = await postJsonResponse(`${base}/api/profiles/2088/start`, {});
+      assert.equal(start.status, 422);
+      assert.equal(start.json.reason, "session-expired");
+      assert.match(start.json.message, /请先验证账号/);
+
+      const orders = await postJsonResponse(`${base}/api/profiles/2088/orders`, {});
+      assert.equal(orders.status, 422);
+      assert.equal(orders.json.reason, "session-expired");
+
+      const once = await postJsonResponse(`${base}/api/profiles/2088/once`, {});
+      assert.equal(once.status, 422);
+      assert.equal(once.json.reason, "session-expired");
+
+      const validated = await postJsonResponse(`${base}/api/profiles/2088/validate`, {});
+      assert.equal(validated.status, 200);
+      assert.deepEqual(calls, [["runOnce", "2088", "orders"]]);
+    } finally {
+      await server.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("system API validate reports session-expired instead of missing server", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-api-validate-session-expired-"));
+  try {
+    const profileStore = createProfileStore({
+      accountsDir: path.join(dir, "accounts"),
+      protect: (value) => `p:${value}`,
+      unprotect: (value) => value.slice(2),
+      now: () => new Date("2026-07-07T08:00:00.000Z"),
+    });
+    await profileStore.importProfile({
+      id: "2088",
+      label: "言若",
+      credentialText: "CTOKEN=ct\nPC_USER_ID=2088\nPC_TOKEN=pc\nBABI_TOKEN=babi\nOPEN_ID=open",
+    });
+
+    const runner = {
+      runtime: async () => ({
+        active: null,
+        activeTasks: [],
+        activeByProfile: {},
+        lastExit: {
+          profileId: "2088",
+          reason: "session-expired",
+          exitCode: 42,
+          category: "login-state",
+          message: "检测到账号在其他设备登录或会话已失效，自动化循环已自动停止。",
+        },
+        lastTaskExits: {
+          2088: {
+            profileId: "2088",
+            reason: "session-expired",
+            exitCode: 42,
+            category: "login-state",
+            message: "检测到账号在其他设备登录或会话已失效，自动化循环已自动停止。",
+          },
+        },
+        legacyProcesses: [],
+      }),
+      startLoop: async () => ({ pid: 9001 }),
+      stop: async () => ({ stopped: false }),
+      runOnce: async () => ({ exitCode: 42, logPath: path.join(dir, "orders.log") }),
+    };
+
+    const server = createSystemServer({ profileStore, runner, rootDir: dir });
+    await server.listen(0);
+    try {
+      const base = `http://127.0.0.1:${server.port}`;
+      const validated = await postJsonResponse(`${base}/api/profiles/2088/validate`, {});
+
+      assert.equal(validated.status, 422);
+      assert.equal(validated.json.valid, false);
+      assert.equal(validated.json.error, "SESSION_EXPIRED");
+      assert.equal(validated.json.reason, "session-expired");
+      assert.equal(validated.json.exitCode, 42);
+      assert.equal(validated.json.message, "验证失败：会话已过期，请重新导入最新凭据。");
+      assert.notEqual(validated.json.error, "MISSING_ACCOUNT_SERVER");
+    } finally {
+      await server.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("system API validate reports missing server only after a successful orders check", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-api-validate-missing-server-"));
+  try {
+    const profileStore = createProfileStore({
+      accountsDir: path.join(dir, "accounts"),
+      protect: (value) => `p:${value}`,
+      unprotect: (value) => value.slice(2),
+      now: () => new Date("2026-07-07T08:00:00.000Z"),
+    });
+    await profileStore.importProfile({
+      id: "2088",
+      label: "言若",
+      credentialText: "CTOKEN=ct\nPC_USER_ID=2088\nPC_TOKEN=pc\nBABI_TOKEN=babi\nOPEN_ID=open",
+    });
+
+    const runner = {
+      runtime: async () => ({
+        active: null,
+        activeTasks: [],
+        activeByProfile: {},
+        lastTaskExits: {},
+        legacyProcesses: [],
+      }),
+      startLoop: async () => ({ pid: 9001 }),
+      stop: async () => ({ stopped: false }),
+      runOnce: async (profile) => {
+        const statusDir = path.join(dir, "runtime", "status", profile.id);
+        await mkdir(statusDir, { recursive: true });
+        await writeFile(path.join(statusDir, "garden-status.json"), JSON.stringify({
+          summary: {
+            accountLevel: {
+              level: 41,
+              currentExp: 100,
+              requiredExp: 1000,
+            },
+          },
+        }), "utf8");
+        return { exitCode: 0, logPath: path.join(dir, "orders.log") };
+      },
+    };
+
+    const server = createSystemServer({ profileStore, runner, rootDir: dir });
+    await server.listen(0);
+    try {
+      const base = `http://127.0.0.1:${server.port}`;
+      const validated = await postJsonResponse(`${base}/api/profiles/2088/validate`, {});
+
+      assert.equal(validated.status, 422);
+      assert.equal(validated.json.valid, false);
+      assert.equal(validated.json.error, "MISSING_ACCOUNT_SERVER");
+      assert.equal(validated.json.message, "验证失败：未能确认账号区服，请重新导入最新凭据。");
+    } finally {
+      await server.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 async function postJson(url, body) {
   const rsp = await fetch(url, {
     method: "POST",
@@ -418,4 +626,14 @@ async function postJson(url, body) {
     throw new Error(JSON.stringify(json));
   }
   return json;
+}
+
+async function postJsonResponse(url, body) {
+  const rsp = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const json = await rsp.json();
+  return { status: rsp.status, json };
 }

@@ -3331,10 +3331,7 @@ function flowerRackActionLocalDeltas(action) {
   if (action.type === "makeFlowerArt") {
     const num = Number(action.num || action.args?.num || 0);
     if (!num) return [];
-    return [
-      { itemId: action.artId, delta: num },
-      ...(action.args?.flowersIds || []).map((itemId) => ({ itemId, delta: -num })),
-    ];
+    return (action.args?.flowersIds || []).map((itemId) => ({ itemId, delta: -num }));
   }
 
   if (action.type === "sell") {
@@ -3349,11 +3346,8 @@ function flowerRackActionLocalDeltas(action) {
 function customerOrderActionStepLocalDeltas(action, actionStep, order = {}) {
   if (actionStep?.type === "makeFlowerArt") {
     const num = Number(actionStep.args?.num || 0);
-    if (!num || !action?.artId) return [];
-    return [
-      { itemId: action.artId, delta: num },
-      ...(actionStep.args?.flowersIds || []).map((itemId) => ({ itemId, delta: -num })),
-    ];
+    if (!num) return [];
+    return (actionStep.args?.flowersIds || []).map((itemId) => ({ itemId, delta: -num }));
   }
 
   if (actionStep?.type === "finishCustomerOrder") {
@@ -3364,6 +3358,72 @@ function customerOrderActionStepLocalDeltas(action, actionStep, order = {}) {
   }
 
   return [];
+}
+
+function updateCustomerOrderEntry(sync, npcId, updater) {
+  const out = { ...sync };
+  const npcKey = String(npcId);
+
+  if (out.orderCustomerTot?.orderCustomer?.orderMap) {
+    const orderCustomerTot = { ...out.orderCustomerTot };
+    const orderCustomer = { ...orderCustomerTot.orderCustomer };
+    const orderMap = { ...orderCustomer.orderMap };
+    const current = orderMap[npcKey] || orderMap[npcId];
+    if (current && typeof current === "object") {
+      orderMap[npcKey] = updater(current);
+      orderCustomer.orderMap = orderMap;
+      orderCustomerTot.orderCustomer = orderCustomer;
+      out.orderCustomerTot = orderCustomerTot;
+    }
+  }
+
+  if (out.orderCustomer?.orderMap) {
+    const orderCustomer = { ...out.orderCustomer };
+    const orderMap = { ...orderCustomer.orderMap };
+    const current = orderMap[npcKey] || orderMap[npcId];
+    if (current && typeof current === "object") {
+      orderMap[npcKey] = updater(current);
+      orderCustomer.orderMap = orderMap;
+      out.orderCustomer = orderCustomer;
+    }
+  }
+
+  return out;
+}
+
+function markCustomerOrderPendingArtSync(sync, npcId, pendingArtSync) {
+  return updateCustomerOrderEntry(sync, npcId, (entry) => ({
+    ...entry,
+    automationPendingArtSync: pendingArtSync,
+  }));
+}
+
+function parseJsonFromErrorMessage(message) {
+  const text = String(message || "");
+  const start = text.indexOf("{");
+  if (start < 0) return null;
+  try {
+    return JSON.parse(text.slice(start));
+  } catch {
+    return null;
+  }
+}
+
+function parseItemShortageError(err) {
+  const payload = err?.errMsg || parseJsonFromErrorMessage(err?.message);
+  const code = Number(payload?.code ?? payload?.type);
+  const itemId = Number(
+    payload?.param?.iid
+      ?? payload?.param?.itemId
+      ?? payload?.iid
+      ?? payload?.itemId,
+  );
+  if (code !== 301 || !Number.isFinite(itemId) || itemId <= 0) return null;
+  return { code, itemId, payload };
+}
+
+function parseCustomerOrderItemShortageError(err) {
+  return parseItemShortageError(err);
 }
 
 async function autoHandleFlowerRack(ws, gsToken, syncValue, cycle) {
@@ -3400,7 +3460,9 @@ async function autoHandleFlowerRack(ws, gsToken, syncValue, cycle) {
   let next = syncValue;
   const actions = [];
   const failedCollectRackIds = new Set();
+  const shortageItemIds = new Set();
   let makeFlowerArtFailed = false;
+  let makeFlowerArtPendingSync = false;
   let receivedCount = 0;
   let makeActionCount = 0;
   let madeCount = 0;
@@ -3408,6 +3470,47 @@ async function autoHandleFlowerRack(ws, gsToken, syncValue, cycle) {
   let failedCount = 0;
 
   for (const action of status.actions) {
+    const actionArtId = Number(action.artId || action.args?.iid || 0);
+    if (action.type === "sell" && makeFlowerArtPendingSync) {
+      const skipped = {
+        ...action,
+        outcome: "skipped",
+        outcomeText: "等待花艺库存同步，跳过本轮上架",
+      };
+      actions.push(skipped);
+      console.log(JSON.stringify({
+        step: "flowerRackActionStepSkipped",
+        cycle,
+        rackId: action.rackId,
+        type: action.type,
+        iface: action.iface,
+        itemId: actionArtId || null,
+        reason: "waiting-flower-rack-art-sync",
+        reasonText: skipped.outcomeText,
+      }));
+      continue;
+    }
+
+    if (action.type === "sell" && actionArtId && shortageItemIds.has(actionArtId)) {
+      const skipped = {
+        ...action,
+        outcome: "skipped",
+        outcomeText: "服务端判定花艺库存不足，跳过本轮上架",
+      };
+      actions.push(skipped);
+      console.log(JSON.stringify({
+        step: "flowerRackActionStepSkipped",
+        cycle,
+        rackId: action.rackId,
+        type: action.type,
+        iface: action.iface,
+        itemId: actionArtId,
+        reason: "item-shortage",
+        reasonText: skipped.outcomeText,
+      }));
+      continue;
+    }
+
     if (action.type === "sell" && makeFlowerArtFailed) {
       const skipped = {
         ...action,
@@ -3460,6 +3563,14 @@ async function autoHandleFlowerRack(ws, gsToken, syncValue, cycle) {
       if (action.type === "makeFlowerArt") {
         makeActionCount += 1;
         madeCount += Number(action.num || action.args?.num || 0);
+        makeFlowerArtPendingSync = true;
+        console.log(JSON.stringify({
+          step: "flowerRackArtSyncPending",
+          cycle,
+          artId: action.artId || action.args?.iid || null,
+          expectedCount: Number(action.num || action.args?.num || 0),
+          reason: "make-flower-art-await-server-sync",
+        }));
       }
       if (action.type === "sell") shelvedCount += 1;
       console.log(JSON.stringify({
@@ -3475,6 +3586,11 @@ async function autoHandleFlowerRack(ws, gsToken, syncValue, cycle) {
       }));
     } catch (err) {
       failedCount += 1;
+      const shortage = parseItemShortageError(err);
+      if (shortage) {
+        next = setLocalItemCount(next, shortage.itemId, 0);
+        shortageItemIds.add(shortage.itemId);
+      }
       if (action.type === "recvSellMoney") failedCollectRackIds.add(action.rackId);
       if (action.type === "makeFlowerArt") makeFlowerArtFailed = true;
       const failed = {
@@ -3482,6 +3598,7 @@ async function autoHandleFlowerRack(ws, gsToken, syncValue, cycle) {
         outcome: "failed",
         outcomeText: "处理失败",
         error: err.message,
+        ...(shortage ? { code: shortage.code, itemId: shortage.itemId } : {}),
       };
       actions.push(failed);
       console.log(JSON.stringify({
@@ -3492,6 +3609,10 @@ async function autoHandleFlowerRack(ws, gsToken, syncValue, cycle) {
         iface: action.iface,
         args: action.args,
         message: err.message,
+        code: shortage?.code ?? null,
+        itemId: shortage?.itemId ?? null,
+        shortageRecovered: Boolean(shortage),
+        err: shortage?.payload ?? null,
       }));
     }
   }
@@ -4269,7 +4390,15 @@ async function autoSubmitPalaceOrders(ws, gsToken, syncValue, cycle = null) {
       next = markPalaceOrderFinished(next);
       palaceStatus = summarizeOrderPalaceStatus(next, { nameMap: flowerNames });
     } catch (err) {
-      const failedAction = { ...action, error: err.message };
+      const shortage = parseItemShortageError(err);
+      if (shortage) {
+        next = setLocalItemCount(next, shortage.itemId, 0);
+      }
+      const failedAction = {
+        ...action,
+        error: err.message,
+        ...(shortage ? { code: shortage.code, itemId: shortage.itemId } : {}),
+      };
       failedActions.push(failedAction);
       console.log(JSON.stringify({
         step: "palaceOrderSubmitFailed",
@@ -4278,7 +4407,12 @@ async function autoSubmitPalaceOrders(ws, gsToken, syncValue, cycle = null) {
         flowerId: action.flowerId,
         need: action.need,
         message: err.message,
+        code: shortage?.code ?? null,
+        itemId: shortage?.itemId ?? null,
+        shortageRecovered: Boolean(shortage),
+        err: shortage?.payload ?? null,
       }));
+      palaceStatus = summarizeOrderPalaceStatus(next, { nameMap: flowerNames });
     }
   }
 
@@ -4828,10 +4962,12 @@ async function autoSubmitCustomerOrders(ws, gsToken, syncValue, cycle = null) {
     phase: "customerBeforeAction",
   });
   const handledActions = [];
+  const skippedCustomerNpcIds = new Set();
 
   for (let stepIndex = 1; stepIndex <= maxSteps; stepIndex++) {
     const customerStatus = orderStatus.customer;
-    const actions = getAutoSubmitCustomerOrderActions(customerStatus);
+    const actions = getAutoSubmitCustomerOrderActions(customerStatus)
+      .filter((action) => !skippedCustomerNpcIds.has(Number(action.npcId)));
     console.log(JSON.stringify({
       step: "customerOrderActionPlan",
       cycle,
@@ -4878,9 +5014,55 @@ async function autoSubmitCustomerOrders(ws, gsToken, syncValue, cycle = null) {
     const actionOutcome = describeCustomerOrderAction(action);
     const orderBeforeAction = (customerStatus?.orders || []).find((order) => order.npcId === action.npcId);
     const localDeltaPatches = [];
+    let actionFailed = false;
     for (const actionStep of action.steps || []) {
       const beforeActionSync = next;
-      const rsp = await requestSync(ws, gsToken, actionStep.iface, actionStep.args || {}, `${actionStep.iface} failed`);
+      let rsp;
+      try {
+        rsp = await requestSync(ws, gsToken, actionStep.iface, actionStep.args || {}, `${actionStep.iface} failed`);
+      } catch (err) {
+        const shortage = actionStep.type === "finishCustomerOrder"
+          ? parseCustomerOrderItemShortageError(err)
+          : null;
+        if (!shortage) throw err;
+
+        next = setLocalItemCount(next, shortage.itemId, 0);
+        skippedCustomerNpcIds.add(Number(action.npcId));
+        const failedAction = {
+          ...action,
+          ...actionOutcome,
+          outcome: "failed",
+          outcomeText: "提交失败，跳过本单继续处理其他顾客订单",
+          code: shortage.code,
+          itemId: shortage.itemId,
+        };
+        handledActions.push(failedAction);
+        console.log(JSON.stringify({
+          step: "customerOrderActionStepFailed",
+          cycle,
+          customerStep: stepIndex,
+          npcId: action.npcId,
+          artId: action.artId,
+          type: actionStep.type,
+          iface: actionStep.iface,
+          args: actionStep.args || {},
+          reason: action.reason,
+          code: shortage.code,
+          itemId: shortage.itemId,
+          skippedThisCycle: true,
+          err: shortage.payload,
+          warn: err.message,
+        }));
+        orderStatus = logOrderStatusParsed(next, {
+          cycle,
+          mode: process.env.ACTION || "once",
+          phase: "customerAfterActionFailure",
+          customerStep: stepIndex,
+          lastCustomerAction: failedAction,
+        });
+        actionFailed = true;
+        break;
+      }
       next = mergeLandSync(next, rsp.value);
       const localDeltas = customerOrderActionStepLocalDeltas(action, actionStep, orderBeforeAction);
       next = applyLocalItemDeltasForUnchanged(
@@ -4909,6 +5091,10 @@ async function autoSubmitCustomerOrders(ws, gsToken, syncValue, cycle = null) {
         dsName: rsp.dsName,
         err: null,
       }));
+    }
+
+    if (actionFailed) {
+      continue;
     }
 
     const finalizesOrder = action.finalizesOrder !== false;
@@ -4962,6 +5148,49 @@ async function autoSubmitCustomerOrders(ws, gsToken, syncValue, cycle = null) {
         artId: action.artId,
         appliedPatchCount: afterLazySyncPatch.appliedPatchCount,
       }));
+    }
+    if (!finalizesOrder && action.steps?.some((step) => step.type === "makeFlowerArt")) {
+      const madeArtCount = (action.steps || [])
+        .filter((step) => step.type === "makeFlowerArt")
+        .reduce((sum, step) => sum + Math.max(0, Math.floor(Number(step.args?.num || 0))), 0);
+      const beforeArtCount = Math.max(0, Math.floor(Number(orderBeforeAction?.haveArt || 0)));
+      const maxArtCountAfterMake = beforeArtCount + madeArtCount;
+      const confirmedArtCountBeforeCap = getItemCount(next, action.artId);
+      if (madeArtCount > 0 && confirmedArtCountBeforeCap > maxArtCountAfterMake) {
+        next = setLocalItemCount(next, action.artId, maxArtCountAfterMake);
+        console.log(JSON.stringify({
+          step: "customerOrderMadeArtCountCapped",
+          cycle,
+          customerStep: stepIndex,
+          npcId: action.npcId,
+          artId: action.artId,
+          beforeArtCount,
+          madeArtCount,
+          maxArtCountAfterMake,
+          confirmedArtCountBeforeCap,
+          reason: "post-action-sync-replayed-make-flower-art-delta",
+        }));
+      }
+      const expectedCount = Number(orderBeforeAction?.needArt || maxArtCountAfterMake || action.steps?.[0]?.args?.num || 0);
+      const confirmedArtCount = getItemCount(next, action.artId);
+      if (expectedCount > 0 && confirmedArtCount < expectedCount) {
+        const pendingArtSync = {
+          artId: action.artId,
+          expectedCount,
+          reason: "make-flower-art-unconfirmed",
+        };
+        next = markCustomerOrderPendingArtSync(next, action.npcId, pendingArtSync);
+        console.log(JSON.stringify({
+          step: "customerOrderArtSyncPending",
+          cycle,
+          customerStep: stepIndex,
+          npcId: action.npcId,
+          artId: action.artId,
+          expectedCount,
+          confirmedArtCount,
+          reason: pendingArtSync.reason,
+        }));
+      }
     }
     orderStatus = logOrderStatusParsed(next, {
       cycle,
@@ -6475,7 +6704,7 @@ function writeStatusDocuments(syncValue, context = {}) {
       status: cyclicNoteStatus.active
         ? `可领取 ${cyclicNoteActions.length} / 当前任务 ${cyclicNoteStatus.taskSlots.length}`
         : cyclicNoteStatus.reasonText,
-      rule: "活动进行期仅领取当前3个槽位中已完成未领取任务；不刷新星级、不解锁、不立即完成",
+      rule: "活动进行期仅领取当前3个槽位中已完成未领取任务；不刷新星级、不解锁、不立即完成、不买礼包、不领宝箱、不进商店兑换",
       state: cyclicNoteActions.length ? "pending" : "idle",
       cyclicNote: cyclicNoteStatus,
     }

@@ -1172,6 +1172,92 @@ test("getAutoSubmitCustomerOrderActions only makes flower art and waits before c
   ]);
 });
 
+test("getAutoSubmitCustomerOrderActions waits for confirmed customer art sync after local make marker", () => {
+  const sync = {
+    $usrTot: {
+      data: {
+        bag: {
+          300101: 0,
+          3061: 2,
+          23057: 2,
+          23058: 2,
+          23059: 2,
+        },
+      },
+    },
+    videoDouble: {
+      eTime: "2026-06-16T02:05:00.000Z",
+    },
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          8: {
+            artId: 300101,
+            num: 2,
+            cTime: "2026-06-16T01:50:00.000Z",
+            automationPendingArtSync: {
+              artId: 300101,
+              reason: "make-flower-art-unconfirmed",
+            },
+          },
+        },
+      },
+    },
+  };
+
+  const status = summarizeOrderCustomerStatus(sync, {
+    nowMs: NOW,
+    flowerArtConfig: {
+      arts: {
+        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059] },
+      },
+    },
+  });
+
+  assert.equal(status.orders[0].status, "waiting-art-sync");
+  assert.equal(status.orders[0].statusText, "等待花艺库存同步");
+  assert.equal(status.orders[0].actionText, "跳过：等待花艺库存同步");
+  assert.equal(status.orders[0].canFinish, false);
+  assert.equal(status.pendingWaitCount, 1);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), []);
+
+  const confirmedStatus = summarizeOrderCustomerStatus({
+    ...sync,
+    $usrTot: {
+      data: {
+        bag: {
+          ...sync.$usrTot.data.bag,
+          300101: 2,
+        },
+      },
+    },
+  }, {
+    nowMs: NOW,
+    flowerArtConfig: {
+      arts: {
+        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059] },
+      },
+    },
+  });
+
+  assert.equal(confirmedStatus.orders[0].status, "ready");
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(confirmedStatus), [
+    {
+      kind: "customer",
+      npcId: 8,
+      artId: 300101,
+      reason: "customer-art-stock-ready",
+      steps: [
+        {
+          type: "finishCustomerOrder",
+          iface: "gs.orderCustomer.finishOrder",
+          args: { npcId: 8 },
+        },
+      ],
+    },
+  ]);
+});
+
 test("getAutoSubmitCustomerOrderActions makes flower art when flowers are enough even if vase stock is not visible", () => {
   const sync = {
     $usrTot: {

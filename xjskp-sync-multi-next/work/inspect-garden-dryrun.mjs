@@ -33,6 +33,7 @@ import {
   getWaterDropStatus,
   mergeExperienceSync,
   mergeGameSync as mergeLandSync,
+  parseExperienceSettlementEvidence,
   removeCustomerOrder,
   setWaterDropCount,
   summarizeLand,
@@ -46,7 +47,9 @@ import {
   getAutoSubmitOrderActions,
   getAutoSubmitPalaceOrderActions,
   loadItemNameMap,
+  loadOrderFlowerConfig,
   loadOrderCustomerNpcConfig,
+  markOrdinaryResidentOrderRefill,
   summarizeFlowerArtInventory,
   summarizeOrderCustomerStatus,
   summarizeOrderFlowerStatus,
@@ -67,8 +70,15 @@ import {
   summarizeFlowerRackStatus,
 } from "./flower-rack-state.mjs";
 import {
+  DEFAULT_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO,
+  DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_END,
+  DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_START,
+  HARD_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO,
+  MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO_OPTIONS,
   MATERIAL_SHOP_IFACES,
+  getMaterialShopMidnightRefreshPlan,
   summarizeMaterialShopStatus,
+  verifyMaterialShopRefreshOutcome,
 } from "./material-shop-state.mjs";
 import {
   FML_LAND_IFACES,
@@ -116,12 +126,30 @@ import {
   createTeamOrderRunId,
 } from "./team-order-archive.mjs";
 import { readAutomationStopRequest } from "./automation-stop.mjs";
+import {
+  calculateExperienceGuardThreshold,
+  classifyExperienceInterface,
+  estimateExperienceAction,
+  evaluateExperienceAction,
+  loadExperienceSettlementConfig,
+} from "./experience-settlement.mjs";
+import {
+  evaluateTeamOrderTrigger,
+  getAccountTeamOrderExperienceHistory,
+  loadTeamOrderExperienceHistory,
+  recordCompletedTeamOrderExperience,
+  saveTeamOrderExperienceHistory,
+} from "./team-order-experience-history.mjs";
 
 const PLANT_SELECTION_RULE_TEXT = "palace order flower shortages first, then owned flower inventory count ascending, then flowerId ascending";
 const DEFAULT_PROFILE_SETTINGS = {
   autoSubmitOrdinaryResidentOrdersForLevelUp: false,
+  materialShopMidnightRefreshEnabled: false,
+  materialShopRefreshWindowStart: DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_START,
+  materialShopRefreshMaxCostYuanbao: DEFAULT_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO,
   pearlHireItemReserveCount: 100,
   teamOrderTriggerProtectionEnabled: true,
+  teamOrderPaidRenewProtectionEnabled: true,
 };
 const WATER_DROP_AUTHORITY_FIELD = "__xjskpWaterDropAuthority";
 
@@ -167,9 +195,23 @@ function normalizeProfileSettings(settings = {}) {
     ...DEFAULT_PROFILE_SETTINGS,
     autoSubmitOrdinaryResidentOrdersForLevelUp: levelUpEnabled,
     autoSubmitOrdinaryResidentOrders: levelUpEnabled,
+    materialShopMidnightRefreshEnabled:
+      settings?.materialShopMidnightRefreshEnabled === true,
+    materialShopRefreshWindowStart:
+      /^([01]\d|2[0-3]):[0-5]\d$/.test(settings?.materialShopRefreshWindowStart)
+        ? settings.materialShopRefreshWindowStart
+        : DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_START,
+    materialShopRefreshMaxCostYuanbao:
+      MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO_OPTIONS.includes(
+        settings?.materialShopRefreshMaxCostYuanbao,
+      )
+        ? settings.materialShopRefreshMaxCostYuanbao
+        : DEFAULT_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO,
     pearlHireItemReserveCount: normalizePearlHireItemReserveCount(settings?.pearlHireItemReserveCount),
     teamOrderTriggerProtectionEnabled:
       settings?.teamOrderTriggerProtectionEnabled !== false,
+    teamOrderPaidRenewProtectionEnabled:
+      settings?.teamOrderPaidRenewProtectionEnabled !== false,
   };
 }
 
@@ -196,17 +238,108 @@ function getPearlHireItemReserveCount() {
   return readProfileAutomationSettings().pearlHireItemReserveCount;
 }
 
+const ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS = [
+  "AUTO_SUBMIT_SPECIAL_ORDERS",
+  "AUTO_SUBMIT_CUSTOMER_ORDERS",
+  "AUTO_SUBMIT_PALACE_ORDERS",
+  "AUTO_SUBMIT_MAIN_TASKS",
+  "AUTO_HANDLE_TEAM_ORDERS",
+  "AUTO_HANDLE_GARDEN_LAND",
+  "AUTO_HANDLE_FLOWER_RACK",
+  "AUTO_HANDLE_PEARL",
+  "AUTO_HANDLE_FML_LAND",
+  "AUTO_HANDLE_FREE_WATER",
+  "AUTO_HANDLE_WATERWHEEL",
+  "AUTO_HANDLE_MATERIAL_SHOP",
+  "AUTO_WATER",
+  "AUTO_SPEEDUP_FREE",
+];
+
+function resolveOrdinaryResidentSingleSampleValidation(env = process.env) {
+  const requested = env.ORDINARY_RESIDENT_ORDER_SINGLE_SAMPLE === "1";
+  if (!requested) {
+    return {
+      requested: false,
+      enabled: false,
+      reason: null,
+      bypassSpecialOrderDailyLimit: false,
+    };
+  }
+
+  const unsafeReasons = [];
+  if (env.ACTION !== "auto-loop") unsafeReasons.push("ACTION must be auto-loop");
+  if (Number(env.MAX_CYCLES) !== 1) unsafeReasons.push("MAX_CYCLES must be 1");
+  if (Number(env.ORDINARY_RESIDENT_ORDER_MAX_STEPS_PER_CYCLE) !== 1) {
+    unsafeReasons.push("ORDINARY_RESIDENT_ORDER_MAX_STEPS_PER_CYCLE must be 1");
+  }
+  if (env.AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS !== "1") {
+    unsafeReasons.push("AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS must be 1");
+  }
+  for (const key of ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS) {
+    if (env[key] !== "0") unsafeReasons.push(`${key} must be 0`);
+  }
+  if (unsafeReasons.length) {
+    const error = new Error(
+      `Unsafe ordinary resident single-sample runtime: ${unsafeReasons.join("; ")}`,
+    );
+    error.code = "ORDINARY_RESIDENT_SINGLE_SAMPLE_UNSAFE";
+    error.reasons = unsafeReasons;
+    throw error;
+  }
+
+  return {
+    requested: true,
+    enabled: true,
+    reason: "single-sample-validation",
+    bypassSpecialOrderDailyLimit: true,
+  };
+}
+
 function getOrdinaryResidentAutoSubmitSetting() {
+  const singleSampleValidation = resolveOrdinaryResidentSingleSampleValidation();
+  if (singleSampleValidation.enabled) {
+    return {
+      levelUpEnabled: true,
+      reason: null,
+      source: "single-sample-validation",
+      singleSampleValidationEnabled: true,
+      bypassSpecialOrderDailyLimit: true,
+    };
+  }
   if (process.env.AUTO_SUBMIT_SPECIAL_ORDERS === "0") {
-    return { levelUpEnabled: false, reason: "disabled" };
+    return {
+      levelUpEnabled: false,
+      reason: "disabled",
+      source: "runtime-disabled",
+      singleSampleValidationEnabled: false,
+      bypassSpecialOrderDailyLimit: false,
+    };
   }
   if (process.env.AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS === "0") {
-    return { levelUpEnabled: false, reason: "level-up-auto-submit-disabled-by-profile-setting" };
+    return {
+      levelUpEnabled: false,
+      reason: "level-up-auto-submit-disabled-by-profile-setting",
+      source: "runtime-disabled",
+      singleSampleValidationEnabled: false,
+      bypassSpecialOrderDailyLimit: false,
+    };
   }
   const settings = readProfileAutomationSettings();
   return settings.autoSubmitOrdinaryResidentOrdersForLevelUp === true
-    ? { levelUpEnabled: true, reason: null }
-    : { levelUpEnabled: false, reason: "level-up-auto-submit-disabled-by-profile-setting" };
+    ? {
+        levelUpEnabled: true,
+        reason: null,
+        source: "profile-setting",
+        singleSampleValidationEnabled: false,
+        bypassSpecialOrderDailyLimit: false,
+      }
+    : {
+        levelUpEnabled: false,
+        reason: "level-up-auto-submit-disabled-by-profile-setting",
+        source: "profile-setting",
+        singleSampleValidationEnabled: false,
+        bypassSpecialOrderDailyLimit: false,
+      };
 }
 
 let cachedAccountLevelConfigPath = null;
@@ -281,15 +414,32 @@ function summarizeExperienceGuard(syncValue, options = {}) {
   const progressPercentRaw = known ? (currentExp / requiredExp) * 100 : null;
   const progressPercent = progressPercentRaw == null ? null : roundPercent(progressPercentRaw);
   const remainingExp = known ? Math.max(0, requiredExp - currentExp) : null;
-  const blocked = known && remainingExp <= EXPERIENCE_GUARD_THRESHOLD_REMAINING_EXP;
-  const reason = !known ? "unknown" : blocked ? "remaining-exp-threshold" : "below-threshold";
+  const threshold = calculateExperienceGuardThreshold(requiredExp);
+  const thresholdReached =
+    known && remainingExp <= threshold.thresholdRemainingExp;
+  const remainingToProtectionExp = known
+    ? Math.max(0, remainingExp - threshold.thresholdRemainingExp)
+    : null;
+  const blocked = options.stopped === true || thresholdReached;
+  const reason = !known
+    ? "unknown"
+    : thresholdReached
+      ? "experience-protection-boundary"
+    : blocked
+      ? "experience-action-blocked"
+      : "action-level-check";
   const progressText = progressPercent == null ? "-" : `${progressPercent.toFixed(1)}%`;
   const remainingText = remainingExp == null ? "-" : formatWanNumber(remainingExp);
-  const blockedText = options.stopped || blocked
-    ? "已停止收益类自动任务"
-    : "收益动作正常";
+  const remainingToProtectionText =
+    remainingToProtectionExp == null ? "-" : formatWanNumber(remainingToProtectionExp);
+  const blockedText = blocked
+    ? "已到0.5%保护线，有经验动作暂停，无经验动作继续"
+    : "收益动作正常，执行前按预测经验上界复核";
   return {
-    thresholdRemainingExp: EXPERIENCE_GUARD_THRESHOLD_REMAINING_EXP,
+    ...threshold,
+    thresholdReached,
+    legacyThresholdReached: thresholdReached,
+    remainingToProtectionExp,
     known,
     blocked,
     level: accountLevel.level ?? null,
@@ -299,14 +449,14 @@ function summarizeExperienceGuard(syncValue, options = {}) {
     progressPercent,
     reason,
     reasonText: known
-      ? `经验保护：当前 ${progressText}，距离升级 ${remainingText}，${blockedText}`
-      : "经验保护：经验值未知，等待刷新后判定",
+      ? `经验保护（0.5%门槛）：当前 ${progressText}，距离升级 ${remainingText}，距保护线 ${remainingToProtectionText}，${blockedText}`
+      : "经验保护（0.5%门槛）：经验值未知，等待刷新后判定",
   };
 }
 
 class ExperienceGuardStopError extends Error {
   constructor(experienceGuard) {
-    super(experienceGuard?.reasonText || "经验保护已停止收益类自动任务");
+    super(experienceGuard?.reasonText || "经验保护检测到异常经验，已停止后续收益动作");
     this.name = "ExperienceGuardStopError";
     this.reason = "experience-guard";
     this.category = "experience-guard";
@@ -315,8 +465,24 @@ class ExperienceGuardStopError extends Error {
   }
 }
 
+class ExperienceActionBlockedError extends Error {
+  constructor(experienceGuard) {
+    super(experienceGuard?.reasonText || "经验保护已跳过当前有经验动作");
+    this.name = "ExperienceActionBlockedError";
+    this.reason = "experience-action-blocked";
+    this.category = "experience-guard";
+    this.skipped = true;
+    this.experienceGuard = experienceGuard || null;
+  }
+}
+
 function isExperienceGuardError(err) {
   return err?.reason === "experience-guard" || err instanceof ExperienceGuardStopError;
+}
+
+function isExperienceActionBlockedError(err) {
+  return err?.reason === "experience-action-blocked"
+    || err instanceof ExperienceActionBlockedError;
 }
 
 const cfg = {
@@ -356,46 +522,8 @@ const SPLIT = "$#|#$";
 const DEFAULT_ONLINE_HEART_TICK_INTERVAL_MS = 60 * 1000;
 const SESSION_EXPIRED_EXIT_CODE = 42;
 const EXPERIENCE_GUARD_EXIT_CODE = 43;
-const EXPERIENCE_GUARD_THRESHOLD_REMAINING_EXP = 2000;
 const SESSION_EXPIRED_STOP_MESSAGE = "检测到账号在其他设备登录或会话已失效，自动化循环已自动停止。";
 const CYCLIC_NOTE_ENTER_IFACE = CYCLIC_NOTE_IFACES.enter;
-const EXPERIENCE_REWARD_IFACES = new Set([
-  CYCLIC_NOTE_IFACES.recvTaskRwd,
-  "gs.orderFlower.finishOrder",
-  "gs.orderCustomer.genOrder",
-  "gs.orderCustomer.finishOrder",
-  "gs.orderCustomer.rejectOrder",
-  "gs.orderPalace.finishOrder",
-  "gs.taskMain.recv",
-  "gs.usrLand.speedUp",
-  "gs.usrLand.speedUpBatch",
-  "gs.usrLand.speedUpFree",
-  "gs.usrLand.speedUpOneKey",
-  "gs.usrLand.harvest",
-  "gs.usrLand.harvestOneKey",
-  "gs.usrLand.plant",
-  "gs.usrLand.plantBatch",
-  "gs.usrLand.plantOneKey",
-  "gs.usrLand.water",
-  "gs.usrLand.waterBatch",
-  "gs.usrLand.waterOneKey",
-  "gs.fmlLand.harvest",
-  "gs.fmlLand.harvestAll",
-  "gs.flowerRack.sell",
-  "gs.flowerRack.recvSellMoney",
-  "gs.flowerRack.recvOneKey",
-  "gs.flowerArt.makeFlowerArt",
-  "gs.pearl.recvDailyFree",
-  "gs.pearlPlace.recv",
-  "gs.pearlPlace.recvOneKey",
-  "gs.pearlPlace.hire",
-  "gs.shopCultivate.buy",
-  "gs.shopCultivate.buyOneKey",
-  "gs.waterwheel.recv",
-  "gs.freeWater.recv",
-  "gs.orderTeam.submitOrder",
-  "gs.orderTeam.recvRwd",
-]);
 const runHistory = createRunHistory();
 let lastOnlineHeartTickAttemptAtMs = 0;
 let lastFmlLandScanAttemptAtMs = 0;
@@ -836,12 +964,29 @@ function isWsRequestTimeoutError(err) {
     || message.includes("WS connect timeout ")
     || message.includes("WS closed while waiting for ")
     || message.includes("WS error while waiting for ")
+    || message.startsWith("WS error ")
+    || message.includes("Received network error or non-101 status code")
     || message.includes("WebSocket is not open")
     || message.includes("WS stale sync ");
 }
 
+function rethrowGlobalAutomationError(err) {
+  if (
+    isSessionExpiredError(err)
+    || isWsRequestTimeoutError(err)
+    || isExperienceGuardError(err)
+    || isUserStoppedError(err)
+  ) {
+    throw err;
+  }
+}
+
 function getTeamOrderTriggerProtectionEnabled() {
   return readProfileAutomationSettings().teamOrderTriggerProtectionEnabled !== false;
+}
+
+function getTeamOrderPaidRenewProtectionEnabled() {
+  return readProfileAutomationSettings().teamOrderPaidRenewProtectionEnabled !== false;
 }
 
 function sampleObjectMap(map, limit = 5) {
@@ -1003,16 +1148,36 @@ function getAssetSyncIntervalMs(env = process.env) {
   return 30 * 1000;
 }
 
+function getWsRequestTimeoutMs(env = process.env) {
+  const milliseconds = Number(env.WS_REQUEST_TIMEOUT_MS);
+  if (!Number.isFinite(milliseconds)) return 20_000;
+  return Math.max(1_000, Math.floor(milliseconds));
+}
+
 class GameWs {
-  constructor(url) {
+  constructor(url, options = {}) {
     this.url = url;
     this.seq = 1;
     this.pending = new Map();
+    this.requestTimeoutMs = Number.isFinite(Number(options.requestTimeoutMs))
+      ? Math.max(1, Math.floor(Number(options.requestTimeoutMs)))
+      : getWsRequestTimeoutMs(options.env || process.env);
+  }
+  settlePending(key, outcome, value) {
+    const pending = this.pending.get(key);
+    if (!pending) return false;
+    this.pending.delete(key);
+    clearTimeout(pending.timer);
+    pending[outcome](value);
+    return true;
   }
   rejectPending(kind) {
-    for (const [key, pending] of this.pending) {
-      this.pending.delete(key);
-      pending.reject(new Error(`WS ${kind} while waiting for ${pending.iface}`));
+    for (const [key, pending] of Array.from(this.pending.entries())) {
+      this.settlePending(
+        key,
+        "reject",
+        new Error(`WS ${kind} while waiting for ${pending.iface}`),
+      );
     }
   }
   async connect() {
@@ -1054,13 +1219,14 @@ class GameWs {
         continue;
       }
       if (msg.e === "response" && msg.d && this.pending.has(msg.d.k)) {
-        const { resolve } = this.pending.get(msg.d.k);
-        this.pending.delete(msg.d.k);
-        resolve(msg.d);
+        this.settlePending(msg.d.k, "resolve", msg.d);
       }
     }
   }
   request(iface, arg, token = null) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error(`WebSocket is not open: ${iface}`));
+    }
     const k = String(this.seq++);
     const d = {
       r: iface.slice(0, iface.indexOf(".")),
@@ -1069,16 +1235,23 @@ class GameWs {
     };
     const payload = SPLIT + JSON.stringify({ e: "request", d });
     return new Promise((resolve, reject) => {
-      this.pending.set(k, { iface, resolve, reject });
+      const timer = setTimeout(() => {
+        this.settlePending(
+          k,
+          "reject",
+          new Error(`WS request timeout ${iface}`),
+        );
+      }, this.requestTimeoutMs);
+      this.pending.set(k, { iface, resolve, reject, timer });
       try {
         this.ws.send(payload);
       } catch (error) {
-        this.pending.delete(k);
-        reject(error);
+        this.settlePending(k, "reject", error);
       }
     });
   }
   close() {
+    this.rejectPending("closed");
     this.ws?.close();
   }
 }
@@ -1089,7 +1262,12 @@ async function requestSync(ws, gsToken, iface, arg = {}, errorPrefix = iface, op
       ? options.signal.reason
       : new Error(String(options.signal.reason || "request aborted"));
   }
-  const raw = await ws.request(iface, arg, gsToken);
+  const raw = await ws.request(
+    iface,
+    arg,
+    gsToken,
+    options.requestContext || {},
+  );
   if (options.signal?.aborted) {
     throw options.signal.reason instanceof Error
       ? options.signal.reason
@@ -1106,8 +1284,142 @@ async function requestSync(ws, gsToken, iface, arg = {}, errorPrefix = iface, op
   return rsp;
 }
 
+const TEAM_TRIGGER_RESIDENT_ORDER_IFACES = new Set([
+  "gs.orderFlower.finishOrder",
+  "gs.orderFlower.finishSatinOrder",
+  "gs.orderFlower.finishDecorateOrder",
+]);
+
+function isAuthorizedTeamColdStartRequest(iface, requestContext = {}) {
+  const decision = requestContext?.teamTriggerDecision;
+  const before = Number(requestContext?.residentBoardTotalBefore);
+  const after = Number(requestContext?.residentBoardTotalAfter);
+  return TEAM_TRIGGER_RESIDENT_ORDER_IFACES.has(iface)
+    && [49, 99].includes(before)
+    && after === before + 1
+    && decision?.blocked === false
+    && decision?.coldStartBypass === true
+    && decision?.reason === "cold-start-user-authorized"
+    && typeof decision?.teamOrderReservationId === "string"
+    && decision.teamOrderReservationId.length > 0;
+}
+
+async function requestResidentOrderAction(
+  ws,
+  gsToken,
+  action,
+  errorPrefix = `${action?.iface || "resident order"} failed`,
+) {
+  return requestSync(
+    ws,
+    gsToken,
+    action.iface,
+    action.args || {},
+    errorPrefix,
+    {
+      requestContext: {
+        teamTriggerDecision: action.teamTriggerDecision || null,
+        residentBoardTotalBefore: action.residentBoardTotalBefore ?? null,
+        residentBoardTotalAfter: action.residentBoardTotalAfter ?? null,
+      },
+    },
+  );
+}
+
 function isExperienceRewardIface(iface) {
-  return EXPERIENCE_REWARD_IFACES.has(String(iface || ""));
+  return classifyExperienceInterface(iface).kind !== "none";
+}
+
+function extractResponseItemDelta(value, itemId) {
+  if (Number(itemId) === ITEM_IDS.EXPERIENCE) {
+    return parseExperienceSettlementEvidence(null, value).deduplicatedDelta;
+  }
+  const key = String(itemId);
+  const sumMaps = (maps) => {
+    let found = false;
+    let total = 0;
+    for (const map of maps) {
+      if (!map || typeof map !== "object" || !Object.hasOwn(map, key)) continue;
+      const delta = Number(map[key]);
+      if (!Number.isFinite(delta)) continue;
+      found = true;
+      total += delta;
+    }
+    return found ? total : null;
+  };
+  const usrTot = value?.$usrTot || {};
+  const oiDelta = sumMaps([
+    usrTot.oi?.bi,
+    usrTot.oi?.bo,
+    value?.oi?.bi,
+    value?.oi?.bo,
+  ]);
+  if (oiDelta != null) return oiDelta;
+
+  const itemAddChg = usrTot.itemAddChg || value?.itemAddChg || {};
+  const directDelta = sumMaps([itemAddChg.itemMap]);
+  if (directDelta != null) return directDelta;
+  return sumMaps(
+    (itemAddChg.itemAddRcdList || []).map((record) => record?.itemMap),
+  );
+}
+
+function experienceEvidenceSource(evidence) {
+  const canonicalAbsolute = (evidence?.absoluteCandidates || []).some(
+    (candidate) => (
+      candidate.source === "$usrTot.data.lvlExp"
+      || candidate.source === "$usrTot.oi.bd[2]"
+    ),
+  );
+  if (canonicalAbsolute && evidence?.responseLevel != null) {
+    return "authoritative-absolute";
+  }
+  if (canonicalAbsolute) return "absolute-experience-without-level";
+  if (
+    !(evidence?.absoluteCandidates || []).length
+    && !(evidence?.deltaCandidates || []).length
+  ) {
+    return "no-experience-evidence";
+  }
+  return "unverified-experience-evidence";
+}
+
+function buildExperienceSettlementAudit({
+  step = "experienceSettlementAudit",
+  cycle = null,
+  requestId = null,
+  iface = null,
+  settlementKind = null,
+  estimate = null,
+  evidence,
+  experienceSource = experienceEvidenceSource(evidence),
+  conflict = evidence?.conflict ?? false,
+  conflictReason = evidence?.conflictReason ?? null,
+} = {}) {
+  return {
+    step,
+    cycle,
+    requestId,
+    iface,
+    settlementKind,
+    predictionSource: estimate?.source ?? null,
+    predictedMinExp: estimate?.minExp ?? null,
+    predictedMaxExp: estimate?.maxExp ?? null,
+    predictionDetails: estimate?.details ?? null,
+    beforeLevel: evidence?.beforeLevel ?? null,
+    beforeExp: evidence?.beforeExp ?? null,
+    responseLevel: evidence?.responseLevel ?? null,
+    absoluteCandidates: evidence?.absoluteCandidates || [],
+    deltaCandidates: evidence?.deltaCandidates || [],
+    deduplicatedDelta: evidence?.deduplicatedDelta ?? null,
+    resolvedLevel: evidence?.resolvedLevel ?? null,
+    resolvedExp: evidence?.resolvedExp ?? null,
+    actualExpDelta: evidence?.actualExpDelta ?? null,
+    resolution: evidence?.resolution || null,
+    experienceSource,
+    conflict,
+    conflictReason,
+  };
 }
 
 function logExperienceGuardActionSkip({ cycle = null, action = null, iface = null, experienceGuard = null, error = null } = {}) {
@@ -1116,23 +1428,42 @@ function logExperienceGuardActionSkip({ cycle = null, action = null, iface = nul
     cycle,
     action,
     iface,
-    thresholdRemainingExp: experienceGuard?.thresholdRemainingExp ?? EXPERIENCE_GUARD_THRESHOLD_REMAINING_EXP,
+    thresholdPercent: experienceGuard?.thresholdPercent ?? 0.5,
+    thresholdRemainingExp: experienceGuard?.thresholdRemainingExp ?? null,
+    protectionLimitExp: experienceGuard?.protectionLimitExp ?? null,
+    remainingToProtectionExp: experienceGuard?.remainingToProtectionExp ?? null,
     level: experienceGuard?.level ?? null,
     currentExp: experienceGuard?.currentExp ?? null,
     requiredExp: experienceGuard?.requiredExp ?? null,
     progressPercent: experienceGuard?.progressPercent ?? null,
     remainingExp: experienceGuard?.remainingExp ?? null,
-    reason: experienceGuard?.reason || "remaining-exp-threshold",
+    reason: experienceGuard?.reason || "experience-protection-boundary",
     reasonText: experienceGuard?.reasonText || null,
     error,
   }));
 }
 
-async function refreshExperienceGuardSync(ws, gsToken, syncValue, label = "experienceGuardLazySync", cycle = null) {
+async function refreshExperienceGuardSync(
+  ws,
+  gsToken,
+  syncValue,
+  label = "experienceGuardLazySync",
+  cycle = null,
+  options = {},
+) {
   const guard = summarizeExperienceGuard(syncValue);
   const lazy = await requestSync(ws, gsToken, "gs.usr.lazySync", {}, "Experience guard lazySync failed");
+  const evidence = parseExperienceSettlementEvidence(syncValue, lazy.value);
   const next = lazy.value ? mergeExperienceSync(syncValue, lazy.value) : syncValue;
   const refreshedGuard = summarizeExperienceGuard(next);
+  const audit = buildExperienceSettlementAudit({
+    cycle,
+    requestId: options.requestId ?? null,
+    iface: "gs.usr.lazySync",
+    settlementKind: "authority-refresh",
+    evidence,
+  });
+  options.onAudit?.(audit);
   console.log(JSON.stringify({
     step: label,
     cycle,
@@ -1145,8 +1476,28 @@ async function refreshExperienceGuardSync(ws, gsToken, syncValue, label = "exper
     afterCurrentExp: refreshedGuard.currentExp,
     remainingExp: refreshedGuard.remainingExp,
     blocked: refreshedGuard.blocked,
+    experienceSource: audit.experienceSource,
+    resolution: evidence.resolution,
+    conflict: evidence.conflict,
+    conflictReason: evidence.conflictReason,
   }));
-  return next;
+  if (evidence.regression) {
+    options.onAudit?.({
+      ...audit,
+      step: "experienceSnapshotRegression",
+    });
+    console.warn(JSON.stringify({
+      ...audit,
+      step: "experienceSnapshotRegression",
+    }));
+  }
+  return options.returnEvidence
+    ? {
+        syncValue: next,
+        evidence,
+        experienceSource: audit.experienceSource,
+      }
+    : next;
 }
 
 function createExperienceGuardStopSummary(syncValue, options = {}) {
@@ -1171,61 +1522,384 @@ function writeExperienceGuardStopStatus(syncValue, { cycle = null, action = null
 }
 
 function createExperienceGuardedWs(ws, gsToken, syncRef, options = {}) {
+  const experienceConfig = options.experienceConfig || loadExperienceSettlementConfig();
+  const authoritySyncIfaces = new Set([
+    "gs.index.login",
+    "gs.usr.lazySync",
+    "gs.usr.heartTick",
+  ]);
+  let experienceQueue = Promise.resolve();
+  let unexpectedSettlement = null;
+  let requestSequence = 0;
+
+  const nextRequestId = () => (
+    `exp-${options.cycle ?? "na"}-${++requestSequence}`
+  );
+
+  const emitSettlementAudit = (entry) => {
+    options.onExperienceSettlementAudit?.(entry);
+    if (entry.step === "experienceSnapshotRegression") return;
+    console.log(JSON.stringify(entry));
+  };
+
+  const runExperienceExclusive = (operation) => {
+    const run = experienceQueue.then(operation, operation);
+    experienceQueue = run.catch(() => {});
+    return run;
+  };
+
+  const mergeSuccessfulResponse = (
+    iface,
+    raw,
+    classification,
+    estimate = null,
+    requestId = null,
+  ) => {
+    const rsp = washResponse(raw);
+    if (rsp.errMsg || !rsp.value) return { raw, rsp, actualExpDelta: 0 };
+    const evidence = parseExperienceSettlementEvidence(
+      syncRef.current,
+      rsp.value,
+    );
+    syncRef.current = mergeLandSync(syncRef.current, rsp.value);
+    const audit = buildExperienceSettlementAudit({
+      cycle: options.cycle ?? null,
+      requestId,
+      iface,
+      settlementKind: classification.kind,
+      estimate,
+      evidence,
+    });
+    emitSettlementAudit(audit);
+    if (evidence.regression) {
+      emitSettlementAudit({
+        ...audit,
+        step: "experienceSnapshotRegression",
+      });
+      console.warn(JSON.stringify({
+        ...audit,
+        step: "experienceSnapshotRegression",
+      }));
+    }
+    const actualExpDelta = Number.isFinite(Number(evidence.actualExpDelta))
+      ? Number(evidence.actualExpDelta)
+      : 0;
+    const exceedsPrediction = estimate?.known === true
+      && Number.isFinite(Number(estimate.maxExp))
+      && actualExpDelta > Number(estimate.maxExp);
+    const evidenceConflict = audit.conflict;
+    const unexpected = !authoritySyncIfaces.has(iface)
+      && (
+        evidenceConflict
+        || (
+          actualExpDelta > 0
+          && (
+            classification.kind === "none"
+            || classification.kind === "pending"
+            || exceedsPrediction
+          )
+        )
+      );
+    if (unexpected) {
+      unexpectedSettlement = {
+        requestId,
+        iface,
+        settlementKind: classification.kind,
+        actualExpDelta,
+        predictedMaxExp: estimate?.maxExp ?? null,
+        reason: evidence.regression
+          ? "experience-snapshot-regression"
+          : evidenceConflict
+            ? "experience-evidence-conflict"
+            : exceedsPrediction
+              ? "experience-exceeded-prediction"
+              : "experience-unexpected-settlement",
+        conflict: audit.conflict,
+        conflictReason: audit.conflictReason,
+      };
+      options.onUnexpectedExperienceSettlement?.(unexpectedSettlement);
+      console.warn(JSON.stringify({
+        step: "experienceUnexpectedSettlement",
+        cycle: options.cycle ?? null,
+        ...unexpectedSettlement,
+      }));
+    }
+    return { raw, rsp, actualExpDelta, evidence, audit };
+  };
+
+  const throwUnexpectedSettlement = (iface, arg = {}) => {
+    if (!unexpectedSettlement) return;
+    const classification = classifyExperienceInterface(iface);
+    const estimate = ["direct", "conditional"].includes(classification.kind)
+      ? estimateExperienceAction({
+          iface,
+          arg,
+          syncValue: syncRef.current,
+          config: experienceConfig,
+        })
+      : null;
+    emitSettlementAudit(buildExperienceSettlementAudit({
+      cycle: options.cycle ?? null,
+      requestId: nextRequestId(),
+      iface,
+      settlementKind: classification.kind,
+      estimate,
+      evidence: parseExperienceSettlementEvidence(
+        syncRef.current,
+        null,
+      ),
+      experienceSource: "blocked-existing-conflict",
+      conflict: true,
+      conflictReason:
+        unexpectedSettlement.conflictReason
+        || unexpectedSettlement.reason,
+    }));
+    const base = summarizeExperienceGuard(syncRef.current, { stopped: true });
+    const experienceGuard = {
+      ...base,
+      blocked: true,
+      reason: unexpectedSettlement.reason,
+      reasonText: `经验保护：接口 ${unexpectedSettlement.iface} 出现未预期经验 ${unexpectedSettlement.actualExpDelta}，已停止后续收益动作`,
+      unexpectedSettlement,
+      blockedIface: iface,
+    };
+    logExperienceGuardActionSkip({
+      cycle: options.cycle ?? null,
+      action: options.action || "reward-action",
+      iface,
+      experienceGuard,
+    });
+    throw new ExperienceGuardStopError(experienceGuard);
+  };
+
+  const requestAndMerge = async (iface, arg, token, classification, estimate = null) => {
+    const requestId = nextRequestId();
+    try {
+      const raw = await ws.request(iface, arg, token);
+      mergeSuccessfulResponse(
+        iface,
+        raw,
+        classification,
+        estimate,
+        requestId,
+      );
+      return raw;
+    } catch (error) {
+      if (["direct", "conditional"].includes(classification.kind)) {
+        emitSettlementAudit(buildExperienceSettlementAudit({
+          cycle: options.cycle ?? null,
+          requestId,
+          iface,
+          settlementKind: classification.kind,
+          estimate,
+          evidence: parseExperienceSettlementEvidence(
+            syncRef.current,
+            null,
+          ),
+          experienceSource: "request-failed",
+          conflict: false,
+          conflictReason: null,
+        }));
+      }
+      throw error;
+    }
+  };
+
   return {
     ...ws,
-    async request(iface, arg, token = gsToken) {
-      if (!isExperienceRewardIface(iface)) {
-        return ws.request(iface, arg, token);
-      }
-
-      try {
-        syncRef.current = await refreshExperienceGuardSync(
-          ws,
+    async request(iface, arg, token = gsToken, requestContext = {}) {
+      const classification = classifyExperienceInterface(iface);
+      const activeTeamOrderReward =
+        iface === "gs.orderTeam.recvRwd"
+        && Number(syncRef.current?.orderTeamTot?.orderTeam?.status) === 3;
+      if (activeTeamOrderReward) {
+        return runExperienceExclusive(() => requestAndMerge(
+          iface,
+          arg,
           token,
-          syncRef.current,
-          "experienceGuardRefreshBeforeAction",
-          options.cycle ?? null,
-        );
-      } catch (err) {
-        const experienceGuard = summarizeExperienceGuard(syncRef.current);
-        logExperienceGuardActionSkip({
-          cycle: options.cycle ?? null,
-          action: options.action || "reward-action",
-          iface,
-          experienceGuard,
-          error: err?.message || String(err),
-        });
-        const skip = new Error(`Experience guard refresh failed before ${iface}: ${err?.message || String(err)}`);
-        skip.reason = "experience-guard-refresh-failed";
-        skip.category = "experience-guard";
-        skip.iface = iface;
-        skip.experienceGuard = experienceGuard;
-        throw skip;
+          classification,
+        ));
       }
-      const guard = summarizeExperienceGuard(syncRef.current, { stopped: true });
-      if (!guard.known) {
-        logExperienceGuardActionSkip({
-          cycle: options.cycle ?? null,
-          action: options.action || "reward-action",
-          iface,
-          experienceGuard: guard,
-        });
-        const skip = new Error(guard.reasonText || `Experience guard unknown before ${iface}`);
-        skip.reason = "experience-guard-unknown";
-        skip.category = "experience-guard";
-        skip.iface = iface;
-        skip.experienceGuard = guard;
-        throw skip;
-      }
-      if (guard.blocked) {
-        throw writeExperienceGuardStopStatus(syncRef.current, {
-          cycle: options.cycle ?? null,
-          action: options.action || "reward-action",
-          iface,
-        });
+      if (["none", "pending"].includes(classification.kind)) {
+        return requestAndMerge(iface, arg, token, classification);
       }
 
-      return ws.request(iface, arg, token);
+      return runExperienceExclusive(async () => {
+        throwUnexpectedSettlement(iface, arg);
+        let refreshResult;
+        const refreshRequestId = nextRequestId();
+        try {
+          refreshResult = await refreshExperienceGuardSync(
+            ws,
+            token,
+            syncRef.current,
+            "experienceGuardRefreshBeforeAction",
+            options.cycle ?? null,
+            {
+              requestId: refreshRequestId,
+              onAudit: emitSettlementAudit,
+              returnEvidence: true,
+            },
+          );
+          syncRef.current = refreshResult.syncValue;
+        } catch (err) {
+          const experienceGuard = {
+            ...summarizeExperienceGuard(syncRef.current),
+            blocked: true,
+            reason: "experience-guard-refresh-failed",
+            reasonText: `经验保护：${iface} 执行前经验刷新失败，已跳过当前有经验动作，无经验动作继续`,
+          };
+          const blockedEstimate = estimateExperienceAction({
+            iface,
+            arg,
+            syncValue: syncRef.current,
+            config: experienceConfig,
+          });
+          emitSettlementAudit(buildExperienceSettlementAudit({
+            cycle: options.cycle ?? null,
+            requestId: nextRequestId(),
+            iface,
+            settlementKind: classification.kind,
+            estimate: blockedEstimate,
+            evidence: parseExperienceSettlementEvidence(
+              syncRef.current,
+              null,
+            ),
+            experienceSource: "blocked-refresh-failed",
+            conflict: false,
+            conflictReason: null,
+          }));
+          logExperienceGuardActionSkip({
+            cycle: options.cycle ?? null,
+            action: options.action || "reward-action",
+            iface,
+            experienceGuard,
+            error: err?.message || String(err),
+          });
+          const skip = new ExperienceActionBlockedError(experienceGuard);
+          skip.iface = iface;
+          skip.cause = err;
+          throw skip;
+        }
+        if (refreshResult.evidence.conflict) {
+          const blockedEstimate = estimateExperienceAction({
+            iface,
+            arg,
+            syncValue: syncRef.current,
+            config: experienceConfig,
+          });
+          unexpectedSettlement = {
+            requestId: refreshRequestId,
+            iface: "gs.usr.lazySync",
+            settlementKind: "authority-refresh",
+            actualExpDelta: refreshResult.evidence.actualExpDelta,
+            predictedMaxExp: null,
+            reason: refreshResult.evidence.regression
+              ? "experience-snapshot-regression"
+              : "experience-evidence-conflict",
+            conflict: true,
+            conflictReason: refreshResult.evidence.conflictReason,
+          };
+          emitSettlementAudit(buildExperienceSettlementAudit({
+            cycle: options.cycle ?? null,
+            requestId: nextRequestId(),
+            iface,
+            settlementKind: classification.kind,
+            estimate: blockedEstimate,
+            evidence: refreshResult.evidence,
+            experienceSource: "blocked-evidence-conflict",
+            conflict: true,
+            conflictReason: refreshResult.evidence.conflictReason,
+          }));
+          const experienceGuard = {
+            ...summarizeExperienceGuard(syncRef.current),
+            blocked: true,
+            reason: refreshResult.evidence.regression
+              ? "experience-snapshot-regression"
+              : "experience-evidence-conflict",
+            reasonText: refreshResult.evidence.regression
+              ? `${iface} 执行前权威刷新出现同等级经验回退，已保留保护上界并跳过当前有经验动作`
+              : `${iface} 执行前权威刷新出现经验响应冲突，已保留保护上界并跳过当前有经验动作`,
+          };
+          throw new ExperienceActionBlockedError(experienceGuard);
+        }
+
+        const estimate = estimateExperienceAction({
+          iface,
+          arg,
+          syncValue: syncRef.current,
+          config: experienceConfig,
+        });
+        if (isAuthorizedTeamColdStartRequest(iface, requestContext)) {
+          console.log(JSON.stringify({
+            step: "teamOrderColdStartExperienceBypass",
+            cycle: options.cycle ?? null,
+            iface,
+            reason: requestContext.teamTriggerDecision.reason,
+            teamOrderReservationId:
+              requestContext.teamTriggerDecision.teamOrderReservationId,
+            predictedMaxExp: estimate.maxExp ?? null,
+          }));
+          return requestAndMerge(
+            iface,
+            arg,
+            token,
+            classification,
+            estimate,
+          );
+        }
+        const accountLevel = summarizeAccountLevel(syncRef.current);
+        const decision = evaluateExperienceAction({
+          account: {
+            known: accountLevel.currentExp != null && accountLevel.requiredExp != null,
+            currentExp: accountLevel.currentExp,
+            requiredExp: accountLevel.requiredExp,
+          },
+          estimate,
+        });
+        const guard = {
+          ...summarizeExperienceGuard(syncRef.current, { stopped: decision.blocked }),
+          blocked: decision.blocked,
+          reason: decision.reason,
+          settlementKind: classification.kind,
+          predictedMinExp: estimate.minExp,
+          predictedMaxExp: estimate.maxExp,
+          predictionSource: estimate.source,
+          projectedExp: decision.projectedExp ?? null,
+          thresholdPercent: decision.thresholdPercent ?? null,
+          thresholdRemainingExp: decision.thresholdRemainingExp ?? null,
+          protectionLimitExp: decision.protectionLimitExp ?? null,
+          remainingToProtectionExp: decision.remainingToProtectionExp ?? null,
+          reasonText: decision.blocked
+            ? `经验保护（0.5%门槛）：${iface} 预测经验上界 ${estimate.maxExp ?? "未知"}，距保护线 ${decision.remainingToProtectionExp ?? "未知"}，已跳过当前有经验动作，无经验动作继续`
+            : `经验保护（0.5%门槛）：${iface} 预测经验上界 ${estimate.maxExp}，距保护线 ${decision.remainingToProtectionExp ?? "未知"}，经验空间充足`,
+        };
+        if (decision.blocked) {
+          emitSettlementAudit(buildExperienceSettlementAudit({
+            cycle: options.cycle ?? null,
+            requestId: nextRequestId(),
+            iface,
+            settlementKind: classification.kind,
+            estimate,
+            evidence: parseExperienceSettlementEvidence(
+              syncRef.current,
+              null,
+            ),
+            experienceSource: "blocked-before-request",
+            conflict: false,
+            conflictReason: null,
+          }));
+          logExperienceGuardActionSkip({
+            cycle: options.cycle ?? null,
+            action: options.action || "reward-action",
+            iface,
+            experienceGuard: guard,
+          });
+          throw new ExperienceActionBlockedError(guard);
+        }
+
+        return requestAndMerge(iface, arg, token, classification, estimate);
+      });
     },
     close() {
       return ws.close?.();
@@ -2275,6 +2949,7 @@ async function refreshWaterwheelStatusSnapshot(ws, gsToken, syncValue, label = "
   try {
     return await refreshWaterwheelState(ws, gsToken, syncValue, label);
   } catch (err) {
+    rethrowGlobalAutomationError(err);
     console.log(JSON.stringify({
       step: `${label}Error`,
       iface: WATERWHEEL_IFACES.enter,
@@ -3084,6 +3759,7 @@ async function refreshStatusSnapshot(ws, gsToken, syncValue, label = "statusSnap
       iface: "gs.usr.lazySync",
       warn: err.message,
     }));
+    rethrowGlobalAutomationError(err);
   }
 
   try {
@@ -3094,6 +3770,7 @@ async function refreshStatusSnapshot(ws, gsToken, syncValue, label = "statusSnap
       iface: "gs.usrLand.refresh",
       warn: err.message,
     }));
+    rethrowGlobalAutomationError(err);
   }
 
   next = await refreshFmlLandStatusSnapshot(ws, gsToken, next);
@@ -3193,6 +3870,7 @@ async function refreshFmlLandStatusSnapshot(ws, gsToken, syncValue, label = "fml
     }));
     return next;
   } catch (err) {
+    rethrowGlobalAutomationError(err);
     console.log(JSON.stringify({
       step: `${label}Error`,
       iface: FML_LAND_IFACES.enter,
@@ -3360,26 +4038,12 @@ async function autoHandlePearl(ws, gsToken, syncValue, cycle) {
     }));
   }
 
-  const hireActions = getAutoPearlActions(status, {
-    maxHires: getPearlMaxHiresPerCycle(),
-    hireItemReserveCount,
-  })
-    .filter((action) => action.type === "hire");
-  if (!hireActions.length) {
-    console.log(JSON.stringify({
-      step: "pearlHireSkip",
-      cycle,
-      reason: "no-world-recommend-candidate",
-      hireItemId: status.hireItemId,
-      hireItemCount: status.hireItemCount,
-      freePlaceIds: status.freePlaceIds,
-      recommendCount: status.recommendCount,
-      unavailableCount: status.unavailableRecommendUids.size,
-    }));
-    return { syncValue: next, actionCount: actions.length, actions, receivedCount, hireCount, dailyFreeCount };
-  }
+  const maxHireAttempts = getPearlMaxHiresPerCycle();
+  const attemptedCandidateUids = new Set();
+  const settledPlaceIds = new Set();
+  let hireAttemptCount = 0;
 
-  for (const action of hireActions) {
+  while (hireAttemptCount < maxHireAttempts) {
     status = summarizePearlStatus(next);
     if (status.hireItemCount != null && status.hireItemCount <= hireItemReserveCount) {
       console.log(JSON.stringify({
@@ -3389,11 +4053,40 @@ async function autoHandlePearl(ws, gsToken, syncValue, cycle) {
         hireItemId: status.hireItemId,
         hireItemCount: status.hireItemCount,
         reserveCount: hireItemReserveCount,
-        placeId: action.placeId,
-        dstUid: action.dstUid,
+        hireAttemptCount,
+        maxHireAttempts,
       }));
       break;
     }
+    const planningStatus = {
+      ...status,
+      freePlaceIds: status.freePlaceIds.filter((placeId) => !settledPlaceIds.has(Number(placeId))),
+      unavailableRecommendUids: new Set([
+        ...status.unavailableRecommendUids,
+        ...attemptedCandidateUids,
+      ]),
+    };
+    const action = getAutoPearlActions(planningStatus, {
+      maxHires: 1,
+      hireItemReserveCount,
+    }).find((item) => item.type === "hire");
+    if (!action) {
+      console.log(JSON.stringify({
+        step: hireAttemptCount ? "pearlHireRetryStop" : "pearlHireSkip",
+        cycle,
+        reason: "no-world-recommend-candidate",
+        hireItemId: status.hireItemId,
+        hireItemCount: status.hireItemCount,
+        freePlaceIds: planningStatus.freePlaceIds,
+        recommendCount: status.recommendCount,
+        unavailableCount: planningStatus.unavailableRecommendUids.size,
+        hireAttemptCount,
+        maxHireAttempts,
+      }));
+      break;
+    }
+    attemptedCandidateUids.add(Number(action.dstUid));
+    hireAttemptCount += 1;
     const beforePlace = next.pearlTot?.placeMap?.[action.placeId] || next.pearlTot?.placeMap?.[String(action.placeId)] || {};
     const beforeFailCnt = Number(beforePlace.hireFailCnt || 0);
     let hire;
@@ -3437,17 +4130,28 @@ async function autoHandlePearl(ws, gsToken, syncValue, cycle) {
     const afterPlace = next.pearlTot?.placeMap?.[action.placeId] || next.pearlTot?.placeMap?.[String(action.placeId)] || {};
     const afterFailCnt = Number(afterPlace.hireFailCnt || 0);
     const hired = Number(afterPlace.laborUid) === Number(action.dstUid) || Boolean(afterPlace.laborUid && afterPlace.laborEndTime);
-    const outcome = afterFailCnt > beforeFailCnt ? "failed" : hired ? "hired" : "submitted";
+    const amuletBlocked = afterFailCnt <= beforeFailCnt && Boolean(hire.value?.$ext?.iv);
+    const outcome = afterFailCnt > beforeFailCnt
+      ? "failed"
+      : amuletBlocked
+        ? "amulet-blocked"
+        : hired
+          ? "hired"
+          : "submitted";
     const outcomeText = outcome === "failed"
       ? "雇佣失败"
-      : outcome === "hired"
-        ? "已雇佣"
-        : "已请求，等待服务端状态刷新";
+      : outcome === "amulet-blocked"
+        ? "对方使用护身符抵挡"
+        : outcome === "hired"
+          ? "已雇佣"
+          : "已请求，等待服务端状态刷新";
     if (outcome === "hired") hireCount += 1;
+    if (!amuletBlocked) settledPlaceIds.add(Number(action.placeId));
     const recorded = {
       ...action,
       outcome,
       outcomeText,
+      amuletBlocked,
       laborUid: afterPlace.laborUid ?? null,
       laborEndTime: afterPlace.laborEndTime ?? null,
       hireFailCnt: afterPlace.hireFailCnt ?? null,
@@ -3463,6 +4167,9 @@ async function autoHandlePearl(ws, gsToken, syncValue, cycle) {
       dstUid: action.dstUid,
       outcome,
       outcomeText,
+      amuletBlocked,
+      hireAttemptCount,
+      maxHireAttempts,
       laborUid: afterPlace.laborUid ?? null,
       laborEndTime: afterPlace.laborEndTime ?? null,
       dsName: hire.dsName,
@@ -3825,95 +4532,293 @@ async function autoHandleFlowerRack(ws, gsToken, syncValue, cycle) {
   };
 }
 
+const MAX_MATERIAL_SHOP_REFRESH_ATTEMPTS_PER_CYCLE = 16;
+
+function getMaterialShopMidnightRefreshOptions(env = process.env) {
+  const settings = readProfileAutomationSettings();
+  const rawMaxCostYuanbao = Number(env.MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO);
+  const rawMaxCostExclusive = Number(env.MATERIAL_SHOP_REFRESH_MAX_COST_EXCLUSIVE);
+  const legacyMaxCostYuanbao = MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO_OPTIONS
+    .filter((cost) => Number.isFinite(rawMaxCostExclusive) && cost < rawMaxCostExclusive)
+    .at(-1);
+  const maxCostYuanbao = Object.hasOwn(env, "MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO")
+    && Number.isFinite(rawMaxCostYuanbao)
+    && rawMaxCostYuanbao >= 0
+    ? Math.min(rawMaxCostYuanbao, HARD_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO)
+    : Object.hasOwn(env, "MATERIAL_SHOP_REFRESH_MAX_COST_EXCLUSIVE")
+      && legacyMaxCostYuanbao != null
+      ? legacyMaxCostYuanbao
+      : settings.materialShopRefreshMaxCostYuanbao;
+  return {
+    enabled: Object.hasOwn(env, "AUTO_REFRESH_MATERIAL_SHOP_BEFORE_MIDNIGHT")
+      ? env.AUTO_REFRESH_MATERIAL_SHOP_BEFORE_MIDNIGHT === "1"
+      : settings.materialShopMidnightRefreshEnabled === true,
+    windowStart: env.MATERIAL_SHOP_REFRESH_WINDOW_START
+      || settings.materialShopRefreshWindowStart
+      || DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_START,
+    windowEnd: env.MATERIAL_SHOP_REFRESH_WINDOW_END
+      || DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_END,
+    maxCostYuanbao,
+  };
+}
+
 async function autoHandleMaterialShop(ws, gsToken, syncValue, cycle) {
   if (process.env.AUTO_HANDLE_MATERIAL_SHOP === "0") {
     console.log(JSON.stringify({ step: "materialShopHandleSkip", reason: "disabled" }));
-    return { syncValue, actionCount: 0, actions: [], boughtCount: 0, spentGold: 0, failedCount: 0 };
+    return {
+      syncValue,
+      actionCount: 0,
+      actions: [],
+      boughtCount: 0,
+      spentGold: 0,
+      failedCount: 0,
+      refreshActions: [],
+      refreshCount: 0,
+      freeRefreshCount: 0,
+      paidRefreshCount: 0,
+      spentYuanbao: 0,
+      refreshFailedCount: 0,
+      refreshStopReason: "material-shop-disabled",
+    };
   }
 
   let next = syncValue;
-  const enter = await requestSync(ws, gsToken, MATERIAL_SHOP_IFACES.enter, {}, "Material shop enter failed");
-  next = enter.value ? mergeLandSync(next, enter.value) : next;
-  let status = summarizeMaterialShopStatus(next);
-
-  console.log(JSON.stringify({
-    step: "materialShopActionPlan",
-    cycle,
-    iface: MATERIAL_SHOP_IFACES.enter,
-    dsName: enter.dsName,
-    rowCount: status.rowCount,
-    buyableCount: status.buyableCount,
-    blockedCurrencyCount: status.blockedCurrencyCount,
-    goldCount: status.goldCount,
-    totalGoldCost: status.totalGoldCost,
-    canBuyAll: status.canBuyAll,
-    reasonText: status.reasonText,
-    actions: status.actions.map((action) => ({
-      iface: action.iface,
-      args: action.args,
-      itemName: action.itemName,
-      itemNum: action.itemNum,
-      priceNum: action.priceNum,
-    })),
-  }, null, 2));
-
-  if (!status.actions.length) {
-    return { syncValue: next, actionCount: 0, actions: [], boughtCount: 0, spentGold: 0, failedCount: 0, status };
-  }
-
   const actions = [];
   let boughtCount = 0;
   let spentGold = 0;
   let failedCount = 0;
+  const refreshActions = [];
+  let refreshCount = 0;
+  let freeRefreshCount = 0;
+  let paidRefreshCount = 0;
+  let spentYuanbao = 0;
+  let refreshFailedCount = 0;
+  let refreshStopReason = null;
 
-  for (const action of status.actions) {
-    try {
-      const rsp = await requestSync(ws, gsToken, action.iface, action.args, "Material shop buy failed");
-      next = rsp.value ? mergeLandSync(next, rsp.value) : next;
-      boughtCount += 1;
-      spentGold += Number(action.priceNum || 0);
-      const recorded = {
-        ...action,
-        outcome: "bought",
-        outcomeText: "已购买",
-        dsName: rsp.dsName,
-        err: null,
-      };
-      actions.push(recorded);
-      console.log(JSON.stringify({
-        step: "materialShopBuyDone",
-        cycle,
+  const enterShop = async (label) => {
+    const response = await requestSync(
+      ws,
+      gsToken,
+      MATERIAL_SHOP_IFACES.enter,
+      {},
+      "Material shop enter failed",
+    );
+    next = response.value ? mergeLandSync(next, response.value) : next;
+    return {
+      label,
+      response,
+      status: summarizeMaterialShopStatus(next),
+    };
+  };
+
+  const buyCurrentVisibleMaterials = async ({ label, response, status: initialStatus }) => {
+    let status = initialStatus;
+    const failedBefore = failedCount;
+    console.log(JSON.stringify({
+      step: "materialShopActionPlan",
+      cycle,
+      label,
+      iface: MATERIAL_SHOP_IFACES.enter,
+      dsName: response.dsName,
+      rowCount: status.rowCount,
+      buyableCount: status.buyableCount,
+      blockedCurrencyCount: status.blockedCurrencyCount,
+      goldCount: status.goldCount,
+      totalGoldCost: status.totalGoldCost,
+      canBuyAll: status.canBuyAll,
+      reasonText: status.reasonText,
+      actions: status.actions.map((action) => ({
         iface: action.iface,
-        shopId: action.shopId,
-        itemId: action.itemId,
+        args: action.args,
         itemName: action.itemName,
         itemNum: action.itemNum,
-        priceItemName: action.priceItemName,
         priceNum: action.priceNum,
-        dsName: rsp.dsName,
-        err: null,
-      }));
-    } catch (err) {
-      failedCount += 1;
-      actions.push({
-        ...action,
-        outcome: "failed",
-        outcomeText: "购买失败",
-        error: err.message,
+      })),
+    }, null, 2));
+
+    for (const action of status.actions) {
+      try {
+        const rsp = await requestSync(ws, gsToken, action.iface, action.args, "Material shop buy failed");
+        next = rsp.value ? mergeLandSync(next, rsp.value) : next;
+        boughtCount += 1;
+        spentGold += Number(action.priceNum || 0);
+        const recorded = {
+          ...action,
+          outcome: "bought",
+          outcomeText: "已购买",
+          dsName: rsp.dsName,
+          err: null,
+        };
+        actions.push(recorded);
+        console.log(JSON.stringify({
+          step: "materialShopBuyDone",
+          cycle,
+          label,
+          iface: action.iface,
+          shopId: action.shopId,
+          itemId: action.itemId,
+          itemName: action.itemName,
+          itemNum: action.itemNum,
+          priceItemName: action.priceItemName,
+          priceNum: action.priceNum,
+          dsName: rsp.dsName,
+          err: null,
+        }));
+      } catch (err) {
+        rethrowGlobalAutomationError(err);
+        failedCount += 1;
+        actions.push({
+          ...action,
+          outcome: "failed",
+          outcomeText: "购买失败",
+          error: err.message,
+        });
+        console.log(JSON.stringify({
+          step: "materialShopBuyFailed",
+          cycle,
+          label,
+          iface: action.iface,
+          shopId: action.shopId,
+          itemId: action.itemId,
+          itemName: action.itemName,
+          message: err.message,
+        }));
+      }
+    }
+
+    status = summarizeMaterialShopStatus(next);
+    const safeForRefresh = failedCount === failedBefore
+      && status.buyableCount === 0
+      && status.blockedCurrencyCount === 0;
+    return { status, safeForRefresh };
+  };
+
+  let entered = await enterShop("initial");
+  let purchase = await buyCurrentVisibleMaterials(entered);
+  let status = purchase.status;
+  const refreshOptions = getMaterialShopMidnightRefreshOptions();
+
+  if (!purchase.safeForRefresh) {
+    refreshStopReason = failedCount > 0
+      ? "material-purchase-failed"
+      : status.blockedCurrencyCount > 0
+        ? "non-gold-material-present"
+        : "material-purchase-not-confirmed";
+  } else {
+    for (let attempt = 0; attempt < MAX_MATERIAL_SHOP_REFRESH_ATTEMPTS_PER_CYCLE; attempt += 1) {
+      const plan = getMaterialShopMidnightRefreshPlan(next, {
+        ...refreshOptions,
+        nowMs: Date.now(),
       });
       console.log(JSON.stringify({
-        step: "materialShopBuyFailed",
+        step: "materialShopRefreshPlan",
         cycle,
-        iface: action.iface,
-        shopId: action.shopId,
-        itemId: action.itemId,
-        itemName: action.itemName,
-        message: err.message,
+        attempt: attempt + 1,
+        ...plan,
       }));
+      if (!plan.shouldRefresh) {
+        refreshStopReason = plan.reason;
+        break;
+      }
+
+      const beforeRefresh = next;
+      try {
+        const refresh = await requestSync(
+          ws,
+          gsToken,
+          MATERIAL_SHOP_IFACES.refresh,
+          {},
+          "Material shop refresh failed",
+        );
+        next = refresh.value ? mergeLandSync(next, refresh.value) : next;
+        entered = await enterShop(`refresh-${attempt + 1}`);
+        const verification = verifyMaterialShopRefreshOutcome({
+          beforeSync: beforeRefresh,
+          afterSync: next,
+          refreshValue: refresh.value,
+          enterValue: entered.response.value,
+          expectedCostYuanbao: plan.nextRefreshCostYuanbao,
+        });
+        const recorded = {
+          type: "refreshMaterialShop",
+          iface: MATERIAL_SHOP_IFACES.refresh,
+          args: {},
+          attempt: attempt + 1,
+          refreshKind: plan.refreshKind,
+          expectedCostYuanbao: plan.nextRefreshCostYuanbao,
+          ...verification,
+          outcome: verification.confirmed ? "refreshed" : "unknown",
+          outcomeText: verification.confirmed ? "刷新已确认" : "刷新结果不明，停止后续刷新",
+        };
+        refreshActions.push(recorded);
+        console.log(JSON.stringify({
+          step: verification.confirmed
+            ? "materialShopRefreshDone"
+            : "materialShopRefreshUnknown",
+          cycle,
+          ...recorded,
+        }));
+        if (!verification.confirmed) {
+          refreshFailedCount += 1;
+          refreshStopReason = verification.reason;
+          status = entered.status;
+          break;
+        }
+
+        refreshCount += 1;
+        spentYuanbao += verification.actualSpentYuanbao;
+        if (verification.charged) paidRefreshCount += 1;
+        else freeRefreshCount += 1;
+
+        purchase = await buyCurrentVisibleMaterials(entered);
+        status = purchase.status;
+        if (!purchase.safeForRefresh) {
+          refreshStopReason = failedCount > 0
+            ? "material-purchase-failed"
+            : status.blockedCurrencyCount > 0
+              ? "non-gold-material-present"
+              : "material-purchase-not-confirmed";
+          break;
+        }
+        if (attempt === MAX_MATERIAL_SHOP_REFRESH_ATTEMPTS_PER_CYCLE - 1) {
+          refreshStopReason = "cycle-refresh-attempt-limit";
+        }
+      } catch (err) {
+        rethrowGlobalAutomationError(err);
+        refreshFailedCount += 1;
+        refreshStopReason = "refresh-request-failed";
+        refreshActions.push({
+          type: "refreshMaterialShop",
+          iface: MATERIAL_SHOP_IFACES.refresh,
+          args: {},
+          attempt: attempt + 1,
+          refreshKind: plan.refreshKind,
+          expectedCostYuanbao: plan.nextRefreshCostYuanbao,
+          outcome: "failed",
+          outcomeText: "刷新失败，停止后续刷新",
+          error: err.message,
+        });
+        console.log(JSON.stringify({
+          step: "materialShopRefreshFailed",
+          cycle,
+          attempt: attempt + 1,
+          message: err.message,
+        }));
+        break;
+      }
     }
   }
 
-  status = summarizeMaterialShopStatus(next);
+  console.log(JSON.stringify({
+    step: "materialShopRefreshStopped",
+    cycle,
+    refreshCount,
+    freeRefreshCount,
+    paidRefreshCount,
+    spentYuanbao,
+    refreshFailedCount,
+    reason: refreshStopReason,
+  }));
   return {
     syncValue: next,
     actionCount: boughtCount,
@@ -3922,6 +4827,13 @@ async function autoHandleMaterialShop(ws, gsToken, syncValue, cycle) {
     spentGold,
     failedCount,
     status,
+    refreshActions,
+    refreshCount,
+    freeRefreshCount,
+    paidRefreshCount,
+    spentYuanbao,
+    refreshFailedCount,
+    refreshStopReason,
   };
 }
 
@@ -4144,14 +5056,6 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
       try {
         next = await statusRefresher(ws, gsToken, next, "loopStatusRefresh");
         next = await refreshExperienceGuardSync(ws, gsToken, next, "experienceGuardRefreshDuringWait", options.cycle ?? null);
-        if (summarizeExperienceGuard(next).blocked) {
-          throw writeExperienceGuardStopStatus(next, {
-            cycle: options.cycle ?? null,
-            action: "loop-status-refresh",
-            iface: "gs.usr.lazySync",
-            step: "experienceGuardStop",
-          });
-        }
         const growth = await growthHandler(ws, gsToken, next, "loopTimeCriticalGrowth");
         next = growth.syncValue;
         statusWriter(next, {
@@ -4162,7 +5066,7 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
           log: false,
         });
       } catch (err) {
-        if (isSessionExpiredError(err) || isExperienceGuardError(err) || isUserStoppedError(err)) throw err;
+        rethrowGlobalAutomationError(err);
         const summary = {
           ...(options.summary || {}),
           loopError: err.message,
@@ -4267,6 +5171,225 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     options.statusDir || process.env.STATUS_DOC_DIR || "outputs";
   const archiveFactory =
     options.createTeamOrderArchive || createTeamOrderArchive;
+  const experienceSettlementConfig =
+    options.experienceConfig || loadExperienceSettlementConfig();
+  const teamOrderExperienceHistoryPath =
+    options.teamOrderExperienceHistoryPath
+    || path.join(path.resolve(String(archiveStatusDir)), "team-order-experience-history.json");
+  let teamOrderExperienceHistory =
+    loadTeamOrderExperienceHistory(teamOrderExperienceHistoryPath);
+  let teamOrderReservation = null;
+  let settledTeamExperienceDelta = null;
+
+  const reservationMatchesAction = (reservation, action) => (
+    reservation?.triggerIface === (action?.iface ?? null)
+    && JSON.stringify(reservation?.triggerArgs ?? null)
+      === JSON.stringify(action?.args ?? null)
+  );
+
+  const releaseTeamOrderReservation = (reason) => {
+    if (!teamOrderReservation) return null;
+    const released = {
+      teamOrderReservationId: teamOrderReservation.id,
+      reason,
+    };
+    teamOrderReservation = null;
+    settledTeamExperienceDelta = null;
+    logStructured({
+      step: "teamOrderExperienceReservationReleased",
+      profileId,
+      accountId: uid,
+      ...released,
+    });
+    return released;
+  };
+
+  const cancelTriggerReservation = (
+    action,
+    reason = "resident-order-trigger-cancelled",
+  ) => {
+    if (!teamOrderReservation) return null;
+    const reservationId =
+      action?.teamTriggerDecision?.teamOrderReservationId ?? null;
+    if (
+      reservationId !== teamOrderReservation.id
+      || !reservationMatchesAction(teamOrderReservation, action)
+    ) {
+      return null;
+    }
+    return releaseTeamOrderReservation(reason);
+  };
+
+  const getCurrentAccountHistory = () => getAccountTeamOrderExperienceHistory(
+    teamOrderExperienceHistory,
+    uid,
+  );
+
+  const getOrCreateTeamOrderReservation = (decision, currentSync, action = null) => {
+    if (decision?.blocked !== false) return null;
+    if (teamOrderReservation) return teamOrderReservation;
+    const order = currentSync?.orderTeamTot?.orderTeam || {};
+    settledTeamExperienceDelta = null;
+    teamOrderReservation = {
+      id: `team-exp-${profileId}-${crypto.randomUUID()}`,
+      profileId,
+      accountId: uid,
+      createdAt: new Date().toISOString(),
+      coldStartBypass: decision.coldStartBypass === true,
+      accountHistoricalMaxTeamExp:
+        decision.accountHistoricalMaxFinalExp ?? null,
+      teamOrderGuardExp: decision.teamOrderGuardExp ?? null,
+      triggeringResidentOrderMaxExp:
+        decision.triggeringResidentOrderMaxExp ?? null,
+      triggerIface: action?.iface ?? null,
+      triggerArgs: action?.args ?? null,
+      triggerDecision: null,
+      orderStartTime: order.startTime ?? null,
+    };
+    return teamOrderReservation;
+  };
+
+  const evaluateExperienceTrigger = (currentSync, action = {}) => {
+    if (teamOrderReservation?.triggerDecision) {
+      const sameAction = reservationMatchesAction(teamOrderReservation, action);
+      if (!sameAction) {
+        const mismatch = {
+          blocked: true,
+          coldStartBypass: false,
+          forceTriggerProtectionEnabled: true,
+          reason: "team-trigger-reservation-action-mismatch",
+          teamOrderReservationId: teamOrderReservation.id,
+          triggerDecisionReused: false,
+        };
+        logStructured({
+          step: "teamOrderExperienceTriggerDecisionBlocked",
+          profileId,
+          accountId: uid,
+          iface: action?.iface ?? null,
+          blocked: true,
+          reason: mismatch.reason,
+          teamOrderReservationId: teamOrderReservation.id,
+        });
+        return mismatch;
+      }
+      const reused = {
+        ...teamOrderReservation.triggerDecision,
+        teamOrderReservationId: teamOrderReservation.id,
+        triggerDecisionReused: true,
+      };
+      logStructured({
+        step: "teamOrderExperienceTriggerDecisionReused",
+        profileId,
+        accountId: uid,
+        iface: action?.iface ?? null,
+        blocked: reused.blocked,
+        reason: reused.reason,
+        teamOrderReservationId: teamOrderReservation.id,
+      });
+      return reused;
+    }
+    const accountLevel = summarizeAccountLevel(currentSync);
+    const threshold = calculateExperienceGuardThreshold(accountLevel.requiredExp);
+    const estimate = estimateExperienceAction({
+      iface: action?.iface,
+      arg: action?.args || {},
+      syncValue: currentSync,
+      config: experienceSettlementConfig,
+    });
+    const history = getCurrentAccountHistory();
+    const decision = evaluateTeamOrderTrigger({
+      remainingLevelExp:
+        accountLevel.currentExp != null && accountLevel.requiredExp != null
+          ? accountLevel.requiredExp - accountLevel.currentExp
+          : null,
+      minimumRemainingExp: threshold.thresholdRemainingExp,
+      triggeringResidentOrderMaxExp:
+        estimate.known === true ? estimate.maxExp : null,
+      triggerProtectionEnabled: getTeamOrderTriggerProtectionEnabled(),
+      history,
+    });
+    const result = {
+      ...decision,
+      triggeringResidentOrderMaxExp:
+        estimate.known === true ? estimate.maxExp : null,
+      predictionSource: estimate.source,
+      predictedMinExp: estimate.minExp,
+      predictedMaxExp: estimate.maxExp,
+      remainingLevelExp:
+        accountLevel.currentExp != null && accountLevel.requiredExp != null
+          ? accountLevel.requiredExp - accountLevel.currentExp
+          : null,
+    };
+    const reservation = getOrCreateTeamOrderReservation(result, currentSync, action);
+    if (reservation) {
+      result.teamOrderReservationId = reservation.id;
+      result.triggerDecisionReused = false;
+      reservation.triggerDecision = { ...result };
+    }
+    logStructured({
+      step: "teamOrderExperienceTriggerDecision",
+      profileId,
+      accountId: uid,
+      iface: action?.iface ?? null,
+      blocked: result.blocked,
+      reason: result.reason,
+      coldStartBypass: result.coldStartBypass,
+      remainingLevelExp: result.remainingLevelExp,
+      minimumRemainingExp: result.minimumRemainingExp ?? null,
+      triggeringResidentOrderMaxExp: result.triggeringResidentOrderMaxExp,
+      accountHistoricalMaxTeamExp:
+        result.accountHistoricalMaxFinalExp ?? null,
+      teamOrderGuardExp: result.teamOrderGuardExp,
+      requiredExperienceSpace: result.requiredExperienceSpace,
+      teamOrderReservationId: result.teamOrderReservationId ?? null,
+    });
+    return result;
+  };
+
+  const recordCompletedExperience = (beforeSync, afterSync, result = {}) => {
+    if (
+      result?.handled !== true
+      || !["server-ended", "order-max-reached"].includes(result?.finalReason)
+    ) {
+      return null;
+    }
+    const beforeExp = summarizeAccountLevel(beforeSync).currentExp;
+    const afterExp = summarizeAccountLevel(afterSync).currentExp;
+    const levelExpDelta = Number.isFinite(beforeExp) && Number.isFinite(afterExp)
+      ? afterExp - beforeExp
+      : null;
+    const actualExpDelta = settledTeamExperienceDelta > 0
+      ? settledTeamExperienceDelta
+      : levelExpDelta;
+    if (!(actualExpDelta > 0)) {
+      releaseTeamOrderReservation("team-order-completed-without-positive-experience");
+      return null;
+    }
+    const nextHistory = recordCompletedTeamOrderExperience({
+      history: teamOrderExperienceHistory,
+      accountId: uid,
+      actualExpDelta,
+      completed: true,
+      settlementStatus: "completed",
+    });
+    saveTeamOrderExperienceHistory(teamOrderExperienceHistoryPath, nextHistory);
+    teamOrderExperienceHistory = nextHistory;
+    const accountHistory = getCurrentAccountHistory();
+    const record = {
+      actualExpDelta,
+      accountHistoricalMaxTeamExp:
+        accountHistory?.accountHistoricalMaxFinalExp ?? null,
+      teamOrderReservationId: teamOrderReservation?.id ?? null,
+    };
+    releaseTeamOrderReservation("team-order-completed");
+    logStructured({
+      step: "teamOrderExperienceHistoryUpdated",
+      profileId,
+      accountId: uid,
+      ...record,
+    });
+    return record;
+  };
 
   const currentTeamOrderArchiveIdentity = (currentSync) => {
     const order = currentSync?.orderTeamTot?.orderTeam;
@@ -4482,7 +5605,7 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     uid,
     request: async (iface, args, label, requestOptions = {}) => {
       try {
-        return await requestSync(
+        const response = await requestSync(
           connection.ws,
           connection.gsToken,
           iface,
@@ -4490,6 +5613,19 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
           label,
           requestOptions,
         );
+        if (iface === "gs.orderTeam.recvRwd" && !response.errMsg) {
+          const experienceDelta = extractResponseItemDelta(
+            response.value,
+            ITEM_IDS.EXPERIENCE,
+          );
+          if (experienceDelta > 0) {
+            settledTeamExperienceDelta = Math.max(
+              settledTeamExperienceDelta || 0,
+              experienceDelta,
+            );
+          }
+        }
+        return response;
       } catch (err) {
         rememberFatalError(err);
         if (fatalError === err) throw err;
@@ -4515,7 +5651,6 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
         throw err;
       }
     },
-    getExperienceGuard: (currentSync) => summarizeExperienceGuard(currentSync),
     createArchive: (identity) => {
       const runId = createTeamOrderRunId(identity);
       const identityKey = activateArchiveIdentity(identity);
@@ -4639,12 +5774,34 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     capability(currentSync) {
       const teamOrderTriggerProtectionEnabled =
         getTeamOrderTriggerProtectionEnabled();
+      const teamOrderPaidRenewProtectionEnabled =
+        getTeamOrderPaidRenewProtectionEnabled();
+      const accountHistory = getCurrentAccountHistory();
+      const accountLevel = summarizeAccountLevel(currentSync);
+      const threshold = calculateExperienceGuardThreshold(accountLevel.requiredExp);
+      const requiresExperienceTriggerDecision =
+        !teamOrderTriggerProtectionEnabled
+        && accountHistory != null;
+      const experienceFields = {
+        teamOrderTriggerProtectionEnabled,
+        teamOrderPaidRenewProtectionEnabled,
+        requiresExperienceTriggerDecision,
+        minimumRemainingExp: threshold.thresholdRemainingExp,
+        accountHistoricalMaxTeamExp:
+          accountHistory?.accountHistoricalMaxFinalExp ?? null,
+        teamOrderGuardExp:
+          Number.isFinite(Number(accountHistory?.accountHistoricalMaxFinalExp))
+            ? Number(accountHistory.accountHistoricalMaxFinalExp) * 2
+            : null,
+        teamOrderReservationId: teamOrderReservation?.id ?? null,
+        evaluateTrigger: (action) => evaluateExperienceTrigger(currentSync, action),
+      };
       if (process.env.AUTO_HANDLE_TEAM_ORDERS === "0") {
         return {
           ready: false,
           realValidated: false,
           enabled: false,
-          teamOrderTriggerProtectionEnabled,
+          ...experienceFields,
           reason: "disabled",
         };
       }
@@ -4654,7 +5811,7 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
           realValidated: false,
           enabled: true,
           configReady: false,
-          teamOrderTriggerProtectionEnabled,
+          ...experienceFields,
           reason: "config-load-failed",
           message: configError.message,
         };
@@ -4662,10 +5819,13 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       return {
         ...evaluateTeamOrderCapability(currentSync, config, { schemas }),
         enabled: true,
-        teamOrderTriggerProtectionEnabled,
+        ...experienceFields,
       };
     },
     config,
+    getPaidRenewProtectionEnabled() {
+      return getTeamOrderPaidRenewProtectionEnabled();
+    },
     takeFatalError() {
       const err = fatalError;
       fatalError = null;
@@ -4688,6 +5848,11 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       activateArchiveIdentity(currentTeamOrderArchiveIdentity(currentSync));
       return runner.handle(currentSync, context);
     },
+    evaluateTrigger(currentSync, action) {
+      return evaluateExperienceTrigger(currentSync, action);
+    },
+    cancelTriggerReservation,
+    recordCompletedExperience,
     async finalizeUserStop(currentSync = latestSyncValue) {
       runner.requestStop("user-stop");
       const identity = currentTeamOrderArchiveIdentity(currentSync);
@@ -4764,9 +5929,19 @@ async function handleTeamOrderCheckpoint(ws, gsToken, syncValue, context = {}) {
       config: runtime.config,
       capability,
       experienceGuard: summarizeExperienceGuard(currentSyncValue),
+      getPaidRenewProtectionEnabled: () => (
+        runtime.getPaidRenewProtectionEnabled?.() ?? true
+      ),
+      getPaidRenewExperienceGuard: (latestSync) => (
+        summarizeExperienceGuard(latestSync)
+      ),
     });
     const fatalError = runtime.takeFatalError();
     if (fatalError) throw fatalError;
+    if (result.finalReason === "paid-renew-continued") {
+      currentSyncValue = result.syncValue;
+      continue;
+    }
     if (result.finalReason !== "settlement-pending") break;
     currentSyncValue = result.syncValue;
     await waitForAutomationDelay(settlementPollMs, {
@@ -4792,6 +5967,7 @@ async function handleTeamOrderCheckpoint(ws, gsToken, syncValue, context = {}) {
       new Error(`team order ${result.finalReason}`),
     );
   }
+  runtime.recordCompletedExperience?.(syncValue, result.syncValue, result);
   return result;
 }
 
@@ -4880,6 +6056,10 @@ async function autoSubmitSpecialOrders(
       (candidate) => candidate.kind === action.kind,
     );
     if (!currentAction) {
+      teamOrderRuntime?.cancelTriggerReservation?.(
+        action,
+        "preflight-plan-changed",
+      );
       console.log(JSON.stringify({
         step: "specialOrderSubmitSkip",
         cycle,
@@ -4893,8 +6073,15 @@ async function autoSubmitSpecialOrders(
     }
     action = currentAction;
     attemptedKinds.add(action.kind);
+    let residentOrderRequestSucceeded = false;
     try {
-      const rsp = await requestSync(ws, gsToken, action.iface, {}, `${action.kind} order submit failed`);
+      const rsp = await requestResidentOrderAction(
+        ws,
+        gsToken,
+        action,
+        `${action.kind} order submit failed`,
+      );
+      residentOrderRequestSucceeded = true;
       next = mergeLandSync(next, rsp.value);
       const checkpoint = await handleTeamOrderCheckpoint(ws, gsToken, next, {
         cycle,
@@ -4914,7 +6101,14 @@ async function autoSubmitSpecialOrders(
         err: null,
       }));
     } catch (err) {
+      if (!residentOrderRequestSucceeded) {
+        teamOrderRuntime?.cancelTriggerReservation?.(
+          action,
+          "resident-order-request-failed",
+        );
+      }
       if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
+      if (isExperienceActionBlockedError(err)) break;
       const failedAction = { ...action, error: err.message };
       failedActions.push(failedAction);
       console.log(JSON.stringify({
@@ -4962,37 +6156,6 @@ async function autoSubmitSpecialOrders(
   };
 }
 
-function removeOrdinaryResidentOrder(syncValue, boxId) {
-  if (!syncValue || typeof syncValue !== "object" || boxId == null) return syncValue;
-  const removeFromOrderFlower = (orderFlower) => {
-    if (!orderFlower?.orderMap) return orderFlower;
-    const orderMap = { ...orderFlower.orderMap };
-    delete orderMap[boxId];
-    delete orderMap[String(boxId)];
-    return {
-      ...orderFlower,
-      orderMap,
-    };
-  };
-  let out = syncValue;
-  if (syncValue.orderFlowerTot?.orderFlower?.orderMap) {
-    out = {
-      ...out,
-      orderFlowerTot: {
-        ...out.orderFlowerTot,
-        orderFlower: removeFromOrderFlower(out.orderFlowerTot.orderFlower),
-      },
-    };
-  }
-  if (syncValue.orderFlower?.orderMap) {
-    out = {
-      ...out,
-      orderFlower: removeFromOrderFlower(out.orderFlower),
-    };
-  }
-  return out;
-}
-
 function getOrdinaryResidentPreflightActions(
   orderStatus,
   mainTaskStatus,
@@ -5004,6 +6167,8 @@ function getOrdinaryResidentPreflightActions(
     teamOrderCapability,
     allowLevelUpOrdinaryResidentOrders:
       autoSubmitSetting?.levelUpEnabled === true,
+    bypassSpecialOrderDailyLimit:
+      autoSubmitSetting?.bypassSpecialOrderDailyLimit === true,
   }).filter((action) => action.kind === "ordinary");
 }
 
@@ -5099,9 +6264,15 @@ async function autoSubmitOrdinaryResidentOrders(
       step: "ordinaryResidentOrderSubmitPlan",
       cycle,
       ordinaryResidentStep: stepIndex,
-      rule: "submit ready non-video ordinary resident orders when current main task is unfinished type 1009/3006 resident-order; when level-up auto-submit is enabled, type 2 level-up can also submit until the level target is reached; satin/decorate daily limits must both be reached",
+      rule: autoSubmitSetting.singleSampleValidationEnabled
+        ? "single-sample validation: one auto-loop cycle, one ordinary resident step, special/customer/palace/main-task/team and other configured handlers disabled; special daily-limit automation gate is explicitly bypassed"
+        : "submit ready non-video ordinary resident orders when current main task is unfinished type 1009/3006 resident-order; when level-up auto-submit is enabled, type 2 level-up can also submit until the level target is reached; satin/decorate daily limits must both be reached",
       gateReason: mainTaskStatus.ordinaryResidentOrderGateReason,
       levelUpAutoSubmitEnabled: autoSubmitSetting.levelUpEnabled,
+      singleSampleValidationEnabled:
+        autoSubmitSetting.singleSampleValidationEnabled === true,
+      specialDailyLimitBypassed:
+        autoSubmitSetting.bypassSpecialOrderDailyLimit === true,
       mainTask: {
         taskId: mainTaskStatus.taskId,
         taskType: mainTaskStatus.taskType,
@@ -5121,10 +6292,23 @@ async function autoSubmitOrdinaryResidentOrders(
 
     if (!actions.length) break;
     const action = actions[0];
+    let residentOrderRequestSucceeded = false;
     try {
-      const rsp = await requestSync(ws, gsToken, action.iface, action.args || {}, `${action.iface} failed`);
+      const rsp = await requestResidentOrderAction(
+        ws,
+        gsToken,
+        action,
+        `${action.iface} failed`,
+      );
+      residentOrderRequestSucceeded = true;
       next = mergeLandSync(next, rsp.value);
-      next = removeOrdinaryResidentOrder(next, action.boxId);
+      const orderFlowerConfig = loadOrderFlowerConfig(
+        process.env.STATIC_CONFIG_PATH || getDefaultStaticConfigPath(),
+      );
+      next = markOrdinaryResidentOrderRefill(next, action.boxId, {
+        nowMs: Date.now(),
+        cooldownSeconds: orderFlowerConfig.orderCdSeconds,
+      });
       const checkpoint = await handleTeamOrderCheckpoint(ws, gsToken, next, {
         cycle,
         trigger: "ordinary-resident-order-submitted",
@@ -5164,7 +6348,14 @@ async function autoSubmitOrdinaryResidentOrders(
       mainTaskStatus = summarizeMainTaskStatus(next);
       if (!mainTaskStatus.canSubmitOrdinaryResidentOrderForMainTask) break;
     } catch (err) {
+      if (!residentOrderRequestSucceeded) {
+        teamOrderRuntime?.cancelTriggerReservation?.(
+          action,
+          "resident-order-request-failed",
+        );
+      }
       if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
+      if (isExperienceActionBlockedError(err)) break;
       failedActions.push({ ...action, message: err.message });
       console.log(JSON.stringify({
         step: "ordinaryResidentOrderSubmitFailed",
@@ -5303,6 +6494,8 @@ async function autoSubmitPalaceOrders(ws, gsToken, syncValue, cycle = null) {
       next = markPalaceOrderFinished(next);
       palaceStatus = summarizeOrderPalaceStatus(next, { nameMap: flowerNames });
     } catch (err) {
+      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
+      if (isExperienceActionBlockedError(err)) break;
       const shortage = parseItemShortageError(err);
       if (shortage) {
         next = setLocalItemCount(next, shortage.itemId, 0);
@@ -5388,6 +6581,8 @@ async function autoSubmitMainTasks(ws, gsToken, syncValue, cycle = null) {
       next = await refreshLazySync(ws, gsToken, next, "mainTaskLazySyncAfterSubmit");
       mainTaskStatus = summarizeMainTaskStatus(next);
     } catch (err) {
+      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
+      if (isExperienceActionBlockedError(err)) break;
       failedActions.push({ ...action, message: err.message });
       console.log(JSON.stringify({
         step: "mainTaskSubmitFailed",
@@ -5528,6 +6723,7 @@ async function autoHandleCyclicNote(ws, gsToken, syncValue, cycle = null) {
       status = summarizeCyclicNoteStatus(next);
     } catch (err) {
       if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
+      if (isExperienceActionBlockedError(err)) break;
       const failedAction = {
         ...action,
         iface: CYCLIC_NOTE_IFACES.recvTaskRwd,
@@ -5941,6 +7137,8 @@ async function autoSubmitCustomerOrders(
       try {
         rsp = await requestSync(ws, gsToken, actionStep.iface, actionStep.args || {}, `${actionStep.iface} failed`);
       } catch (err) {
+        if (isExperienceActionBlockedError(err)) throw err;
+        if (isExperienceGuardError(err)) throw err;
         const shortage = actionStep.type === "finishCustomerOrder"
           ? parseCustomerOrderItemShortageError(err)
           : null;
@@ -7329,6 +8527,12 @@ function printSummary(step, cycle, syncValue, extra = {}) {
     materialShopBoughtCount: extra.materialShopBoughtCount ?? 0,
     materialShopSpentGold: extra.materialShopSpentGold ?? 0,
     materialShopFailedCount: extra.materialShopFailedCount ?? 0,
+    materialShopRefreshCount: extra.materialShopRefreshCount ?? 0,
+    materialShopFreeRefreshCount: extra.materialShopFreeRefreshCount ?? 0,
+    materialShopPaidRefreshCount: extra.materialShopPaidRefreshCount ?? 0,
+    materialShopSpentYuanbao: extra.materialShopSpentYuanbao ?? 0,
+    materialShopRefreshFailedCount: extra.materialShopRefreshFailedCount ?? 0,
+    materialShopRefreshStopReason: extra.materialShopRefreshStopReason ?? null,
     speedUpFree: extra.speedUpFree ?? false,
     postWaterSpeedUpFree: extra.postWaterSpeedUpFree ?? false,
   });
@@ -7546,6 +8750,7 @@ function writeStatusDocuments(syncValue, context = {}) {
     });
   const pearlStatus = summarizePearlStatus(syncValue, { nowMs: now.getTime() });
   const materialShopStatus = summarizeMaterialShopStatus(syncValue, { nowMs: now.getTime() });
+  const materialShopRefreshOptions = getMaterialShopMidnightRefreshOptions();
   const fmlLandStatus = summarizeFmlLandStatus(syncValue, { nowMs: now.getTime() });
   const plantWaterRefill = getPlantWaterRefillContext(syncValue);
   const waterRefillBlockedReason = context.summary?.waterRefillBlockedReason || null;
@@ -7568,6 +8773,8 @@ function writeStatusDocuments(syncValue, context = {}) {
   const orderActions = getAutoSubmitOrderActions(orderStatus);
   const ordinaryResidentOrderActions = getAutoSubmitOrdinaryResidentOrderActions(orderStatus, mainTaskStatus, {
     allowLevelUpOrdinaryResidentOrders: ordinaryResidentAutoSubmitSetting.levelUpEnabled,
+    bypassSpecialOrderDailyLimit:
+      ordinaryResidentAutoSubmitSetting.bypassSpecialOrderDailyLimit === true,
   });
   const customerOrderActions = getAutoSubmitCustomerOrderActions(customerStatus);
   const palaceOrderActions = getAutoSubmitPalaceOrderActions(palaceStatus);
@@ -7620,7 +8827,7 @@ function writeStatusDocuments(syncValue, context = {}) {
     area: "经验保护",
     pending: experienceGuard.blocked ? 1 : 0,
     status: experienceGuard.reasonText,
-    rule: `距离升级剩余经验 <= ${experienceGuard.thresholdRemainingExp} 时停止收益类自动任务，只保留状态刷新；百分比仅用于显示`,
+    rule: "0.5%经验保护门槛：已知有经验动作逐次按“当前经验 + 预测经验上界 < 99.5%经验线”放行；到达或越过保护线仅跳过有经验动作，无经验动作继续",
     state: experienceGuard.blocked ? "blocked" : "idle",
   };
   const cyclicNoteAutomationRow = cyclicNoteStatus.active
@@ -7658,12 +8865,20 @@ function writeStatusDocuments(syncValue, context = {}) {
       pending: ordinaryResidentOrderActions.length,
       gateReason: mainTaskStatus.ordinaryResidentOrderGateReason,
       levelUpAutoSubmitEnabled: ordinaryResidentAutoSubmitSetting.levelUpEnabled,
-      status: mainTaskStatus.canProgressLevelUpMainTask && !mainTaskStatus.canProgressResidentOrderMainTask && !ordinaryResidentAutoSubmitSetting.levelUpEnabled
+      singleSampleValidationEnabled:
+        ordinaryResidentAutoSubmitSetting.singleSampleValidationEnabled === true,
+      specialDailyLimitBypassed:
+        ordinaryResidentAutoSubmitSetting.bypassSpecialOrderDailyLimit === true,
+      status: ordinaryResidentAutoSubmitSetting.singleSampleValidationEnabled
+        ? `单次验证；可提交 ${orderStatus.ordinary?.readyCount ?? 0}/${orderStatus.ordinary?.total ?? 0}；本进程最多 1 轮、普通订单最多 1 笔`
+        : mainTaskStatus.canProgressLevelUpMainTask && !mainTaskStatus.canProgressResidentOrderMainTask && !ordinaryResidentAutoSubmitSetting.levelUpEnabled
         ? "已关闭：等级提升自动提交普通居民订单开关关闭"
         : mainTaskStatus.canSubmitOrdinaryResidentOrderForMainTask
         ? `主线 ${mainTaskStatus.taskId ?? "-"}；进度 ${mainTaskStatus.progressText}；可提交 ${orderStatus.ordinary?.readyCount ?? 0}/${orderStatus.ordinary?.total ?? 0}；丝绸上限 ${orderStatus.satin?.dailyLimitReached ? "是" : "否"}；建材上限 ${orderStatus.decorate?.dailyLimitReached ? "是" : "否"}`
         : `未触发；主线 ${mainTaskStatus.taskId ?? "-"}；类型 ${mainTaskStatus.taskType ?? "-"}；进度 ${mainTaskStatus.progressText}`,
-      rule: "type=1009/3006 居民订单主线未完成时按原逻辑补进度；等级提升自动提交开关开启时，type=2 等级提升主线可提交普通居民订单直到升级；两种情况都要求丝绸和建材订单达到每日上限",
+      rule: ordinaryResidentAutoSubmitSetting.singleSampleValidationEnabled
+        ? "仅显式单次样本环境可旁路项目内部的丝绸/建材日上限门槛；必须同时满足单轮、单步和其他收益处理器关闭"
+        : "type=1009/3006 居民订单主线未完成时按原逻辑补进度；等级提升自动提交开关开启时，type=2 等级提升主线可提交普通居民订单直到升级；两种情况都要求丝绸和建材订单达到每日上限",
     },
     {
       area: "宫廷订单",
@@ -7719,7 +8934,7 @@ function writeStatusDocuments(syncValue, context = {}) {
       status: !materialShopStatus.exists
         ? "等待进入材料商店"
         : materialShopStatus.reasonText,
-      rule: "右下角悬浮面板 -> 商城 -> 材料；仅当前可买项全部为金币且金币足够时才全部购买",
+      rule: `右下角悬浮面板 -> 商城 -> 材料；仅当前可买项全部为金币且金币足够时才全部购买；午夜刷新${materialShopRefreshOptions.enabled ? `已开启（${materialShopRefreshOptions.windowStart}-${materialShopRefreshOptions.windowEnd}，单次价格 ≤ ${materialShopRefreshOptions.maxCostYuanbao} 元宝）` : "未开启"}`,
     },
   ];
   if (cyclicNoteAutomationRow) automationRows.push(cyclicNoteAutomationRow);
@@ -8060,7 +9275,7 @@ function writeStatusDocuments(syncValue, context = {}) {
 
   <div class="panel">
     <h2>材料商城状态</h2>
-    <p class="hint">入口：右下角悬浮面板 -> 商城 -> 材料。当前金币 ${escHtml(materialShopStatus.goldCount)}，当前可买金币总价 ${escHtml(materialShopStatus.totalGoldCost)}；${escHtml(materialShopStatus.reasonText)}。刷新倒计时：${escHtml(materialShopStatus.refresh.remainingText)}。</p>
+    <p class="hint">入口：右下角悬浮面板 -> 商城 -> 材料。当前金币 ${escHtml(materialShopStatus.goldCount)}，当前可买金币总价 ${escHtml(materialShopStatus.totalGoldCost)}；${escHtml(materialShopStatus.reasonText)}。自动刷新：${materialShopRefreshOptions.enabled ? `已开启（${escHtml(materialShopRefreshOptions.windowStart)}-${escHtml(materialShopRefreshOptions.windowEnd)}，单次价格 ≤ ${escHtml(materialShopRefreshOptions.maxCostYuanbao)} 元宝）` : "未开启"}；剩余基础免费次数 ${escHtml(materialShopStatus.refresh.remainingFreeRefreshTimes)}，下一次价格 ${escHtml(materialShopStatus.refresh.nextRefreshCostYuanbao)} 元宝，本轮已刷新 ${escHtml(context.summary?.materialShopRefreshCount ?? 0)} 次、已消费 ${escHtml(context.summary?.materialShopSpentYuanbao ?? 0)} 元宝，停止原因 ${escHtml(context.summary?.materialShopRefreshStopReason ?? "-")}。自动刷新倒计时：${escHtml(materialShopStatus.refresh.remainingText)}。</p>
     <div class="section">
     <table>
       <thead><tr><th>序号</th><th>shopId</th><th>材料</th><th>itemId</th><th>数量</th><th>单价</th><th>限购</th><th>已购</th><th>剩余</th><th>状态</th><th>说明</th></tr></thead>
@@ -8293,7 +9508,7 @@ ${pearlMd || "| - | 暂无珍珠状态 | - | - | - | - | - | - |"}
 
 ## 材料商城状态
 
-入口：右下角悬浮面板 -> 商城 -> 材料。当前金币 ${materialShopStatus.goldCount}，当前可买金币总价 ${materialShopStatus.totalGoldCost}；${materialShopStatus.reasonText}。刷新倒计时：${materialShopStatus.refresh.remainingText}。
+入口：右下角悬浮面板 -> 商城 -> 材料。当前金币 ${materialShopStatus.goldCount}，当前可买金币总价 ${materialShopStatus.totalGoldCost}；${materialShopStatus.reasonText}。自动刷新：${materialShopRefreshOptions.enabled ? `已开启（${materialShopRefreshOptions.windowStart}-${materialShopRefreshOptions.windowEnd}，单次价格 ≤ ${materialShopRefreshOptions.maxCostYuanbao} 元宝）` : "未开启"}；剩余基础免费次数 ${materialShopStatus.refresh.remainingFreeRefreshTimes}，下一次价格 ${materialShopStatus.refresh.nextRefreshCostYuanbao} 元宝，本轮已刷新 ${context.summary?.materialShopRefreshCount ?? 0} 次、已消费 ${context.summary?.materialShopSpentYuanbao ?? 0} 元宝，停止原因 ${context.summary?.materialShopRefreshStopReason ?? "-"}。自动刷新倒计时：${materialShopStatus.refresh.remainingText}。
 
 | 序号 | shopId | 材料 | itemId | 数量 | 单价 | 限购 | 已购 | 剩余 | 状态 | 说明 |
 | ---: | ---: | --- | ---: | ---: | --- | ---: | ---: | ---: | --- | --- |
@@ -8447,9 +9662,18 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       ...serializePearlStatus(pearlStatus),
     },
     materialShop: {
-      autoHandleRule: "open the third shop under right-bottom floating panel -> shop -> material; list current shopCultivate.infoMap rows; buy all visible gold-priced materials only when current gold covers the full total",
+      autoHandleRule: "open the third shop under right-bottom floating panel -> shop -> material; list current shopCultivate.infoMap rows; buy all visible gold-priced materials only when current gold covers the full total; optional pre-midnight refresh is fail-closed and uses the configured inclusive per-refresh yuanbao cap (hard maximum 16)",
       pendingMaterialShopActions: materialShopActions,
       ...materialShopStatus,
+      refreshAutomation: {
+        ...materialShopRefreshOptions,
+        refreshCount: context.summary?.materialShopRefreshCount ?? 0,
+        freeRefreshCount: context.summary?.materialShopFreeRefreshCount ?? 0,
+        paidRefreshCount: context.summary?.materialShopPaidRefreshCount ?? 0,
+        spentYuanbao: context.summary?.materialShopSpentYuanbao ?? 0,
+        failedCount: context.summary?.materialShopRefreshFailedCount ?? 0,
+        stopReason: context.summary?.materialShopRefreshStopReason ?? null,
+      },
     },
     fmlLand: {
       autoHandleRule: "refresh guild land status with status page; actively scan every 15 minutes; bypass the interval when cached status is harvestable; estimate maturity from c_fmlLandLvl[lvl].time/stock and lastCalcTime/startTime, not flower maturity",
@@ -8464,9 +9688,16 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       ...orderStatus,
     },
     ordinaryResidentOrders: {
-      autoSubmitRule: "type=1009/3006 resident-order main tasks keep the original progress-fill behavior; type=2 level-up ordinary submissions run only when the account setting is enabled; satin/decorate daily limits must both be reached",
+      autoSubmitRule: ordinaryResidentAutoSubmitSetting.singleSampleValidationEnabled
+        ? "explicit single-sample validation only: one auto-loop cycle, one ordinary step, other configured reward handlers disabled, special daily-limit automation gate bypassed"
+        : "type=1009/3006 resident-order main tasks keep the original progress-fill behavior; type=2 level-up ordinary submissions run only when the account setting is enabled; satin/decorate daily limits must both be reached",
       autoSubmitEnabled: true,
       levelUpAutoSubmitEnabled: ordinaryResidentAutoSubmitSetting.levelUpEnabled,
+      autoSubmitSource: ordinaryResidentAutoSubmitSetting.source,
+      singleSampleValidationEnabled:
+        ordinaryResidentAutoSubmitSetting.singleSampleValidationEnabled === true,
+      specialDailyLimitBypassed:
+        ordinaryResidentAutoSubmitSetting.bypassSpecialOrderDailyLimit === true,
       pendingAutoSubmitActions: ordinaryResidentOrderActions,
       submittedCount: context.summary?.ordinaryResidentOrderSubmittedCount ?? 0,
       submittedActions: context.summary?.ordinaryResidentOrderSubmittedActions ?? [],
@@ -8629,6 +9860,12 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       materialShopBoughtCount: context.summary?.materialShopBoughtCount ?? 0,
       materialShopSpentGold: context.summary?.materialShopSpentGold ?? 0,
       materialShopFailedCount: context.summary?.materialShopFailedCount ?? 0,
+      materialShopRefreshCount: context.summary?.materialShopRefreshCount ?? 0,
+      materialShopFreeRefreshCount: context.summary?.materialShopFreeRefreshCount ?? 0,
+      materialShopPaidRefreshCount: context.summary?.materialShopPaidRefreshCount ?? 0,
+      materialShopSpentYuanbao: context.summary?.materialShopSpentYuanbao ?? 0,
+      materialShopRefreshFailedCount: context.summary?.materialShopRefreshFailedCount ?? 0,
+      materialShopRefreshStopReason: context.summary?.materialShopRefreshStopReason ?? null,
       flowerArtInventoryCount: flowerArtInventory.length,
     },
   };
@@ -8663,6 +9900,14 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   ws = createStopGuardedWs(ws, options);
   const cycleErrors = [];
   const recordCycleError = (step, err) => {
+    if (isExperienceActionBlockedError(err)) {
+      return {
+        step,
+        skipped: true,
+        reason: err.experienceGuard?.reason || err.reason,
+        message: err.message,
+      };
+    }
     if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err) || isUserStoppedError(err)) throw err;
     const entry = {
       step,
@@ -8687,6 +9932,8 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   );
   const teamOrderRuntime = options.teamOrderRuntime
     || createTeamOrderSessionRuntime(syncValue, options);
+  const singleSampleValidation =
+    resolveOrdinaryResidentSingleSampleValidation();
 
   syncValue = await refreshCycleState(
     "cycleRefreshStartError",
@@ -8717,32 +9964,42 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   let waterwheel = { actionCount: 0, receivedCount: 0, actions: [] };
   let freeWater = { actionCount: 0, receivedCount: 0, actions: [] };
 
-  let speed = await runCycleStep(
-    "speedUpFreeError",
-    { syncValue, speedUp: false },
-    () => speedUpNearMature(ws, gsToken, syncValue),
-  );
-  syncValue = speed.syncValue;
-  if (speed.speedUp) {
-    syncValue = await refreshCycleState(
-      "cycleRefreshAfterSpeedUpError",
-      syncValue,
-      () => refreshLand(ws, gsToken, syncValue, "cycleRefreshAfterSpeedUp"),
+  let speed = { syncValue, speedUp: false };
+  let harvested = { syncValue, harvestedCount: 0 };
+  if (singleSampleValidation.enabled) {
+    console.log(JSON.stringify({
+      step: "ordinaryResidentSingleSampleGardenSkip",
+      cycle,
+      reason: "single-sample-isolation",
+    }));
+  } else {
+    speed = await runCycleStep(
+      "speedUpFreeError",
+      speed,
+      () => speedUpNearMature(ws, gsToken, syncValue),
     );
-  }
+    syncValue = speed.syncValue;
+    if (speed.speedUp) {
+      syncValue = await refreshCycleState(
+        "cycleRefreshAfterSpeedUpError",
+        syncValue,
+        () => refreshLand(ws, gsToken, syncValue, "cycleRefreshAfterSpeedUp"),
+      );
+    }
 
-  let harvested = await runCycleStep(
-    "harvestMatureError",
-    { syncValue, harvestedCount: 0 },
-    () => harvestMatureLands(ws, gsToken, syncValue),
-  );
-  syncValue = harvested.syncValue;
-  if (harvested.harvestedCount) {
-    syncValue = await refreshCycleState(
-      "cycleRefreshAfterHarvestError",
-      syncValue,
-      () => refreshLand(ws, gsToken, syncValue, "cycleRefreshAfterHarvest"),
+    harvested = await runCycleStep(
+      "harvestMatureError",
+      { syncValue, harvestedCount: 0 },
+      () => harvestMatureLands(ws, gsToken, syncValue),
     );
+    syncValue = harvested.syncValue;
+    if (harvested.harvestedCount) {
+      syncValue = await refreshCycleState(
+        "cycleRefreshAfterHarvestError",
+        syncValue,
+        () => refreshLand(ws, gsToken, syncValue, "cycleRefreshAfterHarvest"),
+      );
+    }
   }
 
   let specialOrders = { submittedCount: 0, submittedActions: [] };
@@ -8772,6 +10029,45 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     syncValue = ordinaryResidentOrders.syncValue;
     return ordinaryResidentOrders;
   });
+
+  if (singleSampleValidation.enabled) {
+    const summary = {
+      cycleErrors,
+      cycleErrorCount: cycleErrors.length,
+      speedUpFree: false,
+      harvestedCount: 0,
+      plantedCount: 0,
+      wateredCount: 0,
+      specialOrderSubmittedCount: specialOrders.submittedCount || 0,
+      ordinaryResidentOrderSubmittedCount:
+        ordinaryResidentOrders.submittedCount || 0,
+      ordinaryResidentOrderSubmittedActions:
+        ordinaryResidentOrders.submittedActions || [],
+      palaceOrderSubmittedCount: 0,
+      customerOrderActionCount: 0,
+      mainTaskSubmittedCount: 0,
+    };
+    console.log(JSON.stringify({
+      step: "ordinaryResidentSingleSampleComplete",
+      cycle,
+      ordinaryResidentOrderSubmittedCount:
+        summary.ordinaryResidentOrderSubmittedCount,
+      harvestedCount: 0,
+      plantedCount: 0,
+      wateredCount: 0,
+    }));
+    console.log(JSON.stringify({
+      step: "cycleSummary",
+      cycle,
+      ...summary,
+    }));
+    writeStatusDocuments(syncValue, {
+      step: "ordinaryResidentSingleSampleComplete",
+      cycle,
+      summary,
+    });
+    return syncValue;
+  }
 
   let palaceOrders = { submittedCount: 0, submittedActions: [] };
   palaceOrders = await runCycleStep("palaceOrderSubmitError", palaceOrders, async () => {
@@ -8814,7 +10110,20 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     return pearl;
   });
 
-  let materialShop = { actionCount: 0, actions: [], boughtCount: 0, spentGold: 0, failedCount: 0 };
+  let materialShop = {
+    actionCount: 0,
+    actions: [],
+    boughtCount: 0,
+    spentGold: 0,
+    failedCount: 0,
+    refreshActions: [],
+    refreshCount: 0,
+    freeRefreshCount: 0,
+    paidRefreshCount: 0,
+    spentYuanbao: 0,
+    refreshFailedCount: 0,
+    refreshStopReason: null,
+  };
   materialShop = await runCycleStep("materialShopHandleError", materialShop, async () => {
     materialShop = await autoHandleMaterialShop(ws, gsToken, syncValue, cycle);
     syncValue = materialShop.syncValue;
@@ -9460,6 +10769,13 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     materialShopBoughtCount: materialShop.boughtCount,
     materialShopSpentGold: materialShop.spentGold,
     materialShopFailedCount: materialShop.failedCount,
+    materialShopRefreshActions: materialShop.refreshActions,
+    materialShopRefreshCount: materialShop.refreshCount,
+    materialShopFreeRefreshCount: materialShop.freeRefreshCount,
+    materialShopPaidRefreshCount: materialShop.paidRefreshCount,
+    materialShopSpentYuanbao: materialShop.spentYuanbao,
+    materialShopRefreshFailedCount: materialShop.refreshFailedCount,
+    materialShopRefreshStopReason: materialShop.refreshStopReason,
     plantedCount: planted.plantedCount,
     wateredCount: watered.wateredCount,
     waterDropFlow: buildWaterDropFlow(
@@ -9518,7 +10834,24 @@ async function openGameWsSession(gsInfo, gsLoginArg, previousSyncValue = null, o
   };
 }
 
-const CLIENT_GAME_WS_CONNECT_ATTEMPT_LIMIT = 2;
+const CLIENT_GAME_WS_RECONNECT_DELAYS_MS = Object.freeze([0, 2_000, 5_000, 10_000, 30_000]);
+
+function getWsReconnectDelayMs(attempt, options = {}) {
+  const schedule = Array.isArray(options.reconnectDelaysMs) && options.reconnectDelaysMs.length
+    ? options.reconnectDelaysMs
+    : CLIENT_GAME_WS_RECONNECT_DELAYS_MS;
+  const baseDelayMs = Math.max(
+    0,
+    Number(schedule[Math.min(attempt, schedule.length - 1)]) || 0,
+  );
+  const jitterRatio = Number.isFinite(Number(options.reconnectJitterRatio))
+    ? Math.max(0, Number(options.reconnectJitterRatio))
+    : 0.15;
+  if (!baseDelayMs || !jitterRatio) return baseDelayMs;
+  const randomFn = options.randomFn || Math.random;
+  const jitter = Math.round(baseDelayMs * jitterRatio * ((randomFn() * 2) - 1));
+  return Math.max(0, baseDelayMs + jitter);
+}
 
 async function reopenGameWsSessionWithRetry(options = {}) {
   const {
@@ -9534,6 +10867,9 @@ async function reopenGameWsSessionWithRetry(options = {}) {
     loginStep = "gsReconnectLogin",
     debugLabel = "gsReconnectLogin",
   } = options;
+  const reconnectDelaysMs = Array.isArray(options.reconnectDelaysMs) && options.reconnectDelaysMs.length
+    ? options.reconnectDelaysMs
+    : CLIENT_GAME_WS_RECONNECT_DELAYS_MS;
 
   try {
     ws?.close?.();
@@ -9562,7 +10898,7 @@ async function reopenGameWsSessionWithRetry(options = {}) {
           "cycleRefreshAfterReconnect",
         );
       } catch (refreshErr) {
-        if (isSessionExpiredError(refreshErr) || isUserStoppedError(refreshErr)) throw refreshErr;
+        rethrowGlobalAutomationError(refreshErr);
         console.log(JSON.stringify({
           step: "cycleRefreshAfterReconnectError",
           cycle,
@@ -9576,15 +10912,29 @@ async function reopenGameWsSessionWithRetry(options = {}) {
       };
     } catch (err) {
       if (isSessionExpiredError(err) || isUserStoppedError(err)) throw err;
+      if (attempt >= reconnectDelaysMs.length) {
+        console.log(JSON.stringify({
+          step: "wsReconnectExhausted",
+          cycle,
+          reason,
+          attempt,
+          message: err.message,
+        }));
+        throw err;
+      }
+      const retryDelayMs = getWsReconnectDelayMs(attempt, options);
       console.log(JSON.stringify({
         step: "wsReconnectError",
         cycle,
         reason,
         attempt,
         message: err.message,
-        retryInSeconds: 0,
+        retryInSeconds: Math.ceil(retryDelayMs / 1000),
       }));
-      if (attempt >= CLIENT_GAME_WS_CONNECT_ATTEMPT_LIMIT) throw err;
+      await waitForAutomationDelay(retryDelayMs, {
+        ...options,
+        waitFn: options.waitFn || wait,
+      });
     }
   }
 }
@@ -9795,13 +11145,6 @@ async function main(options = {}) {
 
   if (process.env.ACTION !== "orders-status") {
     syncValue = await refreshExperienceGuardSync(ws, gsToken, syncValue, "experienceGuardRefreshBeforeAction", process.env.ACTION || null);
-    if (summarizeExperienceGuard(syncValue).blocked) {
-      throw writeExperienceGuardStopStatus(syncValue, {
-        cycle: process.env.ACTION || "once",
-        action: process.env.ACTION || "once",
-        iface: "gs.usr.lazySync",
-      });
-    }
     const readyContext = { step: "startupReady", cycle: "startup" };
     writeStatusDocuments(syncValue, readyContext);
     emitAutomationReady(syncValue, readyContext);
@@ -10100,17 +11443,22 @@ export {
   resolveGatewayServerIndex,
   buildTeamOrderRunnerContext,
   getOrdinaryResidentPreflightActions,
+  resolveOrdinaryResidentSingleSampleValidation,
   isExperienceRewardIface,
+  createExperienceGuardedWs,
+  requestResidentOrderAction,
   runGardenCycle,
   createTeamOrderSessionRuntime,
   finalizeUserStopped,
   openGameWsSession,
+  refreshStatusSnapshot,
   reopenGameWsSessionWithRetry,
   main as runAutomationSession,
   waitWithOnlineHeartTick,
   summarizeAccountLevel,
   summarizeExperienceGuard,
   normalizeProfileSettings as normalizeProfileAutomationSettings,
+  getMaterialShopMidnightRefreshOptions,
   writeStatusArtifacts,
   GameWs,
 };

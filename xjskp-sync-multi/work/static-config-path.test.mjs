@@ -32,6 +32,40 @@ test("findLatestStaticConfigPath selects the highest local g-data version", () =
   }
 });
 
+test("findLatestStaticConfigPath prefers current package referenced g-data over higher stale local version", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xjskp-static-config-package-"));
+  try {
+    const tarDir = path.join(dir, "game-pkg-latest", "tar");
+    fs.mkdirSync(tarDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tarDir, "modules.json"),
+      JSON.stringify({ main: ["assets/resources/index.bce02.js"] }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(dir, "resources-config-bce02.json"),
+      JSON.stringify({
+        paths: {
+          2975: ["mo/zh/data/g-data", 0, 1],
+        },
+        versions: {
+          native: [2975, "6cfce"],
+        },
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(dir, "g-data.6cfce.text"), "{}", "utf8");
+    fs.writeFileSync(path.join(dir, "g-data.fe15e.text"), "{}", "utf8");
+
+    assert.equal(
+      findLatestStaticConfigPath({ dir }),
+      path.join(dir, "g-data.6cfce.text"),
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("findLatestStaticConfigPath falls back to the bundled baseline", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xjskp-static-config-empty-"));
   try {

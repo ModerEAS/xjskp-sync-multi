@@ -18,6 +18,10 @@ import { buildProfileStatusSummary } from "./status-summary.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PORT = 43721;
+const DEFAULT_STARTUP_CONFIRM_MS = 10000;
+const SESSION_EXPIRED_EXIT_CODE = 42;
+const VALIDATION_SESSION_EXPIRED_MESSAGE = "验证失败：会话已过期，请重新导入最新凭据。";
+const VALIDATION_MISSING_SERVER_MESSAGE = "验证失败：未能确认账号区服，请重新导入最新凭据。";
 
 export function createSystemServer(options = {}) {
   const rootDir = options.rootDir || path.resolve(__dirname, "..", "..");
@@ -26,7 +30,11 @@ export function createSystemServer(options = {}) {
   const profileStore = options.profileStore || createProfileStore({
     accountsDir: path.join(runtimeDir, "accounts"),
   });
-  const runner = options.runner || createAutomationRunner({ rootDir, runtimeDir });
+  const runner = options.runner || createAutomationRunner({
+    rootDir,
+    runtimeDir,
+    startupConfirmMs: options.startupConfirmMs ?? process.env.XJSKP_STARTUP_CONFIRM_MS ?? DEFAULT_STARTUP_CONFIRM_MS,
+  });
   const legacyMigrator = options.legacyMigrator || createLegacyCredentialMigrator({
     rootDir,
     profileStore,
@@ -54,6 +62,10 @@ export function createSystemServer(options = {}) {
       sendJson(res, err.statusCode || 500, {
         error: err.code || "SERVER_ERROR",
         message: err.message,
+        reason: err.reason || undefined,
+        category: err.category || undefined,
+        exitCode: err.exitCode ?? undefined,
+        lastExit: err.lastExit || undefined,
         legacyProcesses: err.legacyProcesses || undefined,
         active: err.active || undefined,
       });
@@ -176,6 +188,7 @@ export function createSystemServer(options = {}) {
     }
 
     if (req.method === "POST" && action === "start") {
+      await assertRunnableSession(profileId);
       const profile = await loadExecutableProfile(profileId, { requireServer: true });
       sendJson(res, 200, await runner.startLoop(profile));
       return;
@@ -187,12 +200,14 @@ export function createSystemServer(options = {}) {
     }
 
     if (req.method === "POST" && action === "once") {
+      await assertRunnableSession(profileId);
       const profile = await loadExecutableProfile(profileId, { requireServer: true });
       sendJson(res, 200, await runner.runOnce(profile, "once"));
       return;
     }
 
     if (req.method === "POST" && action === "orders") {
+      await assertRunnableSession(profileId);
       const profile = await loadExecutableProfile(profileId, { requireServer: true });
       sendJson(res, 200, await runner.runOnce(profile, "orders"));
       return;
@@ -201,8 +216,18 @@ export function createSystemServer(options = {}) {
     if (req.method === "POST" && action === "validate") {
       const profile = await loadExecutableProfile(profileId, { requireServer: false });
       const result = await runner.runOnce(profile, "orders");
-      const serverInfo = Number(result?.exitCode ?? 0) === 0 ? await readValidatedServerInfo(profileId) : null;
-      const valid = Number(result?.exitCode ?? 0) === 0 && serverInfo?.serverIdx != null;
+      const failure = await buildValidationFailure(profileId, result);
+      if (failure) {
+        sendJson(res, failure.statusCode, {
+          valid: false,
+          profile: await profileStore.getProfile(profileId),
+          result,
+          ...failure.body,
+        });
+        return;
+      }
+      const serverInfo = await readValidatedServerInfo(profileId);
+      const valid = serverInfo?.serverIdx != null;
       const updatedProfile = valid && profileStore.markValidated
         ? await profileStore.markValidated(profileId, undefined, serverInfo)
         : await profileStore.getProfile(profileId);
@@ -210,7 +235,7 @@ export function createSystemServer(options = {}) {
         valid,
         profile: updatedProfile,
         result,
-        ...(valid ? {} : { error: "MISSING_ACCOUNT_SERVER", message: "账号信息缺少区服，请重新导入或验证账号。" }),
+        ...(valid ? {} : { error: "MISSING_ACCOUNT_SERVER", message: VALIDATION_MISSING_SERVER_MESSAGE }),
       });
       return;
     }
@@ -270,6 +295,23 @@ export function createSystemServer(options = {}) {
       throw err;
     }
     return { ...profile, env };
+  }
+
+  async function assertRunnableSession(profileId) {
+    const runtime = await runner.runtime();
+    if (runtime.activeByProfile?.[profileId]) return;
+    const lastExit = runtime.lastTaskExits?.[profileId]
+      || (runtime.lastExit?.profileId === profileId ? runtime.lastExit : null);
+    if (lastExit?.reason !== "session-expired") return;
+    const err = new Error("账号会话失效，请先验证账号。");
+    err.code = "SESSION_EXPIRED";
+    err.statusCode = 422;
+    err.profileId = profileId;
+    err.reason = "session-expired";
+    err.category = lastExit.category || "login-state";
+    err.exitCode = lastExit.exitCode ?? 42;
+    err.lastExit = lastExit;
+    throw err;
   }
 
   async function bulkStartProfiles(profileIds = []) {
@@ -387,6 +429,46 @@ export function createSystemServer(options = {}) {
     const serverIdx = Number(accountLevel?.serverIdx ?? accountLevel?.lastGsIdx);
     if (!Number.isFinite(serverIdx) || serverIdx <= 0) return null;
     return { serverIdx };
+  }
+
+  async function buildValidationFailure(profileId, result = {}) {
+    if (Number(result?.exitCode ?? 0) === 0) return null;
+    const runtime = await runner.runtime().catch(() => null);
+    const runtimeExit = runtime?.lastTaskExits?.[profileId]
+      || (runtime?.lastExit?.profileId === profileId ? runtime.lastExit : null)
+      || null;
+    const lastExit = result?.lastExit || runtimeExit || null;
+    const exitCode = result?.exitCode ?? lastExit?.exitCode ?? null;
+    const reason = result?.reason
+      || result?.lastExit?.reason
+      || lastExit?.reason
+      || (Number(exitCode) === SESSION_EXPIRED_EXIT_CODE ? "session-expired" : null);
+
+    if (reason === "session-expired") {
+      return {
+        statusCode: 422,
+        body: {
+          error: "SESSION_EXPIRED",
+          message: VALIDATION_SESSION_EXPIRED_MESSAGE,
+          reason,
+          category: lastExit?.category || result?.category || "login-state",
+          exitCode: exitCode ?? SESSION_EXPIRED_EXIT_CODE,
+          lastExit,
+        },
+      };
+    }
+
+    return {
+      statusCode: 422,
+      body: {
+        error: "VALIDATION_FAILED",
+        message: result?.message || lastExit?.message || `验证失败：退出码 ${exitCode ?? "-"}`,
+        ...(reason ? { reason } : {}),
+        ...(lastExit?.category || result?.category ? { category: lastExit?.category || result?.category } : {}),
+        ...(exitCode != null ? { exitCode } : {}),
+        ...(lastExit ? { lastExit } : {}),
+      },
+    };
   }
 
   async function writeRuntimeProfileSettings(profileId, settings) {

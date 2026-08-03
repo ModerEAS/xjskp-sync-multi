@@ -397,23 +397,35 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
         autoSubmitOrdinaryResidentOrdersForLevelUp: false,
         autoSubmitOrdinaryResidentOrders: false,
         flowerRackTargetArtId: null,
+        materialShopMidnightRefreshEnabled: false,
+        materialShopRefreshWindowStart: "23:50",
+        materialShopRefreshMaxCostYuanbao: 4,
         pearlHireItemReserveCount: 100,
         teamOrderTriggerProtectionEnabled: true,
+        teamOrderPaidRenewProtectionEnabled: true,
       });
 
       const savedSettings = await postJson(`${base}/api/profiles/2088/settings/`, {
         autoSubmitOrdinaryResidentOrdersForLevelUp: true,
         flowerRackTargetArtId: null,
+        materialShopMidnightRefreshEnabled: true,
+        materialShopRefreshWindowStart: "23:40",
+        materialShopRefreshMaxCostYuanbao: 16,
         pearlHireItemReserveCount: 20,
         teamOrderTriggerProtectionEnabled: false,
+        teamOrderPaidRenewProtectionEnabled: true,
       });
       assert.equal(savedSettings.profile.settings.autoSubmitOrdinaryResidentOrdersForLevelUp, true);
       assert.deepEqual(savedSettings.settings, {
         autoSubmitOrdinaryResidentOrdersForLevelUp: true,
         autoSubmitOrdinaryResidentOrders: true,
         flowerRackTargetArtId: null,
+        materialShopMidnightRefreshEnabled: true,
+        materialShopRefreshWindowStart: "23:40",
+        materialShopRefreshMaxCostYuanbao: 16,
         pearlHireItemReserveCount: 20,
         teamOrderTriggerProtectionEnabled: false,
+        teamOrderPaidRenewProtectionEnabled: true,
       });
       assert.equal(savedSettings.settings.teamOrderTriggerProtectionEnabled, false);
 
@@ -450,6 +462,35 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
           "utf8",
         )).teamOrderTriggerProtectionEnabled,
         true,
+      );
+
+      const paidRenewProtectionSettings = await postJsonResponse(
+        `${base}/api/profiles/2088/settings/`,
+        { teamOrderPaidRenewProtectionEnabled: false },
+      );
+      assert.equal(paidRenewProtectionSettings.status, 200);
+      assert.equal(
+        paidRenewProtectionSettings.json.settings
+          .teamOrderPaidRenewProtectionEnabled,
+        false,
+      );
+      assert.equal(
+        JSON.parse(await fsPromises.readFile(
+          path.join(dir, "runtime", "settings", "2088.json"),
+          "utf8",
+        )).teamOrderPaidRenewProtectionEnabled,
+        false,
+      );
+
+      const invalidPaidRenewProtection = await postJsonResponse(
+        `${base}/api/profiles/2088/settings/`,
+        { teamOrderPaidRenewProtectionEnabled: "false" },
+      );
+      assert.equal(invalidPaidRenewProtection.status, 400);
+      assert.equal(
+        (await profileStore.getProfileSettings("2088"))
+          .teamOrderPaidRenewProtectionEnabled,
+        false,
       );
 
       const invalidTeamProtection = await postJsonResponse(

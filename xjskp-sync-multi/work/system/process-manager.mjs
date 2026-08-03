@@ -21,6 +21,8 @@ const EXPERIENCE_GUARD_EXIT_CODE = 43;
 const SESSION_EXPIRED_STOP_MESSAGE = "检测到账号在其他设备登录或会话已失效，自动化循环已自动停止。";
 const EXPERIENCE_GUARD_STOP_MESSAGE = "经验保护已停止收益任务。";
 const DEFAULT_MAX_PARALLEL_TASKS = 3;
+const DEFAULT_STARTUP_CONFIRM_MS = 0;
+const STARTUP_NOT_READY_MESSAGE = "启动失败：worker 未完成启动确认，请稍后刷新状态。";
 const DEFAULT_PROFILE_SETTINGS = {
   autoSubmitOrdinaryResidentOrdersForLevelUp: false,
   flowerRackTargetArtId: null,
@@ -138,6 +140,7 @@ export function createAutomationRunner(options = {}) {
   const writeLastTaskExitFn = options.writeLastTaskExitFn || writeLastTaskExit;
   const clearActiveTaskFn = options.clearActiveTaskFn || clearActiveTask;
   const warnFn = options.warnFn || defaultWarn;
+  const startupConfirmMs = normalizeNonNegativeInteger(options.startupConfirmMs ?? process.env.XJSKP_STARTUP_CONFIRM_MS, DEFAULT_STARTUP_CONFIRM_MS);
   const now = options.now || (() => new Date());
   const maxParallelTasks = normalizeMaxParallelTasks(options.maxParallelTasks ?? process.env.XJSKP_MAX_PARALLEL_TASKS);
   const activeRuns = new Map();
@@ -183,8 +186,9 @@ export function createAutomationRunner(options = {}) {
     await assertCanStart(profile.id, processes);
     const stoppedLegacyProcesses = await stopLegacyProcesses(processes);
     const run = await spawnAutomation(profile, "loop");
+    const confirmed = await confirmStartup(run);
     return {
-      ...summarizeActive(run),
+      ...confirmed,
       ...(stoppedLegacyProcesses.length ? { stoppedLegacyProcesses } : {}),
     };
   }
@@ -239,11 +243,77 @@ export function createAutomationRunner(options = {}) {
     return stoppedProcesses;
   }
 
+  async function confirmStartup(run) {
+    if (!startupConfirmMs) return summarizeActive(run);
+    let onExit = null;
+    const exitPromise = new Promise((resolve) => {
+      if (run.finalized || run.exitCode != null || run.signal) {
+        resolve("exit");
+        return;
+      }
+      onExit = () => resolve("exit");
+      run.handle.once("exit", onExit);
+    });
+    const readyPromise = run.readyAt ? Promise.resolve("ready") : run.readyPromise.then(() => "ready");
+    const timerPromise = delay(startupConfirmMs).then(() => "timer");
+    const result = await Promise.race([readyPromise, exitPromise, timerPromise]);
+    if (result !== "exit" && onExit && run.handle.off) run.handle.off("exit", onExit);
+
+    await settlePendingExits();
+    if (result === "ready" || run.readyAt) return summarizeActive(run);
+    if (result === "exit" || run.finalized || run.exitCode != null || run.signal) {
+      const exit = run.exitRecord || recentExits.get(run.profileId) || await readLastTaskExit(runtimeDir, run.profileId);
+      throw buildAutomationStartError(run.profileId, exit || buildLastTaskExit(run));
+    }
+
+    const status = await getPersistedActive(await processProvider(), run.profileId);
+    if (!status.healthy) {
+      const exit = recentExits.get(run.profileId) || await readLastTaskExit(runtimeDir, run.profileId);
+      if (exit?.startedAt === run.startedAt) throw buildAutomationStartError(run.profileId, exit);
+      throw buildAutomationStartError(run.profileId, {
+        profileId: run.profileId,
+        mode: run.mode,
+        runtimeMode: run.runtimeMode || "process",
+        pid: run.pid,
+        threadId: run.threadId ?? null,
+        statusDir: run.statusDir,
+        logDir: run.logDir,
+        logPath: run.logPath,
+        startedAt: run.startedAt,
+        exitedAt: null,
+        exitCode: null,
+        signal: null,
+        reason: status.reason || "not-running",
+        category: "runtime",
+        message: "启动失败：未检测到运行中的任务。",
+      });
+    }
+    throw buildAutomationStartError(run.profileId, {
+      profileId: run.profileId,
+      mode: run.mode,
+      runtimeMode: run.runtimeMode || "process",
+      pid: run.pid,
+      threadId: run.threadId ?? null,
+      statusDir: run.statusDir,
+      logDir: run.logDir,
+      logPath: run.logPath,
+      startedAt: run.startedAt,
+      exitedAt: null,
+      exitCode: null,
+      signal: null,
+      reason: "startup-not-ready",
+      category: "startup",
+      message: STARTUP_NOT_READY_MESSAGE,
+    });
+  }
+
   async function stopOne(profileId) {
     const run = activeRuns.get(profileId);
     if (run) {
-      const wait = waitForExit(run, { stopping: true });
-      await stopActiveRun(run);
+      const stopped = buildOperatorStop(now());
+      run.stopOverride = stopped;
+      const wait = waitForExit(run);
+      await stopActiveRun(run, stopped);
       const result = await wait;
       activeRuns.delete(profileId);
       await safeClearActiveTask(profileId, run);
@@ -286,18 +356,7 @@ export function createAutomationRunner(options = {}) {
       ? startProcessAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter })
       : startWorkerAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter });
     activeRuns.set(profileId, run);
-    await writeActiveTask(runtimeDir, {
-      profileId,
-      mode,
-      runtimeMode: run.runtimeMode,
-      pid: run.pid,
-      threadId: run.threadId ?? undefined,
-      rootDir,
-      statusDir,
-      logDir,
-      logPath,
-      startedAt: run.startedAt,
-    });
+    await writeActiveTask(runtimeDir, buildActiveTaskRecord(run));
     return run;
   }
 
@@ -308,9 +367,17 @@ export function createAutomationRunner(options = {}) {
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
-    child.stdout?.on("data", (chunk) => logWriter.write(chunk));
-    child.stderr?.on("data", (chunk) => logWriter.write(chunk));
-    const run = {
+    let run = null;
+    const parseReady = createAutomationReadyParser((payload) => markAutomationReady(run, payload));
+    child.stdout?.on("data", (chunk) => {
+      logWriter.write(chunk);
+      parseReady(chunk);
+    });
+    child.stderr?.on("data", (chunk) => {
+      logWriter.write(chunk);
+      parseReady(chunk);
+    });
+    run = {
       profileId,
       mode,
       runtimeMode: "process",
@@ -323,13 +390,15 @@ export function createAutomationRunner(options = {}) {
       child,
       logWriter,
     };
+    attachRunReadyState(run);
     child.once("exit", (exitCode, signal) => {
       const forcedStop = run.forcedStop || null;
+      const stopped = run.stopOverride || forcedStop;
       run.exitPromise = finalizeRunExit(
         run,
         forcedStop ? SESSION_EXPIRED_EXIT_CODE : exitCode,
         forcedStop ? null : signal,
-        forcedStop,
+        stopped,
       )
         .finally(() => pendingExits.delete(profileId));
       pendingExits.set(profileId, run.exitPromise);
@@ -354,9 +423,15 @@ export function createAutomationRunner(options = {}) {
       worker,
       logWriter,
     };
+    attachRunReadyState(run);
+    const parseReady = createAutomationReadyParser((payload) => markAutomationReady(run, payload));
     worker.on("message", (message) => {
       if (message?.type === "log") {
         logWriter.write(message.text || "");
+        parseReady(message.text || "");
+      }
+      if (message?.type === "automationReady") {
+        markAutomationReady(run, message);
       }
     });
     worker.once("error", (err) => {
@@ -368,11 +443,12 @@ export function createAutomationRunner(options = {}) {
     });
     worker.once("exit", (exitCode) => {
       const forcedStop = run.forcedStop || null;
+      const stopped = run.stopOverride || forcedStop;
       run.exitPromise = finalizeRunExit(
         run,
         forcedStop ? SESSION_EXPIRED_EXIT_CODE : exitCode,
         null,
-        forcedStop,
+        stopped,
       )
         .finally(() => pendingExits.delete(profileId));
       pendingExits.set(profileId, run.exitPromise);
@@ -567,7 +643,48 @@ export function createAutomationRunner(options = {}) {
     await Promise.allSettled(Array.from(pendingExits.values()));
   }
 
-  async function stopActiveRun(run) {
+  function attachRunReadyState(run) {
+    run.startupState = "starting";
+    run.readyPromise = new Promise((resolve) => {
+      run.resolveReady = resolve;
+    });
+  }
+
+  async function markAutomationReady(run, payload = {}) {
+    if (!run || run.finalized) return;
+    let shouldResolve = false;
+    if (!run.readyAt) {
+      run.readyAt = payload.readyAt || now().toISOString();
+      run.readyStep = payload.step || "automationReady";
+      run.startupState = "ready";
+      shouldResolve = true;
+    }
+    await writeActiveTask(runtimeDir, buildActiveTaskRecord(run)).catch((err) => (
+      reportRuntimePersistenceWarning("write active task ready", run.profileId, err, run)
+    ));
+    if (shouldResolve) run.resolveReady?.();
+  }
+
+  function buildActiveTaskRecord(run) {
+    return {
+      profileId: run.profileId,
+      mode: run.mode,
+      runtimeMode: run.runtimeMode,
+      pid: run.pid,
+      threadId: run.threadId ?? undefined,
+      rootDir,
+      statusDir: run.statusDir,
+      logDir: run.logDir,
+      logPath: run.logPath,
+      startedAt: run.startedAt,
+      startupState: run.startupState || "starting",
+      readyAt: run.readyAt || undefined,
+      readyStep: run.readyStep || undefined,
+    };
+  }
+
+  async function stopActiveRun(run, stopped = null) {
+    if (stopped) run.stopOverride = stopped;
     if (run.runtimeMode === "worker" && run.worker?.terminate) {
       await run.worker.terminate();
       return;
@@ -597,6 +714,17 @@ function normalizeProfileSettings(settings = {}) {
   };
 }
 
+function normalizeNonNegativeInteger(value, fallback) {
+  if (value === null || value === undefined || value === "") return fallback;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.max(0, Math.floor(number));
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function writeProfileSettingsFile(filePath, settings = {}) {
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.tmp`;
@@ -616,6 +744,7 @@ function waitForExit(run) {
 }
 
 function summarizeActive(run) {
+  const exit = run.exitRecord || null;
   return {
     profileId: run.profileId,
     mode: run.mode,
@@ -626,9 +755,16 @@ function summarizeActive(run) {
     logDir: run.logDir,
     logPath: run.logPath,
     startedAt: run.startedAt,
+    startupState: run.startupState || (run.readyAt ? "ready" : undefined),
+    readyAt: run.readyAt || null,
+    readyStep: run.readyStep || null,
     exitedAt: run.exitedAt || null,
     exitCode: run.exitCode ?? null,
     signal: run.signal || null,
+    ...(exit?.reason ? { reason: exit.reason } : {}),
+    ...(exit?.category ? { category: exit.category } : {}),
+    ...(exit?.message ? { message: exit.message } : {}),
+    ...(exit?.stoppedAt ? { stoppedAt: exit.stoppedAt } : {}),
   };
 }
 
@@ -644,6 +780,9 @@ function summarizePersistedTask(status) {
     logDir: task.logDir,
     logPath: task.logPath,
     startedAt: task.startedAt,
+    startupState: task.startupState || (task.readyAt ? "ready" : undefined),
+    readyAt: task.readyAt || null,
+    readyStep: task.readyStep || null,
     exitedAt: null,
     exitCode: null,
     signal: null,
@@ -663,6 +802,9 @@ function buildLastTaskExit(run, stopped = null) {
     logDir: run.logDir,
     logPath: run.logPath,
     startedAt: run.startedAt,
+    startupState: run.startupState || (run.readyAt ? "ready" : undefined),
+    readyAt: run.readyAt || null,
+    readyStep: run.readyStep || null,
     exitedAt: run.exitedAt || null,
     exitCode: run.exitCode ?? null,
     signal: run.signal || null,
@@ -675,6 +817,55 @@ function buildLastTaskExit(run, stopped = null) {
     ...(stopped?.step ? { step: stopped.step } : {}),
     ...(stopped?.experienceGuard ? { experienceGuard: stopped.experienceGuard } : {}),
   };
+}
+
+function buildAutomationStartError(profileId, exit = null) {
+  const reason = exit?.reason || "start-failed";
+  const message = reason === "session-expired"
+    ? "账号会话失效，请先验证账号。"
+    : (exit?.message || "启动失败：未检测到运行中的任务。");
+  const err = new Error(message);
+  err.code = "AUTOMATION_START_FAILED";
+  err.statusCode = reason === "session-expired" ? 422 : 409;
+  err.profileId = profileId;
+  err.reason = reason;
+  err.category = exit?.category || "runtime";
+  err.exitCode = exit?.exitCode ?? null;
+  err.lastExit = exit || null;
+  return err;
+}
+
+function buildOperatorStop(now) {
+  return {
+    reason: "stopped",
+    category: "operator",
+    message: "任务已停止。",
+    stoppedAt: formatDateTime(now),
+  };
+}
+
+function createAutomationReadyParser(onReady) {
+  let buffer = "";
+  return (chunk) => {
+    buffer += String(chunk || "");
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() || "";
+    for (const line of lines) {
+      const payload = parseAutomationReadyLine(line);
+      if (payload) onReady(payload);
+    }
+  };
+}
+
+function parseAutomationReadyLine(line) {
+  const text = String(line || "").trim();
+  if (!text || !text.startsWith("{")) return null;
+  try {
+    const payload = JSON.parse(text);
+    return payload?.step === "automationReady" ? payload : null;
+  } catch {
+    return null;
+  }
 }
 
 function classifyTaskExit(exitCode, signal) {
@@ -767,6 +958,13 @@ function formatTimestamp(date) {
     pad(d.getMinutes()),
     pad(d.getSeconds()),
   ].join("");
+}
+
+function formatDateTime(date) {
+  const d = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 async function defaultKillProcess(pid) {

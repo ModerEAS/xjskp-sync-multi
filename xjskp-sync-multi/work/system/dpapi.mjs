@@ -34,6 +34,7 @@ function runPowerShell(script, input) {
   const result = spawnSync("powershell", [...POWERSHELL_ARGS, script], {
     input,
     encoding: "utf8",
+    env: buildWindowsPowerShellEnv(),
     windowsHide: true,
   });
   if (result.error) {
@@ -43,4 +44,14 @@ function runPowerShell(script, input) {
     throw new Error((result.stderr || result.stdout || `PowerShell exited ${result.status}`).trim());
   }
   return String(result.stdout ?? "").trim();
+}
+
+function buildWindowsPowerShellEnv(baseEnv = process.env) {
+  const env = { ...baseEnv };
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === "psmodulepath") {
+      delete env[key];
+    }
+  }
+  return env;
 }

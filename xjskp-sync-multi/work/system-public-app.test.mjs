@@ -48,7 +48,7 @@ test("system UI refreshes every 5 seconds and renders experience guard controls"
   assert.match(app, /experienceGuardBlocked/);
   assert.match(app, /const canRunNow = canOperate && !currentRun && Boolean\(profile\?\.serverIdx\) && !experienceGuardBlocked/);
   assert.match(app, /const canRunOrdersNow = canOperate && !currentRun && Boolean\(profile\?\.serverIdx\)/);
-  assert.match(app, /\$\("ordersButton"\)\.disabled = !canRunOrdersNow/);
+  assert.match(app, /\$\("ordersButton"\)\.disabled = actionPending \|\| !canRunOrdersNow/);
   assert.match(app, /experience-guard/);
   assert.match(app, /经验保护/);
   assert.match(styles, /\.account-level-summary span\.experience-guard/);
@@ -58,7 +58,7 @@ test("system UI refreshes every 5 seconds and renders experience guard controls"
 test("system UI default polling uses status payload logs and does not fetch logs separately", async () => {
   const app = await readFile("work/system/public/app.js", "utf8");
 
-  assert.match(app, /state\.logs = status\.logs \|\| status\.summary\?\.logs \|\| \[\]/);
+  assert.match(app, /logs: status\.logs \|\| status\.summary\?\.logs \|\| \[\]/);
   assert.doesNotMatch(app, /api\(`\/api\/profiles\/\$\{encodeURIComponent\(profileId\)\}\/logs`\)/);
 });
 
@@ -112,6 +112,7 @@ test("system UI selects queue modules through helper function", async () => {
 
   assert.match(app, /function getQueueModulesForTab\(/);
   assert.ok((app.match(/getQueueModulesForTab\(/g) || []).length >= 2);
+  assert.match(app, /const modules = getQueueModulesForTab\(/);
 });
 
 test("system UI includes cyclic note queue renderer hook", async () => {
@@ -121,11 +122,13 @@ test("system UI includes cyclic note queue renderer hook", async () => {
   assert.match(app, /renderCyclicNoteQueueCard\(/);
 });
 
-test("system UI gates cyclic-note queue entry by active state or area", async () => {
+test("system UI gates cyclic-note queue entry by known activity state or area", async () => {
   const app = await readFile("work/system/public/app.js", "utf8");
 
   assert.match(app, /function shouldShowCyclicNoteQueueCard\(/);
-  assert.match(app, /gardenData\?\.cyclicNote\?\.active/);
+  assert.match(app, /const cyclicNote = state\.gardenData\?\.cyclicNote/);
+  assert.match(app, /cyclicNote\?\.active/);
+  assert.doesNotMatch(app, /cyclicNote\?\.exists\s*={1,3}\s*true/);
   assert.match(app, /(byArea\.has\(\s*["']花笺集芳["']\s*\)|area\s*={1,3}\s*["']花笺集芳["'])/);
 });
 
@@ -145,7 +148,60 @@ test("system UI does not expose forbidden cyclic-note action names", async () =>
     "autoReceiveCyclic",
   ];
 
+  assert.doesNotMatch(index, /cyclicNote/i);
   for (const action of forbiddenActionNames) {
     assert.doesNotMatch(app, new RegExp(action));
   }
+});
+
+test("system UI disables duplicate task actions and only reports start after an active PID exists", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+
+  assert.match(app, /pendingAction/);
+  assert.match(app, /const actionProfileId = profile\.id/);
+  assert.match(app, /getProfileRun\(actionProfileId\)/);
+  assert.match(app, /启动失败：会话失效，请先验证账号/);
+  assert.match(app, /启动失败：未检测到运行中的任务/);
+  assert.match(app, /Number\(result\?\.exitCode \?\? 0\) !== 0/);
+  assert.doesNotMatch(app, /start:\s*"循环已启动。"/);
+});
+
+test("system UI guards refresh generations so stale polling cannot overwrite action state", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+
+  assert.match(app, /let refreshGeneration = 0/);
+  assert.match(app, /function beginRefreshGeneration\(/);
+  assert.match(app, /function isCurrentRefreshGeneration\(/);
+  assert.match(app, /const snapshot = \{/);
+  assert.match(app, /if \(!isCurrentRefreshGeneration\(generation\)\) return false/);
+  assert.match(app, /Object\.assign\(state, snapshot\)/);
+});
+
+test("system UI separates successful action posts from post-action refresh failures", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+
+  assert.match(app, /async function refreshAfterAction\(/);
+  assert.match(app, /操作已提交，但状态刷新失败/);
+  assert.match(app, /const refreshOk = await refreshAfterAction\(\)/);
+  assert.match(app, /showToast\(refreshOk \? "验证账号通过，已更新最近验证时间。" : "验证账号已提交成功，状态刷新失败，请稍后刷新。"\)/);
+});
+
+test("system UI polls after start until the same profile is active or a same-start exit appears", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+
+  assert.match(app, /async function waitForStartOutcome\(/);
+  assert.match(app, /START_CONFIRM_POLL_ATTEMPTS/);
+  assert.match(app, /START_CONFIRM_POLL_INTERVAL_MS/);
+  assert.match(app, /lastExit\?\.startedAt === result\?\.startedAt/);
+  assert.match(app, /return \{ state: "running", run \}/);
+  assert.match(app, /return \{ state: "exited", lastExit \}/);
+});
+
+test("system UI reports validation session expiry as credential refresh instead of another validation", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+
+  assert.match(app, /formatValidationErrorMessage/);
+  assert.match(app, /验证失败：会话已过期，请重新导入最新凭据/);
+  assert.match(app, /label: "会话失效", detail: "需重导凭据"/);
+  assert.doesNotMatch(app, /state\.validationError = err\.message \|\| "验证失败，请重新导入凭据。"/);
 });

@@ -92,6 +92,17 @@ function itemDeltaMaps(itemAddChg) {
   return maps;
 }
 
+function itemIdsInMaps(...maps) {
+  const itemIds = new Set();
+  for (const map of maps) {
+    if (!map || typeof map !== "object") continue;
+    for (const itemId of Object.keys(map)) {
+      itemIds.add(String(itemId));
+    }
+  }
+  return itemIds;
+}
+
 function userItemPropName(itemId) {
   return USER_ITEM_PROP_BY_ID[String(itemId)] || USER_ITEM_PROP_BY_ID[Number(itemId)] || null;
 }
@@ -341,10 +352,16 @@ function mergeUsrTot(baseUsr = {}, updateUsr = {}) {
     }
   }
 
+  const oiItemIds = itemIdsInMaps(updateUsr.oi?.bd, updateUsr.oi?.bi, updateUsr.oi?.bo);
+  const itemAddChgItemMapIds = itemIdsInMaps(updateUsr.itemAddChg?.itemMap);
+  let itemAddChgMapIndex = 0;
   for (const deltaMap of itemDeltaMaps(updateUsr.itemAddChg)) {
     for (const [id, delta] of Object.entries(deltaMap)) {
+      if (oiItemIds.has(String(id))) continue;
+      if (itemAddChgMapIndex > 0 && itemAddChgItemMapIds.has(String(id))) continue;
       applyDeltaUserItem(mergedData, bag, baseBag, id, delta, updateBag, { skipWaterDropBagDelta: true });
     }
+    itemAddChgMapIndex += 1;
   }
 
   if (updateUsr.oi?.bd && typeof updateUsr.oi.bd === "object") {

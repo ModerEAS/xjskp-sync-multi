@@ -110,7 +110,7 @@ async function readArtifactSummary(canonicalDir, sourceName) {
       ...eventSummary,
       htmlName,
       readError: false,
-      sortTime: validTime(startedAt, stat.mtimeMs),
+      sortTime: validTime(ledger?.finishedAt, validTime(startedAt, stat.mtimeMs)),
       sourceName,
     };
   } catch {
@@ -141,6 +141,9 @@ function summarizeEvents(events) {
     )).length,
     refreshedCount: source.filter((event) => (
       event?.action === "refresh" && event?.status === "success"
+    )).length,
+    skippedCount: source.filter((event) => (
+      event?.action === "protected-flower" && event?.status === "skipped"
     )).length,
     errorCount: source.filter((event) => (
       event?.action !== "inventory-shortage"

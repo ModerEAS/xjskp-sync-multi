@@ -88,6 +88,94 @@ test("mergeGameSync also applies itemAddChg itemAddRcdList item maps", () => {
   assert.equal(getBag(merged)[23003], 6);
 });
 
+test("mergeGameSync does not double apply the same item from itemAddChg itemMap and itemAddRcdList", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          300703: 0,
+        },
+      },
+    },
+  };
+  const update = {
+    $usrTot: {
+      itemAddChg: {
+        itemMap: {
+          300703: 1,
+        },
+        itemAddRcdList: [
+          { itemMap: { 300703: 1 } },
+        ],
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[300703], 1);
+});
+
+test("mergeGameSync does not double add an item when itemAddChg and oi.bi both report it", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          300808: 0,
+        },
+      },
+    },
+  };
+  const update = {
+    $usrTot: {
+      itemAddChg: {
+        itemAddRcdList: [
+          { itemMap: { 300808: 1 } },
+        ],
+      },
+      oi: {
+        bi: {
+          300808: 1,
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[300808], 1);
+});
+
+test("mergeGameSync does not double deduct an item when itemAddChg and oi.bo both report it", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          300808: 2,
+        },
+      },
+    },
+  };
+  const update = {
+    $usrTot: {
+      itemAddChg: {
+        itemMap: {
+          300808: -1,
+        },
+      },
+      oi: {
+        bo: {
+          300808: -1,
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[300808], 1);
+});
+
 test("mergeGameSync does not apply water itemAddChg when an update bag still contains the old count", () => {
   const base = {
     $usrTot: {

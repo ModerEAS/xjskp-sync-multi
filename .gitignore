@@ -1,6 +1,8 @@
 **/node_modules/
 **/outputs/
 **/runtime/
+!xjskp-rebuild/src/runtime/
+!xjskp-rebuild/src/runtime/**
 **/dist/
 **/work/game-secrets.json
 **/work/.tmp-*

@@ -149,3 +149,252 @@ test("does not publish a version or latest when build fails", async () => {
     }
   });
 });
+
+test("records approved build manifest metadata", async () => {
+  await withTempDir(async (analysisRoot) => {
+    const source = "fixture source 3";
+    const input = {
+      appVersion: "fixture-3",
+      sourceSha256: createHash("sha256").update(source).digest("hex"),
+      sourceSize: Buffer.byteLength(source),
+      sourceText: source
+    };
+    const published = await publishClientVersion({
+      analysisRoot,
+      input,
+      toolVersion: "1.0.0",
+      build: async ({ tempDir }) => {
+        await fs.mkdir(path.join(tempDir, "generated"));
+        return { manifest: { performance: { parseDurationMs: 12 } } };
+      }
+    });
+
+    assert.deepEqual(published.manifest.performance, { parseDurationMs: 12 });
+  });
+});
+
+test("falls back to a complete copy when publishing the version directory rename returns EPERM", async () => {
+  const fixtureRoot = await createFixtureRoot();
+  await withTempDir(async (analysisRoot) => {
+    try {
+      const input = await readClientInput({ rootDir: fixtureRoot });
+      const versionDir = path.join(analysisRoot, "versions", input.appVersion);
+      let versionRenameAttempts = 0;
+      let copyCalls = 0;
+      const published = await publishClientVersion({
+        analysisRoot,
+        input,
+        toolVersion: "1.0.0",
+        build: buildFixture,
+        fileOps: {
+          rename: async (sourcePath, destinationPath) => {
+            if (destinationPath === versionDir) {
+              versionRenameAttempts += 1;
+              const error = new Error("simulated directory rename denial");
+              error.code = "EPERM";
+              throw error;
+            }
+            return fs.rename(sourcePath, destinationPath);
+          },
+          cp: async (...args) => {
+            copyCalls += 1;
+            return fs.cp(...args);
+          }
+        }
+      });
+
+      assert.equal(versionRenameAttempts, 1);
+      assert.equal(copyCalls > 0, true);
+      assert.equal(published.status, "published");
+      assert.equal(await fs.readFile(path.join(versionDir, "generated", "fixture.txt"), "utf8"), "generated");
+      assert.equal(JSON.parse(await fs.readFile(path.join(versionDir, "manifest.json"), "utf8")).sourceSha256, input.sourceSha256);
+      assert.equal(JSON.parse(await fs.readFile(path.join(analysisRoot, "latest.json"), "utf8")).sourceSha256, input.sourceSha256);
+      assert.deepEqual((await fs.readdir(path.join(analysisRoot, "versions"))).sort(), [input.appVersion]);
+    } finally {
+      await fs.rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+test("keeps input identity when an EPERM fallback build returns conflicting manifest fields", async () => {
+  const firstRoot = await createFixtureRoot({ source: "const payloadA=1;" });
+  const secondRoot = await createFixtureRoot({ source: "const payloadB=2;" });
+  await withTempDir(async (analysisRoot) => {
+    try {
+      const firstInput = await readClientInput({ rootDir: firstRoot });
+      const secondInput = await readClientInput({ rootDir: secondRoot });
+      const versionDir = path.join(analysisRoot, "versions", firstInput.appVersion);
+      const published = await publishClientVersion({
+        analysisRoot,
+        input: firstInput,
+        toolVersion: "1.0.0",
+        build: async ({ tempDir }) => {
+          await buildFixture({ tempDir });
+          return {
+            manifest: {
+              appVersion: secondInput.appVersion,
+              sourceSha256: secondInput.sourceSha256,
+              sourceSize: secondInput.sourceSize,
+              toolVersion: "malicious-tool",
+              generatedAtUtc: "2000-01-01T00:00:00.000Z",
+              discoveries: { source: "fixture" },
+              unapprovedBuildField: "must-not-publish"
+            }
+          };
+        },
+        fileOps: {
+          rename: async (sourcePath, destinationPath) => {
+            if (destinationPath === versionDir) {
+              const error = new Error("simulated directory rename denial");
+              error.code = "EPERM";
+              throw error;
+            }
+            return fs.rename(sourcePath, destinationPath);
+          }
+        }
+      });
+
+      assert.equal(published.manifest.appVersion, firstInput.appVersion);
+      assert.equal(published.manifest.sourceSha256, firstInput.sourceSha256);
+      assert.equal(published.manifest.sourceSize, firstInput.sourceSize);
+      assert.equal(published.manifest.toolVersion, "1.0.0");
+      assert.notEqual(published.manifest.generatedAtUtc, "2000-01-01T00:00:00.000Z");
+      assert.deepEqual(published.manifest.discoveries, { source: "fixture" });
+      assert.equal(published.manifest.unapprovedBuildField, undefined);
+
+      await assert.rejects(
+        publishClientVersion({ analysisRoot, input: secondInput, toolVersion: "1.0.0", build: buildFixture }),
+        (error) => error instanceof ClientAnalysisVersionConflictError
+          && error.code === "CLIENT_ANALYSIS_VERSION_CONFLICT"
+      );
+    } finally {
+      await Promise.all([
+        fs.rm(firstRoot, { recursive: true, force: true }),
+        fs.rm(secondRoot, { recursive: true, force: true })
+      ]);
+    }
+  });
+});
+
+test("cleans an incomplete copied version and preserves latest when the EPERM fallback copy fails", async () => {
+  const fixtureRoot = await createFixtureRoot();
+  await withTempDir(async (analysisRoot) => {
+    try {
+      const input = await readClientInput({ rootDir: fixtureRoot });
+      const versionDir = path.join(analysisRoot, "versions", input.appVersion);
+      const latestPath = path.join(analysisRoot, "latest.json");
+      const latestBefore = '{"appVersion":"previous"}\n';
+      await fs.writeFile(latestPath, latestBefore);
+
+      await assert.rejects(
+        publishClientVersion({
+          analysisRoot,
+          input,
+          toolVersion: "1.0.0",
+          build: buildFixture,
+          fileOps: {
+            rename: async (sourcePath, destinationPath) => {
+              if (destinationPath === versionDir) {
+                const error = new Error("simulated directory rename denial");
+                error.code = "EPERM";
+                throw error;
+              }
+              return fs.rename(sourcePath, destinationPath);
+            },
+            cp: async () => {
+              await assert.rejects(fs.stat(path.join(versionDir, "manifest.json")), { code: "ENOENT" });
+              throw new Error("simulated fallback copy failure");
+            }
+          }
+        }),
+        /simulated fallback copy failure/
+      );
+
+      assert.equal(await fs.readFile(latestPath, "utf8"), latestBefore);
+      await assert.rejects(fs.stat(versionDir), { code: "ENOENT" });
+      await assert.rejects(fs.stat(path.join(versionDir, "manifest.json")), { code: "ENOENT" });
+      assert.deepEqual(await fs.readdir(path.join(analysisRoot, "versions")), []);
+    } finally {
+      await fs.rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+test("does not copy when the version directory rename fails with a non-EPERM error", async () => {
+  const fixtureRoot = await createFixtureRoot();
+  await withTempDir(async (analysisRoot) => {
+    try {
+      const input = await readClientInput({ rootDir: fixtureRoot });
+      const versionDir = path.join(analysisRoot, "versions", input.appVersion);
+      let copyCalls = 0;
+      await assert.rejects(
+        publishClientVersion({
+          analysisRoot,
+          input,
+          toolVersion: "1.0.0",
+          build: buildFixture,
+          fileOps: {
+            rename: async (sourcePath, destinationPath) => {
+              if (destinationPath === versionDir) {
+                const error = new Error("simulated non-EPERM rename failure");
+                error.code = "EACCES";
+                throw error;
+              }
+              return fs.rename(sourcePath, destinationPath);
+            },
+            cp: async (...args) => {
+              copyCalls += 1;
+              return fs.cp(...args);
+            }
+          }
+        }),
+        (error) => error?.code === "EACCES"
+      );
+
+      assert.equal(copyCalls, 0);
+      await assert.rejects(fs.stat(versionDir), { code: "ENOENT" });
+      await assert.rejects(fs.stat(path.join(analysisRoot, "latest.json")), { code: "ENOENT" });
+    } finally {
+      await fs.rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+test("rejects and cleans a fallback copy that reports success but omits generated files", async () => {
+  const fixtureRoot = await createFixtureRoot();
+  await withTempDir(async (analysisRoot) => {
+    try {
+      const input = await readClientInput({ rootDir: fixtureRoot });
+      const versionDir = path.join(analysisRoot, "versions", input.appVersion);
+      await assert.rejects(
+        publishClientVersion({
+          analysisRoot,
+          input,
+          toolVersion: "1.0.0",
+          build: buildFixture,
+          fileOps: {
+            rename: async (sourcePath, destinationPath) => {
+              if (destinationPath === versionDir) {
+                const error = new Error("simulated directory rename denial");
+                error.code = "EPERM";
+                throw error;
+              }
+              return fs.rename(sourcePath, destinationPath);
+            },
+            cp: async (sourcePath, destinationPath) => {
+              assert.equal(path.basename(sourcePath), "generated");
+              await fs.mkdir(destinationPath);
+            }
+          }
+        }),
+        /fallback copy is incomplete/
+      );
+
+      await assert.rejects(fs.stat(versionDir), { code: "ENOENT" });
+      await assert.rejects(fs.stat(path.join(analysisRoot, "latest.json")), { code: "ENOENT" });
+      assert.deepEqual(await fs.readdir(path.join(analysisRoot, "versions")), []);
+    } finally {
+      await fs.rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+});

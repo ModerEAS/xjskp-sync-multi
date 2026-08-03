@@ -44,7 +44,10 @@ test("buildProfileStatusSummary extracts dashboard-ready garden and order facts"
             serverText: "区服 726",
           },
           experienceGuard: {
-            thresholdRemainingExp: 2000,
+            thresholdPercent: 0.5,
+            thresholdRemainingExp: 49595,
+            protectionLimitExp: 9869405,
+            remainingToProtectionExp: 7108577,
             known: true,
             blocked: false,
             level: 40,
@@ -52,9 +55,12 @@ test("buildProfileStatusSummary extracts dashboard-ready garden and order facts"
             requiredExp: 9919000,
             remainingExp: 7158172,
             progressPercent: 27.83,
-            reason: "below-threshold",
-            reasonText: "经验保护：当前 27.8%，距离升级 715,8172，收益动作正常",
+            reason: "action-level-check",
+            reasonText: "经验保护（0.5%门槛）：当前 27.8%，距离升级 715,8172，距保护线 710,8577，收益动作正常，执行前按预测经验上界复核",
           },
+        },
+        pearl: {
+          hireItemCount: 24,
         },
         automationQueue: {
           nextMatureText: "3分48秒",
@@ -97,12 +103,13 @@ test("buildProfileStatusSummary extracts dashboard-ready garden and order facts"
   });
   assert.equal(result.resources.waterDropText, "37/65");
   assert.equal(result.resources.goldText, "490,8430");
+  assert.equal(result.resources.hireItemCountText, 24);
   assert.equal(result.accountLevel.serverIdx, 726);
   assert.equal(result.accountLevel.serverText, "区服 726");
   assert.equal(result.accountLevel.progressText, "276,0828/991,9000（27.8%）");
   assert.equal(result.experienceGuard.blocked, false);
-  assert.equal(result.experienceGuard.thresholdRemainingExp, 2000);
-  assert.equal(result.risk.experienceGuardText, "经验保护：当前 27.8%，距离升级 715,8172，收益动作正常");
+  assert.equal(result.experienceGuard.thresholdRemainingExp, 49595);
+  assert.equal(result.risk.experienceGuardText, "经验保护（0.5%门槛）：当前 27.8%，距离升级 715,8172，距保护线 710,8577，收益动作正常，执行前按预测经验上界复核");
   assert.equal(result.resources.doubleGoldRemainingText, "9分50秒");
   assert.equal(result.queue.length, 2);
   assert.equal(result.queue[1].state, "pending");
@@ -132,6 +139,7 @@ test("buildProfileStatusSummary reports missing status without throwing", () => 
   assert.equal(result.ok, false);
   assert.equal(result.reason, "garden-status-not-found");
   assert.equal(result.land.total, null);
+  assert.equal(result.resources.hireItemCountText, "-");
   assert.equal(result.queue.length, 0);
 });
 
@@ -187,38 +195,46 @@ test("buildProfileStatusSummary exposes experience guard stop risk", () => {
         cycle: 8,
         step: "experienceGuardStop",
         experienceGuard: {
-          thresholdRemainingExp: 2000,
+          thresholdPercent: 0.5,
+          thresholdRemainingExp: 50000,
+          protectionLimitExp: 9950000,
+          remainingToProtectionExp: 0,
+          thresholdReached: true,
           known: true,
           blocked: true,
           level: 40,
-          currentExp: 8500000,
-          requiredExp: 8502000,
-          remainingExp: 2000,
-          progressPercent: 99.98,
-          reason: "remaining-exp-threshold",
-          reasonText: "经验保护：当前 100.0%，距离升级 2000，已停止收益类自动任务",
+          currentExp: 9950000,
+          requiredExp: 10000000,
+          remainingExp: 50000,
+          progressPercent: 99.5,
+          reason: "experience-protection-boundary",
+          reasonText: "经验保护（0.5%门槛）：当前 99.5%，距离升级 5,0000，距保护线 0，已到0.5%保护线，已停止收益类自动任务",
         },
         summary: {
           totalLand: 60,
           cycleErrorCount: 0,
-          loopError: "经验保护：当前 100.0%，距离升级 2000，已停止收益类自动任务",
+          loopError: "经验保护（0.5%门槛）：当前 99.5%，距离升级 5,0000，距保护线 0，已到0.5%保护线，已停止收益类自动任务",
           experienceGuard: {
-            thresholdRemainingExp: 2000,
+            thresholdPercent: 0.5,
+            thresholdRemainingExp: 50000,
+            protectionLimitExp: 9950000,
+            remainingToProtectionExp: 0,
+            thresholdReached: true,
             known: true,
             blocked: true,
             level: 40,
-            currentExp: 8500000,
-            requiredExp: 8502000,
-            remainingExp: 2000,
-            progressPercent: 99.98,
-            reason: "remaining-exp-threshold",
-            reasonText: "经验保护：当前 100.0%，距离升级 2000，已停止收益类自动任务",
+            currentExp: 9950000,
+            requiredExp: 10000000,
+            remainingExp: 50000,
+            progressPercent: 99.5,
+            reason: "experience-protection-boundary",
+            reasonText: "经验保护（0.5%门槛）：当前 99.5%，距离升级 5,0000，距保护线 0，已到0.5%保护线，已停止收益类自动任务",
           },
           automationStopped: {
             stopped: true,
             reason: "experience-guard",
             category: "experience-guard",
-            message: "经验保护：当前 100.0%，距离升级 2000，已停止收益类自动任务",
+            message: "经验保护（0.5%门槛）：当前 99.5%，距离升级 5,0000，距保护线 0，已到0.5%保护线，已停止收益类自动任务",
             stoppedAt: "2026-07-06 16:00:00",
             exitCode: 43,
           },

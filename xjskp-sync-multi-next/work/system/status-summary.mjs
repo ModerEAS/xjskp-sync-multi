@@ -45,6 +45,7 @@ export function buildProfileStatusSummary({
       satinSilkText: summary.satinSilkText || "-",
       buildingMaterialText: summary.buildingMaterialText || "-",
       yuanbaoText: summary.yuanbaoText || "-",
+      hireItemCountText: garden?.pearl?.hireItemCount ?? "-",
       doubleGoldRemainingText: summary.doubleGoldRemainingText || "-",
     },
     accountLevel: formatAccountLevelSummary(summary.accountLevel || garden?.accountLevel || null),

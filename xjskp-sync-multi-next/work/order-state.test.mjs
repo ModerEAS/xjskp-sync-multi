@@ -5,6 +5,8 @@ import {
   getAutoSubmitCustomerOrderActions,
   getAutoSubmitOrderActions,
   getAutoSubmitPalaceOrderActions,
+  loadOrderFlowerConfig,
+  markOrdinaryResidentOrderRefill,
   summarizeFlowerArtInventory,
   summarizeOrderCustomerStatus,
   summarizeOrderFlowerStatus,
@@ -329,6 +331,67 @@ test("summarizeOrderFlowerStatus reports finishable and video orders", () => {
   assert.equal(status.decorate.isVideo, true);
 });
 
+test("ordinary resident submission keeps a config-backed refill countdown placeholder", () => {
+  const config = loadOrderFlowerConfig();
+  const sync = {
+    orderFlowerTot: {
+      orderFlower: {
+        orderMap: {
+          1: {
+            boxId: 1,
+            flowers: [[23001, 2]],
+            isVideo: 0,
+            cdTime: "2026-06-16T01:00:00.000Z",
+          },
+          2: {
+            boxId: 2,
+            flowers: [],
+            isVideo: 1,
+            cdTime: "2026-06-16T01:00:00.000Z",
+          },
+        },
+      },
+    },
+  };
+
+  const marked = markOrdinaryResidentOrderRefill(sync, 1, {
+    nowMs: NOW,
+    cooldownSeconds: config.orderCdSeconds,
+  });
+  const status = summarizeOrderFlowerStatus(marked, { nowMs: NOW + 2_000 });
+  const refill = status.ordinary.orders.find((order) => order.boxId === 1);
+
+  assert.equal(config.orderCdSeconds, 42);
+  assert.equal(status.ordinary.total, 2);
+  assert.equal(refill.refillPending, true);
+  assert.equal(refill.status, "refill-cooldown");
+  assert.equal(refill.statusText, "等待服务端补位");
+  assert.equal(refill.remainingMs, 40_000);
+  assert.equal(refill.remainingText, "0分40秒");
+  assert.equal(refill.canFinish, false);
+  assert.equal(marked.orderFlowerTot.orderFlower.orderMap[2].isVideo, 1);
+  assert.equal(sync.orderFlowerTot.orderFlower.orderMap[1].__refillPending, undefined);
+});
+
+test("ordinary resident refill placeholder remains explicit after its countdown expires", () => {
+  const marked = markOrdinaryResidentOrderRefill({
+    orderFlower: {
+      orderMap: {
+        1: { boxId: 1, flowers: [[23001, 2]] },
+      },
+    },
+  }, 1, {
+    nowMs: NOW,
+    cooldownSeconds: 42,
+  });
+
+  const status = summarizeOrderFlowerStatus(marked, { nowMs: NOW + 43_000 });
+  assert.equal(status.ordinary.orders[0].status, "refill-pending");
+  assert.equal(status.ordinary.orders[0].remainingMs, 0);
+  assert.equal(status.ordinary.orders[0].remainingText, "等待服务端");
+  assert.equal(status.ordinary.orders[0].refillPending, true);
+});
+
 test("summarizeOrderFlowerStatus uses home popup daily counts before order finishCnt", () => {
   const sync = {
     $usrTot: {
@@ -500,6 +563,42 @@ test("summarizeOrderFlowerStatus pauses satin and decorate at resident board tri
     assert.equal(status.decorate.canFinish, false);
     assert.deepEqual(getAutoSubmitOrderActions(status), []);
   }
+});
+
+test("summarizeOrderFlowerStatus reports video orders before resident board stop reasons", () => {
+  const sync = {
+    $usrTot: {
+      data: { bag: { 23001: 99 } },
+      cntMap: {
+        105: { type: 105, tdyCnt: 42 },
+        109: { type: 109, tdyCnt: 4 },
+        116: { type: 116, tdyCnt: 5 },
+      },
+    },
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: {
+          flowers: [[23001, 3]],
+          isVideo: 1,
+          cdTime: "2026-06-16T01:00:00.000Z",
+        },
+        orderDecorate: {
+          flowers: [[23001, 3]],
+          isVideo: 1,
+          cdTime: "2026-06-16T01:00:00.000Z",
+        },
+      },
+    },
+  };
+
+  const status = summarizeOrderFlowerStatus(sync, { nowMs: NOW });
+
+  assert.equal(status.residentBoard.completedCount, 49);
+  assert.equal(status.residentBoard.pauseSpecialOrders, true);
+  assert.equal(status.satin.status, "video");
+  assert.equal(status.satin.statusText, "视频订单");
+  assert.equal(status.decorate.status, "video");
+  assert.equal(status.decorate.statusText, "视频订单");
 });
 
 function syncAtResidentTotal(total, doubleGoldRemainingMs = null) {
@@ -913,6 +1012,235 @@ test("getAutoSubmitOrderActions submits ordinary resident orders only under resi
   }).filter((action) => action.kind === "ordinary").length, 2);
 });
 
+test("historical team experience decision can allow exactly one 49/99 crossing action", () => {
+  const orderStatus = {
+    residentBoard: {
+      completedCount: 49,
+      teamOrderReady: false,
+      teamOrderTriggerDecisionReady: true,
+    },
+    satin: {
+      canFinish: true,
+      isVideo: false,
+    },
+    decorate: {
+      canFinish: true,
+      isVideo: false,
+    },
+    ordinary: {
+      orders: [],
+    },
+  };
+  const decisions = [];
+  const actions = getAutoSubmitOrderActions(orderStatus, {
+    teamOrderCapability: {
+      requiresExperienceTriggerDecision: true,
+      evaluateTrigger(action) {
+        const decision = {
+          blocked: false,
+          teamOrderGuardExp: 10_000,
+          requiredExperienceSpace: 10_500,
+          reason: "historical-experience-space-available",
+        };
+        decisions.push({ action, decision });
+        return decision;
+      },
+    },
+  });
+
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].kind, "satin");
+  assert.equal(actions[0].residentBoardTotalBefore, 49);
+  assert.equal(actions[0].residentBoardTotalAfter, 50);
+  assert.equal(actions[0].teamTriggerDecision.blocked, false);
+  assert.equal(decisions.length, 1);
+});
+
+test("historical team experience decision receives finishable orders from the real status summary", () => {
+  for (const total of [49, 99]) {
+    const decisions = [];
+    const capability = {
+      ready: true,
+      realValidated: false,
+      teamOrderTriggerProtectionEnabled: false,
+      requiresExperienceTriggerDecision: true,
+      evaluateTrigger(action) {
+        decisions.push(action);
+        return {
+          blocked: false,
+          coldStartBypass: false,
+          teamOrderGuardExp: 10_000,
+          requiredExperienceSpace: 10_500,
+          reason: "historical-experience-space-available",
+        };
+      },
+    };
+    const status = summarizeOrderFlowerStatus(
+      syncAtResidentTotal(total, 180_001),
+      {
+        nowMs: NOW,
+        nameMap: { 23001: "Flower" },
+        teamOrderCapability: capability,
+      },
+    );
+    const actions = getAutoSubmitOrderActions(status, {
+      teamOrderCapability: capability,
+    });
+
+    assert.equal(status.residentBoard.completedCount, total);
+    assert.equal(status.residentBoard.teamOrderReady, false);
+    assert.equal(status.residentBoard.pauseSpecialOrders, false);
+    assert.equal(status.satin.canFinish, true);
+    assert.equal(status.decorate.canFinish, true);
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0].residentBoardTotalBefore, total);
+    assert.equal(actions[0].residentBoardTotalAfter, total + 1);
+    assert.equal(actions[0].teamTriggerDecision.blocked, false);
+    assert.equal(decisions.length, 1);
+  }
+});
+
+test("no-history cold start receives an exact trigger decision from the real status summary", () => {
+  const decisions = [];
+  const capability = {
+    ready: true,
+    realValidated: false,
+    teamOrderTriggerProtectionEnabled: false,
+    requiresExperienceTriggerDecision: false,
+    evaluateTrigger(action) {
+      decisions.push(action);
+      return {
+        blocked: false,
+        coldStartBypass: true,
+        reason: "cold-start-user-authorized",
+        teamOrderReservationId: "team-exp-cold-start",
+      };
+    },
+  };
+  const status = summarizeOrderFlowerStatus(
+    syncAtResidentTotal(49, 180_001),
+    {
+      nowMs: NOW,
+      nameMap: { 23001: "Flower" },
+      teamOrderCapability: capability,
+    },
+  );
+  const actions = getAutoSubmitOrderActions(status, {
+    teamOrderCapability: capability,
+  });
+
+  assert.equal(status.residentBoard.teamOrderReady, true);
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].residentBoardTotalBefore, 49);
+  assert.equal(actions[0].residentBoardTotalAfter, 50);
+  assert.equal(actions[0].teamTriggerDecision.coldStartBypass, true);
+  assert.equal(
+    actions[0].teamTriggerDecision.teamOrderReservationId,
+    "team-exp-cold-start",
+  );
+  assert.equal(decisions.length, 1);
+});
+
+test("historical team experience decision can dynamically keep the real status summary at 49/99", () => {
+  let decisionCount = 0;
+  const capability = {
+    ready: true,
+    realValidated: false,
+    teamOrderTriggerProtectionEnabled: false,
+    requiresExperienceTriggerDecision: true,
+    evaluateTrigger() {
+      decisionCount += 1;
+      return {
+        blocked: true,
+        forceTriggerProtectionEnabled: true,
+        reason: "insufficient-experience-space",
+      };
+    },
+  };
+  const status = summarizeOrderFlowerStatus(
+    syncAtResidentTotal(99, 180_001),
+    {
+      nowMs: NOW,
+      nameMap: { 23001: "Flower" },
+      teamOrderCapability: capability,
+    },
+  );
+
+  assert.equal(status.residentBoard.pauseSpecialOrders, false);
+  assert.equal(status.satin.canFinish, true);
+  assert.deepEqual(getAutoSubmitOrderActions(status, {
+    teamOrderCapability: capability,
+  }), []);
+  assert.equal(decisionCount, 2);
+});
+
+test("historical team experience decision cannot bypass the three-minute double-gold gate", () => {
+  for (const remainingMs of [null, 180_000]) {
+    let decisionCount = 0;
+    const capability = {
+      ready: true,
+      realValidated: false,
+      teamOrderTriggerProtectionEnabled: false,
+      requiresExperienceTriggerDecision: true,
+      evaluateTrigger() {
+        decisionCount += 1;
+        return {
+          blocked: false,
+          reason: "historical-experience-space-available",
+        };
+      },
+    };
+    const status = summarizeOrderFlowerStatus(
+      syncAtResidentTotal(99, remainingMs),
+      {
+        nowMs: NOW,
+        nameMap: { 23001: "Flower" },
+        teamOrderCapability: capability,
+      },
+    );
+
+    assert.equal(status.residentBoard.teamOrderDoubleGoldReady, false);
+    assert.equal(status.residentBoard.pauseSpecialOrders, true);
+    assert.equal(status.satin.canFinish, false);
+    assert.deepEqual(getAutoSubmitOrderActions(status, {
+      teamOrderCapability: capability,
+    }), []);
+    assert.equal(decisionCount, 0);
+  }
+});
+
+test("historical team experience decision forces the 49/99 stop when space is insufficient", () => {
+  const orderStatus = {
+    residentBoard: {
+      completedCount: 99,
+      teamOrderReady: false,
+      teamOrderTriggerDecisionReady: true,
+    },
+    satin: {
+      canFinish: true,
+      isVideo: false,
+    },
+    decorate: {
+      canFinish: false,
+      isVideo: false,
+    },
+    ordinary: {
+      orders: [],
+    },
+  };
+
+  assert.deepEqual(getAutoSubmitOrderActions(orderStatus, {
+    teamOrderCapability: {
+      requiresExperienceTriggerDecision: true,
+      evaluateTrigger: () => ({
+        blocked: true,
+        forceTriggerProtectionEnabled: true,
+        reason: "insufficient-experience-space",
+      }),
+    },
+  }), []);
+});
+
 test("getAutoSubmitOrderActions submits ordinary resident orders under unfinished level-up main task gate only when enabled", () => {
   const status = summarizeOrderFlowerStatus({
     $usrTot: {
@@ -1005,6 +1333,22 @@ test("getAutoSubmitOrderActions submits ordinary resident orders under unfinishe
       dailyLimitReached: false,
     },
   }, { mainTaskStatus }), []);
+
+  assert.deepEqual(getAutoSubmitOrderActions({
+    ...status,
+    satin: {
+      ...status.satin,
+      dailyLimitReached: false,
+    },
+    decorate: {
+      ...status.decorate,
+      dailyLimitReached: false,
+    },
+  }, {
+    mainTaskStatus,
+    allowLevelUpOrdinaryResidentOrders: true,
+    bypassSpecialOrderDailyLimit: true,
+  }).map((action) => action.boxId), [201, 204, 205]);
 
   assert.deepEqual(getAutoSubmitOrderActions(status, {
     mainTaskStatus: {

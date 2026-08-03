@@ -51,16 +51,93 @@ test("system UI renders an account-scoped 49/99 protection switch with confirmat
   assert.match(app, /rollbackProfileSettingsUpdate/);
 });
 
-test("system UI prefers account-scoped in-memory team-order progress over unfinished archive files", async () => {
-  const app = await readFile("work/system/public/app.js", "utf8");
+test("system UI renders account-scoped yuanbao renewal protection with paid authorization confirmation and rollback", async () => {
+  const [app, styles] = await Promise.all([
+    readFile("work/system/public/app.js", "utf8"),
+    readFile("work/system/public/styles.css", "utf8"),
+  ]);
 
-  assert.match(app, /teamOrderStatus/);
+  assert.match(app, /teamOrderPaidRenewProtectionEnabled/);
+  assert.match(app, /teamOrderPaidRenewProtectionToggle/);
+  assert.match(app, /元宝续次数保护/);
+  assert.match(
+    app,
+    /profile\?\.settings\?\.teamOrderPaidRenewProtectionEnabled !== false/,
+  );
+  assert.match(app, /已保护，不会自动消费元宝续次数/);
+  assert.match(app, /当前每个自然触发的组团最多消费 60 元宝续开 1 次/);
+  assert.match(
+    app,
+    /confirm\("关闭元宝续次数保护？这是按自然触发持续生效的付费授权；当前每次最多消费 60 元宝续开 1 次。每天可能在第 50\/100 单触发两次，若都有续开机会，当日最多可能消费 120 元宝。"\)/,
+  );
+  assert.match(
+    app,
+    /updateProfileSettings\(\s*\{\s*teamOrderPaidRenewProtectionEnabled/s,
+  );
+  assert.match(app, /rollbackProfileSettingsUpdate/);
+  assert.match(
+    styles,
+    /\.team-order-protection-control\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s,
+  );
+  assert.match(
+    styles,
+    /@media \(max-width:\s*720px\)[\s\S]*?\.team-order-protection-control\s*\{[^}]*grid-template-columns:\s*1fr/s,
+  );
+});
+
+test("system UI exposes usable material shop time and inclusive yuanbao threshold controls", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+  const styles = await readFile("work/system/public/styles.css", "utf8");
+
+  assert.match(app, /function renderMaterialShopQueueCard\(/);
+  assert.match(app, /materialShopMidnightRefreshToggle/);
+  assert.match(app, /materialShopRefreshWindowStartInput/);
+  assert.match(app, /materialShopRefreshMaxCostSelect/);
+  assert.match(app, /materialShopMidnightRefreshEnabled/);
+  assert.match(app, /materialShopRefreshWindowStart/);
+  assert.match(app, /materialShopRefreshMaxCostYuanbao/);
+  assert.match(app, /\[0, 1, 2, 4, 8, 12, 16\]/);
+  assert.match(app, /包含所选值/);
+  assert.match(styles, /\.queue-switch input\[type="time"\][\s\S]*?width:\s*112px/s);
+  assert.match(styles, /\.queue-switch select[\s\S]*?height:\s*32px/s);
+  assert.match(styles, /\.queue-matrix\s*{[^}]*grid-auto-rows:\s*max-content/s);
+  assert.match(
+    app,
+    /updateProfileSettings\(\s*\{\s*materialShopMidnightRefreshEnabled/s,
+  );
+  assert.match(
+    app,
+    /updateProfileSettings\(\s*\{\s*materialShopRefreshMaxCostYuanbao/s,
+  );
+});
+
+test("system UI renders a seven-day completed team-order grid without archive pagination", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+  const index = await readFile("work/system/public/index.html", "utf8");
+  const styles = await readFile("work/system/public/styles.css", "utf8");
+
+  assert.match(app, /getRecentCompletedTeamOrderGroups/);
+  assert.match(app, /fetchRecentTeamOrders/);
+  assert.match(app, /TEAM_ORDER_FETCH_PAGE_SIZE = 50/);
+  assert.match(app, /renderTeamOrderDayGroup/);
   assert.match(app, /submittedCount/);
   assert.match(app, /refreshedCount/);
-  assert.match(app, /errorCount/);
-  assert.match(app, /completedOrderCount/);
-  assert.match(app, /remainingMs/);
-  assert.match(app, /paidRenewSkipped/);
+  assert.match(app, /skippedCount/);
+  assert.match(app, /rewardExp/);
+  assert.match(app, /rewardGold/);
+  assert.match(app, /team-order-card-metric-row actions/);
+  assert.match(app, /team-order-card-metric-row rewards/);
+  assert.match(app, /renderTeamOrderDetailLink/);
+  assert.match(app, />详情<\/a>/);
+  assert.doesNotMatch(index, /teamOrderCurrent|teamOrderRecent/);
+  assert.doesNotMatch(index, /teamOrderPrevButton|teamOrderNextButton/);
+  assert.match(styles, /\.team-order-day-grid\s*{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/s);
+  assert.match(styles, /\.team-order-day-grid\s*{[^}]*align-items:\s*start/s);
+  assert.doesNotMatch(styles, /\.team-order-archive-item\s*{[^}]*min-height:/s);
+  assert.match(styles, /\.team-order-card-metric-row\.actions\s*{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/s);
+  assert.match(styles, /\.team-order-card-metric-row\.rewards\s*{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s);
+  assert.match(styles, /\.team-order-card-metric-row\s*{[^}]*width:\s*100%[^}]*gap:\s*12px/s);
+  assert.match(styles, /\.team-order-card-metric-row\s*>\s*span\s*{[^}]*justify-content:\s*flex-start/s);
 });
 
 test("system UI bootstraps a local session token and retries one invalid token response", async () => {
@@ -96,16 +173,28 @@ test("system UI formats every status resource count with four-digit comma groups
     "satinSilkText",
     "buildingMaterialText",
     "yuanbaoText",
+    "hireItemCountText",
   ]) {
     assert.match(app, new RegExp(`formatWanNumber\\(summary\\?\\.resources\\?\\.${field}\\)`));
   }
+  assert.match(app, /\["雇佣卡",\s*formatWanNumber\(summary\?\.resources\?\.hireItemCountText\)\]/);
 });
 
-test("system UI keeps common automation monitor cards in a desktop 4 plus 3 grid", async () => {
+test("system UI keeps all common automation monitor cards in the desktop grid", async () => {
   const app = await readFile("work/system/public/app.js", "utf8");
   const styles = await readFile("work/system/public/styles.css", "utf8");
 
-  assert.match(app, /common:\s*\[\s*\{ label: "经验保护" \},[\s\S]*\{ label: "水车水滴"[\s\S]*\{ label: "挑水工水滴" \},[\s\S]*\{ label: "土地补种" \},[\s\S]*\{ label: "主线任务"[\s\S]*\{ label: "普通居民订单"[\s\S]*\{ label: "丝绸建材"/);
+  for (const label of [
+    "经验保护",
+    "水车水滴",
+    "挑水工水滴",
+    "土地补种",
+    "主线任务",
+    "普通居民订单",
+    "丝绸建材",
+  ]) {
+    assert.match(app, new RegExp(`common:[\\s\\S]*\\{ label: "${label}"`));
+  }
   assert.match(styles, /\.queue-matrix \.queue-card\s*\{\s*grid-column:\s*span 3;/);
   assert.doesNotMatch(styles, /\.queue-matrix-common \.queue-layout-common-4,[\s\S]*?grid-column:\s*span 6;/);
   assert.doesNotMatch(styles, /\.queue-matrix-secondary \.queue-layout-secondary-5\s*\{[\s\S]*?grid-column:\s*span (?:6|8);/);
@@ -119,12 +208,16 @@ test("system UI refreshes every 5 seconds and renders experience guard controls"
   assert.match(app, /let refreshInFlight = null/);
   assert.match(app, /if \(refreshInFlight\) return refreshInFlight/);
   assert.match(app, /function currentExperienceGuard\(/);
-  assert.match(app, /experienceGuardBlocked/);
-  assert.match(app, /const canRunNow = canOperate && !currentRun && Boolean\(profile\?\.serverIdx\) && !experienceGuardBlocked/);
+  assert.match(app, /const canRunNow = canOperate && !currentRun && Boolean\(profile\?\.serverIdx\)/);
+  assert.match(app, /const canRunOnceNow = canOperate && !currentRun && Boolean\(profile\?\.serverIdx\)/);
+  assert.doesNotMatch(app, /const canRun(?:Once)?Now = [^\n]*!experienceGuardBlocked/);
   assert.match(app, /const canRunOrdersNow = canOperate && !currentRun && Boolean\(profile\?\.serverIdx\)/);
   assert.match(app, /\$\("ordersButton"\)\.disabled = actionPending \|\| !canRunOrdersNow/);
   assert.match(app, /experience-guard/);
   assert.match(app, /经验保护/);
+  assert.match(app, /0\.5%经验保护门槛/);
+  assert.match(app, /有经验动作暂停，无经验动作继续/);
+  assert.doesNotMatch(app, /固定\s*2000/);
   assert.match(styles, /\.account-level-summary span\.experience-guard/);
   assert.match(styles, /\.account-level-summary span\.experience-guard\.blocked/);
 });

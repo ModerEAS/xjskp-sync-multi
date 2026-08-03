@@ -1073,6 +1073,8 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
   const needArt = toNumber(entry?.num, null);
   const haveArt = artId != null ? toNumber(bag[artId] ?? bag[String(artId)]) : null;
   const missingArt = needArt != null && haveArt != null ? Math.max(0, needArt - haveArt) : null;
+  const pendingArtSync = entry?.automationPendingArtSync || null;
+  const pendingArtSyncArtId = toNumber(pendingArtSync?.artId, null);
   const artConfig = artId != null ? flowerArtConfig.arts?.[artId] || flowerArtConfig.arts?.[String(artId)] : null;
   const artActivationKnown = Boolean(flowerArtActivation.known && artId != null);
   const artActivated = artActivationKnown ? flowerArtActivation.activeArtIds.has(artId) : true;
@@ -1126,6 +1128,12 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
     : [];
   const hasUncultivatedFlowers = uncultivatedFlowers.length > 0;
   const canMakeArt = artActivated && !hasEnoughArt && missingArt > 0 && hasRecipe && hasEnoughFlowers;
+  const waitingForArtSync = Boolean(
+    pendingArtSync
+      && artId != null
+      && pendingArtSyncArtId === artId
+      && !hasEnoughArt,
+  );
 
   let status = "ready";
   let statusText = "可提交";
@@ -1152,6 +1160,11 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
     statusText = "可提交";
     actionText = "会提交";
     canFinish = true;
+  } else if (waitingForArtSync) {
+    status = "waiting-art-sync";
+    statusText = "等待花艺库存同步";
+    actionText = "跳过：等待花艺库存同步";
+    canFinish = false;
   } else if (hasUncultivatedFlowers) {
     status = "temporary-out-of-stock";
     statusText = "暂时没货";
@@ -1197,6 +1210,7 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
     artActivated,
     artActivationKnown,
     artActivationSource: flowerArtActivation.sourcePath || null,
+    automationPendingArtSync: pendingArtSync,
     flowerIds: artConfig?.flowerIds || [],
     status,
     statusText,
@@ -1240,8 +1254,9 @@ export function summarizeOrderCustomerStatus(sync, options = {}) {
         ready: 1,
         "make-art-ready": 2,
         "temporary-out-of-stock": 3,
-        "inactive-art": 4,
-        "waiting-double-gold": 5,
+        "waiting-art-sync": 4,
+        "inactive-art": 5,
+        "waiting-double-gold": 6,
       };
       return (priority[a.status] || 9) - (priority[b.status] || 9) || a.npcId - b.npcId;
     });
@@ -1257,6 +1272,7 @@ export function summarizeOrderCustomerStatus(sync, options = {}) {
     total: orders.length,
     readyCount: orders.filter((order) => order.status === "ready").length,
     makeArtReadyCount: orders.filter((order) => order.status === "make-art-ready").length,
+    waitingArtSyncCount: orders.filter((order) => order.status === "waiting-art-sync").length,
     temporaryOutOfStockCount: orders.filter((order) => order.status === "temporary-out-of-stock").length,
     inactiveArtCount: orders.filter((order) => order.status === "inactive-art").length,
     pendingWaitCount,

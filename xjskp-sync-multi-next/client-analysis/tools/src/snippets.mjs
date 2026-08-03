@@ -6,8 +6,8 @@ function sha256(content) {
   return createHash("sha256").update(content).digest("hex");
 }
 
-export function createSnippet({ source, entry }) {
-  const content = source.slice(entry.start, entry.end);
+export function createSnippet({ source, sourceBytes = Buffer.from(source, "utf8"), entry }) {
+  const content = sourceBytes.subarray(entry.start, entry.end).toString("utf8");
   const hash = sha256(content);
   return {
     ...entry,
@@ -19,9 +19,10 @@ export function createSnippet({ source, entry }) {
 
 export async function writeSnippets({ snippetsDir, source, entries }) {
   await mkdir(snippetsDir, { recursive: true });
+  const sourceBytes = Buffer.from(source, "utf8");
   const byFileName = new Map();
   const index = entries.map((entry) => {
-    const snippet = createSnippet({ source, entry });
+    const snippet = createSnippet({ source, sourceBytes, entry });
     byFileName.set(snippet.fileName, snippet.content);
     return {
       name: snippet.name,

@@ -18,10 +18,10 @@ import {
   TEAM_ORDER_UI_TIMINGS,
 } from "./team-order-runner.mjs";
 
-function syncWithTeam(orderTeam, bag = {}) {
+function syncWithTeam(orderTeam, bag = {}, usrData = {}) {
   return {
     orderTeamTot: { orderTeam },
-    $usrTot: { data: { id: "u1", bag } },
+    $usrTot: { data: { id: "u1", ...usrData, bag } },
   };
 }
 
@@ -34,6 +34,7 @@ function fixtureRunnerConfig() {
     durationSeconds: 50,
     maxOrderNum: 160,
     refreshPerSecond: 4,
+    paidRenewCost: [1, 60],
     rewardBase: [[2, 8_000], [11, 10_000]],
     orders: new Map(
       Array.from({ length: 160 }, (_, index) => [
@@ -175,6 +176,7 @@ function activeOrder({
   orderNum = 1,
   flowerId = 23_001,
   bag = { 23_001: 15 },
+  dmd = null,
   ...orderFields
 } = {}) {
   return syncWithTeam(
@@ -187,6 +189,7 @@ function activeOrder({
       ...orderFields,
     },
     bag,
+    dmd == null ? {} : { dmd },
   );
 }
 
@@ -211,7 +214,12 @@ async function withTempDir(prefix, run) {
   try {
     return await run(dir);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, {
+      recursive: true,
+      force: true,
+      maxRetries: 3,
+      retryDelay: 25,
+    });
   }
 }
 
@@ -483,7 +491,7 @@ test("separate status 1 challenges derive different archives from confirmed serv
   );
 });
 
-test("experience guard stores a pending free order once instead of accepting it", async () => {
+test("an admitted team order ignores the legacy experience guard and completes", async () => {
   const requests = [];
   const { runner, archive } = createFixtureRunner({
     getExperienceGuard: () => ({
@@ -492,11 +500,15 @@ test("experience guard stores a pending free order once instead of accepting it"
     }),
     request: async (iface, args) => {
       requests.push({ iface, args });
-      return response(syncWithTeam({
-        status: 1,
-        startTime: 7_000,
-        activeTime: 7_125,
-      }));
+      if (iface === TEAM_ORDER_IFACES.takeOrder) {
+        return response(activeOrder({
+          status: 3,
+          startTime: 7_000,
+          activeTime: 7_125,
+        }));
+      }
+      assert.equal(iface, TEAM_ORDER_IFACES.recvRwd);
+      return response(syncWithTeam({ status: 0 }));
     },
   });
 
@@ -509,18 +521,18 @@ test("experience guard stores a pending free order once instead of accepting it"
     config: fixtureRunnerConfig(),
   });
 
-  assert.deepEqual(requests, [{
-    iface: TEAM_ORDER_IFACES.storeOrder,
-    args: {},
-  }]);
-  assert.equal(result.finalReason, "experience-guard");
+  assert.deepEqual(requests.map(({ iface }) => iface), [
+    TEAM_ORDER_IFACES.takeOrder,
+    TEAM_ORDER_IFACES.recvRwd,
+  ]);
+  assert.equal(result.finalReason, "server-ended");
   assert.equal(
     archive.append.filter((event) => event.action === "store").length,
-    1,
+    0,
   );
 });
 
-test("experience guard stores at most once across handles for the same challenge", async () => {
+test("legacy experience guard never stores or interrupts the same admitted challenge", async () => {
   const requests = [];
   const pendingChallenge = syncWithTeam({
     status: 1,
@@ -548,12 +560,13 @@ test("experience guard stores at most once across handles for the same challenge
     config: fixtureRunnerConfig(),
   });
 
-  assert.equal(first.finalReason, "experience-guard");
-  assert.equal(second.finalReason, "experience-guard");
-  assert.deepEqual(requests, [{
-    iface: TEAM_ORDER_IFACES.storeOrder,
-    args: {},
-  }]);
+  assert.equal(first.finalReason, "accept-unconfirmed");
+  assert.equal(second.finalReason, "accept-unconfirmed");
+  assert.deepEqual(requests.map(({ iface }) => iface), [
+    TEAM_ORDER_IFACES.takeOrder,
+    TEAM_ORDER_IFACES.takeOrder,
+  ]);
+  assert.equal(requests.some(({ iface }) => iface === TEAM_ORDER_IFACES.storeOrder), false);
 });
 
 test("status 3 settles once and an unknown response is confirmed by refreshTruth", async () => {
@@ -640,6 +653,115 @@ test("status 3 keeps unknown and already-received settlement unconfirmed when tr
       mode === "unknown" ? "settlement-unconfirmed" : "server-rejected",
     );
   }
+});
+
+test("protected flowers refresh instead of submit even with enough stock", async () => {
+  const cases = [
+    { flowerId: 23_001, flowerName: "曼珠沙华" },
+    { flowerId: 23_002, flowerName: "伯利恒之星" },
+  ];
+
+  for (const { flowerId, flowerName } of cases) {
+    const calls = [];
+    const fixture = createFixtureRunner({
+      request: async (iface) => {
+        calls.push(iface);
+        if (
+          iface === TEAM_ORDER_IFACES.refreshOrder
+          || iface === TEAM_ORDER_IFACES.submitOrder
+        ) {
+          return response(activeOrder({
+            status: 3,
+            flowerId,
+            bag: { [flowerId]: 15 },
+          }));
+        }
+        return response(syncWithTeam({ status: 0 }));
+      },
+    });
+
+    const result = await fixture.runner.handle(activeOrder({
+      flowerId,
+      bag: { [flowerId]: 15 },
+    }), {
+      trigger: "protected-flower",
+      config: fixtureRunnerConfig(),
+      flowerNames: { [flowerId]: flowerName },
+    });
+
+    assert.deepEqual(calls, [
+      TEAM_ORDER_IFACES.refreshOrder,
+      TEAM_ORDER_IFACES.recvRwd,
+    ], flowerName);
+    assert.equal(result.submittedCount, 0, flowerName);
+    assert.equal(result.refreshedCount, 1, flowerName);
+    assert.equal(
+      fixture.archive.append.some((event) => (
+        event.action === "protected-flower"
+        && event.status === "skipped"
+        && event.flowerName === flowerName
+      )),
+      true,
+      flowerName,
+    );
+    assert.equal(
+      fixture.archive.append.some((event) => event.action === "inventory-shortage"),
+      false,
+      flowerName,
+    );
+  }
+});
+
+test("consecutive protected flowers keep refreshing without inventory-shortage telemetry", async () => {
+  const calls = [];
+  let refreshCount = 0;
+  const fixture = createFixtureRunner({
+    request: async (iface) => {
+      calls.push(iface);
+      if (iface === TEAM_ORDER_IFACES.refreshOrder) {
+        refreshCount += 1;
+        return response(activeOrder({
+          status: refreshCount === 2 ? 3 : 2,
+          flowerId: 23_002,
+          bag: { 23_002: 15 },
+        }));
+      }
+      if (iface === TEAM_ORDER_IFACES.submitOrder) {
+        return response(activeOrder({ status: 3, flowerId: 23_002 }));
+      }
+      return response(syncWithTeam({ status: 0 }));
+    },
+  });
+
+  const result = await fixture.runner.handle(activeOrder({
+    flowerId: 23_001,
+    bag: { 23_001: 0 },
+  }), {
+    trigger: "protected-flower-consecutive",
+    config: fixtureRunnerConfig(),
+    flowerNames: {
+      23_001: "曼珠沙华",
+      23_002: "伯利恒之星",
+    },
+  });
+
+  assert.deepEqual(calls, [
+    TEAM_ORDER_IFACES.refreshOrder,
+    TEAM_ORDER_IFACES.refreshOrder,
+    TEAM_ORDER_IFACES.recvRwd,
+  ]);
+  assert.equal(result.submittedCount, 0);
+  assert.equal(result.refreshedCount, 2);
+  assert.equal(
+    fixture.archive.append.filter(
+      (event) => event.action === "protected-flower",
+    ).length,
+    2,
+  );
+  assert.equal(
+    fixture.archive.append.some((event) => event.action === "inventory-shortage"),
+    false,
+  );
 });
 
 test("active challenge submits enough stock, refreshes shortage, and settles serially", async () => {
@@ -1797,26 +1919,31 @@ test("unknown status degrades only this feature and records a failure", async ()
   assert.equal(archive.append.at(-1).action, "failure");
 });
 
-test("experience guard prevents active submit and pending reward without retry", async () => {
+test("active team submit and pending reward ignore ordinary experience guard", async () => {
   let requestCount = 0;
+  let guardChecks = 0;
   for (const syncValue of [activeOrder(), syncWithTeam({ status: 3 })]) {
     const { runner } = createFixtureRunner({
-      getExperienceGuard: () => ({
-        blocked: true,
-        reasonText: "experience threshold",
-      }),
+      getExperienceGuard: () => {
+        guardChecks += 1;
+        return {
+          blocked: true,
+          reasonText: "experience threshold",
+        };
+      },
       request: async () => {
         requestCount += 1;
-        return response({});
+        return response(syncWithTeam({ status: 0 }));
       },
     });
     const result = await runner.handle(syncValue, {
       trigger: "startup",
       config: fixtureRunnerConfig(),
     });
-    assert.equal(result.finalReason, "experience-guard");
+    assert.notEqual(result.finalReason, "experience-guard");
   }
-  assert.equal(requestCount, 0);
+  assert.equal(requestCount, 2);
+  assert.equal(guardChecks, 0);
 });
 
 test("archive receives each business event and always finishes then flushes", async () => {
@@ -2387,6 +2514,198 @@ test("ordinary submit rejection refreshes truth and continues without a hot loop
   );
 });
 
+test("confirmed submit deducts sparse inventory before the same flower appears again", async () => {
+  const config = fixtureRunnerConfig();
+  config.orders.set(1, {
+    orderNum: 1,
+    flowerNum: 60,
+    magnification: 100,
+  });
+  config.orders.set(2, {
+    orderNum: 2,
+    flowerNum: 80,
+    magnification: 100,
+  });
+  const requests = [];
+  const { runner, archive } = createFixtureRunner({
+    request: async (iface) => {
+      requests.push(iface);
+      if (iface === TEAM_ORDER_IFACES.submitOrder) {
+        return response(activeOrder({
+          orderNum: 2,
+          flowerId: 23_090,
+          bag: {},
+        }));
+      }
+      if (iface === TEAM_ORDER_IFACES.refreshOrder) {
+        return response(activeOrder({
+          status: 3,
+          orderNum: 2,
+          flowerId: 23_090,
+          bag: {},
+        }));
+      }
+      return response(syncWithTeam({ status: 0 }));
+    },
+  });
+
+  const result = await runner.handle(activeOrder({
+    flowerId: 23_090,
+    bag: { 23_090: 109 },
+  }), {
+    trigger: "same-flower-sparse-inventory",
+    config,
+  });
+
+  assert.equal(result.finalReason, "server-ended");
+  assert.deepEqual(requests, [
+    TEAM_ORDER_IFACES.submitOrder,
+    TEAM_ORDER_IFACES.refreshOrder,
+    TEAM_ORDER_IFACES.recvRwd,
+  ]);
+  const submitted = archive.append.find((event) => event.action === "submit");
+  const shortage = archive.append.find(
+    (event) => event.action === "inventory-shortage",
+  );
+  assert.equal(submitted.inventoryBefore, 109);
+  assert.equal(submitted.inventoryAfter, 49);
+  assert.equal(shortage.inventoryBefore, 49);
+  assert.equal(shortage.need, 80);
+});
+
+test("sparse inventory deduction survives intervening orders before the flower repeats", async () => {
+  const config = fixtureRunnerConfig();
+  config.orders.set(36, {
+    orderNum: 36,
+    flowerNum: 45,
+    magnification: 100,
+  });
+  config.orders.set(43, {
+    orderNum: 43,
+    flowerNum: 60,
+    magnification: 100,
+  });
+  let submitCount = 0;
+  const requests = [];
+  const { runner, archive } = createFixtureRunner({
+    request: async (iface) => {
+      requests.push(iface);
+      if (iface === TEAM_ORDER_IFACES.submitOrder) {
+        submitCount += 1;
+        if (submitCount === 1) {
+          return response(activeOrder({
+            orderNum: 37,
+            flowerId: 23_001,
+            bag: {},
+          }));
+        }
+        return response(activeOrder({
+          orderNum: 43,
+          flowerId: 23_567,
+          bag: {},
+        }));
+      }
+      if (iface === TEAM_ORDER_IFACES.refreshOrder) {
+        return response(activeOrder({
+          status: 3,
+          orderNum: 43,
+          flowerId: 23_567,
+          bag: {},
+        }));
+      }
+      return response(syncWithTeam({ status: 0 }));
+    },
+  });
+
+  const result = await runner.handle(activeOrder({
+    orderNum: 36,
+    flowerId: 23_567,
+    bag: { 23_001: 15, 23_567: 61 },
+  }), {
+    trigger: "repeated-flower-after-intervening-order",
+    config,
+  });
+
+  assert.equal(result.finalReason, "server-ended");
+  assert.equal(submitCount, 2);
+  assert.deepEqual(requests, [
+    TEAM_ORDER_IFACES.submitOrder,
+    TEAM_ORDER_IFACES.submitOrder,
+    TEAM_ORDER_IFACES.refreshOrder,
+    TEAM_ORDER_IFACES.recvRwd,
+  ]);
+  const shortage = archive.append.find(
+    (event) => event.action === "inventory-shortage",
+  );
+  assert.equal(shortage.flowerId, 23_567);
+  assert.equal(shortage.inventoryBefore, 16);
+  assert.equal(shortage.need, 60);
+});
+
+test("submit code 301 becomes inventory shortage and refreshes instead of retrying", async () => {
+  let submitCount = 0;
+  let truthRefreshCount = 0;
+  const requests = [];
+  const { runner, archive } = createFixtureRunner({
+    refreshTruth: async (syncValue) => {
+      truthRefreshCount += 1;
+      return syncValue;
+    },
+    request: async (iface) => {
+      requests.push(iface);
+      if (iface === TEAM_ORDER_IFACES.submitOrder) {
+        submitCount += 1;
+        if (submitCount === 1) {
+          return {
+            value: null,
+            dsName: "G.ISyncData",
+            errMsg: { code: 301, param: { iid: 23_001 } },
+          };
+        }
+        return response(activeOrder({
+          status: 3,
+          orderNum: 2,
+          bag: { 23_001: 14 },
+        }));
+      }
+      if (iface === TEAM_ORDER_IFACES.refreshOrder) {
+        return response(activeOrder({
+          status: 3,
+          orderNum: 1,
+          bag: { 23_001: 14 },
+        }));
+      }
+      return response(syncWithTeam({ status: 0 }));
+    },
+  });
+
+  const result = await runner.handle(activeOrder(), {
+    trigger: "submit-inventory-rejection",
+    config: fixtureRunnerConfig(),
+  });
+
+  assert.equal(result.finalReason, "server-ended");
+  assert.equal(submitCount, 1);
+  assert.equal(truthRefreshCount, 0);
+  assert.deepEqual(requests, [
+    TEAM_ORDER_IFACES.submitOrder,
+    TEAM_ORDER_IFACES.refreshOrder,
+    TEAM_ORDER_IFACES.recvRwd,
+  ]);
+  const rejected = archive.append.find(
+    (event) => event.status === "server-rejected",
+  );
+  assert.deepEqual(rejected.error, {
+    code: 301,
+    param: { iid: 23_001 },
+    schema: "G.ISyncData",
+  });
+  assert.equal(
+    archive.append.some((event) => event.action === "inventory-shortage"),
+    true,
+  );
+});
+
 test("refresh fixed window starts with dialog initialization instead of after 200ms", async () => {
   let refreshCount = 0;
   const { runner, clock } = createFixtureRunner({
@@ -2482,6 +2801,7 @@ test("direct status 3 entry honors the finish dialog cantBuy flag", async () => 
   await runner.handle(activeOrder({ status: 3, orderNum: 12 }), {
     trigger: "paid-renew-skip",
     config: fixtureRunnerConfig(),
+    getPaidRenewProtectionEnabled: () => false,
   });
 
   assert.deepEqual(requests, [{ iface: TEAM_ORDER_IFACES.recvRwd, args: {} }]);
@@ -2495,7 +2815,7 @@ test("direct status 3 entry honors the finish dialog cantBuy flag", async () => 
   assert.equal(archive.commit[0].result.paidRenewSkipped, false);
 });
 
-test("challenge completion audits a paid renewal opportunity without a paid request", async () => {
+test("challenge completion declines a protected paid renewal with the official non-purchase tuple", async () => {
   const archiveFixture = createRecordingOneShotArchive();
   const requests = [];
   const { runner, archive } = createFixtureRunner({
@@ -2509,7 +2829,11 @@ test("challenge completion audits a paid renewal opportunity without a paid requ
           bag: { 23_001: 0 },
         }));
       }
-      assert.equal(iface, TEAM_ORDER_IFACES.recvRwd);
+      if (iface === TEAM_ORDER_IFACES.recvRwd) {
+        return response(syncWithTeam({ status: 0, remainingNum: 2 }));
+      }
+      assert.equal(iface, TEAM_ORDER_IFACES.takeOrder);
+      assert.deepEqual(args, { isAgree: false, isCost: true });
       return response(syncWithTeam({ status: 0, remainingNum: 2 }));
     },
   });
@@ -2522,6 +2846,10 @@ test("challenge completion audits a paid renewal opportunity without a paid requ
   assert.deepEqual(requests, [
     { iface: TEAM_ORDER_IFACES.submitOrder, args: {} },
     { iface: TEAM_ORDER_IFACES.recvRwd, args: {} },
+    {
+      iface: TEAM_ORDER_IFACES.takeOrder,
+      args: { isAgree: false, isCost: true },
+    },
   ]);
   assert.equal(
     archive.commit[0].events.some((event) => (
@@ -2531,6 +2859,719 @@ test("challenge completion audits a paid renewal opportunity without a paid requ
   );
   assert.equal(archive.commit[0].result.paidRenewAvailable, true);
   assert.equal(archive.commit[0].result.paidRenewSkipped, true);
+});
+
+test("paid renewal reads the latest disabled protection value, pays once, and completes the renewed challenge", async () => {
+  const archiveFixture = createRecordingOneShotArchive();
+  const requests = [];
+  let protectionReads = 0;
+  let experienceGuardReads = 0;
+  const { runner, archive } = createFixtureRunner({
+    archiveFixture,
+    request: async (iface, args) => {
+      requests.push({ iface, args });
+      if (iface === TEAM_ORDER_IFACES.submitOrder && requests.length === 1) {
+        return response(activeOrder({
+          status: 3,
+          orderNum: 2,
+          remainingNum: 1,
+          bag: { 1: 0, 23_001: 0 },
+          dmd: 120,
+        }));
+      }
+      if (iface === TEAM_ORDER_IFACES.recvRwd && requests.length === 2) {
+        return response(syncWithTeam(
+          { status: 0, remainingNum: 1 },
+          { 1: 0 },
+          { dmd: 120 },
+        ));
+      }
+      if (iface === TEAM_ORDER_IFACES.takeOrder) {
+        return response(activeOrder({
+          status: 2,
+          startTime: 20_000,
+          orderNum: 1,
+          remainingNum: 0,
+          bag: { 1: 0, 23_001: 15 },
+          dmd: 60,
+        }));
+      }
+      if (iface === TEAM_ORDER_IFACES.submitOrder) {
+        return response(activeOrder({
+          status: 3,
+          startTime: 20_000,
+          orderNum: 2,
+          remainingNum: 0,
+          bag: { 1: 0, 23_001: 0 },
+          dmd: 60,
+        }));
+      }
+      assert.equal(iface, TEAM_ORDER_IFACES.recvRwd);
+      return response(syncWithTeam(
+        { status: 0, remainingNum: 0 },
+        { 1: 0 },
+        { dmd: 60 },
+      ));
+    },
+  });
+
+  const context = {
+    trigger: "paid-renew-success",
+    config: fixtureRunnerConfig(),
+    capability: {
+      ready: true,
+      teamOrderPaidRenewProtectionEnabled: true,
+    },
+    getPaidRenewProtectionEnabled() {
+      protectionReads += 1;
+      return false;
+    },
+    getPaidRenewExperienceGuard() {
+      experienceGuardReads += 1;
+      return { blocked: false };
+    },
+  };
+  const ordinary = await runner.handle(activeOrder({
+    remainingNum: 1,
+    bag: { 1: 0, 23_001: 15 },
+    dmd: 120,
+  }), context);
+  const result = await runner.handle(ordinary.syncValue, context);
+
+  const paidRequests = requests.filter(({ args }) => args?.isCost === true);
+  assert.equal(protectionReads, 1);
+  assert.equal(experienceGuardReads, 1);
+  assert.deepEqual(paidRequests, [{
+    iface: TEAM_ORDER_IFACES.takeOrder,
+    args: { isAgree: true, isCost: true },
+  }]);
+  assert.equal(ordinary.finalReason, "paid-renew-continued");
+  assert.equal(result.finalReason, "server-ended");
+  assert.equal(result.submittedCount, 1);
+  assert.equal(result.paidRenewPurchasedCount, 1);
+  assert.equal(result.paidRenewConfirmedCost, 60);
+  const paidEvent = archive.commit[1].events.find(
+    (event) => event.action === "paid-renew" && event.status === "success",
+  );
+  assert.deepEqual({
+    costItemId: paidEvent.costItemId,
+    costAmount: paidEvent.costAmount,
+    balanceBefore: paidEvent.balanceBefore,
+    balanceAfter: paidEvent.balanceAfter,
+    remainingNumBefore: paidEvent.remainingNumBefore,
+    remainingNumAfter: paidEvent.remainingNumAfter,
+    confirmationEvidence: paidEvent.confirmationEvidence,
+    serverConfirmed: paidEvent.serverConfirmed,
+  }, {
+    costItemId: 1,
+    costAmount: 60,
+    balanceBefore: 120,
+    balanceAfter: 60,
+    remainingNumBefore: 1,
+    remainingNumAfter: 0,
+    confirmationEvidence: [
+      "remaining-num-decreased",
+      "yuanbao-cost-debited",
+    ],
+    serverConfirmed: true,
+  });
+  assert.equal(archive.commit[0].result.paidRenewPurchasedCount, 0);
+  assert.equal(archive.commit[0].result.paidRenewConfirmedCost, 0);
+  assert.equal(archive.commit[1].result.paidRenewPurchasedCount, 1);
+  assert.equal(archive.commit[1].result.paidRenewConfirmedCost, 60);
+});
+
+test("paid renewal writes the renewed challenge as a separate archive with its own reward", async () => {
+  await withTempDir("team-order-paid-renew-split-", async (statusDir) => {
+    const identities = [];
+    let submitCount = 0;
+    let settlementCount = 0;
+    let settleRenewedReward;
+    const fixture = createFixtureRunner({
+      useProductionArchiveClock: true,
+      createArchive(identity) {
+        identities.push(identity);
+        return createTeamOrderArchive({
+          statusDir,
+          ...identity,
+          label: "测试账号",
+          serverIdx: 1,
+          runId: createTeamOrderRunId(identity),
+        });
+      },
+      request: async (iface, args) => {
+        if (iface === TEAM_ORDER_IFACES.submitOrder) {
+          submitCount += 1;
+          return response(activeOrder({
+            status: 3,
+            startTime: submitCount === 1 ? 10_000 : 20_000,
+            orderNum: 2,
+            remainingNum: submitCount === 1 ? 1 : 0,
+            rwd: submitCount === 1
+              ? { 2: 100, 11: 200 }
+              : { 2: 300, 11: 400 },
+            bag: { 23_001: 0 },
+            dmd: submitCount === 1 ? 120 : 60,
+          }));
+        }
+        if (iface === TEAM_ORDER_IFACES.recvRwd) {
+          settlementCount += 1;
+          if (settlementCount === 1) {
+            return response(syncWithTeam(
+              { status: 0, remainingNum: 1 },
+              {},
+              { dmd: 120 },
+            ));
+          }
+          return await new Promise((resolve) => {
+            settleRenewedReward = resolve;
+          });
+        }
+        assert.equal(iface, TEAM_ORDER_IFACES.takeOrder);
+        assert.deepEqual(args, { isAgree: true, isCost: true });
+        return response(activeOrder({
+          status: 2,
+          startTime: 20_000,
+          orderNum: 1,
+          remainingNum: 0,
+          bag: { 23_001: 15 },
+          dmd: 60,
+        }));
+      },
+    });
+    const context = {
+      trigger: "paid-renew-split",
+      config: fixtureRunnerConfig(),
+      nobleExpAdd: 0,
+      getPaidRenewProtectionEnabled: () => false,
+      experienceGuard: { blocked: false },
+    };
+
+    const ordinary = await fixture.runner.handle(activeOrder({
+      remainingNum: 1,
+      bag: { 23_001: 15 },
+      dmd: 120,
+    }), context);
+
+    assert.equal(ordinary.finalReason, "paid-renew-continued");
+    assert.equal(identities.length, 1);
+
+    const renewedPending = await fixture.runner.handle(
+      ordinary.syncValue,
+      context,
+    );
+    assert.equal(renewedPending.finalReason, "settlement-pending");
+    assert.equal(identities.length, 2);
+
+    settleRenewedReward(response(syncWithTeam(
+      { status: 0, remainingNum: 0 },
+      {},
+      { dmd: 60 },
+    )));
+    await Promise.resolve();
+    await Promise.resolve();
+    const renewed = await fixture.runner.handle(
+      renewedPending.syncValue,
+      context,
+    );
+    await fixture.runner.flush();
+
+    assert.equal(renewed.finalReason, "server-ended");
+    assert.deepEqual(
+      identities.map((identity) => identity.startTime),
+      [10_000, 20_000],
+    );
+    const archiveFiles = await fs.readdir(path.join(statusDir, "team-orders"));
+    const jsonFiles = archiveFiles.filter((name) => name.endsWith(".json"));
+    assert.equal(jsonFiles.length, 2, JSON.stringify({
+      identities,
+      archiveFiles,
+      ordinaryArchiveErrors: ordinary.archiveErrors,
+      renewedArchiveErrors: renewed.archiveErrors,
+    }));
+    const ledgers = (await Promise.all(jsonFiles.map(async (name) => (
+      JSON.parse(await fs.readFile(
+        path.join(statusDir, "team-orders", name),
+        "utf8",
+      ))
+    )))).sort((left, right) => (
+      Date.parse(left.startedAt) - Date.parse(right.startedAt)
+    ));
+    assert.equal(new Set(ledgers.map((ledger) => ledger.runId)).size, 2);
+    assert.deepEqual(
+      ledgers.map((ledger) => ledger.events.map((event) => event.action)),
+      [
+        ["submit", "settle"],
+        ["paid-renew", "submit", "settle", "settle"],
+      ],
+    );
+    assert.deepEqual(
+      ledgers.map((ledger) => ledger.reward.calculated.displayed),
+      [
+        { 2: 8_100, 11: 10_200 },
+        { 2: 8_300, 11: 10_400 },
+      ],
+    );
+    assert.deepEqual(
+      ledgers.map((ledger) => ({
+        paidRenew: ledger.paidRenew,
+        count: ledger.paidRenewPurchasedCount,
+        cost: ledger.paidRenewConfirmedCost,
+      })),
+      [
+        { paidRenew: false, count: 0, cost: 0 },
+        { paidRenew: true, count: 1, cost: 60 },
+      ],
+    );
+  });
+});
+
+test("paid renewal accepts either a remaining-count decrease or the configured yuanbao debit as confirmation", async () => {
+  const cases = [
+    {
+      name: "remaining-count",
+      remainingNumAfter: 0,
+      balanceAfter: 120,
+      evidence: ["remaining-num-decreased"],
+    },
+    {
+      name: "yuanbao-debit",
+      remainingNumAfter: 1,
+      balanceAfter: 60,
+      evidence: ["yuanbao-cost-debited"],
+    },
+  ];
+
+  for (const scenario of cases) {
+    const archiveFixture = createRecordingOneShotArchive();
+    let paidRequestSent = false;
+    let submitCount = 0;
+    const { runner, archive } = createFixtureRunner({
+      archiveFixture,
+      request: async (iface, args) => {
+        if (iface === TEAM_ORDER_IFACES.submitOrder) {
+          submitCount += 1;
+          return response(activeOrder({
+            status: 3,
+            startTime: submitCount === 1 ? 10_000 : 20_000,
+            orderNum: 2,
+            remainingNum: paidRequestSent ? scenario.remainingNumAfter : 1,
+            bag: { 23_001: 0 },
+            dmd: paidRequestSent ? scenario.balanceAfter : 120,
+          }));
+        }
+        if (iface === TEAM_ORDER_IFACES.recvRwd) {
+          return response(syncWithTeam(
+            {
+              status: 0,
+              remainingNum: paidRequestSent ? scenario.remainingNumAfter : 1,
+            },
+            {},
+            { dmd: paidRequestSent ? scenario.balanceAfter : 120 },
+          ));
+        }
+        assert.equal(iface, TEAM_ORDER_IFACES.takeOrder);
+        assert.deepEqual(args, { isAgree: true, isCost: true });
+        paidRequestSent = true;
+        return response(activeOrder({
+          status: 2,
+          startTime: 20_000,
+          orderNum: 1,
+          remainingNum: scenario.remainingNumAfter,
+          bag: { 23_001: 15 },
+          dmd: scenario.balanceAfter,
+        }));
+      },
+    });
+
+    const context = {
+      trigger: `paid-renew-evidence-${scenario.name}`,
+      config: fixtureRunnerConfig(),
+      getPaidRenewProtectionEnabled: () => false,
+      experienceGuard: { blocked: false },
+    };
+    const ordinary = await runner.handle(activeOrder({
+      remainingNum: 1,
+      bag: { 23_001: 15 },
+      dmd: 120,
+    }), context);
+    const result = await runner.handle(ordinary.syncValue, context);
+
+    assert.equal(ordinary.finalReason, "paid-renew-continued", scenario.name);
+    assert.equal(result.finalReason, "server-ended", scenario.name);
+    assert.equal(result.paidRenewPurchasedCount, 1, scenario.name);
+    const paidEvent = archive.commit[1].events.find(
+      (event) => event.action === "paid-renew" && event.status === "success",
+    );
+    assert.deepEqual(
+      paidEvent.confirmationEvidence,
+      scenario.evidence,
+      scenario.name,
+    );
+  }
+});
+
+test("paid renewal never counts an active status without count or yuanbao evidence", async () => {
+  const archiveFixture = createRecordingOneShotArchive();
+  const requests = [];
+  let submitCount = 0;
+  let refreshCount = 0;
+  const unprovenActive = activeOrder({
+    status: 2,
+    startTime: 20_000,
+    orderNum: 1,
+    remainingNum: 1,
+    bag: { 23_001: 15 },
+    dmd: 120,
+  });
+  const { runner, archive } = createFixtureRunner({
+    archiveFixture,
+    request: async (iface, args) => {
+      requests.push({ iface, args });
+      if (iface === TEAM_ORDER_IFACES.submitOrder) {
+        submitCount += 1;
+        return response(activeOrder({
+          status: 3,
+          startTime: submitCount === 1 ? 10_000 : 20_000,
+          orderNum: 2,
+          remainingNum: 1,
+          bag: { 23_001: 0 },
+          dmd: 120,
+        }));
+      }
+      if (iface === TEAM_ORDER_IFACES.recvRwd) {
+        return response(syncWithTeam(
+          { status: 0, remainingNum: 1 },
+          {},
+          { dmd: 120 },
+        ));
+      }
+      assert.equal(iface, TEAM_ORDER_IFACES.takeOrder);
+      assert.deepEqual(args, { isAgree: true, isCost: true });
+      return response(unprovenActive);
+    },
+    refreshTruth: async () => {
+      refreshCount += 1;
+      return unprovenActive;
+    },
+  });
+
+  const result = await runner.handle(activeOrder({
+    remainingNum: 1,
+    bag: { 23_001: 15 },
+    dmd: 120,
+  }), {
+    trigger: "paid-renew-unproven-active",
+    config: fixtureRunnerConfig(),
+    getPaidRenewProtectionEnabled: () => false,
+    experienceGuard: { blocked: false },
+  });
+
+  const resumed = await runner.handle(result.syncValue, {
+    trigger: "paid-renew-unproven-active-resumed",
+    config: fixtureRunnerConfig(),
+    getPaidRenewProtectionEnabled: () => false,
+    experienceGuard: { blocked: false },
+  });
+
+  assert.equal(refreshCount, 1);
+  assert.equal(
+    requests.filter(({ args }) => (
+      args?.isAgree === true && args?.isCost === true
+    )).length,
+    1,
+  );
+  assert.equal(result.finalReason, "paid-renew-result-unknown");
+  assert.equal(result.paidRenewPurchasedCount, 0);
+  assert.equal(result.paidRenewConfirmedCost, 0);
+  assert.equal(resumed.paidRenewPurchasedCount, 0);
+  const unknownEvent = archive.commit[0].events.find(
+    (event) => event.reason === "paid-renew-result-unknown",
+  );
+  assert.deepEqual({
+    balanceBefore: unknownEvent.balanceBefore,
+    balanceAfter: unknownEvent.balanceAfter,
+    remainingNumBefore: unknownEvent.remainingNumBefore,
+    remainingNumAfter: unknownEvent.remainingNumAfter,
+    confirmationEvidence: unknownEvent.confirmationEvidence,
+    serverConfirmed: unknownEvent.serverConfirmed,
+  }, {
+    balanceBefore: 120,
+    balanceAfter: 120,
+    remainingNumBefore: 1,
+    remainingNumAfter: 1,
+    confirmationEvidence: [],
+    serverConfirmed: false,
+  });
+});
+
+test("paid renewal fails closed before payment for protection, balance, config, and experience guards", async () => {
+  const cases = [
+    {
+      name: "protection",
+      protectionEnabled: true,
+      dmd: 120,
+      config: fixtureRunnerConfig(),
+      experienceGuard: { blocked: false },
+      reason: "paid-renew-protection-enabled",
+    },
+    {
+      name: "balance",
+      protectionEnabled: false,
+      dmd: 59,
+      config: fixtureRunnerConfig(),
+      experienceGuard: { blocked: false },
+      reason: "insufficient-yuanbao",
+    },
+    {
+      name: "config",
+      protectionEnabled: false,
+      dmd: 120,
+      config: { ...fixtureRunnerConfig(), paidRenewCost: [2, 60] },
+      experienceGuard: { blocked: false },
+      reason: "invalid-paid-renew-config",
+    },
+    {
+      name: "experience",
+      protectionEnabled: false,
+      dmd: 120,
+      config: fixtureRunnerConfig(),
+      experienceGuard: { blocked: true },
+      reason: "experience-guard",
+    },
+  ];
+
+  for (const scenario of cases) {
+    const archiveFixture = createRecordingOneShotArchive();
+    const requests = [];
+    const { runner, archive } = createFixtureRunner({
+      archiveFixture,
+      request: async (iface, args) => {
+        requests.push({ iface, args });
+        if (iface === TEAM_ORDER_IFACES.submitOrder) {
+          return response(activeOrder({
+            status: 3,
+            orderNum: 2,
+            remainingNum: 1,
+            bag: { 23_001: 0 },
+            dmd: scenario.dmd,
+          }));
+        }
+        if (iface === TEAM_ORDER_IFACES.recvRwd) {
+          return response(syncWithTeam(
+            { status: 0, remainingNum: 1 },
+            {},
+            { dmd: scenario.dmd },
+          ));
+        }
+        assert.equal(iface, TEAM_ORDER_IFACES.takeOrder);
+        assert.deepEqual(args, { isAgree: false, isCost: true });
+        return response(syncWithTeam(
+          { status: 0, remainingNum: 1 },
+          {},
+          { dmd: scenario.dmd },
+        ));
+      },
+    });
+
+    const result = await runner.handle(activeOrder({
+      remainingNum: 1,
+      bag: { 23_001: 15 },
+      dmd: scenario.dmd,
+    }), {
+      trigger: `paid-renew-${scenario.name}`,
+      config: scenario.config,
+      getPaidRenewProtectionEnabled: () => scenario.protectionEnabled,
+      experienceGuard: scenario.experienceGuard,
+    });
+
+    const declineRequests = requests.filter(({ args }) => (
+      args?.isAgree === false && args?.isCost === true
+    ));
+    const purchaseRequests = requests.filter(({ args }) => (
+      args?.isAgree === true && args?.isCost === true
+    ));
+    assert.equal(declineRequests.length, 1, scenario.name);
+    assert.equal(purchaseRequests.length, 0, scenario.name);
+    assert.equal(result.paidRenewPurchasedCount, 0, scenario.name);
+    assert.equal(
+      archive.commit[0].events.some((event) => event.reason === scenario.reason),
+      true,
+      scenario.name,
+    );
+  }
+});
+
+test("an official paid renewal decline is never retried after a transport failure", async () => {
+  const archiveFixture = createRecordingOneShotArchive();
+  const requests = [];
+  const { runner, archive } = createFixtureRunner({
+    archiveFixture,
+    request: async (iface, args) => {
+      requests.push({ iface, args });
+      if (iface === TEAM_ORDER_IFACES.submitOrder) {
+        return response(activeOrder({
+          status: 3,
+          orderNum: 2,
+          remainingNum: 1,
+          bag: { 23_001: 0 },
+          dmd: 120,
+        }));
+      }
+      if (iface === TEAM_ORDER_IFACES.recvRwd) {
+        return response(syncWithTeam(
+          { status: 0, remainingNum: 1 },
+          {},
+          { dmd: 120 },
+        ));
+      }
+      assert.equal(iface, TEAM_ORDER_IFACES.takeOrder);
+      assert.deepEqual(args, { isAgree: false, isCost: true });
+      throw new Error("decline transport lost");
+    },
+  });
+
+  const result = await runner.handle(activeOrder({
+    remainingNum: 1,
+    bag: { 23_001: 15 },
+    dmd: 120,
+  }), {
+    trigger: "paid-renew-decline-error",
+    config: fixtureRunnerConfig(),
+    getPaidRenewProtectionEnabled: () => true,
+  });
+
+  assert.equal(
+    requests.filter(({ args }) => (
+      args?.isAgree === false && args?.isCost === true
+    )).length,
+    1,
+  );
+  assert.equal(
+    requests.some(({ args }) => (
+      args?.isAgree === true && args?.isCost === true
+    )),
+    false,
+  );
+  assert.equal(result.finalReason, "server-ended");
+  assert.equal(result.paidRenewPurchasedCount, 0);
+  const skipEvent = archive.commit[0].events.find(
+    (event) => event.action === "paid-renew-skipped",
+  );
+  assert.equal(skipEvent.serverConfirmed, false);
+  assert.match(skipEvent.error.message, /decline transport lost/);
+});
+
+test("paid renewal rejection and unknown result each send at most one paid request", async () => {
+  for (const mode of ["rejected", "unknown"]) {
+    const archiveFixture = createRecordingOneShotArchive();
+    const requests = [];
+    let refreshCount = 0;
+    const terminal = syncWithTeam(
+      { status: 0, remainingNum: 1 },
+      { 1: 120 },
+    );
+    const { runner, archive } = createFixtureRunner({
+      archiveFixture,
+      request: async (iface, args) => {
+        requests.push({ iface, args });
+        if (iface === TEAM_ORDER_IFACES.submitOrder) {
+          return response(activeOrder({
+            status: 3,
+            orderNum: 2,
+            remainingNum: 1,
+            bag: { 1: 120, 23_001: 0 },
+          }));
+        }
+        if (iface === TEAM_ORDER_IFACES.recvRwd) return response(terminal);
+        if (mode === "rejected") {
+          return { value: null, dsName: "NOT_ALLOWED", errMsg: "rejected" };
+        }
+        throw new Error("paid request transport lost");
+      },
+      refreshTruth: async () => {
+        refreshCount += 1;
+        return terminal;
+      },
+    });
+
+    const result = await runner.handle(activeOrder({
+      remainingNum: 1,
+      bag: { 1: 120, 23_001: 15 },
+    }), {
+      trigger: `paid-renew-${mode}`,
+      config: fixtureRunnerConfig(),
+      getPaidRenewProtectionEnabled: () => false,
+      experienceGuard: { blocked: false },
+    });
+
+    assert.equal(
+      requests.filter(({ args }) => args?.isCost === true).length,
+      1,
+      mode,
+    );
+    assert.equal(result.paidRenewPurchasedCount, 0, mode);
+    assert.equal(refreshCount, mode === "unknown" ? 1 : 0, mode);
+    assert.equal(
+      archive.commit[0].events.some((event) => (
+        event.action === "paid-renew"
+        && event.reason === (
+          mode === "rejected"
+            ? "paid-renew-server-rejected"
+            : "paid-renew-result-unknown"
+        )
+      )),
+      true,
+      mode,
+    );
+  }
+});
+
+test("a stop observed after reward settlement prevents the paid renewal request", async () => {
+  const archiveFixture = createRecordingOneShotArchive();
+  const requests = [];
+  let stopped = false;
+  const { runner, archive } = createFixtureRunner({
+    archiveFixture,
+    shouldStop: async () => (stopped ? { reason: "user-stop" } : null),
+    request: async (iface, args) => {
+      requests.push({ iface, args });
+      if (iface === TEAM_ORDER_IFACES.submitOrder) {
+        return response(activeOrder({
+          status: 3,
+          orderNum: 2,
+          remainingNum: 1,
+          bag: { 1: 120, 23_001: 0 },
+        }));
+      }
+      assert.equal(iface, TEAM_ORDER_IFACES.recvRwd);
+      stopped = true;
+      return response(syncWithTeam(
+        { status: 0, remainingNum: 1 },
+        { 1: 120 },
+      ));
+    },
+  });
+
+  const result = await runner.handle(activeOrder({
+    remainingNum: 1,
+    bag: { 1: 120, 23_001: 15 },
+  }), {
+    trigger: "paid-renew-stop",
+    config: fixtureRunnerConfig(),
+    getPaidRenewProtectionEnabled: () => false,
+    experienceGuard: { blocked: false },
+  });
+
+  assert.equal(requests.some(({ args }) => args?.isCost === true), false);
+  assert.equal(result.finalReason, "user-stop");
+  assert.equal(result.paidRenewPurchasedCount, 0);
+  assert.equal(
+    archive.commit[0].events.some((event) => (
+      event.action === "stop" && event.reason === "user-stop"
+    )),
+    true,
+  );
 });
 
 test("blank and invalid stable server times never create an archive identity", async () => {
@@ -3186,7 +4227,7 @@ test("confirmed unchanged settlements do not consume the unknown-result budget",
   assert.equal(result.finalReason, "settlement-unconfirmed");
 });
 
-test("experience protection finalizes the legacy archive as protected", async () => {
+test("an active team order completes instead of finalizing the legacy archive as protected", async () => {
   const clock = {
     epochMs: 10_000,
     monotonicMs: 0,
@@ -3198,6 +4239,7 @@ test("experience protection finalizes the legacy archive as protected", async ()
       blocked: true,
       reasonText: "test protection",
     }),
+    request: async () => response(syncWithTeam({ status: 0 })),
   });
   const identity = {
     startTime: 10_000,
@@ -3208,13 +4250,13 @@ test("experience protection finalizes the legacy archive as protected", async ()
     trigger: "startup",
     config: fixtureRunnerConfig(),
   });
-  assert.equal(first.finalReason, "experience-guard");
+  assert.equal(first.finalReason, "server-ended");
   assert.equal(fixture.archive.finish.length, 1);
-  assert.equal(fixture.archive.finish[0].finalStatus, "protected");
-  assert.equal(fixture.archive.finish[0].stopReason, "experience-guard");
+  assert.equal(fixture.archive.finish[0].finalStatus, "completed");
+  assert.equal(fixture.archive.finish[0].stopReason, "server-ended");
 });
 
-test("one-shot archive finalizes experience protection exactly once", async () => {
+test("one-shot archive records an active team order completion exactly once", async () => {
   await withTempDir("team-order-runner-recoverable-stop-", async (statusDir) => {
     const identity = {
       profileId: "p1",
@@ -3229,6 +4271,7 @@ test("one-shot archive finalizes experience protection exactly once", async () =
         blocked: true,
         reasonText: "test protection",
       }),
+      request: async () => response(syncWithTeam({ status: 0 })),
       createArchive(archiveIdentity) {
         return createTeamOrderArchive({
           statusDir,
@@ -3249,15 +4292,15 @@ test("one-shot archive finalizes experience protection exactly once", async () =
       config: fixtureRunnerConfig(),
     });
     await runner.flush();
-    assert.equal(first.finalReason, "experience-guard");
+    assert.equal(first.finalReason, "server-ended");
 
     const jsonPath = path.join(statusDir, "team-orders", `${runId}.json`);
     const ledger = JSON.parse(await fs.readFile(jsonPath, "utf8"));
     const htmlPath = path.join(statusDir, "team-orders", ledger.htmlFile);
     await fs.access(htmlPath);
     assert.ok(ledger.finishedAt);
-    assert.equal(ledger.finalStatus, "protected");
-    assert.equal(ledger.stopReason, "experience-guard");
+    assert.equal(ledger.finalStatus, "completed");
+    assert.equal(ledger.stopReason, "server-ended");
 
     const files = await fs.readdir(path.join(statusDir, "team-orders"));
     assert.equal(files.filter((name) => name === `${runId}.json`).length, 1);

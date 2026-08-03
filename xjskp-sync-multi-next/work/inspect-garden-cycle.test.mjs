@@ -31,6 +31,73 @@ test("successful WebSocket reconnect resumes the loop without a fixed three-seco
   );
 });
 
+test("ordinary resident single-sample validation requires an isolated one-cycle one-step runtime", async () => {
+  const { resolveOrdinaryResidentSingleSampleValidation } = await import(
+    `./inspect-garden-dryrun.mjs?ordinary-single-sample-validation=${Date.now()}`
+  );
+  const isolatedEnv = {
+    ORDINARY_RESIDENT_ORDER_SINGLE_SAMPLE: "1",
+    ORDINARY_RESIDENT_ORDER_MAX_STEPS_PER_CYCLE: "1",
+    ACTION: "auto-loop",
+    MAX_CYCLES: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS: "1",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_SUBMIT_PALACE_ORDERS: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_HANDLE_GARDEN_LAND: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_HANDLE_FML_LAND: "0",
+    AUTO_HANDLE_FREE_WATER: "0",
+    AUTO_HANDLE_WATERWHEEL: "0",
+    AUTO_HANDLE_MATERIAL_SHOP: "0",
+    AUTO_WATER: "0",
+    AUTO_SPEEDUP_FREE: "0",
+  };
+
+  assert.equal(
+    resolveOrdinaryResidentSingleSampleValidation({}).enabled,
+    false,
+  );
+  assert.deepEqual(
+    resolveOrdinaryResidentSingleSampleValidation(isolatedEnv),
+    {
+      requested: true,
+      enabled: true,
+      reason: "single-sample-validation",
+      bypassSpecialOrderDailyLimit: true,
+    },
+  );
+  for (const unsafeOverride of [
+    { MAX_CYCLES: "2" },
+    { ORDINARY_RESIDENT_ORDER_MAX_STEPS_PER_CYCLE: "2" },
+    { AUTO_SUBMIT_SPECIAL_ORDERS: "1" },
+    { AUTO_SUBMIT_CUSTOMER_ORDERS: "1" },
+    { AUTO_SUBMIT_PALACE_ORDERS: "1" },
+    { AUTO_SUBMIT_MAIN_TASKS: "1" },
+    { AUTO_HANDLE_TEAM_ORDERS: "1" },
+    { AUTO_HANDLE_GARDEN_LAND: "1" },
+    { AUTO_HANDLE_FLOWER_RACK: "1" },
+    { AUTO_HANDLE_PEARL: "1" },
+    { AUTO_HANDLE_FML_LAND: "1" },
+    { AUTO_HANDLE_FREE_WATER: "1" },
+    { AUTO_HANDLE_WATERWHEEL: "1" },
+    { AUTO_HANDLE_MATERIAL_SHOP: "1" },
+    { AUTO_WATER: "1" },
+    { AUTO_SPEEDUP_FREE: "1" },
+  ]) {
+    assert.throws(
+      () => resolveOrdinaryResidentSingleSampleValidation({
+        ...isolatedEnv,
+        ...unsafeOverride,
+      }),
+      { code: "ORDINARY_RESIDENT_SINGLE_SAMPLE_UNSAFE" },
+    );
+  }
+});
+
 test("runtime pearl reserve settings normalize only numeric non-negative safe integers", async () => {
   const { normalizeProfileAutomationSettings } = await import(`./inspect-garden-dryrun.mjs?profile-settings-normalization=${Date.now()}`);
   for (const value of [undefined, "20", 1.5, -1, Number.MAX_SAFE_INTEGER + 1]) {
@@ -42,7 +109,7 @@ test("runtime pearl reserve settings normalize only numeric non-negative safe in
   );
 });
 
-test("runtime team-order trigger protection reloads the current profile settings without restart", async () => {
+test("runtime team-order protections reload the current profile settings without restart", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "team-order-runtime-settings-"));
   const settingsPath = path.join(outDir, "profile-settings.json");
   const oldEnv = { ...process.env };
@@ -52,6 +119,7 @@ test("runtime team-order trigger protection reloads the current profile settings
   try {
     fs.writeFileSync(settingsPath, JSON.stringify({
       teamOrderTriggerProtectionEnabled: true,
+      teamOrderPaidRenewProtectionEnabled: true,
     }), "utf8");
     const {
       createTeamOrderSessionRuntime,
@@ -66,6 +134,17 @@ test("runtime team-order trigger protection reloads the current profile settings
       normalizeProfileAutomationSettings({
         teamOrderTriggerProtectionEnabled: false,
       }).teamOrderTriggerProtectionEnabled,
+      false,
+    );
+    assert.equal(
+      normalizeProfileAutomationSettings({})
+        .teamOrderPaidRenewProtectionEnabled,
+      true,
+    );
+    assert.equal(
+      normalizeProfileAutomationSettings({
+        teamOrderPaidRenewProtectionEnabled: false,
+      }).teamOrderPaidRenewProtectionEnabled,
       false,
     );
     const config = {
@@ -90,13 +169,24 @@ test("runtime team-order trigger protection reloads the current profile settings
       runtime.capability(sync).teamOrderTriggerProtectionEnabled,
       true,
     );
+    assert.equal(
+      runtime.capability(sync).teamOrderPaidRenewProtectionEnabled,
+      true,
+    );
+    assert.equal(runtime.getPaidRenewProtectionEnabled(), true);
     fs.writeFileSync(settingsPath, JSON.stringify({
       teamOrderTriggerProtectionEnabled: false,
+      teamOrderPaidRenewProtectionEnabled: false,
     }), "utf8");
     assert.equal(
       runtime.capability(sync).teamOrderTriggerProtectionEnabled,
       false,
     );
+    assert.equal(
+      runtime.capability(sync).teamOrderPaidRenewProtectionEnabled,
+      false,
+    );
+    assert.equal(runtime.getPaidRenewProtectionEnabled(), false);
     await runtime.flush();
   } finally {
     process.env = oldEnv;
@@ -165,6 +255,428 @@ test("ordinary resident preflight cannot bypass the current effective 49/99 gate
     },
     { levelUpEnabled: false },
   ).length, 1);
+});
+
+test("team-order checkpoint passes the live paid-renew protection reader into the runner", () => {
+  const source = fs.readFileSync(
+    new URL("./inspect-garden-dryrun.mjs", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /getPaidRenewProtectionEnabled:\s*\(\)\s*=>\s*\(\s*runtime\.getPaidRenewProtectionEnabled\?\.\(\)\s*\?\?\s*true\s*\)/,
+  );
+  assert.match(
+    source,
+    /getPaidRenewExperienceGuard:\s*\(latestSync\)\s*=>\s*\(\s*summarizeExperienceGuard\(latestSync\)\s*\)/,
+  );
+});
+
+test("runtime material shop refresh settings load per profile and keep the hard cost ceiling", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "material-shop-runtime-settings-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  process.env.PROFILE_SETTINGS_PATH = settingsPath;
+  delete process.env.AUTO_REFRESH_MATERIAL_SHOP_BEFORE_MIDNIGHT;
+  try {
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      materialShopMidnightRefreshEnabled: true,
+      materialShopRefreshWindowStart: "23:40",
+      materialShopRefreshMaxCostYuanbao: 8,
+    }));
+    const { getMaterialShopMidnightRefreshOptions } = await import(
+      `./inspect-garden-dryrun.mjs?material-shop-runtime-settings=${Date.now()}`
+    );
+
+    assert.deepEqual(getMaterialShopMidnightRefreshOptions({}), {
+      enabled: true,
+      windowStart: "23:40",
+      windowEnd: "24:00",
+      maxCostYuanbao: 8,
+    });
+    assert.equal(getMaterialShopMidnightRefreshOptions({
+      MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO: "100",
+    }).maxCostYuanbao, 16);
+    assert.equal(getMaterialShopMidnightRefreshOptions({
+      AUTO_REFRESH_MATERIAL_SHOP_BEFORE_MIDNIGHT: "0",
+    }).enabled, false);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("team-order runtime applies persisted account history times two at the 49/99 trigger", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "team-order-experience-runtime-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const historyPath = path.join(outDir, "team-order-experience-history.json");
+  const oldEnv = { ...process.env };
+  process.env.PROFILE_SETTINGS_PATH = settingsPath;
+  process.env.PROFILE_ID = "p1";
+  process.env.AUTO_HANDLE_TEAM_ORDERS = "1";
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    teamOrderTriggerProtectionEnabled: false,
+  }), "utf8");
+
+  const teamOrderConfig = {
+    durationSeconds: 50,
+    maxOrderNum: 160,
+    refreshPerSecond: 4,
+    orders: new Map(Array.from({ length: 160 }, (_, index) => [
+      index + 1,
+      { orderNum: index + 1, flowerNum: 15 },
+    ])),
+  };
+  const experienceConfig = {
+    compatible: true,
+    reasons: [],
+    monthCardExpAdd: 0,
+    flowers: new Map([
+      [23001, { id: 23001, experience: 500 }],
+    ]),
+    flowerLevelExact: new Map(),
+    flowerLevelCfg: new Map(),
+    flowerArts: new Map(),
+    mainTasks: new Map(),
+    cyclicNotes: new Map(),
+    flowerAdvanceSkillById: new Map(),
+    teamOrder: {
+      rewardBaseExperience: 8_000,
+      orders: new Map(),
+    },
+  };
+  const sync = {
+    $usrTot: {
+      data: {
+        id: "u1",
+        lvl: 40,
+        lvlExp: 100,
+        nextExp: 10_500,
+        bag: { 23001: 1 },
+      },
+    },
+    cultivateTot: {
+      cultivateMap: {
+        23001: { flowerId: 23001, lvl: 1 },
+      },
+    },
+    orderFlowerTot: {
+      orderFlower: {
+        orderMap: {
+          8: {
+            boxId: 8,
+            flowers: [[23001, 1]],
+          },
+        },
+      },
+    },
+    orderTeamTot: {
+      orderTeam: { status: 0 },
+    },
+  };
+
+  try {
+    const {
+      createTeamOrderSessionRuntime,
+    } = await import(`./inspect-garden-dryrun.mjs?team-order-experience-runtime=${Date.now()}`);
+    const {
+      saveTeamOrderExperienceHistory,
+    } = await import("./team-order-experience-history.mjs");
+
+    const coldRuntime = createTeamOrderSessionRuntime(sync, {
+      profileId: "p1",
+      statusDir: outDir,
+      teamOrderConfig,
+      experienceConfig,
+      teamOrderExperienceHistoryPath: historyPath,
+    });
+    const coldCapability = coldRuntime.capability(sync);
+    assert.equal(coldCapability.requiresExperienceTriggerDecision, false);
+    assert.equal(coldCapability.evaluateTrigger({
+      iface: "gs.orderFlower.finishOrder",
+      args: { boxId: 8 },
+    }).coldStartBypass, true);
+    await coldRuntime.flush();
+
+    saveTeamOrderExperienceHistory(historyPath, {
+      version: 1,
+      accounts: {
+        u1: {
+          accountHistoricalMaxFinalExp: 5_000,
+        },
+      },
+    });
+    const historicalRuntime = createTeamOrderSessionRuntime(sync, {
+      profileId: "p1",
+      statusDir: outDir,
+      teamOrderConfig,
+      experienceConfig,
+      teamOrderExperienceHistoryPath: historyPath,
+    });
+    const capability = historicalRuntime.capability(sync);
+    const decision = capability.evaluateTrigger({
+      iface: "gs.orderFlower.finishOrder",
+      args: { boxId: 8 },
+    });
+
+    assert.equal(capability.requiresExperienceTriggerDecision, true);
+    assert.equal(capability.accountHistoricalMaxTeamExp, 5_000);
+    assert.equal(decision.triggeringResidentOrderMaxExp, 500);
+    assert.equal(decision.minimumRemainingExp, 53);
+    assert.equal(decision.teamOrderGuardExp, 10_000);
+    assert.equal(decision.requiredExperienceSpace, 10_553);
+    assert.equal(decision.blocked, true);
+    assert.equal(decision.forceTriggerProtectionEnabled, true);
+    await historicalRuntime.flush();
+
+    const allowedSync = {
+      ...sync,
+      $usrTot: {
+        ...sync.$usrTot,
+        data: {
+          ...sync.$usrTot.data,
+          lvlExp: 100,
+          nextExp: 20_000,
+        },
+      },
+    };
+    const reservedRuntime = createTeamOrderSessionRuntime(allowedSync, {
+      profileId: "p1",
+      statusDir: outDir,
+      teamOrderConfig,
+      experienceConfig,
+      teamOrderExperienceHistoryPath: historyPath,
+    });
+    const triggerAction = {
+      iface: "gs.orderFlower.finishOrder",
+      args: { boxId: 8 },
+    };
+    const allowedDecision =
+      reservedRuntime.capability(allowedSync).evaluateTrigger(triggerAction);
+    const changedSync = {
+      ...allowedSync,
+      $usrTot: {
+        ...allowedSync.$usrTot,
+        data: {
+          ...allowedSync.$usrTot.data,
+          lvlExp: 19_900,
+        },
+      },
+    };
+    const reusedDecision =
+      reservedRuntime.capability(changedSync).evaluateTrigger(triggerAction);
+
+    assert.equal(allowedDecision.blocked, false);
+    assert.equal(reusedDecision.blocked, false);
+    assert.equal(reusedDecision.teamOrderReservationId, allowedDecision.teamOrderReservationId);
+    assert.equal(reusedDecision.triggerDecisionReused, true);
+
+    const cancelled = reservedRuntime.cancelTriggerReservation({
+      ...triggerAction,
+      teamTriggerDecision: allowedDecision,
+    }, "resident-order-request-failed");
+    assert.equal(cancelled.teamOrderReservationId, allowedDecision.teamOrderReservationId);
+    assert.equal(cancelled.reason, "resident-order-request-failed");
+    assert.equal(
+      reservedRuntime.capability(changedSync).evaluateTrigger(triggerAction).blocked,
+      true,
+    );
+
+    const secondAllowedDecision =
+      reservedRuntime.capability(allowedSync).evaluateTrigger(triggerAction);
+    assert.equal(secondAllowedDecision.blocked, false);
+    assert.equal(reservedRuntime.recordCompletedExperience(
+      allowedSync,
+      allowedSync,
+      {
+        handled: true,
+        finalReason: "server-ended",
+      },
+    ), null);
+    assert.equal(reservedRuntime.capability(allowedSync).teamOrderReservationId, null);
+    assert.equal(
+      reservedRuntime.capability(changedSync).evaluateTrigger(triggerAction).blocked,
+      true,
+    );
+    await reservedRuntime.flush();
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("team-order runtime records only a completed final experience delta", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "team-order-experience-record-"));
+  const historyPath = path.join(outDir, "team-order-experience-history.json");
+  const oldEnv = { ...process.env };
+  process.env.PROFILE_ID = "p1";
+  process.env.AUTO_HANDLE_TEAM_ORDERS = "1";
+  const sync = {
+    $usrTot: {
+      data: {
+        id: "u1",
+        lvl: 40,
+        lvlExp: 100,
+        nextExp: 100_000,
+        bag: {},
+      },
+    },
+    orderTeamTot: {
+      orderTeam: { status: 3 },
+    },
+  };
+  const completed = {
+    ...sync,
+    $usrTot: {
+      data: {
+        ...sync.$usrTot.data,
+        lvlExp: 4_100,
+      },
+    },
+    orderTeamTot: {
+      orderTeam: { status: 0 },
+    },
+  };
+
+  try {
+    const {
+      createTeamOrderSessionRuntime,
+    } = await import(`./inspect-garden-dryrun.mjs?team-order-experience-record=${Date.now()}`);
+    const {
+      loadTeamOrderExperienceHistory,
+    } = await import("./team-order-experience-history.mjs");
+    const runtime = createTeamOrderSessionRuntime(sync, {
+      profileId: "p1",
+      statusDir: outDir,
+      teamOrderConfig: {
+        durationSeconds: 50,
+        maxOrderNum: 160,
+        refreshPerSecond: 4,
+        orders: new Map(),
+      },
+      experienceConfig: {
+        compatible: true,
+        reasons: [],
+      },
+      teamOrderExperienceHistoryPath: historyPath,
+    });
+
+    runtime.recordCompletedExperience(sync, completed, {
+      handled: true,
+      finalReason: "server-ended",
+    });
+    runtime.recordCompletedExperience(completed, {
+      ...completed,
+      $usrTot: {
+        data: {
+          ...completed.$usrTot.data,
+          lvlExp: 9_100,
+        },
+      },
+    }, {
+      handled: true,
+      finalReason: "settlement-pending",
+    });
+
+    const history = loadTeamOrderExperienceHistory(historyPath);
+    assert.equal(history.accounts.u1.accountHistoricalMaxFinalExp, 4_000);
+    assert.equal(history.accounts.u1.sampleCount, 1);
+    await runtime.flush();
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("team-order runtime records recvRwd item 2 delta even when level-up resets lvlExp", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "team-order-experience-level-up-"));
+  const historyPath = path.join(outDir, "team-order-experience-history.json");
+  const oldEnv = { ...process.env };
+  process.env.PROFILE_ID = "p1";
+  process.env.AUTO_HANDLE_TEAM_ORDERS = "1";
+  const sync = {
+    $usrTot: {
+      data: {
+        id: "u1",
+        lvl: 49,
+        lvlExp: 9_995,
+        nextExp: 10_000,
+        bag: {},
+      },
+    },
+    orderTeamTot: {
+      orderTeam: { status: 3 },
+    },
+  };
+  const levelledSync = {
+    ...sync,
+    $usrTot: {
+      data: {
+        ...sync.$usrTot.data,
+        lvl: 50,
+        lvlExp: 7_995,
+        nextExp: 20_000,
+      },
+    },
+    orderTeamTot: {
+      orderTeam: { status: 0 },
+    },
+  };
+
+  try {
+    const {
+      createTeamOrderSessionRuntime,
+    } = await import(`./inspect-garden-dryrun.mjs?team-order-level-up-record=${Date.now()}`);
+    const {
+      loadTeamOrderExperienceHistory,
+    } = await import("./team-order-experience-history.mjs");
+    const runtime = createTeamOrderSessionRuntime(sync, {
+      profileId: "p1",
+      statusDir: outDir,
+      teamOrderConfig: {
+        durationSeconds: 50,
+        maxOrderNum: 160,
+        refreshPerSecond: 4,
+        orders: new Map(),
+      },
+      experienceConfig: {
+        compatible: true,
+        reasons: [],
+      },
+      teamOrderExperienceHistoryPath: historyPath,
+    });
+    runtime.bind({
+      async request(iface) {
+        assert.equal(iface, "gs.orderTeam.recvRwd");
+        return raw({
+          $usrTot: {
+            oi: {
+              bi: {
+                [ITEM_IDS.EXPERIENCE]: 8_000,
+              },
+            },
+          },
+          orderTeamTot: {
+            orderTeam: { status: 0 },
+          },
+        });
+      },
+    }, "token");
+
+    const result = await runtime.runner.handle(sync, {
+      trigger: "settlement",
+      config: runtime.config,
+    });
+    runtime.recordCompletedExperience(sync, levelledSync, result);
+
+    const history = loadTeamOrderExperienceHistory(historyPath);
+    assert.equal(history.accounts.u1.accountHistoricalMaxFinalExp, 8_000);
+    assert.equal(history.accounts.u1.sampleCount, 1);
+    await runtime.flush();
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
 });
 
 function raw(value) {
@@ -535,7 +1047,7 @@ test("summarizeAccountLevel reads current exp from usrTot lvlExp", async () => {
   assert.equal(summary.progressText.includes("%"), true);
 });
 
-test("summarizeExperienceGuard ignores percent progress when remaining exp is above threshold", async () => {
+test("summarizeExperienceGuard uses a dynamic 0.5 percent threshold", async () => {
   const { summarizeExperienceGuard } = await import(`./inspect-garden-dryrun.mjs?experience-guard-percent-test=${Date.now()}`);
 
   const guard = summarizeExperienceGuard({
@@ -552,41 +1064,48 @@ test("summarizeExperienceGuard ignores percent progress when remaining exp is ab
   assert.equal(guard.blocked, false);
   assert.equal(guard.remainingExp, 100000);
   assert.equal(guard.progressPercent, 99);
-  assert.equal(guard.thresholdPercent, undefined);
-  assert.equal(guard.thresholdRemainingExp, 2000);
-  assert.equal(guard.reason, "below-threshold");
+  assert.equal(guard.thresholdPercent, 0.5);
+  assert.equal(guard.thresholdRemainingExp, 50_000);
+  assert.equal(guard.protectionLimitExp, 9_950_000);
+  assert.equal(guard.remainingToProtectionExp, 50_000);
+  assert.equal(guard.thresholdReached, false);
+  assert.equal(guard.reason, "action-level-check");
 });
 
-test("summarizeExperienceGuard blocks only when remaining experience is at most 2000", async () => {
+test("summarizeExperienceGuard blocks at the actual 0.5 percent protection line", async () => {
   const { summarizeExperienceGuard } = await import(`./inspect-garden-dryrun.mjs?experience-guard-remaining-test=${Date.now()}`);
 
   const blocked = summarizeExperienceGuard({
     $usrTot: {
       data: {
         lvl: 40,
-        lvlExp: 98000,
+        lvlExp: 99_500,
         nextExp: 100000,
       },
     },
   });
-  assert.equal(blocked.thresholdRemainingExp, 2000);
-  assert.equal(blocked.thresholdPercent, undefined);
-  assert.equal(blocked.progressPercent, 98);
-  assert.equal(blocked.remainingExp, 2000);
+  assert.equal(blocked.thresholdRemainingExp, 500);
+  assert.equal(blocked.thresholdPercent, 0.5);
+  assert.equal(blocked.progressPercent, 99.5);
+  assert.equal(blocked.remainingExp, 500);
+  assert.equal(blocked.remainingToProtectionExp, 0);
   assert.equal(blocked.blocked, true);
-  assert.equal(blocked.reason, "remaining-exp-threshold");
+  assert.equal(blocked.thresholdReached, true);
+  assert.equal(blocked.reason, "experience-protection-boundary");
 
   const allowed = summarizeExperienceGuard({
     $usrTot: {
       data: {
         lvl: 40,
-        lvlExp: 97999,
+        lvlExp: 99_499,
         nextExp: 100000,
       },
     },
   });
-  assert.equal(allowed.remainingExp, 2001);
+  assert.equal(allowed.remainingExp, 501);
+  assert.equal(allowed.remainingToProtectionExp, 1);
   assert.equal(allowed.blocked, false);
+  assert.equal(allowed.thresholdReached, false);
 });
 
 test("readPackageAppVersionFromManifest reads package appVersion and falls back when missing", async () => {
@@ -677,21 +1196,975 @@ test("session-expired errors are classified as login-state stops", async () => {
   assert.equal(summary.loopError, "检测到账号在其他设备登录或会话已失效，自动化循环已自动停止。");
 });
 
-test("team order experience guard covers only submit and reward interfaces", async () => {
+test("experience interface compatibility helper includes the complete team pending chain", async () => {
   const { isExperienceRewardIface } = await import(
     `./inspect-garden-dryrun.mjs?team-order-experience-ifaces=${Date.now()}`
   );
 
+  assert.equal(isExperienceRewardIface("gs.orderTeam.takeOrder"), true);
+  assert.equal(isExperienceRewardIface("gs.orderTeam.takeStoredOrder"), true);
   assert.equal(isExperienceRewardIface("gs.orderTeam.submitOrder"), true);
   assert.equal(isExperienceRewardIface("gs.orderTeam.recvRwd"), true);
   for (const iface of [
-    "gs.orderTeam.takeOrder",
     "gs.orderTeam.refreshOrder",
     "gs.orderTeam.storeOrder",
-    "gs.orderTeam.takeStoredOrder",
   ]) {
     assert.equal(isExperienceRewardIface(iface), false, iface);
   }
+});
+
+test("0.5 percent experience threshold is an actual protection boundary", async () => {
+  const { summarizeExperienceGuard } = await import(
+    `./inspect-garden-dryrun.mjs?experience-status-only-threshold=${Date.now()}`
+  );
+
+  const guard = summarizeExperienceGuard({
+    $usrTot: {
+      data: {
+        lvl: 40,
+        lvlExp: 9_950_000,
+        nextExp: 10_000_000,
+      },
+    },
+  });
+
+  assert.equal(guard.blocked, true);
+  assert.equal(guard.thresholdReached, true);
+  assert.equal(guard.thresholdPercent, 0.5);
+  assert.equal(guard.thresholdRemainingExp, 50_000);
+  assert.equal(guard.reason, "experience-protection-boundary");
+});
+
+test("experience guard merges direct experience response before the next action", async () => {
+  const { createExperienceGuardedWs } = await import(
+    `./inspect-garden-dryrun.mjs?experience-response-merge=${Date.now()}`
+  );
+  const experienceConfig = {
+    compatible: true,
+    reasons: [],
+    monthCardExpAdd: 0,
+    flowers: new Map(),
+    flowerLevelExact: new Map([
+      ["2310801", { id: "2310801", harvestExp: 100 }],
+    ]),
+    flowerLevelCfg: new Map(),
+    flowerArts: new Map(),
+    mainTasks: new Map(),
+    cyclicNotes: new Map(),
+    flowerAdvanceSkillById: new Map(),
+    teamOrder: {
+      rewardBaseExperience: 8_000,
+      orders: new Map(),
+    },
+  };
+  const syncRef = {
+    current: {
+      $usrTot: {
+        data: {
+          lvl: 40,
+          lvlExp: 800,
+          nextExp: 1_000,
+        },
+      },
+      usrLandTot: {
+        usrLand: {
+          landMap: {
+            1001: { flowerId: 23108, state: 3 },
+            1002: { flowerId: 23108, state: 3 },
+          },
+        },
+      },
+      cultivateTot: {
+        cultivateMap: {
+          23108: { flowerId: 23108, lvl: 1 },
+        },
+      },
+    },
+  };
+  let harvestRequests = 0;
+  const settlementAudits = [];
+  const ws = {
+    async request(iface) {
+      if (iface === "gs.usr.lazySync") return raw({});
+      if (iface === "gs.usrLand.harvest") {
+        harvestRequests += 1;
+        return raw({
+          $usrTot: {
+            data: {
+              lvl: 40,
+              lvlExp: 900,
+            },
+            itemAddChg: {
+              itemAddRcdList: [
+                {
+                  itemMap: {
+                    [ITEM_IDS.EXPERIENCE]: 100,
+                  },
+                },
+              ],
+            },
+            oi: {
+              bi: {
+                [ITEM_IDS.EXPERIENCE]: 100,
+              },
+            },
+          },
+        });
+      }
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  };
+  const guarded = createExperienceGuardedWs(ws, "token", syncRef, {
+    experienceConfig,
+    cycle: 1,
+    onExperienceSettlementAudit: (entry) => settlementAudits.push(entry),
+  });
+
+  const firstRaw = await guarded.request("gs.usrLand.harvest", { landId: 1001 });
+  assert.equal(firstRaw.v.$usrTot.oi.bi[ITEM_IDS.EXPERIENCE], 100);
+  await assert.rejects(
+    guarded.request("gs.usrLand.harvest", { landId: 1002 }),
+    (error) => (
+      error?.reason === "experience-action-blocked"
+      && error?.experienceGuard?.reason === "experience-protection-boundary"
+    ),
+  );
+
+  assert.equal(harvestRequests, 1);
+  assert.equal(syncRef.current.$usrTot.data.lvlExp, 900);
+  const refreshAudit = settlementAudits.find(
+    (entry) => entry.iface === "gs.usr.lazySync",
+  );
+  assert.equal(refreshAudit.resolution, "no-experience-evidence");
+  assert.equal(refreshAudit.experienceSource, "no-experience-evidence");
+  const harvestAudit = settlementAudits.find(
+    (entry) => entry.iface === "gs.usrLand.harvest",
+  );
+  assert.match(harvestAudit.requestId, /^exp-1-\d+$/);
+  assert.equal(harvestAudit.settlementKind, "direct");
+  assert.equal(harvestAudit.predictionSource, "flower-level-harvest-exp");
+  assert.equal(harvestAudit.predictedMinExp, 100);
+  assert.equal(harvestAudit.predictedMaxExp, 100);
+  assert.deepEqual(harvestAudit.predictionDetails, {
+    landId: 1001,
+    flowerId: 23108,
+    flowerLevel: 1,
+    baseExp: 100,
+    flowerSkillExpAdd: 0,
+    globalExpAdd: 0,
+    configSource: "exact",
+  });
+  assert.equal(harvestAudit.beforeLevel, 40);
+  assert.equal(harvestAudit.beforeExp, 800);
+  assert.deepEqual(harvestAudit.absoluteCandidates, [
+    { source: "$usrTot.data.lvlExp", value: 900 },
+  ]);
+  assert.deepEqual(harvestAudit.deltaCandidates, [
+    {
+      source: "$usrTot.itemAddChg.itemAddRcdList[0].itemMap[2]",
+      value: 100,
+    },
+    { source: "$usrTot.oi.bi[2]", value: 100 },
+  ]);
+  assert.equal(harvestAudit.deduplicatedDelta, 100);
+  assert.equal(harvestAudit.resolvedLevel, 40);
+  assert.equal(harvestAudit.resolvedExp, 900);
+  assert.equal(harvestAudit.actualExpDelta, 100);
+  assert.equal(harvestAudit.resolution, "authoritative-absolute");
+  assert.equal(harvestAudit.conflict, false);
+  const blockedAudit = settlementAudits.find(
+    (entry) => (
+      entry.iface === "gs.usrLand.harvest"
+      && entry.experienceSource === "blocked-before-request"
+    ),
+  );
+  assert.match(blockedAudit.requestId, /^exp-1-\d+$/);
+  assert.equal(blockedAudit.settlementKind, "direct");
+  assert.equal(blockedAudit.predictedMaxExp, 100);
+});
+
+test("experience guard fails closed when lazySync regresses within the same level", async () => {
+  const { createExperienceGuardedWs } = await import(
+    `./inspect-garden-dryrun.mjs?experience-lazy-regression=${Date.now()}`
+  );
+  const experienceConfig = {
+    compatible: true,
+    reasons: [],
+    monthCardExpAdd: 0,
+    flowers: new Map(),
+    flowerLevelExact: new Map([
+      ["2310801", { id: "2310801", harvestExp: 10 }],
+    ]),
+    flowerLevelCfg: new Map(),
+    flowerArts: new Map(),
+    mainTasks: new Map(),
+    cyclicNotes: new Map(),
+    flowerAdvanceSkillById: new Map(),
+    teamOrder: {
+      rewardBaseExperience: 8_000,
+      orders: new Map(),
+    },
+  };
+  const syncRef = {
+    current: {
+      $usrTot: {
+        data: {
+          lvl: 40,
+          lvlExp: 100,
+          nextExp: 1_000,
+        },
+      },
+      usrLandTot: {
+        usrLand: {
+          landMap: {
+            1001: { flowerId: 23108, state: 3 },
+          },
+        },
+      },
+      cultivateTot: {
+        cultivateMap: {
+          23108: { flowerId: 23108, lvl: 1 },
+        },
+      },
+    },
+  };
+  const settlementAudits = [];
+  let harvestRequests = 0;
+  const ws = {
+    async request(iface) {
+      if (iface === "gs.usr.lazySync") {
+        return raw({
+          $usrTot: {
+            data: {
+              lvl: 40,
+              lvlExp: 90,
+            },
+          },
+        });
+      }
+      if (iface === "gs.usrLand.harvest") {
+        harvestRequests += 1;
+        return raw({});
+      }
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  };
+  const guarded = createExperienceGuardedWs(ws, "token", syncRef, {
+    experienceConfig,
+    cycle: 7,
+    onExperienceSettlementAudit: (entry) => settlementAudits.push(entry),
+  });
+
+  await assert.rejects(
+    guarded.request("gs.usrLand.harvest", { landId: 1001 }),
+    (error) => (
+      error?.reason === "experience-action-blocked"
+      && error?.experienceGuard?.reason === "experience-snapshot-regression"
+    ),
+  );
+
+  assert.equal(harvestRequests, 0);
+  assert.equal(syncRef.current.$usrTot.data.lvlExp, 100);
+  const regression = settlementAudits.find(
+    (entry) => entry.step === "experienceSnapshotRegression",
+  );
+  assert.equal(regression.requestId, "exp-7-1");
+  assert.equal(regression.beforeLevel, 40);
+  assert.equal(regression.beforeExp, 100);
+  assert.equal(regression.resolvedLevel, 40);
+  assert.equal(regression.resolvedExp, 100);
+  assert.equal(regression.conflict, true);
+  assert.equal(
+    regression.conflictReason,
+    "same-level-experience-regression",
+  );
+  const blockedActionAudit = settlementAudits.find(
+    (entry) => entry.experienceSource === "blocked-evidence-conflict",
+  );
+  assert.equal(blockedActionAudit.requestId, "exp-7-2");
+  assert.equal(blockedActionAudit.iface, "gs.usrLand.harvest");
+  assert.equal(blockedActionAudit.settlementKind, "direct");
+  assert.equal(blockedActionAudit.predictedMaxExp, 10);
+  assert.equal(blockedActionAudit.conflict, true);
+  assert.equal(
+    blockedActionAudit.conflictReason,
+    "same-level-experience-regression",
+  );
+});
+
+test("experience regression lets an active team order settle atomically before blocking ordinary rewards", async () => {
+  const { createExperienceGuardedWs } = await import(
+    `./inspect-garden-dryrun.mjs?experience-active-team-regression=${Date.now()}`
+  );
+  const experienceConfig = {
+    compatible: true,
+    reasons: [],
+    monthCardExpAdd: 0,
+    flowers: new Map(),
+    flowerLevelExact: new Map([
+      ["2310801", { id: "2310801", harvestExp: 10 }],
+    ]),
+    flowerLevelCfg: new Map(),
+    flowerArts: new Map(),
+    mainTasks: new Map(),
+    cyclicNotes: new Map(),
+    flowerAdvanceSkillById: new Map(),
+    teamOrder: {
+      rewardBaseExperience: 8_000,
+      orders: new Map(),
+    },
+  };
+  const syncRef = {
+    current: {
+      $usrTot: {
+        data: {
+          lvl: 40,
+          lvlExp: 100,
+          nextExp: 1_000,
+        },
+      },
+      orderTeamTot: {
+        orderTeam: {
+          status: 3,
+        },
+      },
+      usrLandTot: {
+        usrLand: {
+          landMap: {
+            1001: { flowerId: 23108, state: 3 },
+          },
+        },
+      },
+      cultivateTot: {
+        cultivateMap: {
+          23108: { flowerId: 23108, lvl: 1 },
+        },
+      },
+    },
+  };
+  const requests = [];
+  const settlementAudits = [];
+  const ws = {
+    async request(iface) {
+      requests.push(iface);
+      if (iface === "gs.usr.lazySync") {
+        return raw({
+          $usrTot: {
+            data: {
+              lvl: 40,
+              lvlExp: 90,
+            },
+          },
+        });
+      }
+      if (iface === "gs.orderTeam.recvRwd") {
+        return raw({
+          $usrTot: {
+            data: {
+              lvl: 40,
+              lvlExp: 150,
+              nextExp: 1_000,
+            },
+            oi: {
+              bi: {
+                [ITEM_IDS.EXPERIENCE]: 50,
+              },
+            },
+          },
+          orderTeamTot: {
+            orderTeam: {
+              status: 0,
+            },
+          },
+        });
+      }
+      if (iface === "gs.usrLand.harvest") return raw({});
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  };
+  const guarded = createExperienceGuardedWs(ws, "token", syncRef, {
+    experienceConfig,
+    onExperienceSettlementAudit: (entry) => settlementAudits.push(entry),
+  });
+
+  await assert.rejects(
+    guarded.request("gs.usrLand.harvest", { landId: 1001 }),
+    (error) => error?.experienceGuard?.reason === "experience-snapshot-regression",
+  );
+  const rewardRaw = await guarded.request("gs.orderTeam.recvRwd", {});
+  assert.equal(rewardRaw.v.$usrTot.data.lvlExp, 150);
+  assert.equal(syncRef.current.$usrTot.data.lvlExp, 150);
+  assert.equal(syncRef.current.orderTeamTot.orderTeam.status, 0);
+  await assert.rejects(
+    guarded.request("gs.usrLand.harvest", { landId: 1001 }),
+    (error) => error?.reason === "experience-guard",
+  );
+  assert.deepEqual(requests, [
+    "gs.usr.lazySync",
+    "gs.orderTeam.recvRwd",
+  ]);
+  const rewardAudit = settlementAudits.find(
+    (entry) => entry.iface === "gs.orderTeam.recvRwd",
+  );
+  assert.match(rewardAudit.requestId, /^exp-na-\d+$/);
+  assert.equal(rewardAudit.actualExpDelta, 50);
+  const postTeamBlockedAudit = settlementAudits.find(
+    (entry) => entry.experienceSource === "blocked-existing-conflict",
+  );
+  assert.match(postTeamBlockedAudit.requestId, /^exp-na-\d+$/);
+  assert.equal(postTeamBlockedAudit.iface, "gs.usrLand.harvest");
+  assert.equal(postTeamBlockedAudit.conflict, true);
+  assert.equal(
+    postTeamBlockedAudit.conflictReason,
+    "same-level-experience-regression",
+  );
+});
+
+test("authorized no-history team cold start reaches the exact resident trigger request", async () => {
+  const {
+    createExperienceGuardedWs,
+    requestResidentOrderAction,
+  } = await import(
+    `./inspect-garden-dryrun.mjs?team-cold-start-request=${Date.now()}`
+  );
+  const experienceConfig = {
+    compatible: true,
+    reasons: [],
+    monthCardExpAdd: 0,
+    flowers: new Map([
+      [23001, { id: 23001, experience: 100 }],
+    ]),
+    flowerLevelExact: new Map(),
+    flowerLevelCfg: new Map(),
+    flowerArts: new Map(),
+    mainTasks: new Map(),
+    cyclicNotes: new Map(),
+    flowerAdvanceSkillById: new Map(),
+    teamOrder: {
+      rewardBaseExperience: 8_000,
+      orders: new Map(),
+    },
+  };
+  const syncRef = {
+    current: {
+      $usrTot: {
+        data: {
+          lvl: 49,
+          lvlExp: 994,
+          nextExp: 1_000,
+        },
+      },
+      orderFlowerTot: {
+        orderFlower: {
+          orderSatin: {
+            flowers: [[23001, 1]],
+          },
+        },
+      },
+    },
+  };
+  const requests = [];
+  const ws = {
+    async request(iface, args) {
+      requests.push({ iface, args });
+      if (iface === "gs.usr.lazySync") return raw({});
+      if (iface === "gs.orderFlower.finishSatinOrder") {
+        return raw({
+          $usrTot: {
+            data: {
+              lvl: 50,
+              lvlExp: 94,
+              nextExp: 2_000,
+            },
+            oi: {
+              bi: {
+                [ITEM_IDS.EXPERIENCE]: 100,
+              },
+            },
+          },
+        });
+      }
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  };
+  const guarded = createExperienceGuardedWs(ws, "token", syncRef, {
+    experienceConfig,
+  });
+  const action = {
+    kind: "satin",
+    iface: "gs.orderFlower.finishSatinOrder",
+    args: {},
+    residentBoardTotalBefore: 49,
+    residentBoardTotalAfter: 50,
+    teamTriggerDecision: {
+      blocked: false,
+      coldStartBypass: true,
+      reason: "cold-start-user-authorized",
+      teamOrderReservationId: "team-exp-test-cold-start",
+    },
+  };
+
+  await requestResidentOrderAction(
+    guarded,
+    "token",
+    action,
+    "satin order submit failed",
+  );
+
+  assert.equal(
+    requests.filter((entry) => entry.iface === "gs.orderFlower.finishSatinOrder").length,
+    1,
+  );
+});
+
+test("experience guard serializes concurrent reward actions and releases the lock after errors", async () => {
+  const { createExperienceGuardedWs } = await import(
+    `./inspect-garden-dryrun.mjs?experience-action-lock=${Date.now()}`
+  );
+  const experienceConfig = {
+    compatible: true,
+    reasons: [],
+    monthCardExpAdd: 0,
+    flowers: new Map(),
+    flowerLevelExact: new Map([
+      ["2310801", { id: "2310801", harvestExp: 10 }],
+    ]),
+    flowerLevelCfg: new Map(),
+    flowerArts: new Map(),
+    mainTasks: new Map(),
+    cyclicNotes: new Map(),
+    flowerAdvanceSkillById: new Map(),
+    teamOrder: {
+      rewardBaseExperience: 8_000,
+      orders: new Map(),
+    },
+  };
+  const syncRef = {
+    current: {
+      $usrTot: {
+        data: {
+          lvl: 40,
+          lvlExp: 100,
+          nextExp: 1_000,
+        },
+      },
+      usrLandTot: {
+        usrLand: {
+          landMap: {
+            1001: { flowerId: 23108, state: 3 },
+            1002: { flowerId: 23108, state: 3 },
+          },
+        },
+      },
+      cultivateTot: {
+        cultivateMap: {
+          23108: { flowerId: 23108, lvl: 1 },
+        },
+      },
+    },
+  };
+  let releaseFirst;
+  const firstStarted = new Promise((resolve) => {
+    releaseFirst = { resolve, reject: null };
+  });
+  let unblockFirst;
+  const firstBlocked = new Promise((resolve, reject) => {
+    unblockFirst = { resolve, reject };
+  });
+  let activeRequests = 0;
+  let maxActiveRequests = 0;
+  const harvestCalls = [];
+  const ws = {
+    async request(iface, args) {
+      if (iface === "gs.usr.lazySync") return raw({});
+      assert.equal(iface, "gs.usrLand.harvest");
+      activeRequests += 1;
+      maxActiveRequests = Math.max(maxActiveRequests, activeRequests);
+      harvestCalls.push(args.landId);
+      try {
+        if (args.landId === 1001) {
+          releaseFirst.resolve();
+          await firstBlocked;
+          throw new Error("first harvest failed");
+        }
+        return raw({
+          $usrTot: {
+            data: {
+              lvl: 40,
+              lvlExp: 110,
+              nextExp: 1_000,
+            },
+            oi: {
+              bi: {
+                [ITEM_IDS.EXPERIENCE]: 10,
+              },
+            },
+          },
+        });
+      } finally {
+        activeRequests -= 1;
+      }
+    },
+  };
+  const guarded = createExperienceGuardedWs(ws, "token", syncRef, {
+    experienceConfig,
+  });
+
+  const first = guarded.request("gs.usrLand.harvest", { landId: 1001 });
+  await firstStarted;
+  const second = guarded.request("gs.usrLand.harvest", { landId: 1002 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(harvestCalls, [1001]);
+
+  unblockFirst.resolve();
+  await assert.rejects(first, /first harvest failed/);
+  await second;
+
+  assert.deepEqual(harvestCalls, [1001, 1002]);
+  assert.equal(maxActiveRequests, 1);
+  assert.equal(syncRef.current.$usrTot.data.lvlExp, 110);
+});
+
+test("experience guard audits a sent reward request that fails and preserves the original error", async () => {
+  const { createExperienceGuardedWs } = await import(
+    `./inspect-garden-dryrun.mjs?experience-request-error-audit=${Date.now()}`
+  );
+  const experienceConfig = {
+    compatible: true,
+    reasons: [],
+    monthCardExpAdd: 0,
+    flowers: new Map(),
+    flowerLevelExact: new Map([
+      ["2310801", { id: "2310801", harvestExp: 10 }],
+    ]),
+    flowerLevelCfg: new Map(),
+    flowerArts: new Map(),
+    mainTasks: new Map(),
+    cyclicNotes: new Map(),
+    flowerAdvanceSkillById: new Map(),
+    teamOrder: {
+      rewardBaseExperience: 8_000,
+      orders: new Map(),
+    },
+  };
+  const syncRef = {
+    current: {
+      $usrTot: {
+        data: {
+          lvl: 40,
+          lvlExp: 100,
+          nextExp: 1_000,
+        },
+      },
+      usrLandTot: {
+        usrLand: {
+          landMap: {
+            1001: { flowerId: 23108, state: 3 },
+          },
+        },
+      },
+      cultivateTot: {
+        cultivateMap: {
+          23108: { flowerId: 23108, lvl: 1 },
+        },
+      },
+    },
+  };
+  const requestError = new Error("harvest request failed");
+  const settlementAudits = [];
+  const ws = {
+    async request(iface) {
+      if (iface === "gs.usr.lazySync") return raw({});
+      if (iface === "gs.usrLand.harvest") throw requestError;
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  };
+  const guarded = createExperienceGuardedWs(ws, "token", syncRef, {
+    experienceConfig,
+    cycle: 9,
+    onExperienceSettlementAudit: (entry) => settlementAudits.push(entry),
+  });
+
+  await assert.rejects(
+    guarded.request("gs.usrLand.harvest", { landId: 1001 }),
+    (error) => error === requestError,
+  );
+  const requestAudit = settlementAudits.find(
+    (entry) => entry.experienceSource === "request-failed",
+  );
+  assert.match(requestAudit.requestId, /^exp-9-\d+$/);
+  assert.equal(requestAudit.iface, "gs.usrLand.harvest");
+  assert.equal(requestAudit.settlementKind, "direct");
+  assert.equal(requestAudit.predictedMaxExp, 10);
+  assert.equal(requestAudit.conflict, false);
+  assert.equal(requestAudit.conflictReason, null);
+});
+
+test("experience guard audits response item 2 when an underprediction crosses a level", async () => {
+  const { createExperienceGuardedWs } = await import(
+    `./inspect-garden-dryrun.mjs?experience-cross-level-audit=${Date.now()}`
+  );
+  const experienceConfig = {
+    compatible: true,
+    reasons: [],
+    monthCardExpAdd: 0,
+    flowers: new Map(),
+    flowerLevelExact: new Map([
+      ["2310801", { id: "2310801", harvestExp: 100 }],
+    ]),
+    flowerLevelCfg: new Map(),
+    flowerArts: new Map(),
+    mainTasks: new Map(),
+    cyclicNotes: new Map(),
+    flowerAdvanceSkillById: new Map(),
+    teamOrder: {
+      rewardBaseExperience: 8_000,
+      orders: new Map(),
+    },
+  };
+  const syncRef = {
+    current: {
+      $usrTot: {
+        data: {
+          lvl: 49,
+          lvlExp: 800,
+          nextExp: 1_000,
+        },
+      },
+      usrLandTot: {
+        usrLand: {
+          landMap: {
+            1001: { flowerId: 23108, state: 3 },
+            1002: { flowerId: 23108, state: 3 },
+          },
+        },
+      },
+      cultivateTot: {
+        cultivateMap: {
+          23108: { flowerId: 23108, lvl: 1 },
+        },
+      },
+    },
+  };
+  const audits = [];
+  const ws = {
+    async request(iface) {
+      if (iface === "gs.usr.lazySync") return raw({});
+      if (iface === "gs.usrLand.harvest") {
+        return raw({
+          $usrTot: {
+            data: {
+              lvl: 50,
+              lvlExp: 100,
+              nextExp: 2_000,
+            },
+            oi: {
+              bi: {
+                [ITEM_IDS.EXPERIENCE]: 300,
+              },
+            },
+          },
+        });
+      }
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  };
+  const guarded = createExperienceGuardedWs(ws, "token", syncRef, {
+    experienceConfig,
+    onUnexpectedExperienceSettlement: (entry) => audits.push(entry),
+  });
+
+  await guarded.request("gs.usrLand.harvest", { landId: 1001 });
+
+  assert.equal(audits.length, 1);
+  assert.equal(audits[0].actualExpDelta, 300);
+  assert.equal(audits[0].reason, "experience-exceeded-prediction");
+  await assert.rejects(
+    guarded.request("gs.usrLand.harvest", { landId: 1002 }),
+    (error) => error?.reason === "experience-guard",
+  );
+});
+
+test("unexpected experience from a none interface is merged before fail-closed", async () => {
+  const { createExperienceGuardedWs } = await import(
+    `./inspect-garden-dryrun.mjs?unexpected-experience-merge=${Date.now()}`
+  );
+  const experienceConfig = {
+    compatible: true,
+    reasons: [],
+    monthCardExpAdd: 0,
+    flowers: new Map(),
+    flowerLevelExact: new Map([
+      ["2310801", { id: "2310801", harvestExp: 20 }],
+    ]),
+    flowerLevelCfg: new Map(),
+    flowerArts: new Map(),
+    mainTasks: new Map(),
+    cyclicNotes: new Map(),
+    flowerAdvanceSkillById: new Map(),
+    teamOrder: {
+      rewardBaseExperience: 8_000,
+      orders: new Map(),
+    },
+  };
+  const syncRef = {
+    current: {
+      $usrTot: {
+        data: {
+          lvl: 40,
+          lvlExp: 100,
+          nextExp: 1_000,
+        },
+      },
+      usrLandTot: {
+        usrLand: {
+          landMap: {
+            1001: { flowerId: 23108, state: 3 },
+          },
+        },
+      },
+      cultivateTot: {
+        cultivateMap: {
+          23108: { flowerId: 23108, lvl: 1 },
+        },
+      },
+    },
+  };
+  const audits = [];
+  const ws = {
+    async request(iface) {
+      if (iface === "gs.usrLand.water") {
+        return raw({
+          $usrTot: {
+            data: {
+              lvl: 40,
+              lvlExp: 101,
+              nextExp: 1_000,
+            },
+            oi: {
+              bi: {
+                [ITEM_IDS.EXPERIENCE]: 1,
+              },
+            },
+          },
+        });
+      }
+      if (iface === "gs.usr.lazySync") return raw({});
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  };
+  const guarded = createExperienceGuardedWs(ws, "token", syncRef, {
+    experienceConfig,
+    onUnexpectedExperienceSettlement: (entry) => audits.push(entry),
+  });
+
+  await guarded.request("gs.usrLand.water", { landId: 1001 });
+  assert.equal(syncRef.current.$usrTot.data.lvlExp, 101);
+  assert.equal(audits.length, 1);
+  assert.equal(audits[0].actualExpDelta, 1);
+  await assert.rejects(
+    guarded.request("gs.usrLand.harvest", { landId: 1001 }),
+    (error) => error?.reason === "experience-guard",
+  );
+});
+
+test("experience guard blocks an unclassified interface before sending it", async () => {
+  const { createExperienceGuardedWs } = await import(
+    `./inspect-garden-dryrun.mjs?unknown-interface-fail-closed=${Date.now()}`
+  );
+  const experienceConfig = {
+    compatible: true,
+    reasons: [],
+    monthCardExpAdd: 0,
+    flowers: new Map(),
+    flowerLevelExact: new Map(),
+    flowerLevelCfg: new Map(),
+    flowerArts: new Map(),
+    mainTasks: new Map(),
+    cyclicNotes: new Map(),
+    flowerAdvanceSkillById: new Map(),
+    fashionSuits: new Map(),
+    teamOrder: {
+      rewardBaseExperience: 8_000,
+      orders: new Map(),
+    },
+  };
+  const syncRef = {
+    current: {
+      $usrTot: {
+        data: {
+          lvl: 40,
+          lvlExp: 100,
+          nextExp: 1_000,
+        },
+      },
+    },
+  };
+  const requests = [];
+  const ws = {
+    async request(iface) {
+      requests.push(iface);
+      return raw({});
+    },
+  };
+  const guarded = createExperienceGuardedWs(ws, "token", syncRef, {
+    experienceConfig,
+  });
+
+  await assert.rejects(
+    guarded.request("gs.pearl.draw", {}),
+    (error) => (
+      error?.reason === "experience-action-blocked"
+      && error?.experienceGuard?.reason === "experience-estimate-unknown"
+    ),
+  );
+
+  assert.deepEqual(requests, ["gs.usr.lazySync"]);
+});
+
+test("authority lazy sync merges experience without treating it as a reward action", async () => {
+  const { createExperienceGuardedWs } = await import(
+    `./inspect-garden-dryrun.mjs?authority-experience-sync=${Date.now()}`
+  );
+  const syncRef = {
+    current: {
+      $usrTot: {
+        data: {
+          lvl: 40,
+          lvlExp: 100,
+          nextExp: 1_000,
+        },
+      },
+    },
+  };
+  const audits = [];
+  const ws = {
+    async request(iface) {
+      assert.equal(iface, "gs.usr.lazySync");
+      return raw({
+        $usrTot: {
+          data: {
+            lvl: 40,
+            lvlExp: 200,
+            nextExp: 1_000,
+          },
+          oi: {
+            bi: {
+              [ITEM_IDS.EXPERIENCE]: 100,
+            },
+          },
+        },
+      });
+    },
+  };
+  const guarded = createExperienceGuardedWs(ws, "token", syncRef, {
+    onUnexpectedExperienceSettlement: (entry) => audits.push(entry),
+  });
+
+  await guarded.request("gs.usr.lazySync", {});
+
+  assert.equal(syncRef.current.$usrTot.data.lvlExp, 200);
+  assert.deepEqual(audits, []);
 });
 
 test("runGardenCycle receives non-video waterwheel bucket below threshold and stops before video bucket", async () => {
@@ -2633,7 +4106,7 @@ test("waitWithOnlineHeartTick records status refresh errors without aborting loo
   }
 });
 
-test("waitWithOnlineHeartTick records websocket status refresh timeouts without aborting loop", async () => {
+test("waitWithOnlineHeartTick rethrows websocket status refresh timeouts for reconnect", async () => {
   const oldEnv = { ...process.env };
   assignCycleEnv({
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
@@ -2651,30 +4124,27 @@ test("waitWithOnlineHeartTick records websocket status refresh timeouts without 
       },
     };
 
-    const result = await waitWithOnlineHeartTick(ws, "test-token", { marker: "sync" }, 16, {
-      cycle: 7,
-      nowFn: () => now,
-      waitFn: async (ms) => {
-        now += Math.max(1, Math.floor(ms));
-      },
-      statusRefreshIntervalMs: 5,
-      statusRefresher: async () => {
-        statusRefreshCount++;
-        throw new Error("WS request timeout gs.usrLand.speedUpFree");
-      },
-      statusWriter: (syncValue, context) => {
-        statusWrites.push({ syncValue, context });
-      },
-      customerOrderRefresher: async (wsArg, tokenArg, syncValue) => syncValue,
-    });
-
-    assert.deepEqual(result, { marker: "sync" });
-    assert.ok(statusRefreshCount >= 1);
-    assert.ok(statusWrites.some((item) => item.context.step === "loopStatusRefreshError"));
-    assert.match(
-      statusWrites.find((item) => item.context.step === "loopStatusRefreshError").context.summary.loopError,
+    await assert.rejects(
+      () => waitWithOnlineHeartTick(ws, "test-token", { marker: "sync" }, 16, {
+        cycle: 7,
+        nowFn: () => now,
+        waitFn: async (ms) => {
+          now += Math.max(1, Math.floor(ms));
+        },
+        statusRefreshIntervalMs: 5,
+        statusRefresher: async () => {
+          statusRefreshCount++;
+          throw new Error("WS request timeout gs.usrLand.speedUpFree");
+        },
+        statusWriter: (syncValue, context) => {
+          statusWrites.push({ syncValue, context });
+        },
+        customerOrderRefresher: async (wsArg, tokenArg, syncValue) => syncValue,
+      }),
       /WS request timeout gs\.usrLand\.speedUpFree/,
     );
+    assert.equal(statusRefreshCount, 1);
+    assert.deepEqual(statusWrites, []);
   } finally {
     process.env = oldEnv;
   }
@@ -2713,11 +4183,12 @@ test("waitWithOnlineHeartTick rethrows websocket heart tick timeouts for reconne
   }
 });
 
-test("reopenGameWsSessionWithRetry retries one transient failure immediately and refreshes truth", async () => {
+test("reopenGameWsSessionWithRetry retries one transient failure with backoff and refreshes truth", async () => {
   const { reopenGameWsSessionWithRetry } = await import(`./inspect-garden-dryrun.mjs?reconnect-retry-test=${Date.now()}`);
   let closed = false;
   let attempts = 0;
   const waits = [];
+  let nowMs = 0;
   let refreshCount = 0;
   const result = await reopenGameWsSessionWithRetry({
     ws: {
@@ -2730,9 +4201,12 @@ test("reopenGameWsSessionWithRetry retries one transient failure immediately and
     syncValue: { marker: "old-sync" },
     cycle: 9,
     reason: "WS request timeout gs.usrLand.refresh",
+    reconnectJitterRatio: 0,
     waitFn: async (ms) => {
       waits.push(ms);
+      nowMs += ms;
     },
+    delayNowFn: () => nowMs,
     openSession: async () => {
       attempts++;
       if (attempts === 1) throw new Error("WS connect timeout wss://example");
@@ -2751,7 +4225,7 @@ test("reopenGameWsSessionWithRetry retries one transient failure immediately and
   assert.equal(closed, true);
   assert.equal(attempts, 2);
   assert.equal(refreshCount, 1);
-  assert.deepEqual(waits, []);
+  assert.deepEqual(waits, [2000]);
   assert.deepEqual(result, {
     ws: { marker: "new-ws" },
     gsToken: "new-token",
@@ -2759,7 +4233,7 @@ test("reopenGameWsSessionWithRetry retries one transient failure immediately and
   });
 });
 
-test("WS_RECONNECT_RETRY_SECONDS cannot delay the client's second connect attempt", async () => {
+test("reconnect uses the bounded default backoff instead of the legacy fixed delay", async () => {
   const { reopenGameWsSessionWithRetry } = await import(
     `./inspect-garden-dryrun.mjs?reconnect-immediate-test=${Date.now()}`
   );
@@ -2774,6 +4248,7 @@ test("WS_RECONNECT_RETRY_SECONDS cannot delay the client's second connect attemp
       gsInfo: { idx: 730 },
       gsLoginArg: { token: "old-token" },
       syncValue: { marker: "old-sync" },
+      reconnectJitterRatio: 0,
       waitFn: async (milliseconds) => {
         waits.push(milliseconds);
         nowMs += milliseconds;
@@ -2792,7 +4267,7 @@ test("WS_RECONNECT_RETRY_SECONDS cannot delay the client's second connect attemp
     });
 
     assert.equal(attempts, 2);
-    assert.deepEqual(waits, []);
+    assert.deepEqual(waits, [2000]);
     assert.equal(result.gsToken, "new-token");
   } finally {
     if (oldValue == null) delete process.env.WS_RECONNECT_RETRY_SECONDS;
@@ -2800,13 +4275,13 @@ test("WS_RECONNECT_RETRY_SECONDS cannot delay the client's second connect attemp
   }
 });
 
-test("reconnect stops after the client's second failed connect attempt", async () => {
+test("reconnect stops after five failed connect attempts with bounded backoff", async () => {
   const { reopenGameWsSessionWithRetry } = await import(
     `./inspect-garden-dryrun.mjs?reconnect-attempt-limit-test=${Date.now()}`
   );
-  const controller = new AbortController();
   let attempts = 0;
   const waits = [];
+  let nowMs = 0;
 
   await assert.rejects(
     () => reopenGameWsSessionWithRetry({
@@ -2814,35 +4289,65 @@ test("reconnect stops after the client's second failed connect attempt", async (
       gsInfo: { idx: 730 },
       gsLoginArg: { token: "old-token" },
       syncValue: { marker: "old-sync" },
-      signal: controller.signal,
+      reconnectJitterRatio: 0,
       waitFn: async (milliseconds) => {
         waits.push(milliseconds);
+        nowMs += milliseconds;
       },
+      delayNowFn: () => nowMs,
       openSession: async () => {
         attempts += 1;
-        if (attempts === 2) controller.abort("test-stop-after-second-failure");
         throw new Error(`connect failed ${attempts}`);
       },
       refreshLandFn: async (_ws, _token, syncValue) => syncValue,
     }),
-    /connect failed 2/,
+    /connect failed 5/,
   );
 
-  assert.equal(attempts, 2);
-  assert.deepEqual(waits, []);
+  assert.equal(attempts, 5);
+  assert.deepEqual(waits, [2000, 5000, 10000, 30000]);
 });
 
-test("GameWs keeps requests pending without a business timeout and rejects them on socket close", async () => {
+test("refreshStatusSnapshot rethrows websocket failures before issuing another request", async () => {
+  const { refreshStatusSnapshot } = await import(
+    `./inspect-garden-dryrun.mjs?status-snapshot-ws-failure=${Date.now()}`
+  );
+  const requests = [];
+  const ws = {
+    async request(iface) {
+      requests.push(iface);
+      throw new Error(`WS closed while waiting for ${iface}`);
+    },
+  };
+
+  await assert.rejects(
+    () => refreshStatusSnapshot(ws, "test-token", { marker: "sync" }, "testStatus"),
+    /WS closed while waiting for gs\.usr\.lazySync/,
+  );
+  assert.deepEqual(requests, ["gs.usr.lazySync"]);
+});
+
+test("GameWs rejects pending requests on socket close and clears their timers", async () => {
   const previousWebSocket = globalThis.WebSocket;
   class FakeWebSocket extends EventTarget {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSING = 2;
+    static CLOSED = 3;
+
     constructor() {
       super();
-      queueMicrotask(() => this.dispatchEvent(new Event("open")));
+      this.readyState = FakeWebSocket.CONNECTING;
+      queueMicrotask(() => {
+        this.readyState = FakeWebSocket.OPEN;
+        this.dispatchEvent(new Event("open"));
+      });
     }
 
     send() {}
 
     close() {
+      this.readyState = FakeWebSocket.CLOSED;
       this.dispatchEvent(new Event("close"));
     }
   }
@@ -2851,20 +4356,86 @@ test("GameWs keeps requests pending without a business timeout and rejects them 
     const { GameWs } = await import(
       `./inspect-garden-dryrun.mjs?game-ws-close-test=${Date.now()}`
     );
-    const ws = new GameWs("ws://test");
+    const ws = new GameWs("ws://test", { requestTimeoutMs: 1000 });
     await ws.connect();
-    let settled = false;
-    const pending = ws.request("gs.orderTeam.submitOrder", {})
-      .finally(() => {
-        settled = true;
-      });
-
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    assert.equal(settled, false);
+    const pending = ws.request("gs.orderTeam.submitOrder", {});
     ws.close();
     await assert.rejects(
       pending,
       /WS closed while waiting for gs\.orderTeam\.submitOrder/,
+    );
+    assert.equal(ws.pending.size, 0);
+  } finally {
+    globalThis.WebSocket = previousWebSocket;
+  }
+});
+
+test("GameWs rejects requests immediately when the socket is already closed", async () => {
+  const previousWebSocket = globalThis.WebSocket;
+  class ClosedWebSocket extends EventTarget {
+    static OPEN = 1;
+    static CLOSED = 3;
+
+    constructor() {
+      super();
+      this.readyState = ClosedWebSocket.OPEN;
+      queueMicrotask(() => this.dispatchEvent(new Event("open")));
+    }
+
+    send() {
+      assert.fail("send must not run for a closed socket");
+    }
+
+    close() {
+      this.readyState = ClosedWebSocket.CLOSED;
+      this.dispatchEvent(new Event("close"));
+    }
+  }
+  globalThis.WebSocket = ClosedWebSocket;
+  try {
+    const { GameWs } = await import(
+      `./inspect-garden-dryrun.mjs?game-ws-already-closed=${Date.now()}`
+    );
+    const ws = new GameWs("ws://test");
+    await ws.connect();
+    ws.close();
+
+    await assert.rejects(
+      ws.request("gs.usrLand.refresh", {}),
+      /WebSocket is not open: gs\.usrLand\.refresh/,
+    );
+    assert.equal(ws.pending.size, 0);
+  } finally {
+    globalThis.WebSocket = previousWebSocket;
+  }
+});
+
+test("GameWs times out unanswered requests and removes them from pending", async () => {
+  const previousWebSocket = globalThis.WebSocket;
+  class SilentWebSocket extends EventTarget {
+    static OPEN = 1;
+
+    constructor() {
+      super();
+      this.readyState = SilentWebSocket.OPEN;
+      queueMicrotask(() => this.dispatchEvent(new Event("open")));
+    }
+
+    send() {}
+
+    close() {}
+  }
+  globalThis.WebSocket = SilentWebSocket;
+  try {
+    const { GameWs } = await import(
+      `./inspect-garden-dryrun.mjs?game-ws-request-timeout=${Date.now()}`
+    );
+    const ws = new GameWs("ws://test", { requestTimeoutMs: 10 });
+    await ws.connect();
+
+    await assert.rejects(
+      ws.request("gs.usrLand.refresh", {}),
+      /WS request timeout gs\.usrLand\.refresh/,
     );
     assert.equal(ws.pending.size, 0);
   } finally {
@@ -3405,26 +4976,18 @@ test("runGardenCycle generates customer orders before deciding there are no cust
   try {
     const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?customer-cycle-test=${Date.now()}`);
     const requestLog = [];
-    const baseSync = {
-      ...makeSync({}, 0),
-      videoDouble: {
-        videoCnt: 1,
-        eTime: "2099-01-01T00:00:00.000Z",
-      },
-      $usrTot: {
-        data: {
-          bag: {
-            300001: 1,
-          },
-        },
-      },
+    const baseSync = makeSync({}, 0);
+    baseSync.videoDouble = {
+      videoCnt: 1,
+      eTime: "2099-01-01T00:00:00.000Z",
     };
+    baseSync.$usrTot.data.bag[300101] = 1;
     const generatedOrderSync = {
       orderCustomerTot: {
         orderCustomer: {
           orderMap: {
             501: {
-              artId: 300001,
+              artId: 300101,
               num: 1,
               cTime: "2026-06-16T00:00:00.000Z",
             },
@@ -4590,6 +6153,7 @@ test("runGardenCycle rechecks a newly enabled 49/99 protection switch before an 
       },
     };
     let capabilityCalls = 0;
+    const cancelledReservations = [];
     const teamOrderRuntime = {
       signal: null,
       config: null,
@@ -4611,6 +6175,10 @@ test("runGardenCycle rechecks a newly enabled 49/99 protection switch before an 
         };
       },
       takeFatalError() {
+        return null;
+      },
+      cancelTriggerReservation(action, reason) {
+        cancelledReservations.push({ action, reason });
         return null;
       },
     };
@@ -4636,6 +6204,131 @@ test("runGardenCycle rechecks a newly enabled 49/99 protection switch before an 
     assert.equal(
       requestLog.some((entry) => entry.iface === "gs.orderFlower.finishSatinOrder"),
       false,
+    );
+    assert.equal(cancelledReservations.length, 1);
+    assert.equal(cancelledReservations[0].reason, "preflight-plan-changed");
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle releases the exact trigger reservation when the resident request fails", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-team-trigger-failed-"));
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_TEAM_ORDERS: "1",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?team-trigger-request-failed=${Date.now()}`
+    );
+    const baseSync = makeSync({}, 99);
+    const orderSync = {
+      ...baseSync,
+      videoDouble: {
+        videoCnt: 1,
+        eTime: "2099-01-01T00:00:00.000Z",
+      },
+      $usrTot: {
+        ...baseSync.$usrTot,
+        cntMap: {
+          105: { type: 105, tdyCnt: 42, totCnt: 300 },
+          109: { type: 109, tdyCnt: 4, totCnt: 120 },
+          116: { type: 116, tdyCnt: 5, totCnt: 80 },
+        },
+      },
+      orderFlowerTot: {
+        orderFlower: {
+          orderSatin: {
+            flowers: [[23001, 5]],
+            finishCnt: 63,
+            isVideo: 0,
+            cdTime: "2026-06-16T00:00:00.000Z",
+          },
+          orderDecorate: {},
+        },
+      },
+    };
+    const cancelledReservations = [];
+    const teamOrderRuntime = {
+      signal: null,
+      config: null,
+      bind() {},
+      capability() {
+        return {
+          ready: true,
+          enabled: true,
+          realValidated: false,
+          teamOrderTriggerProtectionEnabled: false,
+          requiresExperienceTriggerDecision: true,
+          evaluateTrigger() {
+            return {
+              blocked: false,
+              coldStartBypass: false,
+              reason: "historical-experience-space-available",
+              teamOrderReservationId: "team-exp-request-failed",
+            };
+          },
+        };
+      },
+      async handle(syncValue) {
+        return {
+          syncValue,
+          handled: false,
+          finalReason: "idle",
+        };
+      },
+      takeFatalError() {
+        return null;
+      },
+      cancelTriggerReservation(action, reason) {
+        cancelledReservations.push({ action, reason });
+        return {
+          teamOrderReservationId:
+            action.teamTriggerDecision?.teamOrderReservationId ?? null,
+          reason,
+        };
+      },
+    };
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(orderSync);
+        if (iface === "gs.orderFlower.enter") return raw(orderSync);
+        if (iface === "gs.orderFlower.finishSatinOrder") {
+          return { m: "satin order rejected" };
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(
+      withDefaultExperienceLazySync(ws),
+      "test-token",
+      orderSync,
+      1,
+      { teamOrderRuntime },
+    );
+
+    assert.equal(
+      requestLog.some((entry) => entry.iface === "gs.orderFlower.finishSatinOrder"),
+      true,
+    );
+    assert.equal(cancelledReservations.length, 1);
+    assert.equal(
+      cancelledReservations[0].action.teamTriggerDecision.teamOrderReservationId,
+      "team-exp-request-failed",
+    );
+    assert.equal(
+      cancelledReservations[0].reason,
+      "resident-order-request-failed",
     );
   } finally {
     process.env = oldEnv;
@@ -4872,7 +6565,7 @@ test("team checkpoint forwards a missing order object so pending settlement can 
   }
 });
 
-test("runGardenCycle consumes a pending team settlement before continuing normal cycle work", async () => {
+test("runGardenCycle immediately rolls over a paid renewal and polls pending settlement before continuing", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-team-settlement-poll-"));
   const oldEnv = { ...process.env };
   assignCycleEnv({
@@ -4908,7 +6601,9 @@ test("runGardenCycle consumes a pending team settlement before continuing normal
           syncValue,
           handled: true,
           finalReason:
-            handleCount < 3
+            handleCount === 1
+              ? "paid-renew-continued"
+              : handleCount < 4
               ? "settlement-pending"
               : "server-ended",
         };
@@ -4943,15 +6638,16 @@ test("runGardenCycle consumes a pending team settlement before continuing normal
       },
     );
 
-    assert.equal(handleCount, 3);
-    assert.deepEqual(timeline.slice(0, 7), [
+    assert.equal(handleCount, 4);
+    assert.deepEqual(timeline.slice(0, 8), [
       "gs.usrLand.refresh",
       "gs.usr.heartTick",
       "team:1",
-      "wait:25",
       "team:2",
       "wait:25",
       "team:3",
+      "wait:25",
+      "team:4",
     ]);
   } finally {
     process.env = oldEnv;
@@ -6116,6 +7812,149 @@ test("runGardenCycle hires one world recommended player for an idle pearl place"
     assert.equal(statusJson.pearl.placeRows[0].laborUid, 7001);
     assert.equal(statusJson.pearl.placeRows[0].laborNickname, "小花匠");
     assert.equal(statusJson.pearl.placeRows[0].laborDisplayText, "小花匠 (7001)");
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle retries the next pearl candidate in the same place after an amulet block", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-pearl-amulet-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const nowMs = Date.parse("2026-06-16T02:30:00.000Z");
+  Date.now = () => nowMs;
+  fs.writeFileSync(settingsPath, JSON.stringify({ pearlHireItemReserveCount: 6 }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "1",
+    PEARL_MAX_HIRES_PER_CYCLE: "2",
+    PEARL_HIRE_ITEM_ID: "9001",
+    PEARL_HIRE_TIME_SECONDS: "3600",
+    PEARL_GATHER_CD_SECONDS: "600",
+    PEARL_REST_TIME_SECONDS: "1800",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?pearl-amulet-retry=${Date.now()}`);
+    const requestLog = [];
+    const baseSync = {
+      ...makeSync({}, 0),
+      $usrTot: {
+        data: {
+          lvl: 40,
+          lvlExp: 1000000,
+          nextExp: 10000000,
+          bag: {
+            7: 99,
+            23001: 0,
+            9001: 8,
+          },
+        },
+      },
+      pearlTot: {
+        pearl: {
+          recvDailyDate: "2026-06-16T00:00:00.000Z",
+        },
+        placeMap: {
+          1: {
+            placeId: 1,
+          },
+        },
+        recommendList: [],
+        otherHireMap: {},
+      },
+    };
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(baseSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.pearl.getRecommendList") {
+          return raw({
+            pearlTot: {
+              recommendList: [7001, 7002],
+              otherHireMap: {},
+            },
+          });
+        }
+        if (iface === "gs.pearl.getHireStateByUids") {
+          assert.deepEqual(args, { uids: [7001, 7002] });
+          return raw({
+            pearlTot: {
+              otherHireMap: {},
+            },
+          });
+        }
+        if (iface === "gs.pearlPlace.hire") {
+          const hireAttempt = requestLog.filter((item) => item.iface === iface).length;
+          if (hireAttempt === 1) {
+            assert.deepEqual(args, { placeId: 1, dstUid: 7001 });
+            return raw({
+              $ext: {
+                iv: 1,
+              },
+            });
+          }
+          assert.deepEqual(args, { placeId: 1, dstUid: 7002 });
+          return raw({
+            pearlTot: {
+              placeMap: {
+                1: {
+                  placeId: 1,
+                  laborUid: 7002,
+                  laborEndTime: "2026-06-16T03:30:00.000Z",
+                  everyMakeNum: 2,
+                  recvCnt: 0,
+                  surplusRecvNum: 0,
+                },
+              },
+            },
+          });
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    const pearlHireDoneLogs = [];
+    const originalConsoleLog = console.log;
+    let result;
+    try {
+      console.log = (message) => {
+        try {
+          const entry = JSON.parse(String(message));
+          if (entry?.step === "pearlHireDone") pearlHireDoneLogs.push(entry);
+        } catch {
+          // Ignore non-JSON logs emitted by unrelated cycle steps.
+        }
+      };
+      result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", baseSync, 1);
+    } finally {
+      console.log = originalConsoleLog;
+    }
+    const hireRequests = requestLog.filter((item) => item.iface === "gs.pearlPlace.hire");
+
+    assert.deepEqual(hireRequests.map((item) => item.args), [
+      { placeId: 1, dstUid: 7001 },
+      { placeId: 1, dstUid: 7002 },
+    ]);
+    assert.equal(result.pearlTot.placeMap[1].laborUid, 7002);
+    assert.equal(result.$usrTot.data.bag[9001], 6);
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.pearlHireCount, 1);
+    assert.deepEqual(
+      pearlHireDoneLogs.map((entry) => entry.outcome),
+      ["amulet-blocked", "hired"],
+    );
   } finally {
     Date.now = oldNow;
     process.env = oldEnv;
@@ -9374,6 +11213,9 @@ test("runGardenCycle submits palace order during double gold when flower stock i
     sync.videoDouble = {
       eTime: "2099-01-01T00:00:00.000Z",
     };
+    sync.fashionTot = {
+      fashionUnitMap: {},
+    };
     sync.orderPalaceTot = {
       orderPalace: {
         flowerId: 23002,
@@ -9447,6 +11289,9 @@ test("runGardenCycle clears local palace flower stock when palace submit reports
     sync.$usrTot.data.gld = 3200;
     sync.videoDouble = {
       eTime: "2099-01-01T00:00:00.000Z",
+    };
+    sync.fashionTot = {
+      fashionUnitMap: {},
     };
     sync.orderPalaceTot = {
       orderPalace: {
@@ -9794,6 +11639,15 @@ test("runGardenCycle submits ordinary resident orders only up to resident main t
     assert.equal(statusJson.ordinaryResidentOrders.submittedCount, 2);
     assert.equal(statusJson.ordinaryResidentOrders.mainTaskStatusAfter.canProgressResidentOrderMainTask, false);
     assert.equal(statusJson.ordinaryResidentOrders.pendingAutoSubmitActions.length, 0);
+    assert.deepEqual(
+      statusJson.ordinaryResidentOrders.orders
+        .filter((order) => order.refillPending)
+        .map((order) => [order.boxId, order.status, order.remainingMs]),
+      [
+        [301, "refill-cooldown", 42_000],
+        [302, "refill-cooldown", 42_000],
+      ],
+    );
   } finally {
     Date.now = oldNow;
     process.env = oldEnv;
@@ -9912,6 +11766,360 @@ test("runGardenCycle submits ordinary resident orders under unfinished level-up 
     assert.equal(statusJson.ordinaryResidentOrders.mainTaskStatusAfter.canSubmitOrdinaryResidentOrderForMainTask, true);
     assert.equal(statusJson.ordinaryResidentOrders.pendingAutoSubmitActions.length, 0);
     assert.match(statusJson.ordinaryResidentOrders.autoSubmitRule, /type=2/);
+  } finally {
+    console.log = oldLog;
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle defaults to the inclusive 4-yuanbao threshold and stops before cost 8", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-material-shop-midnight-refresh-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const fixedNowMs = new Date(2026, 7, 3, 23, 55, 0).getTime();
+  Date.now = () => fixedNowMs;
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_MATERIAL_SHOP: "1",
+    AUTO_REFRESH_MATERIAL_SHOP_BEFORE_MIDNIGHT: "1",
+    MATERIAL_SHOP_REFRESH_WINDOW_START: "23:50",
+    MATERIAL_SHOP_REFRESH_WINDOW_END: "24:00",
+    MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO: "4",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  let manualRefreshCount = 0;
+  let yuanbao = 100;
+  let gold = 1_000_000;
+  let sold = false;
+  const requestLog = [];
+  const shopSnapshot = () => ({
+    $usrTot: { data: { dmd: yuanbao, gld: gold, bag: {} } },
+    shopCultivate: {
+      mrCount: manualRefreshCount,
+      infoMap: { 10001: [11, 100] },
+      bRecord: sold ? { 10001: 1 } : {},
+      larTime: "2026-08-03T12:00:00.000Z",
+    },
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?material-shop-midnight-refresh-cycle-test=${Date.now()}`);
+    const sync = makeSync({
+      1001: {
+        state: 2,
+        flowerId: 23001,
+        lvl: 2,
+        nextTime: "2099-01-01T00:00:00.000Z",
+      },
+    }, 0);
+    sync.$usrTot.data.dmd = yuanbao;
+    sync.$usrTot.data.gld = gold;
+
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.shopCultivate.enter") return raw(shopSnapshot());
+        if (iface === "gs.shopCultivate.buy" && args.shopId === 10001) {
+          gold -= 100;
+          sold = true;
+          return raw(shopSnapshot());
+        }
+        if (iface === "gs.shopCultivate.refresh") {
+          const cost = manualRefreshCount < 3
+            ? 0
+            : 2 ** (manualRefreshCount - 3);
+          yuanbao -= cost;
+          manualRefreshCount += 1;
+          sold = false;
+          return raw(shopSnapshot());
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+    const materialRequests = requestLog.filter((entry) => entry.iface.startsWith("gs.shopCultivate"));
+    assert.equal(materialRequests.filter((entry) => entry.iface === "gs.shopCultivate.refresh").length, 6);
+    assert.equal(materialRequests.filter((entry) => entry.iface === "gs.shopCultivate.enter").length, 7);
+    assert.equal(materialRequests.filter((entry) => entry.iface === "gs.shopCultivate.buy").length, 7);
+    const refreshIndices = materialRequests
+      .map((entry, index) => entry.iface === "gs.shopCultivate.refresh" ? index : -1)
+      .filter((index) => index >= 0);
+    for (const refreshIndex of refreshIndices) {
+      assert.equal(materialRequests[refreshIndex + 1]?.iface, "gs.shopCultivate.enter");
+      assert.equal(materialRequests[refreshIndex + 2]?.iface, "gs.shopCultivate.buy");
+    }
+    assert.equal(manualRefreshCount, 6);
+    assert.equal(yuanbao, 93);
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.materialShopRefreshCount, 6);
+    assert.equal(statusJson.summary.materialShopFreeRefreshCount, 3);
+    assert.equal(statusJson.summary.materialShopPaidRefreshCount, 3);
+    assert.equal(statusJson.summary.materialShopSpentYuanbao, 7);
+    assert.equal(statusJson.materialShop.refresh.manualRefreshCount, 6);
+    assert.equal(statusJson.materialShop.refresh.nextRefreshCostYuanbao, 8);
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle stops material refresh without retry when a paid balance is not explicit", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-material-shop-refresh-unknown-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  Date.now = () => new Date(2026, 7, 3, 23, 55, 0).getTime();
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_MATERIAL_SHOP: "1",
+    AUTO_REFRESH_MATERIAL_SHOP_BEFORE_MIDNIGHT: "1",
+    MATERIAL_SHOP_REFRESH_WINDOW_START: "23:50",
+    MATERIAL_SHOP_REFRESH_WINDOW_END: "24:00",
+    MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO: "4",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  let manualRefreshCount = 3;
+  let refreshSubmitted = false;
+  const requestLog = [];
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?material-shop-refresh-unknown-cycle-test=${Date.now()}`);
+    const sync = makeSync({
+      1001: {
+        state: 2,
+        flowerId: 23001,
+        lvl: 2,
+        nextTime: "2099-01-01T00:00:00.000Z",
+      },
+    }, 0);
+    sync.$usrTot.data.dmd = 100;
+    sync.$usrTot.data.gld = 1_000_000;
+
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.shopCultivate.refresh") {
+          refreshSubmitted = true;
+          manualRefreshCount += 1;
+          return raw({
+            shopCultivate: { mrCount: manualRefreshCount, infoMap: {}, bRecord: {} },
+          });
+        }
+        if (iface === "gs.shopCultivate.enter") {
+          return raw({
+            ...(refreshSubmitted ? {} : { $usrTot: { data: { dmd: 100, gld: 1_000_000, bag: {} } } }),
+            shopCultivate: { mrCount: manualRefreshCount, infoMap: {}, bRecord: {} },
+          });
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+    assert.equal(
+      requestLog.filter((entry) => entry.iface === "gs.shopCultivate.refresh").length,
+      1,
+    );
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.materialShopRefreshCount, 0);
+    assert.equal(statusJson.summary.materialShopRefreshFailedCount, 1);
+    assert.equal(statusJson.summary.materialShopRefreshStopReason, "paid-balance-not-confirmed");
+    assert.equal(statusJson.materialShop.refresh.manualRefreshCount, 4);
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle single-sample validation submits exactly one ordinary order without profile or special-order changes", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-ordinary-single-sample-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const oldLog = console.log;
+  const logs = [];
+  Date.now = () => Date.parse("2026-06-16T02:00:00.000Z");
+  console.log = (line = "") => {
+    logs.push(String(line));
+  };
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoSubmitOrdinaryResidentOrdersForLevelUp: false,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    ACTION: "auto-loop",
+    MAX_CYCLES: "1",
+    ORDINARY_RESIDENT_ORDER_SINGLE_SAMPLE: "1",
+    ORDINARY_RESIDENT_ORDER_MAX_STEPS_PER_CYCLE: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS: "1",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_SUBMIT_PALACE_ORDERS: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_HANDLE_GARDEN_LAND: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_HANDLE_FML_LAND: "0",
+    AUTO_HANDLE_FREE_WATER: "0",
+    AUTO_HANDLE_WATERWHEEL: "0",
+    AUTO_HANDLE_MATERIAL_SHOP: "0",
+    AUTO_WATER: "0",
+    AUTO_SPEEDUP_FREE: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?ordinary-single-sample-cycle-test=${Date.now()}`);
+    const task = getLevelUpMainTaskForTest();
+    const taskId = Number(task.id);
+    const targetValue = Number(task.value);
+    const currentSync = {
+      ...makeSync({
+        1001: {
+          flowerId: 23001,
+          state: 3,
+          lvl: 2,
+          nextTime: "2026-06-16T01:00:00.000Z",
+          harvestCnt: 0,
+        },
+      }, 0),
+      $usrTot: {
+        data: {
+          lvl: 40,
+          lvlExp: 1000000,
+          nextExp: 10000000,
+          bag: {
+            7: 99,
+            23001: 99,
+          },
+        },
+        cntMap: {
+          109: { type: 109, tdyCnt: 65, rTime: "2026-06-16T01:00:00.000Z" },
+          116: { type: 116, tdyCnt: 67, rTime: "2026-06-16T01:00:00.000Z" },
+        },
+      },
+      taskTot: {
+        main: {
+          curTaskId: taskId,
+          curValue: targetValue - 1,
+          recvMap: {},
+        },
+      },
+      orderFlowerTot: {
+        orderFlower: {
+          orderMap: {
+            501: { boxId: 501, flowers: [[23001, 1]], isVideo: 0, cdTime: "2026-06-16T01:00:00.000Z" },
+            502: { boxId: 502, flowers: [[23001, 1]], isVideo: 0, cdTime: "2026-06-16T01:00:00.000Z" },
+          },
+          orderSatin: {},
+          orderDecorate: {},
+        },
+      },
+    };
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(currentSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({ taskTot: currentSync.taskTot });
+        if (iface === "gs.orderFlower.enter") return raw(currentSync);
+        if (iface === "gs.orderFlower.finishOrder") {
+          delete currentSync.orderFlowerTot.orderFlower.orderMap[args.boxId];
+          return raw({
+            taskTot: currentSync.taskTot,
+            orderFlowerTot: currentSync.orderFlowerTot,
+          });
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", currentSync, 1);
+
+    const parsedLogs = logs
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+    assert.deepEqual(
+      requestLog
+        .filter((entry) => entry.iface === "gs.orderFlower.finishOrder")
+        .map((entry) => entry.args),
+      [{ boxId: 501 }],
+      JSON.stringify(parsedLogs.filter((entry) => /ordinaryResident|experience|cycleError/i.test(entry.step || ""))),
+    );
+    assert.equal(
+      requestLog.some((entry) => [
+        "gs.orderFlower.finishSatinOrder",
+        "gs.orderFlower.finishDecorateOrder",
+      ].includes(entry.iface)),
+      false,
+    );
+    assert.equal(
+      requestLog.some((entry) => [
+        "gs.usrLand.harvest",
+        "gs.usrLand.plant",
+        "gs.usrLand.plantBatch",
+        "gs.usrLand.water",
+        "gs.usrLand.waterBatch",
+      ].includes(entry.iface)),
+      false,
+    );
+    assert.equal(
+      JSON.parse(fs.readFileSync(settingsPath, "utf8"))
+        .autoSubmitOrdinaryResidentOrdersForLevelUp,
+      false,
+    );
+
+    assert.equal(
+      parsedLogs.some((entry) => (
+        entry.step === "ordinaryResidentOrderSubmitPlan"
+        && entry.singleSampleValidationEnabled === true
+        && entry.specialDailyLimitBypassed === true
+      )),
+      true,
+    );
+    assert.equal(
+      parsedLogs.some((entry) => entry.step === "ordinaryResidentOrderSubmitLimitReached" && entry.maxSteps === 1),
+      true,
+    );
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.ordinaryResidentOrderSubmittedCount, 1);
+    assert.equal(statusJson.ordinaryResidentOrders.submittedCount, 1);
+    assert.equal(statusJson.ordinaryResidentOrders.singleSampleValidationEnabled, true);
+    assert.equal(statusJson.ordinaryResidentOrders.specialDailyLimitBypassed, true);
+    assert.equal(statusJson.ordinaryResidentOrders.satinDailyLimitReached, false);
+    assert.equal(statusJson.ordinaryResidentOrders.decorateDailyLimitReached, false);
   } finally {
     console.log = oldLog;
     Date.now = oldNow;
@@ -10475,9 +12683,61 @@ test("runGardenCycle omits cyclic note automation queue rows when the activity i
   }
 });
 
-test("runGardenCycle stops with experience-guard before cyclic note recvTaskRwd", async () => {
+test("runGardenCycle allows configured zero-exp cyclic note reward one point below the 0.5 percent boundary", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-experience-guard-"));
   const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?cyclic-note-experience-guard-cycle-test=${Date.now()}`
+    );
+    const [readyTask] = getCyclicNoteTasksForTest(1);
+    const initialSync = {
+      ...makeSync({}, 0),
+      ...makeCyclicNoteSync({
+        batchId: 88006,
+        taskList: [readyTask.id],
+        progress: { [readyTask.id]: readyTask.value },
+        recvMap: {},
+      }),
+    };
+    initialSync.$usrTot.data.lvlExp = 9949999;
+    initialSync.$usrTot.data.nextExp = 10000000;
+    const { requestLog, ws } = makeCyclicNoteRequestFixture({
+      refreshSync: initialSync,
+      enterResponses: [initialSync],
+      lazySyncResponses: [{}],
+    });
+
+    await runGardenCycle(
+      withDefaultExperienceLazySync(ws, { allowUnknownExperience: true }),
+      "test-token",
+      initialSync,
+      1,
+    );
+
+    assert.equal(requestLog.some((entry) => entry.iface === "gs.usr.lazySync"), true);
+    assert.equal(requestLog.some((entry) => entry.iface === "gs.actCyclicNote.recvTaskRwd"), true);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle skips boundary-reaching harvest and continues a later non-experience action", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-experience-guard-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const nowMs = Date.parse("2026-06-16T12:00:00.000Z");
+  Date.now = () => nowMs;
   const oldLog = console.log;
   const logs = [];
   console.log = (line = "") => {
@@ -10490,169 +12750,86 @@ test("runGardenCycle stops with experience-guard before cyclic note recvTaskRwd"
     AUTO_HANDLE_FLOWER_RACK: "0",
     AUTO_HANDLE_PEARL: "0",
     AUTO_SUBMIT_MAIN_TASKS: "0",
-  });
-
-  try {
-    const {
-      EXPERIENCE_GUARD_EXIT_CODE,
-      classifyAutomationError,
-      runGardenCycle,
-    } = await import(`./inspect-garden-dryrun.mjs?cyclic-note-experience-guard-cycle-test=${Date.now()}`);
-    const [readyTask] = getCyclicNoteTasksForTest(1);
-    const initialSync = {
-      ...makeSync({}, 0),
-      ...makeCyclicNoteSync({
-        batchId: 88006,
-        taskList: [readyTask.id],
-        progress: { [readyTask.id]: readyTask.value },
-        recvMap: {},
-      }),
-    };
-    initialSync.$usrTot.data.lvlExp = 9998000;
-    initialSync.$usrTot.data.nextExp = 10000000;
-    const { requestLog, ws } = makeCyclicNoteRequestFixture({
-      refreshSync: initialSync,
-      enterResponses: [initialSync],
-      lazySyncResponses: [{
-        $usrTot: {
-          oi: {
-            bi: {
-              [ITEM_IDS.EXPERIENCE]: 1000,
-            },
-          },
-        },
-      }],
-    });
-
-    let caught = null;
-    try {
-      await runGardenCycle(withDefaultExperienceLazySync(ws, { allowUnknownExperience: true }), "test-token", initialSync, 1);
-    } catch (err) {
-      caught = err;
-    }
-
-    assert.ok(caught, "expected experience guard to stop cyclic note reward handling");
-    const classified = classifyAutomationError(caught);
-    assert.equal(classified.reason, "experience-guard");
-    assert.equal(classified.exitCode, EXPERIENCE_GUARD_EXIT_CODE);
-    assert.equal(requestLog.some((entry) => entry.iface === "gs.usr.lazySync"), true);
-    assert.equal(requestLog.some((entry) => entry.iface === "gs.actCyclicNote.recvTaskRwd"), false);
-
-    const parsedLogs = logs.map((line) => {
-      try {
-        return JSON.parse(line);
-      } catch {
-        return null;
-      }
-    }).filter(Boolean);
-    assert.equal(parsedLogs.some((entry) => entry.step === "experienceGuardActionSkip"), true);
-
-    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
-    assert.equal(statusJson.experienceGuard.blocked, true);
-    assert.equal(statusJson.summary.automationStopped.reason, "experience-guard");
-  } finally {
-    console.log = oldLog;
-    process.env = oldEnv;
-    fs.rmSync(outDir, { recursive: true, force: true });
-  }
-});
-
-test("runGardenCycle stops and skips reward actions when remaining exp reaches guard threshold", async () => {
-  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-experience-guard-"));
-  const oldEnv = { ...process.env };
-  const oldLog = console.log;
-  const logs = [];
-  console.log = (line = "") => {
-    logs.push(String(line));
-  };
-  assignCycleEnv({
-    STATUS_DOC_DIR: outDir,
-    AUTO_SUBMIT_SPECIAL_ORDERS: "1",
-    AUTO_SUBMIT_CUSTOMER_ORDERS: "1",
-    AUTO_HANDLE_FLOWER_RACK: "1",
-    AUTO_HANDLE_PEARL: "1",
-    AUTO_SUBMIT_MAIN_TASKS: "1",
-    AUTO_HANDLE_MATERIAL_SHOP: "1",
-    AUTO_HANDLE_FML_LAND: "1",
-    AUTO_HANDLE_WATERWHEEL: "1",
+    AUTO_HANDLE_MATERIAL_SHOP: "0",
+    AUTO_HANDLE_FML_LAND: "0",
+    AUTO_HANDLE_WATERWHEEL: "0",
     AUTO_HANDLE_FREE_WATER: "1",
   });
 
   try {
-    const {
-      EXPERIENCE_GUARD_EXIT_CODE,
-      classifyAutomationError,
-      runGardenCycle,
-    } = await import(`./inspect-garden-dryrun.mjs?experience-guard-cycle-test=${Date.now()}`);
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?experience-guard-cycle-test=${Date.now()}`
+    );
+    const landMap = Object.fromEntries([
+      [1001, {
+        landId: 1001,
+        flowerId: 23001,
+        state: 3,
+        harvestCnt: 1,
+        nextTime: "2026-06-16T01:00:00.000Z",
+      }],
+      ...Array.from({ length: 16 }, (_, index) => [1002 + index, {}]),
+    ]);
     const currentSync = {
-      ...makeSync({
-        1001: {
-          landId: 1001,
-          flowerId: 23001,
-          state: 3,
-          harvestCnt: 1,
-          nextTime: "2026-06-16T01:00:00.000Z",
-        },
-      }, 99),
+      ...makeSync(landMap, 0),
       $usrTot: {
         data: {
           lvl: 40,
-          lvlExp: 9997000,
+          lvlExp: 9949990,
           nextExp: 10000000,
           bag: {
-            7: 99,
+            7: 0,
             23001: 99,
           },
         },
       },
+      freeWater: {
+        recvIdx: [],
+        rTime: "2026-06-16T12:00:00.000Z",
+      },
     };
-    const rewardIfaces = new Set([
-      "gs.usrLand.speedUpFree",
-      "gs.usrLand.harvest",
-      "gs.usrLand.plant",
-      "gs.usrLand.plantBatch",
-      "gs.usrLand.water",
-      "gs.usrLand.waterBatch",
-      "gs.orderFlower.finishOrder",
-      "gs.taskMain.recv",
-      "gs.waterwheel.recv",
-      "gs.freeWater.recv",
-    ]);
     const requestLog = [];
     const ws = {
       async request(iface, args) {
         requestLog.push({ iface, args });
-        assert.equal(rewardIfaces.has(iface), false, `reward iface should be blocked: ${iface}`);
+        assert.notEqual(iface, "gs.usrLand.harvest", "harvest should be blocked at the strict boundary");
         if (iface === "gs.usrLand.refresh") return raw(currentSync);
         if (iface === "gs.usr.heartTick") return raw({});
-        if (iface === "gs.usr.lazySync") {
+        if (iface === "gs.usr.lazySync") return raw({});
+        if (iface === "gs.freeWater.recv") {
           return raw({
             $usrTot: {
-              oi: {
-                bi: {
-                  [ITEM_IDS.EXPERIENCE]: 1000,
+              itemAddChg: {
+                itemMap: {
+                  [ITEM_IDS.WATER_DROP]: 30,
                 },
               },
             },
+            freeWater: {
+              recvIdx: [args.idx],
+              rTime: "2026-06-16T12:00:00.000Z",
+            },
           });
         }
+        if (iface === "gs.usrLand.plant" || iface === "gs.usrLand.water") return raw({});
         throw new Error(`unexpected iface ${iface}`);
       },
     };
 
-    let caught = null;
-    try {
-      await runGardenCycle(withDefaultExperienceLazySync(ws, { allowUnknownExperience: true }), "test-token", currentSync, 1);
-    } catch (err) {
-      caught = err;
-    }
+    await runGardenCycle(
+      withDefaultExperienceLazySync(ws, { allowUnknownExperience: true }),
+      "test-token",
+      currentSync,
+      1,
+    );
 
-    assert.ok(caught, "expected experience guard to stop the running cycle");
-    const classified = classifyAutomationError(caught);
-    assert.equal(classified.reason, "experience-guard");
-    assert.equal(classified.exitCode, EXPERIENCE_GUARD_EXIT_CODE);
     assert.equal(requestLog.some((entry) => entry.iface === "gs.usr.lazySync"), true);
-    assert.equal(requestLog.some((entry) => rewardIfaces.has(entry.iface)), false);
+    assert.equal(requestLog.some((entry) => entry.iface === "gs.usrLand.harvest"), false);
+    assert.equal(
+      requestLog.some((entry) => entry.iface === "gs.freeWater.recv"),
+      true,
+      "a later non-experience business action should still run",
+    );
     const parsedLogs = logs.map((line) => {
       try {
         return JSON.parse(line);
@@ -10660,19 +12837,21 @@ test("runGardenCycle stops and skips reward actions when remaining exp reaches g
         return null;
       }
     }).filter(Boolean);
-    assert.equal(parsedLogs.some((entry) => entry.step === "experienceGuardActionSkip"), true);
-    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
-    assert.equal(statusJson.experienceGuard.blocked, true);
-    assert.equal(statusJson.summary.experienceGuard.blocked, true);
-    assert.equal(statusJson.summary.automationStopped.reason, "experience-guard");
+    const skip = parsedLogs.find((entry) => entry.step === "experienceGuardActionSkip");
+    assert.equal(skip?.reason, "experience-protection-boundary");
+    const statusJson = JSON.parse(
+      fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"),
+    );
+    assert.equal(statusJson.summary?.automationStopped, null);
   } finally {
     console.log = oldLog;
+    Date.now = oldNow;
     process.env = oldEnv;
     fs.rmSync(outDir, { recursive: true, force: true });
   }
 });
 
-test("runGardenCycle skips reward actions when experience is still unknown after realtime refresh", async () => {
+test("runGardenCycle skips an experience action with unknown account experience without stopping the cycle", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-experience-unknown-"));
   const oldEnv = { ...process.env };
   const oldLog = console.log;
@@ -10694,7 +12873,9 @@ test("runGardenCycle skips reward actions when experience is still unknown after
   });
 
   try {
-    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?experience-unknown-cycle-test=${Date.now()}`);
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?experience-unknown-cycle-test=${Date.now()}`
+    );
     const currentSync = makeSync({
       1001: {
         landId: 1001,
@@ -10719,7 +12900,12 @@ test("runGardenCycle skips reward actions when experience is still unknown after
       },
     };
 
-    await runGardenCycle(withDefaultExperienceLazySync(ws, { allowUnknownExperience: true }), "test-token", currentSync, 1);
+    await runGardenCycle(
+      withDefaultExperienceLazySync(ws, { allowUnknownExperience: true }),
+      "test-token",
+      currentSync,
+      1,
+    );
 
     assert.equal(requestLog.some((entry) => entry.iface === "gs.usr.lazySync"), true);
     assert.equal(requestLog.some((entry) => entry.iface === "gs.usrLand.harvest"), false);
@@ -10731,7 +12917,7 @@ test("runGardenCycle skips reward actions when experience is still unknown after
       }
     }).filter(Boolean);
     const skip = parsedLogs.find((entry) => entry.step === "experienceGuardActionSkip");
-    assert.equal(skip?.reason, "unknown");
+    assert.equal(skip?.reason, "account-experience-unknown");
   } finally {
     console.log = oldLog;
     process.env = oldEnv;

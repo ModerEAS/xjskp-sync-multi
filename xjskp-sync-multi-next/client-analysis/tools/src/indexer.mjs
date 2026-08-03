@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { full } from "acorn-walk";
+import { ancestor, full } from "acorn-walk";
 import { formatJavaScript } from "./format.mjs";
 import { writeSnippets } from "./snippets.mjs";
 
@@ -14,6 +14,40 @@ function staticPropertyName(node) {
     return node.quasis[0].value.cooked ?? node.quasis[0].value.raw;
   }
   return null;
+}
+
+function staticStringValue(node) {
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
+    return node.quasis[0].value.cooked ?? node.quasis[0].value.raw;
+  }
+  return null;
+}
+
+function discoverStringLiteral(found, node) {
+  const value = staticStringValue(node);
+  if (value === null) return;
+  for (const name of value.match(/[A-Za-z_$][A-Za-z0-9_$]*Ctrl\b/g) ?? []) {
+    found.controllers.push(sourceEntry(name, node));
+  }
+  for (const name of value.match(/[A-Za-z_$][A-Za-z0-9_$]*Dlg\b/g) ?? []) {
+    found.dialogs.push(sourceEntry(name, node));
+  }
+  for (const name of value.match(/\bc_[A-Za-z0-9_]+\b/g) ?? []) {
+    found.configTables.push(sourceEntry(name, node));
+  }
+  for (const name of value.match(/\bgs(?:\.[A-Za-z0-9_$]+)+\b/g) ?? []) {
+    found.interfaces.push(sourceEntry(name, node));
+  }
+}
+
+function discoverStringCallSites(found, node, ancestors) {
+  const value = staticStringValue(node);
+  const parent = ancestors.at(-2);
+  if (value === null || parent?.type !== "CallExpression" || !parent.arguments.includes(node)) return;
+  for (const name of value.match(/\bgs(?:\.[A-Za-z0-9_$]+)+\b/g) ?? []) {
+    found.callSites.push(sourceEntry(name, node));
+  }
 }
 
 function staticMemberName(node) {
@@ -52,6 +86,24 @@ function removeNestedInterfacePrefixes(entries) {
     && candidate.name.startsWith(`${entry.name}.`)));
 }
 
+function convertRangesToUtf8Bytes(source, index) {
+  const offsets = [...new Set(Object.values(index).flatMap((entries) => entries
+    .flatMap((entry) => [entry.start, entry.end])))].sort((left, right) => left - right);
+  const byteOffsets = new Map();
+  let previousCodeUnitOffset = 0;
+  let previousByteOffset = 0;
+  for (const offset of offsets) {
+    previousByteOffset += Buffer.byteLength(source.slice(previousCodeUnitOffset, offset), "utf8");
+    byteOffsets.set(offset, previousByteOffset);
+    previousCodeUnitOffset = offset;
+  }
+  return Object.fromEntries(Object.entries(index).map(([key, entries]) => [key, entries.map((entry) => ({
+    ...entry,
+    start: byteOffsets.get(entry.start),
+    end: byteOffsets.get(entry.end)
+  }))]));
+}
+
 export function buildBasicIndex({ source, ast }) {
   const found = {
     controllers: [],
@@ -68,6 +120,9 @@ export function buildBasicIndex({ source, ast }) {
       if (/Dlg$/.test(node.name)) found.dialogs.push(sourceEntry(node.name, node));
       if (/^c_[A-Za-z0-9_]+$/.test(node.name)) found.configTables.push(sourceEntry(node.name, node));
     }
+    if (node.type === "Literal" || node.type === "TemplateLiteral") {
+      discoverStringLiteral(found, node);
+    }
     if (node.type === "MemberExpression") {
       const memberName = staticMemberName(node);
       if (memberName?.startsWith("gs.")) found.interfaces.push(sourceEntry(memberName, node));
@@ -83,14 +138,23 @@ export function buildBasicIndex({ source, ast }) {
     }
   });
 
-  return {
+  ancestor(ast, {
+    Literal(node, ancestors) {
+      discoverStringCallSites(found, node, ancestors);
+    },
+    TemplateLiteral(node, ancestors) {
+      discoverStringCallSites(found, node, ancestors);
+    }
+  });
+
+  return convertRangesToUtf8Bytes(source, {
     controllers: sortAndDedupe(found.controllers),
     dialogs: sortAndDedupe(found.dialogs),
     interfaces: sortAndDedupe(removeNestedInterfacePrefixes(found.interfaces)),
     configTables: sortAndDedupe(found.configTables),
     callSites: sortAndDedupe(found.callSites, false),
     unresolved: sortAndDedupe(found.unresolved, false)
-  };
+  });
 }
 
 async function writeJson(filePath, value) {

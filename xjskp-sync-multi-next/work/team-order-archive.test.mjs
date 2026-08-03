@@ -178,7 +178,14 @@ test("start append finish writes one durable ledger with paid renew disabled", a
     assert.equal(ledger.finalStatus, "completed");
     assert.equal(ledger.paidRenew, false);
     assert.match(ledger.htmlFile, new RegExp(`^team-order-[A-Za-z0-9_-]+-${options.runId}\\.html$`));
-    await fs.access(path.join(statusDir, "team-orders", ledger.htmlFile));
+    const html = await fs.readFile(
+      path.join(statusDir, "team-orders", ledger.htmlFile),
+      "utf8",
+    );
+    assert.match(
+      html,
+      /<dt>保护花跳过次数<\/dt><dd>0<\/dd>/,
+    );
   });
 });
 
@@ -305,6 +312,78 @@ test("commit writes the completed JSON and HTML once without active-challenge fi
   });
 });
 
+test("paid renewal audit fields survive commit and render confirmed yuanbao spend", async () => {
+  await withTempDir("team-order-paid-renew-audit-", async (statusDir) => {
+    const options = archiveOptions(statusDir);
+    const archive = createTeamOrderArchive(options);
+    await archive.commit({
+      initial: {
+        trigger: "resident-board-50",
+        initialOrderNum: 1,
+        startedAt: "2026-07-24T00:00:00.000Z",
+      },
+      events: [{
+        action: "paid-renew",
+        status: "success",
+        reason: "server-confirmed",
+        costItemId: 1,
+        costAmount: 60,
+        balanceBefore: 120,
+        balanceAfter: 60,
+        remainingNumBefore: 1,
+        remainingNumAfter: 0,
+        confirmationEvidence: [
+          "remaining-num-decreased",
+          "yuanbao-cost-debited",
+        ],
+        serverConfirmed: true,
+      }],
+      result: {
+        finalStatus: "completed",
+        stopReason: "server-ended",
+        paidRenewAvailable: true,
+        paidRenewSkipped: false,
+        paidRenewPurchasedCount: 1,
+        paidRenewConfirmedCost: 60,
+      },
+    });
+
+    const ledger = await readLedger(statusDir, options.runId);
+    assert.equal(ledger.paidRenewPurchasedCount, 1);
+    assert.equal(ledger.paidRenewConfirmedCost, 60);
+    assert.equal(ledger.paidRenew, true);
+    assert.deepEqual({
+      costItemId: ledger.events[0].costItemId,
+      costAmount: ledger.events[0].costAmount,
+      balanceBefore: ledger.events[0].balanceBefore,
+      balanceAfter: ledger.events[0].balanceAfter,
+      remainingNumBefore: ledger.events[0].remainingNumBefore,
+      remainingNumAfter: ledger.events[0].remainingNumAfter,
+      confirmationEvidence: ledger.events[0].confirmationEvidence,
+      serverConfirmed: ledger.events[0].serverConfirmed,
+    }, {
+      costItemId: 1,
+      costAmount: 60,
+      balanceBefore: 120,
+      balanceAfter: 60,
+      remainingNumBefore: 1,
+      remainingNumAfter: 0,
+      confirmationEvidence: [
+        "remaining-num-decreased",
+        "yuanbao-cost-debited",
+      ],
+      serverConfirmed: true,
+    });
+    const html = await fs.readFile(
+      path.join(statusDir, "team-orders", ledger.htmlFile),
+      "utf8",
+    );
+    assert.match(html, /<dt>自动购买次数<\/dt><dd>1<\/dd>/);
+    assert.match(html, /<dt>已确认元宝消耗<\/dt><dd>60<\/dd>/);
+    assert.match(html, /<td>付费续单<\/td>/);
+  });
+});
+
 test("inventory shortage stays separate from errors in the completed archive summary", async () => {
   await withTempDir("team-order-shortage-summary-", async (statusDir) => {
     const options = archiveOptions(statusDir);
@@ -386,6 +465,46 @@ test("inventory shortage stays separate from errors in the completed archive sum
     assert.match(html, /<td>库存不足<\/td>/);
     assert.doesNotMatch(html, /<td>inventory-shortage<\/td>/);
     assert.doesNotMatch(html, /<td>insufficient-inventory<\/td>/);
+  });
+});
+
+test("structured business errors keep their code parameters and sync schema", async () => {
+  await withTempDir("team-order-structured-error-", async (statusDir) => {
+    const options = archiveOptions(statusDir);
+    const archive = createTeamOrderArchive(options);
+    await archive.commit({
+      initial: {
+        trigger: "structured-error",
+        initialOrderNum: 64,
+        startedAt: "2026-08-03T03:15:51.000Z",
+      },
+      events: [{
+        action: "failure",
+        status: "server-rejected",
+        reason: "submit",
+        error: {
+          code: 301,
+          param: { iid: 23_090 },
+          schema: "G.ISyncData",
+        },
+      }],
+      result: {
+        finalStatus: "completed",
+        finalOrderNum: 64,
+        serverOrderNum: 64,
+        completedOrderCount: 63,
+        multiplier: 1,
+        reward: null,
+        stopReason: "server-ended",
+      },
+    });
+
+    const ledger = await readLedger(statusDir, options.runId);
+    assert.deepEqual(ledger.events[0].error, {
+      code: 301,
+      param: { iid: 23_090 },
+      schema: "G.ISyncData",
+    });
   });
 });
 
@@ -518,6 +637,117 @@ test("starting the same runId resumes its JSON ledger and appends in sequence", 
         [2, "submit"],
       ],
     );
+  });
+});
+
+test("completed archive summary displays the protected flower skip count", async () => {
+  await withTempDir("team-order-protected-flower-summary-", async (statusDir) => {
+    const options = archiveOptions(statusDir);
+    const archive = createTeamOrderArchive(options);
+    await archive.commit({
+      initial: {
+        trigger: "special-order-submitted",
+        initialOrderNum: 1,
+        startedAt: "2026-07-29T00:00:00.000Z",
+      },
+      events: [
+        {
+          action: "protected-flower",
+          status: "skipped",
+          flowerId: 23_088,
+          flowerName: "曼珠沙华",
+          reason: "protected-flower-refresh",
+        },
+        {
+          action: "refresh",
+          status: "success",
+          flowerId: 23_088,
+          flowerName: "曼珠沙华",
+        },
+        {
+          action: "protected-flower",
+          status: "skipped",
+          flowerId: 23_092,
+          flowerName: "伯利恒之星",
+          reason: "protected-flower-refresh",
+        },
+      ],
+      result: {
+        finalStatus: "completed",
+        finalOrderNum: 1,
+        stopReason: "server-ended",
+      },
+    });
+
+    const ledger = await readLedger(statusDir, options.runId);
+    const html = await fs.readFile(
+      path.join(statusDir, "team-orders", ledger.htmlFile),
+      "utf8",
+    );
+
+    assert.match(
+      html,
+      /<dt>保护花跳过次数<\/dt><dd>2<\/dd>/,
+    );
+  });
+});
+
+test("archive resolves historical flower names by id without rewriting raw events", async () => {
+  await withTempDir("team-order-flower-name-backfill-", async (statusDir) => {
+    const options = archiveOptions(statusDir, {
+      flowerNames: {
+        23_584: "辉似朝阳",
+        23_589: "青绿四照花",
+      },
+    });
+    const archive = createTeamOrderArchive(options);
+    await archive.commit({
+      initial: {
+        trigger: "special-order-submitted",
+        initialOrderNum: 47,
+        startedAt: "2026-07-29T01:57:19.000Z",
+      },
+      events: [
+        {
+          action: "inventory-shortage",
+          status: "failure",
+          flowerId: 23_584,
+          flowerName: null,
+          need: 60,
+          inventoryBefore: 0,
+        },
+        {
+          action: "refresh",
+          status: "success",
+          flowerId: 23_589,
+          flowerName: "风铃花",
+          need: 60,
+          inventoryBefore: 0,
+        },
+      ],
+      result: {
+        finalStatus: "completed",
+        finalOrderNum: 47,
+        stopReason: "server-ended",
+      },
+    });
+
+    const ledger = await readLedger(statusDir, options.runId);
+    const html = await fs.readFile(
+      path.join(statusDir, "team-orders", ledger.htmlFile),
+      "utf8",
+    );
+
+    assert.equal(ledger.events[0].flowerName, null);
+    assert.equal(ledger.events[1].flowerName, "风铃花");
+    assert.deepEqual(
+      ledger.orderDetails.map((detail) => detail.flowerName),
+      ["辉似朝阳", "青绿四照花"],
+    );
+    assert.match(html, /辉似朝阳 \(#23584\)/);
+    assert.match(html, /青绿四照花 \(#23589\)/);
+    assert.doesNotMatch(html, /— \(#23584\)/);
+    assert.doesNotMatch(html, /风铃花 \(#23589\)/);
   });
 });
 

@@ -17,19 +17,43 @@ const SENSITIVE_FIELDS = ["CTOKEN", "PC_TOKEN", "BABI_TOKEN", "OPEN_ID"];
 export const DEFAULT_PROFILE_SETTINGS = {
   autoSubmitOrdinaryResidentOrdersForLevelUp: false,
   flowerRackTargetArtId: null,
+  materialShopMidnightRefreshEnabled: false,
+  materialShopRefreshWindowStart: "23:50",
+  materialShopRefreshMaxCostYuanbao: 4,
   pearlHireItemReserveCount: 100,
   teamOrderTriggerProtectionEnabled: true,
+  teamOrderPaidRenewProtectionEnabled: true,
 };
 export const PROFILE_SETTING_INPUT_KEYS = Object.freeze([
   "autoSubmitOrdinaryResidentOrdersForLevelUp",
   "autoSubmitOrdinaryResidentOrders",
   "flowerRackTargetArtId",
+  "materialShopMidnightRefreshEnabled",
+  "materialShopRefreshWindowStart",
+  "materialShopRefreshMaxCostYuanbao",
   "pearlHireItemReserveCount",
   "teamOrderTriggerProtectionEnabled",
+  "teamOrderPaidRenewProtectionEnabled",
 ]);
 
 export function normalizePearlHireItemReserveCount(value, fallback = 100) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+}
+
+export function normalizeMaterialShopRefreshWindowStart(value, fallback = "23:50") {
+  return typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value)
+    ? value
+    : fallback;
+}
+
+export const MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO_OPTIONS = Object.freeze([
+  0, 1, 2, 4, 8, 12, 16,
+]);
+
+export function normalizeMaterialShopRefreshMaxCostYuanbao(value, fallback = 4) {
+  return MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO_OPTIONS.includes(value)
+    ? value
+    : fallback;
 }
 
 export function createProfileStore(options = {}) {
@@ -223,10 +247,22 @@ export function normalizeProfileSettings(settings = {}) {
     autoSubmitOrdinaryResidentOrdersForLevelUp: levelUpEnabled,
     autoSubmitOrdinaryResidentOrders: levelUpEnabled,
     flowerRackTargetArtId: normalizeFlowerRackTargetArtId(settings?.flowerRackTargetArtId),
+    materialShopMidnightRefreshEnabled:
+      settings?.materialShopMidnightRefreshEnabled === true,
+    materialShopRefreshWindowStart: normalizeMaterialShopRefreshWindowStart(
+      settings?.materialShopRefreshWindowStart,
+    ),
+    materialShopRefreshMaxCostYuanbao: normalizeMaterialShopRefreshMaxCostYuanbao(
+      settings?.materialShopRefreshMaxCostYuanbao,
+    ),
     pearlHireItemReserveCount: normalizePearlHireItemReserveCount(settings?.pearlHireItemReserveCount),
     teamOrderTriggerProtectionEnabled:
       typeof settings?.teamOrderTriggerProtectionEnabled === "boolean"
         ? settings.teamOrderTriggerProtectionEnabled
+        : true,
+    teamOrderPaidRenewProtectionEnabled:
+      typeof settings?.teamOrderPaidRenewProtectionEnabled === "boolean"
+        ? settings.teamOrderPaidRenewProtectionEnabled
         : true,
   };
 }
@@ -284,6 +320,48 @@ export function mergeProfileSettings(existing = {}, input = {}) {
     }
     settings.teamOrderTriggerProtectionEnabled =
       input.teamOrderTriggerProtectionEnabled;
+  }
+  if (Object.hasOwn(input || {}, "materialShopMidnightRefreshEnabled")) {
+    if (typeof input.materialShopMidnightRefreshEnabled !== "boolean") {
+      const err = new Error("Invalid materialShopMidnightRefreshEnabled");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.materialShopMidnightRefreshEnabled =
+      input.materialShopMidnightRefreshEnabled;
+  }
+  if (Object.hasOwn(input || {}, "materialShopRefreshWindowStart")) {
+    const value = input.materialShopRefreshWindowStart;
+    if (normalizeMaterialShopRefreshWindowStart(value, null) == null) {
+      const err = new Error("Invalid materialShopRefreshWindowStart");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.materialShopRefreshWindowStart = value;
+  }
+  if (Object.hasOwn(input || {}, "materialShopRefreshMaxCostYuanbao")) {
+    const value = input.materialShopRefreshMaxCostYuanbao;
+    if (!MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO_OPTIONS.includes(value)) {
+      const err = new Error("Invalid materialShopRefreshMaxCostYuanbao");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.materialShopRefreshMaxCostYuanbao = value;
+  }
+  if (Object.hasOwn(input || {}, "teamOrderPaidRenewProtectionEnabled")) {
+    if (typeof input.teamOrderPaidRenewProtectionEnabled !== "boolean") {
+      const err = new Error(
+        "Invalid teamOrderPaidRenewProtectionEnabled",
+      );
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.teamOrderPaidRenewProtectionEnabled =
+      input.teamOrderPaidRenewProtectionEnabled;
   }
   settings.autoSubmitOrdinaryResidentOrders = settings.autoSubmitOrdinaryResidentOrdersForLevelUp;
   return settings;

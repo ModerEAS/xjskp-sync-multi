@@ -3,6 +3,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import util from "node:util";
 import { parentPort, workerData } from "node:worker_threads";
+import { parseAutomationProgressLine } from "./automation-progress.mjs";
 
 applyWorkerEnv(workerData?.env || {});
 const statusWriter = installAsyncStatusArtifactWriter(process.env);
@@ -37,8 +38,18 @@ try {
         category: "runtime",
         message: err?.message || String(err),
         rawMessage: err?.message || String(err),
-        exitCode: 1,
-      };
+          exitCode: 1,
+        };
+    parentPort?.postMessage({
+      type: "automationExit",
+      classification: {
+        reason: classified.reason,
+        category: classified.category,
+        message: classified.message,
+        rawMessage: classified.rawMessage,
+        exitCode: classified.exitCode,
+      },
+    });
     console.error(JSON.stringify({
       step: "error",
       reason: classified.reason,
@@ -81,11 +92,19 @@ function installParentLogBridge() {
       const text = `${util.format(...args)}\n`;
       try {
         postAutomationReadyMessages(text);
+        postAutomationProgressMessages(text);
         parentPort?.postMessage({ type: "log", method, text });
       } catch {
         original(...args);
       }
     };
+  }
+}
+
+function postAutomationProgressMessages(text) {
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const payload = parseAutomationProgressLine(line);
+    if (payload) parentPort?.postMessage({ type: "automationProgress", ...payload });
   }
 }
 

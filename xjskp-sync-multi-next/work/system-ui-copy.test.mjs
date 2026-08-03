@@ -159,7 +159,7 @@ test("console monitor uses common, secondary, and team-order tabs", async () => 
   assert.match(script, /const teamOrdersActive = activeTab === "team-orders"/);
   assert.match(script, /\$\("queueMatrix"\)\.hidden = teamOrdersActive/);
   assert.match(script, /\$\("teamOrderPanel"\)\.hidden = !teamOrdersActive/);
-  assert.match(script, /QUEUE_MODULE_GROUPS\s*=\s*{[\s\S]*common:\s*\[[\s\S]*水车水滴[\s\S]*挑水工水滴[\s\S]*土地补种[\s\S]*主线任务[\s\S]*普通居民订单[\s\S]*丝绸建材/s);
+  assert.match(script, /QUEUE_MODULE_GROUPS\s*=\s*{[\s\S]*common:\s*\[[\s\S]*水车水滴[\s\S]*挑水工水滴[\s\S]*普通居民订单[\s\S]*丝绸建材[\s\S]*经验保护[\s\S]*土地补种[\s\S]*主线任务/s);
   assert.match(script, /secondary:\s*\[[\s\S]*宫廷订单[\s\S]*顾客订单[\s\S]*公会土地[\s\S]*花架金币[\s\S]*珍珠采集[\s\S]*材料商城/s);
   assert.match(script, /QUEUE_MODULE_GROUPS\[activeTab\]/);
   assert.match(script, /queue-matrix-\$\{activeTab\}/);
@@ -167,6 +167,11 @@ test("console monitor uses common, secondary, and team-order tabs", async () => 
   assert.match(styles, /\.queue-tabs\s*{/);
   assert.match(styles, /\.queue-tabs\s+button\.active/);
   assert.match(styles, /\.team-order-console\[hidden\]\s*{\s*display:\s*none/);
+  assert.match(html, /仅显示最近 7 天的完成记录，硬盘归档与日志保持不变/);
+  assert.doesNotMatch(html, /id="teamOrderCurrent"|id="teamOrderRecent"/);
+  assert.doesNotMatch(html, /id="teamOrderPrevButton"|id="teamOrderNextButton"/);
+  assert.match(styles, /\.team-order-day-group\s*{[^}]*grid-template-columns:\s*92px\s+minmax\(0,\s*1fr\)/s);
+  assert.match(styles, /\.team-order-day-grid\s*{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/s);
   assert.match(styles, /\.queue-matrix\s+\.queue-card\s*{[\s\S]*grid-column:\s*span\s+3/s);
   assert.doesNotMatch(styles, /\.queue-matrix-common\s+\.queue-layout-common-4[\s\S]*grid-column:\s*span\s+6/s);
   assert.doesNotMatch(styles, /\.queue-matrix-secondary\s+\.queue-layout-secondary-5[\s\S]*grid-column:\s*span\s+(?:6|8)/s);
@@ -208,7 +213,7 @@ test("console monitor maps queue aliases and shows waterwheel and satin material
   assert.match(script, /formatOrderCompletion/);
   assert.match(script, /remainingText/);
   assert.match(script, /formatOrderCooldown/);
-  assert.match(script, /function formatOrderCooldown\(order\)\s*{\s*if \(order\?\.isVideo\) return order\?\.statusText \|\| "视频订单";\s*if \(order\?\.dailyLimitReached/s);
+  assert.match(script, /function formatOrderCooldown\(order\)\s*{\s*if \(order\?\.isVideo\) return "视频订单";\s*if \(order\?\.dailyLimitReached/s);
   assert.match(script, /丝绸完成/);
   assert.match(script, /建材完成/);
   assert.match(script, /丝绸冷却/);
@@ -261,11 +266,15 @@ test("console styles expand high-resolution layouts and avoid desktop monitor cl
   assert.doesNotMatch(ultrawideRules, /\.queue-matrix-secondary\s+\.queue-layout-secondary-5[\s\S]*grid-column:\s*span\s+8/s);
 });
 
-test("console monitor explains ordinary resident order gate separately from executable actions", async () => {
+test("console monitor renders six compact ordinary resident order slots", async () => {
   const [script, styles] = await Promise.all([
     readFile(path.join(publicDir, "app.js"), "utf8"),
     readFile(path.join(publicDir, "styles.css"), "utf8"),
   ]);
+  const ordinarySlots = script.slice(
+    script.indexOf("function renderOrdinaryResidentOrderSlots"),
+    script.indexOf("function renderOrdinaryResidentQueueCard"),
+  );
   const ordinaryCard = script.slice(
     script.indexOf("function renderOrdinaryResidentQueueCard"),
     script.indexOf("function renderMainTaskQueueCard"),
@@ -287,25 +296,34 @@ test("console monitor explains ordinary resident order gate separately from exec
   assert.match(script, /levelUpAutoSubmitEnabled/);
   assert.match(script, /ordinaryAutoSubmitToggle/);
   assert.match(script, /mainTaskStatusAfter/);
-  assert.match(script, /canSubmitOrdinaryResidentOrderForMainTask/);
-  assert.match(script, /canProgressLevelUpMainTask/);
   assert.match(script, /ordinaryResidentOrderGateReason/);
   assert.match(script, /formatOrdinaryResidentGateReason/);
+  assert.match(script, /const ORDINARY_RESIDENT_ORDER_SLOT_COUNT = 6/);
+  assert.match(ordinarySlots, /Array\.from\(\{\s*length:\s*ORDINARY_RESIDENT_ORDER_SLOT_COUNT\s*\}/);
+  assert.match(ordinarySlots, /order\.isVideo/);
+  assert.match(ordinarySlots, /视频订单/);
+  assert.match(ordinarySlots, /order\.refillPending/);
+  assert.match(ordinarySlots, /等待补位/);
+  assert.match(ordinarySlots, /等待服务端补位/);
+  assert.match(ordinarySlots, /requirement\.name/);
+  assert.match(ordinarySlots, /\$\{name\}\*\$\{need\}/);
   assert.match(ordinaryCard, /autoSubmitOrdinaryResidentOrdersForLevelUp/);
   assert.match(ordinaryCard, /levelUpAutoSubmitEnabled/);
   assert.match(ordinaryCard, /今日完成/);
-  assert.match(script, /可完成/);
-  assert.match(script, /放行原因/);
+  assert.match(ordinaryCard, /可完成/);
+  assert.match(ordinaryCard, /放行原因/);
   assert.match(script, /等级提升主线未完成/);
-  assert.match(script, /等级提升自动提交普通居民订单开关关闭/);
-  assert.match(script, /已阻断/);
-  assert.match(script, /当前主线是种植任务，不是居民订单任务/);
+  assert.match(ordinaryCard, /renderOrdinaryResidentOrderSlots\(ordinaryResidentOrders\.orders\)/);
+  assert.doesNotMatch(ordinaryCard, /<small>/);
+  assert.doesNotMatch(ordinaryCard, /renderQueueNote/);
+  assert.doesNotMatch(ordinaryCard, /ruleText/);
   assert.doesNotMatch(ordinaryCard, /\["自动提交"/);
   assert.doesNotMatch(ordinaryCard, /\["主线 type"/);
   assert.doesNotMatch(ordinaryCard, /\["剩余"/);
   assert.match(styles, /\.queue-switch/);
   assert.match(styles, /\.queue-card\.blocked/);
-  assert.match(styles, /\.queue-note/);
+  assert.match(styles, /\.ordinary-resident-order-slots\s*{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/s);
+  assert.match(styles, /\.ordinary-resident-order-slot/);
 });
 
 test("console task panel shows account level and experience above artifact links", async () => {

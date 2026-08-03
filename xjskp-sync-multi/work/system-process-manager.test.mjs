@@ -952,6 +952,184 @@ test("createAutomationRunner records session-expired task exits for runtime disp
   }
 });
 
+test("createAutomationRunner rejects startLoop when the worker exits during startup confirmation", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-start-confirm-"));
+  try {
+    const runtimeDir = path.join(dir, "runtime");
+    const worker = new EventEmitter();
+    worker.threadId = 44;
+    worker.pid = 9440;
+    worker.terminate = async () => 42;
+    let spawned = false;
+    const runner = createAutomationRunner({
+      rootDir: dir,
+      runtimeDir,
+      startupConfirmMs: 20,
+      workerFactory: () => {
+        spawned = true;
+        setImmediate(() => worker.emit("exit", 42));
+        return worker;
+      },
+      processProvider: async () => spawned ? [
+        {
+          ProcessId: 9440,
+          Name: "node.exe",
+          CommandLine: `"C:\\node\\node.exe" "${path.join(dir, "work", "system", "server.mjs")}"`,
+        },
+      ] : [],
+      now: () => new Date("2026-07-07T04:10:00.000Z"),
+    });
+
+    await assert.rejects(
+      () => runner.startLoop(makeProfile("main")),
+      (err) => err.code === "AUTOMATION_START_FAILED"
+        && err.reason === "session-expired"
+        && err.exitCode === 42
+        && /会话.*失效|其他设备登录/.test(err.message),
+    );
+
+    const runtime = await runner.runtime();
+    assert.equal(runtime.runningCount, 0);
+    assert.equal(runtime.lastTaskExits.main.reason, "session-expired");
+    assert.equal(await readActiveTask(runtimeDir, "main"), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("createAutomationRunner waits for worker automationReady before confirming startLoop", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-start-ready-"));
+  try {
+    const runtimeDir = path.join(dir, "runtime");
+    const worker = new EventEmitter();
+    worker.threadId = 45;
+    worker.pid = 9450;
+    worker.terminate = async () => 1;
+    let spawned = false;
+    const runner = createAutomationRunner({
+      rootDir: dir,
+      runtimeDir,
+      startupConfirmMs: 100,
+      workerFactory: () => {
+        spawned = true;
+        return worker;
+      },
+      processProvider: async () => spawned ? [
+        {
+          ProcessId: 9450,
+          Name: "node.exe",
+          CommandLine: `"C:\\node\\node.exe" "${path.join(dir, "work", "system", "server.mjs")}"`,
+        },
+      ] : [],
+      now: () => new Date("2026-07-07T04:12:00.000Z"),
+    });
+
+    const startedPromise = runner.startLoop(makeProfile("main"));
+    await assert.doesNotReject(() => Promise.race([
+      startedPromise.then(() => {
+        throw new Error("startLoop resolved before automationReady");
+      }),
+      new Promise((resolve) => setTimeout(resolve, 20)),
+    ]));
+
+    worker.emit("message", {
+      type: "automationReady",
+      readyAt: "2026-07-07T04:12:03.000Z",
+      step: "startupReady",
+    });
+
+    const started = await startedPromise;
+    assert.equal(started.readyAt, "2026-07-07T04:12:03.000Z");
+    assert.equal(started.startupState, "ready");
+    assert.equal((await readActiveTask(runtimeDir, "main")).readyAt, "2026-07-07T04:12:03.000Z");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("createAutomationRunner rejects startLoop when startup readiness times out", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-start-timeout-"));
+  try {
+    const runtimeDir = path.join(dir, "runtime");
+    const worker = new EventEmitter();
+    worker.threadId = 46;
+    worker.pid = 9460;
+    worker.terminate = async () => 1;
+    let spawned = false;
+    const runner = createAutomationRunner({
+      rootDir: dir,
+      runtimeDir,
+      startupConfirmMs: 20,
+      workerFactory: () => {
+        spawned = true;
+        return worker;
+      },
+      processProvider: async () => spawned ? [
+        {
+          ProcessId: 9460,
+          Name: "node.exe",
+          CommandLine: `"C:\\node\\node.exe" "${path.join(dir, "work", "system", "server.mjs")}"`,
+        },
+      ] : [],
+      now: () => new Date("2026-07-07T04:13:00.000Z"),
+    });
+
+    await assert.rejects(
+      () => runner.startLoop(makeProfile("main")),
+      (err) => err.code === "AUTOMATION_START_FAILED"
+        && err.reason === "startup-not-ready"
+        && /未完成启动确认/.test(err.message),
+    );
+
+    const runtime = await runner.runtime();
+    assert.equal(runtime.runningCount, 1);
+    assert.equal(runtime.activeByProfile.main.pid, 9460);
+    assert.equal(runtime.lastTaskExits.main, undefined);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("createAutomationRunner records operator stop instead of runtime error when terminating a worker", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-worker-stop-"));
+  try {
+    const runtimeDir = path.join(dir, "runtime");
+    const worker = new EventEmitter();
+    worker.threadId = 47;
+    worker.pid = 9470;
+    worker.terminate = async () => {
+      setImmediate(() => worker.emit("exit", 1));
+      return 1;
+    };
+    const runner = createAutomationRunner({
+      rootDir: dir,
+      runtimeDir,
+      workerFactory: () => worker,
+      processProvider: async () => [
+        {
+          ProcessId: 9470,
+          Name: "node.exe",
+          CommandLine: `"C:\\node\\node.exe" "${path.join(dir, "work", "system", "server.mjs")}"`,
+        },
+      ],
+      now: () => new Date("2026-07-07T04:14:00.000Z"),
+    });
+
+    await runner.startLoop(makeProfile("main"));
+    const stopped = await runner.stop("main");
+
+    assert.equal(stopped.stopped, true);
+    assert.equal(stopped.reason, "stopped");
+    assert.equal(stopped.category, "operator");
+    const exit = await readLastTaskExit(runtimeDir, "main");
+    assert.equal(exit.reason, "stopped");
+    assert.equal(exit.category, "operator");
+    assert.notStrictEqual(exit.reason, "error");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("createAutomationRunner clears a session-expired active task even when exit summary write fails", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-exit-write-fail-"));
   try {

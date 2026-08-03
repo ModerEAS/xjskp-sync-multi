@@ -12,6 +12,7 @@ import {
   ITEM_IDS,
   mergeExperienceSync,
   mergeGameSync,
+  parseExperienceSettlementEvidence,
   removeCustomerOrder,
   summarizeLand,
   summarizePlantCandidates,
@@ -264,7 +265,7 @@ test("mergeGameSync applies oi.bd water as an absolute bag count", () => {
   assert.equal(getBag(merged)[ITEM_IDS.WATER_DROP], 10);
 });
 
-test("mergeGameSync maps experience item changes into usr lvlExp", () => {
+test("mergeGameSync follows client 390.0.28 and does not apply display-only experience deltas", () => {
   const base = {
     $usrTot: {
       data: {
@@ -286,7 +287,7 @@ test("mergeGameSync maps experience item changes into usr lvlExp", () => {
       },
     },
   });
-  assert.equal(fromItemAddChg.$usrTot.data.lvlExp, 9850000);
+  assert.equal(fromItemAddChg.$usrTot.data.lvlExp, 9800000);
   assert.equal(getBag(fromItemAddChg)[ITEM_IDS.EXPERIENCE], undefined);
 
   const fromOutInDelta = mergeGameSync(fromItemAddChg, {
@@ -298,7 +299,7 @@ test("mergeGameSync maps experience item changes into usr lvlExp", () => {
       },
     },
   });
-  assert.equal(fromOutInDelta.$usrTot.data.lvlExp, 9890000);
+  assert.equal(fromOutInDelta.$usrTot.data.lvlExp, 9800000);
 
   const fromOutInSet = mergeGameSync(fromOutInDelta, {
     $usrTot: {
@@ -310,6 +311,211 @@ test("mergeGameSync maps experience item changes into usr lvlExp", () => {
     },
   });
   assert.equal(fromOutInSet.$usrTot.data.lvlExp, 9900000);
+});
+
+test("experience evidence treats data as state and deduplicates client display containers", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        lvl: 40,
+        lvlExp: 100,
+      },
+    },
+  };
+  const response = {
+    $usrTot: {
+      data: {
+        lvl: 40,
+        lvlExp: 110,
+      },
+      itemAddChg: {
+        itemMap: {
+          [ITEM_IDS.EXPERIENCE]: 10,
+        },
+        itemAddRcdList: [
+          {
+            itemMap: {
+              [ITEM_IDS.EXPERIENCE]: 10,
+            },
+          },
+        ],
+      },
+      oi: {
+        bi: {
+          [ITEM_IDS.EXPERIENCE]: 10,
+        },
+      },
+    },
+  };
+
+  const evidence = parseExperienceSettlementEvidence(base, response);
+
+  assert.deepEqual(evidence.absoluteCandidates, [
+    { source: "$usrTot.data.lvlExp", value: 110 },
+  ]);
+  assert.deepEqual(evidence.deltaCandidates, [
+    { source: "$usrTot.itemAddChg.itemMap[2]", value: 10 },
+    { source: "$usrTot.itemAddChg.itemAddRcdList[0].itemMap[2]", value: 10 },
+    { source: "$usrTot.oi.bi[2]", value: 10 },
+  ]);
+  assert.equal(evidence.deduplicatedDelta, 10);
+  assert.equal(evidence.resolvedLevel, 40);
+  assert.equal(evidence.resolvedExp, 110);
+  assert.equal(evidence.actualExpDelta, 10);
+  assert.equal(evidence.resolution, "authoritative-absolute");
+  assert.equal(evidence.conflict, false);
+  assert.equal(mergeGameSync(base, response).$usrTot.data.lvlExp, 110);
+});
+
+test("experience evidence reports an absolute and display delta mismatch", () => {
+  const evidence = parseExperienceSettlementEvidence(
+    {
+      $usrTot: {
+        data: {
+          lvl: 40,
+          lvlExp: 100,
+        },
+      },
+    },
+    {
+      $usrTot: {
+        data: {
+          lvl: 40,
+          lvlExp: 110,
+        },
+        oi: {
+          bi: {
+            [ITEM_IDS.EXPERIENCE]: 20,
+          },
+        },
+      },
+    },
+  );
+
+  assert.equal(evidence.resolvedExp, 110);
+  assert.equal(evidence.actualExpDelta, 10);
+  assert.equal(evidence.conflict, true);
+  assert.equal(evidence.conflictReason, "absolute-delta-mismatch");
+});
+
+test("experience snapshot reconciliation does not reapply a response merged by wrapper and caller", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        lvl: 40,
+        lvlExp: 100,
+      },
+    },
+  };
+  const response = {
+    $usrTot: {
+      data: {
+        lvl: 40,
+        lvlExp: 110,
+      },
+      oi: {
+        bi: {
+          [ITEM_IDS.EXPERIENCE]: 10,
+        },
+      },
+    },
+  };
+
+  const wrapperSnapshot = mergeGameSync(base, response);
+  const callerSnapshot = mergeGameSync(base, response);
+  const reconciled = mergeExperienceSync(callerSnapshot, wrapperSnapshot);
+
+  assert.equal(wrapperSnapshot.$usrTot.data.lvlExp, 110);
+  assert.equal(callerSnapshot.$usrTot.data.lvlExp, 110);
+  assert.equal(reconciled.$usrTot.data.lvlExp, 110);
+});
+
+test("experience evidence fails closed on same-level regression and preserves the upper snapshot", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        lvl: 40,
+        lvlExp: 100,
+      },
+    },
+  };
+  const response = {
+    $usrTot: {
+      data: {
+        lvl: 40,
+        lvlExp: 90,
+      },
+    },
+  };
+
+  const evidence = parseExperienceSettlementEvidence(base, response);
+  const merged = mergeGameSync(base, response);
+
+  assert.equal(evidence.regression, true);
+  assert.equal(evidence.conflict, true);
+  assert.equal(evidence.conflictReason, "same-level-experience-regression");
+  assert.equal(evidence.resolvedLevel, 40);
+  assert.equal(evidence.resolvedExp, 100);
+  assert.equal(merged.$usrTot.data.lvlExp, 100);
+});
+
+test("experience evidence accepts an explicit level-up with an absolute reset", () => {
+  const evidence = parseExperienceSettlementEvidence(
+    {
+      $usrTot: {
+        data: {
+          lvl: 49,
+          lvlExp: 990,
+        },
+      },
+    },
+    {
+      $usrTot: {
+        data: {
+          lvl: 50,
+          lvlExp: 10,
+        },
+        oi: {
+          bi: {
+            [ITEM_IDS.EXPERIENCE]: 20,
+          },
+        },
+      },
+    },
+  );
+
+  assert.equal(evidence.responseLevel, 50);
+  assert.equal(evidence.resolvedLevel, 50);
+  assert.equal(evidence.resolvedExp, 10);
+  assert.equal(evidence.actualExpDelta, 20);
+  assert.equal(evidence.resolution, "authoritative-level-up");
+  assert.equal(evidence.conflict, false);
+});
+
+test("experience evidence preserves the snapshot when a response has no experience fields", () => {
+  const evidence = parseExperienceSettlementEvidence(
+    {
+      $usrTot: {
+        data: {
+          lvl: 40,
+          lvlExp: 100,
+        },
+      },
+    },
+    {
+      usrLandTot: {
+        usrLand: {
+          landMap: {},
+        },
+      },
+    },
+  );
+
+  assert.equal(evidence.resolvedLevel, 40);
+  assert.equal(evidence.resolvedExp, 100);
+  assert.equal(evidence.actualExpDelta, 0);
+  assert.equal(evidence.resolution, "no-experience-evidence");
+  assert.equal(evidence.conflict, false);
 });
 
 test("mergeExperienceSync refreshes experience without overwriting stale bag snapshots", () => {
@@ -333,6 +539,10 @@ test("mergeExperienceSync refreshes experience without overwriting stale bag sna
         bag: {
           [ITEM_IDS.WATER_DROP]: 1,
           23001: 0,
+        },
+      },
+      oi: {
+        bd: {
           [ITEM_IDS.EXPERIENCE]: 9900000,
         },
       },

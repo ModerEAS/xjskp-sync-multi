@@ -18,6 +18,9 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "automation-stop.mjs",
+  "cyclic-note-state.mjs",
+  "experience-settlement.mjs",
   "extract-flower-names.mjs",
   "flower-level-config.mjs",
   "flower-names.json",
@@ -42,6 +45,10 @@ const WORK_FILES = [
   "stop-system.ps1",
   "sync-latest-static-config.mjs",
   "sync-latest-static-config.ps1",
+  "team-order-archive.mjs",
+  "team-order-experience-history.mjs",
+  "team-order-runner.mjs",
+  "team-order-state.mjs",
   "waterwheel-state.mjs",
   "latest-game-info.json",
 ];
@@ -59,7 +66,13 @@ const WORK_DIRECTORIES = [
 ];
 
 const PORTABLE_MARKER_FILE = "PORTABLE-RUNTIME.txt";
-const RUNTIME_DIRS_TO_PRESERVE = ["accounts", "status", "logs", "settings"];
+const RUNTIME_DIRS_TO_PRESERVE = [
+  "accounts",
+  "status",
+  "logs",
+  "settings",
+  path.join("system", "desired-runs"),
+];
 const MIN_ZIP_FILE_DATE = new Date(1980, 0, 1, 0, 0, 0);
 
 export function buildPackagePlan({ rootDir, outputDir, nodeExe }) {

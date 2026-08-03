@@ -64,11 +64,30 @@ function installParentLogBridge() {
     console[method] = (...args) => {
       const text = `${util.format(...args)}\n`;
       try {
+        postAutomationReadyMessages(text);
         parentPort?.postMessage({ type: "log", method, text });
       } catch {
         original(...args);
       }
     };
+  }
+}
+
+function postAutomationReadyMessages(text) {
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const payload = parseAutomationReadyLine(line);
+    if (payload) parentPort?.postMessage({ type: "automationReady", ...payload });
+  }
+}
+
+function parseAutomationReadyLine(line) {
+  const text = String(line || "").trim();
+  if (!text || !text.startsWith("{")) return null;
+  try {
+    const payload = JSON.parse(text);
+    return payload?.step === "automationReady" ? payload : null;
+  } catch {
+    return null;
   }
 }
 

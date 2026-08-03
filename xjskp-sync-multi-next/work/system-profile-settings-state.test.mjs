@@ -38,7 +38,7 @@ test("team-order protection view defaults to safe and explains both states", () 
     teamOrderTriggerProtectionEnabled: false,
   }), {
     enabled: false,
-    description: "关闭：仅在双倍金币剩余超过3分钟时，才允许跨过 49/99 触发免费组团；付费行为仍永久禁用。",
+    description: "关闭：仅在双倍金币剩余超过3分钟时，才允许跨过 49/99 触发免费组团；是否付费续开由元宝续次数保护独立控制。",
   });
   assert.deepEqual(getTeamOrderProtectionView({
     teamOrderTriggerProtectionEnabled: false,

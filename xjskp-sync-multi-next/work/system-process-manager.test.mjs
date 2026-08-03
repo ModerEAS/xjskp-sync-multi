@@ -27,6 +27,11 @@ import {
   createTeamOrderSessionRuntime,
   finalizeUserStopped,
 } from "./inspect-garden-dryrun.mjs";
+import { parseAutomationProgressLine } from "./system/automation-progress.mjs";
+import {
+  createDesiredRunStore,
+  shouldAutoRecover,
+} from "./system/automation-recovery.mjs";
 
 test("detectLegacyAutomationProcesses ignores self and known managed child but reports old loops", () => {
   const rootDir = "E:\\00__company_code\\Codex\\xjskp";
@@ -528,8 +533,12 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
       flowerRackTargetArtId: 302003,
+      materialShopMidnightRefreshEnabled: false,
+      materialShopRefreshWindowStart: "23:50",
+      materialShopRefreshMaxCostYuanbao: 4,
       pearlHireItemReserveCount: 100,
       teamOrderTriggerProtectionEnabled: true,
+      teamOrderPaidRenewProtectionEnabled: true,
     });
     const runtime = await runner.runtime();
     assert.equal(runtime.active.profileId, "main");
@@ -1313,6 +1322,7 @@ test("createAutomationRunner waits for worker automationReady before confirming 
     });
 
     const startedPromise = runner.startLoop(makeProfile("main"));
+    while (!spawned) await new Promise((resolve) => setImmediate(resolve));
     await assert.doesNotReject(() => Promise.race([
       startedPromise.then(() => {
         throw new Error("startLoop resolved before automationReady");
@@ -1359,6 +1369,284 @@ test("createAutomationRunner waits for worker automationReady before confirming 
     );
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("automation progress parser forwards successful structured worker steps", () => {
+  const progress = parseAutomationProgressLine(
+    JSON.stringify({ step: "cycleSummary", cycle: 12, err: null }),
+    () => new Date("2026-07-30T03:01:00.000Z"),
+  );
+
+  assert.deepEqual(progress, {
+    step: "cycleSummary",
+    cycle: 12,
+    at: "2026-07-30T03:01:00.000Z",
+  });
+  assert.equal(parseAutomationProgressLine("plain text"), null);
+  assert.equal(parseAutomationProgressLine(JSON.stringify({
+    step: "cycleStatusError",
+    warn: "temporary failure",
+  })), null);
+});
+
+test("createAutomationRunner persists worker progress time and step", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-progress-"));
+  try {
+    const runtimeDir = path.join(dir, "runtime");
+    const worker = new EventEmitter();
+    worker.threadId = 48;
+    worker.pid = process.pid;
+    worker.terminate = async () => {
+      setImmediate(() => worker.emit("exit", 1));
+      return 1;
+    };
+    const runner = createAutomationRunner({
+      rootDir: dir,
+      runtimeDir,
+      workerFactory: () => worker,
+      processProvider: async () => [{
+        ProcessId: process.pid,
+        Name: "node.exe",
+        CommandLine: `"node" "${path.join(dir, "work", "system", "server.mjs")}"`,
+      }],
+      now: () => new Date("2026-07-30T03:00:00.000Z"),
+      watchdogIntervalMs: 0,
+    });
+
+    await runner.startLoop(makeProfile("main"));
+    worker.emit("message", {
+      type: "automationProgress",
+      step: "cycleSummary",
+      cycle: 12,
+      at: "2026-07-30T03:01:00.000Z",
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const active = (await runner.runtime()).activeByProfile.main;
+    const task = await readActiveTask(runtimeDir, "main");
+    assert.equal(task.lastProgressAt, "2026-07-30T03:01:00.000Z");
+    assert.equal(task.lastProgressStep, "cycleSummary");
+    assert.equal(task.lastProgressCycle, 12);
+    assert.equal(active.lastProgressAt, "2026-07-30T03:01:00.000Z");
+    await runner.stop("main");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("createAutomationRunner watchdog stops a stale loop as stalled but ignores one-shot runs", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-watchdog-"));
+  try {
+    const runtimeDir = path.join(dir, "runtime");
+    let currentTime = new Date("2026-07-30T03:00:00.000Z");
+    const workers = [];
+    const runner = createAutomationRunner({
+      rootDir: dir,
+      runtimeDir,
+      workerFactory: () => {
+        const worker = new EventEmitter();
+        worker.threadId = workers.length + 60;
+        worker.pid = process.pid;
+        worker.terminateCalls = 0;
+        worker.terminate = async () => {
+          worker.terminateCalls += 1;
+          setImmediate(() => worker.emit("exit", 1));
+          return 1;
+        };
+        workers.push(worker);
+        return worker;
+      },
+      processProvider: async () => [{
+        ProcessId: process.pid,
+        Name: "node.exe",
+        CommandLine: `"node" "${path.join(dir, "work", "system", "server.mjs")}"`,
+      }],
+      now: () => currentTime,
+      watchdogIntervalMs: 0,
+      watchdogStaleMs: 180_000,
+    });
+
+    await runner.startLoop(makeProfile("loop-profile"));
+    const once = await runner.beginRunOnce(makeProfile("once-profile"), "once");
+    currentTime = new Date("2026-07-30T03:03:01.000Z");
+    const stalled = await runner.checkWatchdogs();
+    await new Promise((resolve) => setImmediate(resolve));
+    await runner.runtime();
+
+    assert.deepEqual(stalled.map((item) => item.profileId), ["loop-profile"]);
+    assert.equal(workers[0].terminateCalls, 1);
+    assert.equal(workers[1].terminateCalls, 0);
+    assert.equal((await readLastTaskExit(runtimeDir, "loop-profile")).reason, "stalled");
+    assert.equal(await readActiveTask(runtimeDir, "loop-profile"), null);
+
+    workers[1].emit("exit", 0);
+    await once.waitForExit();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("desired run store persists only recovery metadata without profile credentials", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-desired-run-store-"));
+  try {
+    const runtimeDir = path.join(dir, "runtime");
+    const store = createDesiredRunStore({
+      runtimeDir,
+      now: () => new Date("2026-07-30T03:00:00.000Z"),
+    });
+    await store.write("main", {
+      desiredState: "running",
+      restartAttempt: 2,
+      recoveryStatus: "scheduled",
+      nextRetryAt: "2026-07-30T03:00:15.000Z",
+      env: { PC_TOKEN: "must-not-be-written" },
+      token: "must-not-be-written",
+    });
+
+    const record = await store.read("main");
+    assert.deepEqual(record, {
+      version: 1,
+      profileId: "main",
+      mode: "loop",
+      desiredState: "running",
+      restartAttempt: 2,
+      recoveryStatus: "scheduled",
+      nextRetryAt: "2026-07-30T03:00:15.000Z",
+      lastReason: null,
+      updatedAt: "2026-07-30T03:00:00.000Z",
+    });
+    const raw = await readFile(store.filePath("main"), "utf8");
+    assert.doesNotMatch(raw, /PC_TOKEN|must-not-be-written|token/i);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("recovery policy allows network and stalled exits but rejects operator and account state exits", () => {
+  for (const exit of [
+    { mode: "loop", category: "network", reason: "ws-timeout" },
+    { mode: "loop", category: "stalled", reason: "stalled" },
+    { mode: "loop", category: "worker", reason: "worker-handle-not-found" },
+  ]) {
+    assert.equal(shouldAutoRecover(exit, { desiredState: "running" }), true);
+  }
+  for (const exit of [
+    { mode: "loop", category: "operator", reason: "user-stopped" },
+    { mode: "loop", category: "login-state", reason: "session-expired" },
+    { mode: "loop", category: "experience-guard", reason: "experience-guard" },
+    { mode: "loop", category: "runtime", reason: "missing-account-server" },
+    { mode: "once", category: "network", reason: "ws-timeout" },
+  ]) {
+    assert.equal(shouldAutoRecover(exit, { desiredState: "running" }), false);
+  }
+});
+
+test("createAutomationRunner restarts a desired loop after a structured network exit", async () => {
+  const fixture = await createRecoveryRunnerFixture();
+  try {
+    await fixture.runner.startLoop(makeProfile("main"));
+    fixture.workers[0].emit("message", {
+      type: "automationExit",
+      classification: {
+        reason: "ws-timeout",
+        category: "network",
+        message: "WS request timeout gs.usrLand.refresh",
+        exitCode: 1,
+      },
+    });
+    fixture.workers[0].exit(1);
+    await fixture.runner.runtime();
+
+    const scheduled = fixture.nextTimer();
+    assert.equal(scheduled.delayMs, 2_000);
+    await scheduled.run();
+    assert.equal(fixture.workers.length, 2);
+    assert.equal((await fixture.store.read("main")).desiredState, "running");
+    assert.equal((await fixture.runner.runtime()).activeByProfile.main.profileId, "main");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("createAutomationRunner turns a stalled watchdog exit into scheduled recovery", async () => {
+  let currentTime = new Date("2026-07-30T03:00:00.000Z");
+  const fixture = await createRecoveryRunnerFixture({
+    now: () => currentTime,
+    watchdogStaleMs: 180_000,
+  });
+  try {
+    await fixture.runner.startLoop(makeProfile("stalled"));
+    currentTime = new Date("2026-07-30T03:03:01.000Z");
+    const stalled = await fixture.runner.checkWatchdogs();
+    await new Promise((resolve) => setImmediate(resolve));
+    await fixture.runner.runtime();
+
+    assert.deepEqual(stalled.map((item) => item.profileId), ["stalled"]);
+    assert.equal(fixture.nextTimer().delayMs, 2_000);
+    assert.equal((await fixture.store.read("stalled")).recoveryStatus, "scheduled");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("createAutomationRunner distinguishes user stop, session expiry, and control shutdown intent", async () => {
+  const fixture = await createRecoveryRunnerFixture();
+  try {
+    await fixture.runner.startLoop(makeProfile("manual-stop"));
+    await fixture.runner.stop("manual-stop");
+    assert.equal((await fixture.store.read("manual-stop")).desiredState, "stopped");
+    assert.equal(fixture.pendingTimers().length, 0);
+
+    await fixture.runner.startLoop(makeProfile("expired"));
+    fixture.workers[1].emit("message", {
+      type: "automationExit",
+      classification: {
+        reason: "session-expired",
+        category: "login-state",
+        message: "session expired",
+        exitCode: 42,
+      },
+    });
+    fixture.workers[1].exit(42);
+    await fixture.runner.runtime();
+    assert.equal((await fixture.store.read("expired")).desiredState, "stopped");
+    assert.equal(fixture.pendingTimers().length, 0);
+
+    await fixture.runner.startLoop(makeProfile("shutdown"));
+    await fixture.runner.shutdown();
+    assert.equal((await fixture.store.read("shutdown")).desiredState, "running");
+    assert.equal((await readLastTaskExit(fixture.runtimeDir, "shutdown")).category, "shutdown");
+    assert.equal(fixture.pendingTimers().length, 0);
+    const restored = await fixture.runner.restoreDesiredLoops();
+    assert.equal(restored.scheduled, 1);
+    assert.equal(fixture.nextTimer().delayMs, 0);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("createAutomationRunner restores desired loops through single-instance and concurrency admission", async () => {
+  const fixture = await createRecoveryRunnerFixture({ maxParallelTasks: 3 });
+  try {
+    for (const id of ["p1", "p2", "p3", "p4"]) {
+      await fixture.store.write(id, { desiredState: "running" });
+    }
+
+    const restored = await fixture.runner.restoreDesiredLoops();
+    assert.equal(restored.scheduled, 4);
+    const initial = fixture.pendingTimers();
+    assert.equal(initial.length, 4);
+    for (const timer of initial) await timer.run();
+
+    assert.equal(fixture.workers.length, 3);
+    assert.equal((await fixture.runner.runtime()).runningCount, 3);
+    const retry = fixture.pendingTimers();
+    assert.equal(retry.length, 1);
+    assert.equal(retry[0].delayMs, 5_000);
+    assert.equal(new Set(fixture.workers.map((worker) => worker.profileId)).size, 3);
+  } finally {
+    await fixture.close();
   }
 });
 
@@ -1997,6 +2285,99 @@ async function createControlledWorkerRunner(options = {}) {
         });
     },
     async close() {
+      for (const worker of workers) worker.exit(1);
+      await new Promise((resolve) => setImmediate(resolve));
+      await runner.runtime().catch(() => {});
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+async function createRecoveryRunnerFixture(options = {}) {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-recovery-"));
+  const runtimeDir = path.join(dir, "runtime");
+  const store = createDesiredRunStore({ runtimeDir });
+  const workers = [];
+  const timers = [];
+
+  class RecoveryWorker extends EventEmitter {
+    constructor(data) {
+      super();
+      this.threadId = workers.length + 80;
+      this.pid = process.pid;
+      this.profileId = data.profileId;
+      this.exited = false;
+    }
+
+    exit(code = 0) {
+      if (this.exited) return;
+      this.exited = true;
+      this.emit("exit", code);
+    }
+
+    async terminate() {
+      this.exit(1);
+      return 1;
+    }
+  }
+
+  const setRecoveryTimerFn = (callback, delayMs) => {
+    const timer = {
+      callback,
+      delayMs,
+      cancelled: false,
+      ran: false,
+      unref() {},
+      async run() {
+        if (this.cancelled || this.ran) return;
+        this.ran = true;
+        await this.callback();
+      },
+    };
+    timers.push(timer);
+    return timer;
+  };
+  const runner = createAutomationRunner({
+    rootDir: dir,
+    runtimeDir,
+    startupConfirmMs: 0,
+    maxParallelTasks: options.maxParallelTasks ?? 3,
+    desiredRunStore: store,
+    profileLoader: async (profileId) => makeProfile(profileId),
+    setRecoveryTimerFn,
+    clearRecoveryTimerFn: (timer) => {
+      timer.cancelled = true;
+    },
+    watchdogIntervalMs: 0,
+    watchdogStaleMs: options.watchdogStaleMs,
+    now: options.now,
+    processProvider: async () => [{
+      ProcessId: process.pid,
+      Name: "node.exe",
+      CommandLine: `"node" "${path.join(dir, "work", "system", "server.mjs")}"`,
+    }],
+    workerFactory: (data) => {
+      const worker = new RecoveryWorker(data);
+      workers.push(worker);
+      return worker;
+    },
+  });
+
+  return {
+    dir,
+    runtimeDir,
+    runner,
+    store,
+    workers,
+    timers,
+    pendingTimers: () => timers.filter((timer) => !timer.cancelled && !timer.ran),
+    nextTimer() {
+      const timer = timers.find((item) => !item.cancelled && !item.ran);
+      assert.ok(timer, "expected a pending recovery timer");
+      return timer;
+    },
+    async close() {
+      await runner.stop(null).catch(() => {});
       for (const worker of workers) worker.exit(1);
       await new Promise((resolve) => setImmediate(resolve));
       await runner.runtime().catch(() => {});

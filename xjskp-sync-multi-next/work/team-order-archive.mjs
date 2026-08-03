@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import path from "node:path";
+import { loadFlowerNameMap } from "./status-format.mjs";
 
 const HTML_REFRESH_DELAY_MS = 225;
 const SAFE_SEGMENT_PATTERN = /^[A-Za-z0-9_-]+$/;
@@ -30,6 +31,14 @@ const EVENT_FIELDS = [
   "message",
   "error",
   "reason",
+  "costItemId",
+  "costAmount",
+  "balanceBefore",
+  "balanceAfter",
+  "remainingNumBefore",
+  "remainingNumAfter",
+  "confirmationEvidence",
+  "serverConfirmed",
 ];
 const ERROR_FIELDS = [
   "name",
@@ -38,6 +47,8 @@ const ERROR_FIELDS = [
   "status",
   "statusCode",
   "reason",
+  "param",
+  "schema",
   "phase",
   "context",
   "details",
@@ -251,6 +262,22 @@ function displayValue(value, fallback = "—") {
   return String(value);
 }
 
+function loadArchiveFlowerNames() {
+  try {
+    return loadFlowerNameMap();
+  } catch {
+    return {};
+  }
+}
+
+function resolvedArchiveFlowerName(event, flowerNames = {}) {
+  const flowerId = event?.flowerId;
+  const mappedName = flowerId === null || flowerId === undefined
+    ? ""
+    : String(flowerNames[String(flowerId)] ?? "").trim();
+  return mappedName || (event?.flowerName ?? null);
+}
+
 function eventDescription(event) {
   return (
     event.description ??
@@ -271,6 +298,7 @@ function actionText(action) {
     settle: "结算奖励",
     failure: "执行错误",
     stop: "停止任务",
+    "paid-renew": "付费续单",
     "paid-renew-skipped": "跳过付费续单",
   }[action] || displayValue(action);
 }
@@ -298,6 +326,13 @@ function descriptionText(event) {
   }
   return {
     "paid-resource-disabled": "付费续单已禁用",
+    "paid-renew-protection-enabled": "元宝续次数保护已开启",
+    "paid-renew-protection-read-failed": "保护设置读取失败",
+    "invalid-paid-renew-config": "付费续单配置异常",
+    "insufficient-yuanbao": "元宝余额不足",
+    "paid-renew-server-rejected": "服务端拒绝付费续单",
+    "paid-renew-result-unknown": "付费续单结果无法确认",
+    "server-confirmed": "服务端已确认付费续单",
     "user-stopped": "用户停止任务",
     "request-result-unknown": "请求结果暂无法确认",
     "truth-confirmed": "已由服务端状态确认",
@@ -340,7 +375,7 @@ function consumedFlowerCount(event) {
   return Math.max(0, before - after);
 }
 
-function buildOrderDetails(events = []) {
+function buildOrderDetails(events = [], flowerNames = {}) {
   return events
     .filter((event) => [
       "submit",
@@ -354,7 +389,7 @@ function buildOrderDetails(events = []) {
       orderNum: event.orderNumBefore ?? event.orderNumAfter ?? null,
       orderNumAfter: event.orderNumAfter ?? null,
       flowerId: event.flowerId ?? null,
-      flowerName: event.flowerName ?? null,
+      flowerName: resolvedArchiveFlowerName(event, flowerNames),
       need: event.need ?? null,
       inventoryBefore: event.inventoryBefore ?? null,
       inventoryAfter: event.inventoryAfter ?? null,
@@ -439,6 +474,7 @@ function formatDuration(milliseconds) {
 function summarize(ledger) {
   let successfulSubmissions = 0;
   let shortages = 0;
+  let protectedFlowerSkips = 0;
   let refreshes = 0;
   let failures = 0;
   let flowersConsumed = 0;
@@ -467,6 +503,9 @@ function summarize(ledger) {
     ) {
       shortages += 1;
     }
+    if (action === "protected-flower" && status === "skipped") {
+      protectedFlowerSkips += 1;
+    }
     if (action === "refresh") {
       refreshes += 1;
     }
@@ -482,13 +521,15 @@ function summarize(ledger) {
   return {
     successfulSubmissions,
     shortages,
+    protectedFlowerSkips,
     refreshes,
     failures,
     flowersConsumed,
   };
 }
 
-export function renderTeamOrderArchiveHtml(ledger) {
+export function renderTeamOrderArchiveHtml(ledger, options = {}) {
+  const flowerNames = options.flowerNames ?? loadArchiveFlowerNames();
   const summary = summarize(ledger);
   const startedMs = Date.parse(ledger.startedAt);
   const finishedMs = ledger.finishedAt ? Date.parse(ledger.finishedAt) : NaN;
@@ -505,10 +546,11 @@ export function renderTeamOrderArchiveHtml(ledger) {
         event.orderNumBefore === undefined && event.orderNumAfter === undefined
           ? "—"
           : `${displayValue(event.orderNumBefore)} → ${displayValue(event.orderNumAfter)}`;
+      const flowerName = resolvedArchiveFlowerName(event, flowerNames);
       const flower =
         event.flowerId === undefined && event.flowerName === undefined
           ? "—"
-          : `${displayValue(event.flowerName)} (#${displayValue(event.flowerId)})`;
+          : `${displayValue(flowerName)} (#${displayValue(event.flowerId)})`;
       return `<tr>
         <td>${escapeHtml(event.sequence)}</td>
         <td>${escapeHtml(formatBeijingDateTime(event.timestamp))}</td>
@@ -563,6 +605,7 @@ export function renderTeamOrderArchiveHtml(ledger) {
     ${item("完成订单数", ledger.completedOrderCount)}
     ${item("成功提交", summary.successfulSubmissions)}
     ${item("库存不足", summary.shortages)}
+    ${item("保护花跳过次数", summary.protectedFlowerSkips)}
     ${item("刷新次数", summary.refreshes)}
     ${item("失败次数", summary.failures)}
     ${item("累计消耗鲜花", summary.flowersConsumed)}
@@ -572,12 +615,16 @@ export function renderTeamOrderArchiveHtml(ledger) {
     ${item("停止原因", ledger.stopReason)}
     ${item(
       "付费续单",
-      ledger.paidRenewSkipped
+      Number(ledger.paidRenewPurchasedCount) > 0
+        ? "已自动购买并完成续开"
+        : ledger.paidRenewSkipped
         ? "检测到并已跳过"
         : ledger.paidRenewAvailable
           ? "可用但未执行"
           : "否",
     )}
+    ${item("自动购买次数", ledger.paidRenewPurchasedCount ?? 0)}
+    ${item("已确认元宝消耗", ledger.paidRenewConfirmedCost ?? 0)}
   </dl>
   <h2>完整操作流水</h2>
   <table>
@@ -611,6 +658,7 @@ export function createTeamOrderArchive(options = {}) {
   const now = options.now ?? (() => new Date());
   const setTimeoutFn = options.setTimeoutFn ?? setTimeout;
   const clearTimeoutFn = options.clearTimeoutFn ?? clearTimeout;
+  const flowerNames = options.flowerNames ?? loadArchiveFlowerNames();
   const archiveDir = path.join(path.resolve(String(statusDir)), "team-orders");
   const jsonPath = path.join(archiveDir, `${runId}.json`);
   const expectedHtmlPattern = new RegExp(
@@ -653,7 +701,7 @@ export function createTeamOrderArchive(options = {}) {
   function writeJsonSnapshot() {
     const revision = ledgerRevision;
     const snapshot = jsonSafeSnapshot(ledger);
-    snapshot.orderDetails = buildOrderDetails(snapshot.events);
+    snapshot.orderDetails = buildOrderDetails(snapshot.events, flowerNames);
     const content = `${JSON.stringify(snapshot, null, 2)}\n`;
     const current = jsonWriteTail
       .catch(() => {})
@@ -697,7 +745,7 @@ export function createTeamOrderArchive(options = {}) {
         }
         await atomicWrite(
           htmlPath(),
-          renderTeamOrderArchiveHtml(persistedLedger),
+          renderTeamOrderArchiveHtml(persistedLedger, { flowerNames }),
         );
       } catch (error) {
         recordArchiveError(error);
@@ -785,9 +833,19 @@ export function createTeamOrderArchive(options = {}) {
             stopReason: jsonSafeSnapshot(restored.stopReason ?? null),
             multiplier: jsonSafeSnapshot(restored.multiplier ?? null),
             reward: jsonSafeSnapshot(restored.reward ?? null),
-            paidRenew: false,
+            paidRenew:
+              restored.paidRenew === true
+              || Math.max(0, Number(restored.paidRenewPurchasedCount) || 0) > 0,
             paidRenewAvailable: restored.paidRenewAvailable === true,
             paidRenewSkipped: restored.paidRenewSkipped === true,
+            paidRenewPurchasedCount: Math.max(
+              0,
+              Number(restored.paidRenewPurchasedCount) || 0,
+            ),
+            paidRenewConfirmedCost: Math.max(
+              0,
+              Number(restored.paidRenewConfirmedCost) || 0,
+            ),
             htmlFile: restoredHtmlFile,
             events: Array.isArray(restored.events)
               ? restored.events.map((event, index) =>
@@ -826,6 +884,8 @@ export function createTeamOrderArchive(options = {}) {
             paidRenew: false,
             paidRenewAvailable: false,
             paidRenewSkipped: false,
+            paidRenewPurchasedCount: 0,
+            paidRenewConfirmedCost: 0,
             htmlFile: `team-order-${timestampForFile(startedAt)}-${runId}.html`,
             events: [],
             archiveErrors: [],
@@ -874,6 +934,14 @@ export function createTeamOrderArchive(options = {}) {
       stopReason: jsonSafeSnapshot(result?.stopReason),
       paidRenewAvailable: result?.paidRenewAvailable === true,
       paidRenewSkipped: result?.paidRenewSkipped === true,
+      paidRenewPurchasedCount: Math.max(
+        0,
+        Number(result?.paidRenewPurchasedCount) || 0,
+      ),
+      paidRenewConfirmedCost: Math.max(
+        0,
+        Number(result?.paidRenewConfirmedCost) || 0,
+      ),
     };
     await enqueueOperation(async () => {
       assertStarted();
@@ -894,11 +962,15 @@ export function createTeamOrderArchive(options = {}) {
         ledger.multiplier = resultSnapshot.multiplier ?? ledger.multiplier;
         ledger.reward = resultSnapshot.reward ?? ledger.reward;
         ledger.stopReason = resultSnapshot.stopReason ?? ledger.stopReason;
-        ledger.paidRenew = false;
+        ledger.paidRenew = resultSnapshot.paidRenewPurchasedCount > 0;
         ledger.paidRenewAvailable =
           resultSnapshot.paidRenewAvailable;
         ledger.paidRenewSkipped =
           resultSnapshot.paidRenewSkipped;
+        ledger.paidRenewPurchasedCount =
+          resultSnapshot.paidRenewPurchasedCount;
+        ledger.paidRenewConfirmedCost =
+          resultSnapshot.paidRenewConfirmedCost;
         finishPersisted = false;
         markLedgerDirty();
       }
@@ -967,12 +1039,23 @@ export function createTeamOrderArchive(options = {}) {
         stopReason: jsonSafeSnapshot(result.stopReason ?? null),
         multiplier: jsonSafeSnapshot(result.multiplier ?? null),
         reward: jsonSafeSnapshot(result.reward ?? null),
-        paidRenew: false,
+        paidRenew: Math.max(
+          0,
+          Number(result.paidRenewPurchasedCount) || 0,
+        ) > 0,
         paidRenewAvailable: result.paidRenewAvailable === true,
         paidRenewSkipped: result.paidRenewSkipped === true,
+        paidRenewPurchasedCount: Math.max(
+          0,
+          Number(result.paidRenewPurchasedCount) || 0,
+        ),
+        paidRenewConfirmedCost: Math.max(
+          0,
+          Number(result.paidRenewConfirmedCost) || 0,
+        ),
         htmlFile,
         events,
-        orderDetails: buildOrderDetails(events),
+        orderDetails: buildOrderDetails(events, flowerNames),
         archiveErrors: [],
       };
 
@@ -982,7 +1065,7 @@ export function createTeamOrderArchive(options = {}) {
       );
       await atomicWrite(
         path.join(archiveDir, htmlFile),
-        renderTeamOrderArchiveHtml(committedLedger),
+        renderTeamOrderArchiveHtml(committedLedger, { flowerNames }),
       );
 
       ledger = committedLedger;
@@ -997,8 +1080,9 @@ export function createTeamOrderArchive(options = {}) {
   async function flush() {
     await enqueueOperation(async () => {
       assertStarted();
-      if (ledger.paidRenew !== false) {
-        ledger.paidRenew = false;
+      const paidRenew = Number(ledger.paidRenewPurchasedCount) > 0;
+      if (ledger.paidRenew !== paidRenew) {
+        ledger.paidRenew = paidRenew;
         markLedgerDirty();
       }
       if (ledgerDirty) {

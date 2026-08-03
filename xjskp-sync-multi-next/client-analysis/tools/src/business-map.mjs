@@ -78,6 +78,51 @@ function buildCatalog(map) {
   return `${lines.join("\n")}\n`;
 }
 
+function escapeMarkdownCell(value) {
+  return String(value).replaceAll("|", "\\|").replaceAll("`", "\\`");
+}
+
+function compareText(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function buildUnclassifiedReport(map, appVersion) {
+  const lines = [
+    "# Generated unclassified client findings",
+    "",
+    `客户端版本限定：\`${escapeMarkdownCell(appVersion ?? "unknown")}\`。`,
+    `未分类总数：${map.statistics.unclassified}。`,
+    "",
+    "## 未分类原因",
+    "",
+    "| 原因 | 数量 |",
+    "| --- | ---: |"
+  ];
+  const reasons = Object.entries(map.statistics.unclassifiedByReason)
+    .sort(([left], [right]) => compareText(left, right));
+  if (reasons.length === 0) {
+    lines.push("| 无 | 0 |");
+  } else {
+    for (const [reason, count] of reasons) {
+      lines.push(`| ${escapeMarkdownCell(reason)} | ${count} |`);
+    }
+  }
+  lines.push("", "## 未分类节点", "");
+  if (map.unclassified.length === 0) {
+    lines.push("无未分类发现项。");
+  } else {
+    lines.push(
+      "| 标识 | 类型 | 名称 | 原始范围 | 原因 |",
+      "| --- | --- | --- | --- | --- |"
+    );
+    const nodes = [...map.unclassified].sort((left, right) => compareText(left.id, right.id));
+    for (const node of nodes) {
+      lines.push(`| ${escapeMarkdownCell(node.id)} | ${escapeMarkdownCell(node.kind)} | ${escapeMarkdownCell(node.name)} | ${node.start}-${node.end} | ${escapeMarkdownCell(node.reason)} |`);
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
 export function buildBusinessMap(indexes) {
   const nodes = [];
   for (const [sourceKey, kind] of INDEX_KINDS) {
@@ -142,13 +187,14 @@ export function buildBusinessMap(indexes) {
   };
 }
 
-export async function writeBusinessMapArtifacts({ generatedDir, reportsDir, indexes }) {
+export async function writeBusinessMapArtifacts({ generatedDir, reportsDir, indexes, appVersion }) {
   const map = buildBusinessMap(indexes);
   await mkdir(generatedDir, { recursive: true });
   await mkdir(reportsDir, { recursive: true });
   await Promise.all([
     writeFile(path.join(generatedDir, "business-map.json"), `${JSON.stringify(map, null, 2)}\n`, "utf8"),
-    writeFile(path.join(reportsDir, "business-catalog.md"), buildCatalog(map), "utf8")
+    writeFile(path.join(reportsDir, "business-catalog.md"), buildCatalog(map), "utf8"),
+    writeFile(path.join(reportsDir, "unclassified.md"), buildUnclassifiedReport(map, appVersion), "utf8")
   ]);
   return map;
 }

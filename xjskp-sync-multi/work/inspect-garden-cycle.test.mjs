@@ -3572,7 +3572,150 @@ test("runGardenCycle locally deducts customer flower art after finishing order w
   }
 });
 
-test("runGardenCycle keeps locally made customer flower art when post-action lazySync returns stale bag", async () => {
+test("runGardenCycle does not duplicate customer flower art reported by both itemAddChg and oi.bi", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-customer-make-oi-bi-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  Date.now = () => Date.parse("2026-06-16T02:00:00.000Z");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    CUSTOMER_ORDER_GEN_BEFORE_ACTION: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?customer-make-oi-bi-cycle-test=${Date.now()}`);
+    const bag = {
+      7: 99,
+      300101: 0,
+      3061: 99,
+    };
+    for (let itemId = 23000; itemId < 24000; itemId++) {
+      bag[itemId] = 99;
+    }
+    const initialSync = {
+      $usrTot: {
+        data: {
+          bag,
+        },
+      },
+      flowerArtTot: {
+        flowerArt: {
+          makeList: [300101],
+        },
+      },
+      videoDouble: {
+        eTime: "2026-06-16T02:05:00.000Z",
+      },
+      orderCustomerTot: {
+        orderCustomer: {
+          orderMap: {
+            8: { artId: 300101, num: 2, cTime: "2026-06-16T01:50:00.000Z" },
+          },
+        },
+      },
+      usrLandTot: {
+        usrLand: {
+          landMap: {},
+        },
+      },
+    };
+    let serverSync = initialSync;
+    let madeFlowerArt = false;
+    let replayedMakeFlowerArtSync = false;
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(serverSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") {
+          if (madeFlowerArt && !replayedMakeFlowerArtSync) {
+            replayedMakeFlowerArtSync = true;
+            return raw({
+              $usrTot: {
+                itemAddChg: {
+                  itemMap: {
+                    300101: 2,
+                  },
+                  itemAddRcdList: [
+                    { itemMap: { 300101: 2 } },
+                  ],
+                },
+                oi: {
+                  bi: {
+                    300101: 2,
+                  },
+                },
+              },
+            });
+          }
+          return raw({});
+        }
+        if (iface === "gs.flowerArt.makeFlowerArt") {
+          madeFlowerArt = true;
+          return raw({
+            $usrTot: {
+              itemAddChg: {
+                itemMap: {
+                  300101: 2,
+                },
+                itemAddRcdList: [
+                  { itemMap: { 300101: 2 } },
+                ],
+              },
+              oi: {
+                bi: {
+                  300101: 2,
+                },
+              },
+            },
+          });
+        }
+        if (iface === "gs.orderCustomer.finishOrder") return raw({});
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+    const guardedWs = withDefaultExperienceLazySync(ws);
+
+    const afterMake = await runGardenCycle(guardedWs, "test-token", initialSync, 1);
+
+    assert.equal(requestLog.some((item) => item.iface === "gs.flowerArt.makeFlowerArt"), true);
+    assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.finishOrder"), false);
+    assert.equal(afterMake.$usrTot.data.bag[300101], 2);
+    let orderStatusJson = JSON.parse(fs.readFileSync(path.join(outDir, "order-status.json"), "utf8"));
+    assert.equal(orderStatusJson.customer.orders[0].haveArt, 2);
+
+    const serverUsrTotAfterMake = { ...afterMake.$usrTot };
+    delete serverUsrTotAfterMake.itemAddChg;
+    delete serverUsrTotAfterMake.oi;
+    serverSync = {
+      ...afterMake,
+      $usrTot: serverUsrTotAfterMake,
+    };
+    const finishCountBeforeSecondCycle = requestLog.filter((item) => item.iface === "gs.orderCustomer.finishOrder").length;
+    const afterFinish = await runGardenCycle(guardedWs, "test-token", afterMake, 2);
+
+    assert.equal(
+      requestLog.filter((item) => item.iface === "gs.orderCustomer.finishOrder").length,
+      finishCountBeforeSecondCycle + 1,
+    );
+    assert.equal(afterFinish.$usrTot.data.bag[300101], 0);
+    assert.equal(afterFinish.orderCustomerTot.orderCustomer.orderMap[8], undefined);
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.flowerArtInventory.rows.some((row) => row.artId === 300101), false);
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle waits for customer flower art sync when make response omits confirmed item gain", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-customer-make-stale-sync-"));
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
@@ -3653,8 +3796,130 @@ test("runGardenCycle keeps locally made customer flower art when post-action laz
 
     assert.equal(requestLog.some((item) => item.iface === "gs.flowerArt.makeFlowerArt"), true);
     assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.finishOrder"), false);
-    assert.equal(result.$usrTot.data.bag[300101], 2);
+    assert.equal(result.$usrTot.data.bag[300101], 0);
     assert.equal(result.orderCustomerTot.orderCustomer.orderMap[8].artId, 300101);
+    assert.deepEqual(result.orderCustomerTot.orderCustomer.orderMap[8].automationPendingArtSync, {
+      artId: 300101,
+      expectedCount: 2,
+      reason: "make-flower-art-unconfirmed",
+    });
+
+    const orderStatusJson = JSON.parse(fs.readFileSync(path.join(outDir, "order-status.json"), "utf8"));
+    assert.equal(orderStatusJson.customer.orders[0].status, "waiting-art-sync");
+    assert.equal(orderStatusJson.customer.orders[0].statusText, "等待花艺库存同步");
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle continues later customer orders after one finishOrder reports item shortage", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-customer-301-isolated-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  Date.now = () => Date.parse("2026-06-16T02:00:00.000Z");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    CUSTOMER_ORDER_GEN_BEFORE_ACTION: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?customer-finish-301-isolated-test=${Date.now()}`);
+    const bag = {
+      7: 99,
+      300101: 2,
+      300102: 0,
+      3061: 99,
+    };
+    for (let itemId = 23000; itemId < 24000; itemId++) {
+      bag[itemId] = 99;
+    }
+    const sync = {
+      $usrTot: {
+        data: {
+          bag,
+        },
+      },
+      flowerArtTot: {
+        flowerArt: {
+          makeList: [300101, 300102],
+        },
+      },
+      videoDouble: {
+        eTime: "2026-06-16T02:05:00.000Z",
+      },
+      orderCustomerTot: {
+        orderCustomer: {
+          orderMap: {
+            8: { artId: 300101, num: 2, cTime: "2026-06-16T01:50:00.000Z" },
+            9: { artId: 300102, num: 1, cTime: "2026-06-16T01:51:00.000Z" },
+          },
+        },
+      },
+      usrLandTot: {
+        usrLand: {
+          landMap: {},
+        },
+      },
+    };
+    const logs = [];
+    const originalConsoleLog = console.log;
+    console.log = (...args) => {
+      logs.push(args.join(" "));
+      originalConsoleLog(...args);
+    };
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({});
+        if (iface === "gs.orderCustomer.finishOrder") {
+          assert.deepEqual(args, { npcId: 8 });
+          return { m: { code: 301, param: { iid: 300101 } } };
+        }
+        if (iface === "gs.flowerArt.makeFlowerArt") {
+          assert.equal(args.num, 1);
+          assert.equal(Array.isArray(args.flowersIds), true);
+          return raw({
+            $usrTot: {
+              itemAddChg: {
+                itemMap: {
+                  300102: 1,
+                },
+              },
+            },
+          });
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    try {
+      await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+    } finally {
+      console.log = originalConsoleLog;
+    }
+
+    assert.deepEqual(
+      requestLog
+        .map((item) => item.iface)
+        .filter((iface) => [
+          "gs.orderCustomer.finishOrder",
+          "gs.flowerArt.makeFlowerArt",
+        ].includes(iface)),
+      [
+        "gs.orderCustomer.finishOrder",
+        "gs.flowerArt.makeFlowerArt",
+      ],
+    );
+    assert.equal(logs.some((line) => line.includes("\"step\":\"customerOrderActionStepFailed\"")), true);
   } finally {
     Date.now = oldNow;
     process.env = oldEnv;
@@ -5902,7 +6167,7 @@ test("runGardenCycle collects mature flower rack gold and shelves default Danqin
   }
 });
 
-test("runGardenCycle makes missing rack flower art before shelving when materials are enough", async () => {
+test("runGardenCycle makes missing rack flower art and waits for inventory sync before shelving", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-flower-rack-make-"));
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
@@ -6032,26 +6297,19 @@ test("runGardenCycle makes missing rack flower art before shelving when material
         "gs.flowerRack.recvSellMoney",
         "gs.flowerRack.recvSellMoney",
         "gs.flowerArt.makeFlowerArt",
-        "gs.flowerRack.sell",
-        "gs.flowerRack.sell",
-        "gs.flowerRack.sell",
-        "gs.flowerRack.sell",
-        "gs.flowerRack.sell",
-        "gs.flowerRack.sell",
       ],
     );
-    assert.equal(result.$usrTot.data.bag[EXPECTED_DEFAULT_RACK_ART_ID], 0);
+    assert.equal(requestLog.some((item) => item.iface === "gs.flowerRack.sell"), false);
     assert.equal(result.$usrTot.data.bag[EXPECTED_DEFAULT_RACK_VASE_ID], 0);
     assert.equal(result.$usrTot.data.bag[23126], 0);
     assert.equal(result.$usrTot.data.bag[23104], 0);
     assert.equal(result.$usrTot.data.bag[23105], 0);
 
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
-    assert.equal(statusJson.summary.flowerRackActionCount, 13);
     assert.equal(statusJson.summary.flowerRackGoldReceivedCount, 6);
     assert.equal(statusJson.summary.flowerRackMakeActionCount, 1);
     assert.equal(statusJson.summary.flowerRackMadeCount, 12);
-    assert.equal(statusJson.summary.flowerRackShelvedCount, 6);
+    assert.equal(statusJson.summary.flowerRackShelvedCount, 0);
   } finally {
     Date.now = oldNow;
     process.env = oldEnv;
@@ -6059,7 +6317,7 @@ test("runGardenCycle makes missing rack flower art before shelving when material
   }
 });
 
-test("runGardenCycle locally updates rack flower art inventory when rack action responses omit item deltas", async () => {
+test("runGardenCycle does not use unconfirmed rack flower art inventory when make response omits item deltas", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-flower-rack-local-items-"));
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
@@ -6141,21 +6399,18 @@ test("runGardenCycle locally updates rack flower art inventory when rack action 
         "gs.usrLand.refresh",
         "gs.usr.heartTick",
         "gs.flowerArt.makeFlowerArt",
-        "gs.flowerRack.sell",
-        "gs.flowerRack.sell",
-        "gs.flowerRack.sell",
-        "gs.flowerRack.sell",
-        "gs.flowerRack.sell",
-        "gs.flowerRack.sell",
       ],
     );
-    assert.equal(result.$usrTot.data.bag[EXPECTED_DEFAULT_RACK_ART_ID], 0);
+    assert.equal(requestLog.some((item) => item.iface === "gs.flowerRack.sell"), false);
+    assert.equal(result.$usrTot.data.bag[EXPECTED_DEFAULT_RACK_ART_ID], 27);
     assert.equal(result.$usrTot.data.bag[23126], 0);
     assert.equal(result.$usrTot.data.bag[23104], 0);
     assert.equal(result.$usrTot.data.bag[23105], 0);
 
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
-    assert.equal(statusJson.flowerRack.targetArt.have, 0);
+    assert.equal(statusJson.flowerRack.targetArt.have, 27);
+    assert.equal(statusJson.summary.flowerRackMakeActionCount, 1);
+    assert.equal(statusJson.summary.flowerRackShelvedCount, 0);
   } finally {
     Date.now = oldNow;
     process.env = oldEnv;
@@ -6331,6 +6586,167 @@ test("runGardenCycle follows lower server water count from watering responses", 
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
     assert.equal(statusJson.summary.waterDropText, "5/65");
     assert.equal(statusJson.summary.waterDropWateredCount, 2);
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle clears local flower stock when rack make reports item shortage", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-flower-rack-make-shortage-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  Date.now = () => nowMs;
+  fs.writeFileSync(settingsPath, JSON.stringify({ flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    FLOWER_RACK_SETTINGS_PATH: settingsPath,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?flower-rack-make-shortage-test=${Date.now()}`);
+    const rackMap = Object.fromEntries(Array.from({ length: 6 }, (_, idx) => {
+      const rackId = idx + 1;
+      return [rackId, { rackId }];
+    }));
+    const sync = {
+      ...makeSync({}, 0),
+      videoDouble: {
+        eTime: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+      },
+      flowerRackTot: {
+        flowerRackMap: rackMap,
+      },
+    };
+    Object.assign(sync.$usrTot.data.bag, {
+      [EXPECTED_DEFAULT_RACK_ART_ID]: 60,
+      [EXPECTED_DEFAULT_RACK_VASE_ID]: 12,
+      23126: 12,
+      23104: 12,
+      23105: 12,
+    });
+
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.flowerArt.makeFlowerArt") {
+          return {
+            m: {
+              code: 301,
+              param: { iid: 23105 },
+            },
+          };
+        }
+        if (iface === "gs.flowerRack.sell") return raw({});
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+    assert.deepEqual(
+      ifacesWithoutLazySync(requestLog),
+      [
+        "gs.usrLand.refresh",
+        "gs.usr.heartTick",
+        "gs.flowerArt.makeFlowerArt",
+      ],
+    );
+    assert.equal(result.$usrTot.data.bag[23105], 0);
+    assert.equal(requestLog.some((item) => item.iface === "gs.flowerRack.sell"), false);
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle clears local rack art stock when sell reports item shortage", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-flower-rack-sell-shortage-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  Date.now = () => nowMs;
+  fs.writeFileSync(settingsPath, JSON.stringify({ flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    FLOWER_RACK_SETTINGS_PATH: settingsPath,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?flower-rack-sell-shortage-test=${Date.now()}`);
+    const rackMap = Object.fromEntries(Array.from({ length: 6 }, (_, idx) => {
+      const rackId = idx + 1;
+      return [rackId, { rackId }];
+    }));
+    const sync = {
+      ...makeSync({}, 0),
+      videoDouble: {
+        eTime: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+      },
+      flowerRackTot: {
+        flowerRackMap: rackMap,
+      },
+    };
+    sync.$usrTot.data.bag[EXPECTED_DEFAULT_RACK_ART_ID] = 72;
+
+    let sellCount = 0;
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.flowerRack.sell") {
+          sellCount += 1;
+          if (sellCount === 1) {
+            return {
+              m: {
+                code: 301,
+                param: { iid: EXPECTED_DEFAULT_RACK_ART_ID },
+              },
+            };
+          }
+          return raw({
+            flowerRackTot: {
+              flowerRackMap: {
+                [args.rackId]: {
+                  rackId: args.rackId,
+                  iid: args.iid,
+                  num: args.num,
+                  sellStartTime: new Date(nowMs).toISOString(),
+                },
+              },
+            },
+          });
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+    assert.equal(requestLog.filter((item) => item.iface === "gs.flowerRack.sell").length, 1);
+    assert.equal(result.$usrTot.data.bag[EXPECTED_DEFAULT_RACK_ART_ID], 0);
   } finally {
     Date.now = oldNow;
     process.env = oldEnv;
@@ -7544,6 +7960,119 @@ test("runGardenCycle submits palace order during double gold when flower stock i
   }
 });
 
+test("runGardenCycle clears local palace flower stock when palace submit reports item shortage", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-palace-order-shortage-"));
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_MATERIAL_SHOP: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_PALACE_ORDERS: "1",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?palace-order-shortage-cycle-test=${Date.now()}`);
+    const sync = makeSync({
+      1001: {
+        state: 2,
+        flowerId: 23001,
+        lvl: 2,
+        nextTime: "2099-01-01T00:00:00.000Z",
+      },
+    }, 0);
+    sync.$usrTot.data.bag[23002] = 45;
+    sync.$usrTot.data.gld = 3200;
+    sync.videoDouble = {
+      eTime: "2099-01-01T00:00:00.000Z",
+    };
+    sync.orderPalaceTot = {
+      orderPalace: {
+        flowerId: 23002,
+        num: 40,
+        isFinish: false,
+        cTime: "2026-06-16T01:50:00.000Z",
+      },
+    };
+
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.orderPalace.enter") return raw(sync);
+        if (iface === "gs.orderPalace.finishOrder") {
+          return {
+            m: {
+              code: 301,
+              param: { iid: 23002 },
+            },
+          };
+        }
+        if (iface === "gs.shopCultivate.enter") {
+          return raw({
+            shopCultivate: {
+              infoMap: {
+                10001: [11, 3200],
+              },
+              bRecord: {},
+              larTime: "2026-06-17T00:00:00.000Z",
+            },
+          });
+        }
+        if (iface === "gs.shopCultivate.buy" && args.shopId === 10001) {
+          return raw({
+            $usrTot: {
+              data: {
+                gld: 0,
+                bag: { 1401: 1 },
+              },
+            },
+            shopCultivate: {
+              bRecord: { 10001: 1 },
+            },
+          });
+        }
+        if (iface === "gs.usr.lazySync") return raw({});
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((entry) => entry.iface.startsWith("gs.orderPalace"))
+        .map((entry) => [entry.iface, entry.args]),
+      [
+        ["gs.orderPalace.enter", {}],
+        ["gs.orderPalace.finishOrder", {}],
+      ],
+    );
+    assert.deepEqual(
+      requestLog
+        .filter((entry) => entry.iface.startsWith("gs.shopCultivate"))
+        .map((entry) => [entry.iface, entry.args]),
+      [
+        ["gs.shopCultivate.enter", {}],
+        ["gs.shopCultivate.buy", { shopId: 10001 }],
+      ],
+    );
+    assert.equal(result.orderPalaceTot.orderPalace.isFinish, false);
+    assert.equal(result.$usrTot.data.bag[23002], 0);
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.palaceOrderSubmittedCount, 0);
+    assert.equal(statusJson.summary.materialShopBoughtCount, 1);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
 test("runGardenCycle keeps next main task visible after submit and sparse lazy sync", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-main-task-"));
   const oldEnv = { ...process.env };
@@ -8311,6 +8840,12 @@ test("runGardenCycle writes active cyclic note status JSON and automation queue 
 
     const cyclicNoteRows = statusJson.automationQueue.rows.filter((row) => row.area === "花笺集芳");
     assert.equal(cyclicNoteRows.length, 1);
+    assert.match(cyclicNoteRows[0].rule, /刷新星级/);
+    assert.match(cyclicNoteRows[0].rule, /解锁/);
+    assert.match(cyclicNoteRows[0].rule, /立即完成/);
+    assert.match(cyclicNoteRows[0].rule, /礼包/);
+    assert.match(cyclicNoteRows[0].rule, /宝箱/);
+    assert.match(cyclicNoteRows[0].rule, /商店/);
   } finally {
     process.env = oldEnv;
     fs.rmSync(outDir, { recursive: true, force: true });

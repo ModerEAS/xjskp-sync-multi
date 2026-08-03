@@ -72,6 +72,7 @@ const FLOWER_ART_MAKE_LIST_PATHS = [
 const flowerArtConfigCache = new Map();
 const itemNameMapCache = new Map();
 const orderCustomerNpcConfigCache = new Map();
+const orderFlowerConfigCache = new Map();
 const DEFAULT_ITEM_NAMES = {
   1: "元宝",
   11: "金币",
@@ -244,13 +245,23 @@ export function getSpecialOrderCompletionCounts(sync, options = {}) {
   const teamOrderTriggerProtectionEnabled =
     options.teamOrderCapability
       ?.teamOrderTriggerProtectionEnabled !== false;
+  const teamOrderRequiresExperienceTriggerDecision =
+    options.teamOrderCapability
+      ?.requiresExperienceTriggerDecision === true;
+  const teamOrderTriggerDecisionReady =
+    teamOrderOfflineReady
+    && !teamOrderTriggerProtectionEnabled
+    && teamOrderRequiresExperienceTriggerDecision
+    && teamOrderDoubleGoldReady;
   const teamOrderReady =
     teamOrderOfflineReady
     && !teamOrderTriggerProtectionEnabled
+    && !teamOrderRequiresExperienceTriggerDecision
     && teamOrderDoubleGoldReady;
   const teamOrderEffectiveProtectionEnabled =
     !teamOrderReady;
   const pauseSpecialOrders = !teamOrderReady
+    && !teamOrderTriggerDecisionReady
     && residentBoardCompletedCount != null
     && RESIDENT_BOARD_SPECIAL_ORDER_STOP_COUNTS.includes(residentBoardCompletedCount);
   let pauseReasonText = null;
@@ -281,6 +292,8 @@ export function getSpecialOrderCompletionCounts(sync, options = {}) {
     teamOrderOfflineReady,
     teamOrderRealValidated,
     teamOrderTriggerProtectionEnabled,
+    teamOrderRequiresExperienceTriggerDecision,
+    teamOrderTriggerDecisionReady,
     teamOrderEffectiveProtectionEnabled,
     teamOrderDoubleGoldReady,
     teamOrderDoubleGoldMinRemainingMs: TEAM_ORDER_DOUBLE_GOLD_MIN_REMAINING_MS,
@@ -417,6 +430,75 @@ export function loadOrderCustomerNpcConfig(filePath = DEFAULT_GAME_CONFIG_PATH) 
 
   orderCustomerNpcConfigCache.set(cacheKey, loaded);
   return loaded;
+}
+
+export function loadOrderFlowerConfig(filePath = DEFAULT_GAME_CONFIG_PATH) {
+  const cacheKey = filePath;
+  if (orderFlowerConfigCache.has(cacheKey)) return orderFlowerConfigCache.get(cacheKey);
+
+  const config = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  const table = findStaticConfigTable(config, "c_orderFlower");
+  const rows = decodeStaticConfigRows(table, "c_orderFlower");
+  const globals = rows.find((row) => toNumber(row.id, null) === -1) || {};
+  const loaded = {
+    sourcePath: `${filePath}: c_orderFlower`,
+    orderMax: toNumber(globals.$orderMax, null),
+    orderCdSeconds: toNumber(globals.$orderCd, null),
+    dailyMax: toNumber(globals.$dailyMax, null),
+    globals,
+  };
+
+  orderFlowerConfigCache.set(cacheKey, loaded);
+  return loaded;
+}
+
+export function markOrdinaryResidentOrderRefill(syncValue, boxId, options = {}) {
+  if (!syncValue || typeof syncValue !== "object" || boxId == null) return syncValue;
+  const normalizedBoxId = toNumber(boxId, null);
+  if (normalizedBoxId == null) return syncValue;
+  const nowMs = options.nowMs ?? Date.now();
+  const cooldownSeconds = toNumber(options.cooldownSeconds, null);
+  const refillAtMs = cooldownSeconds == null
+    ? null
+    : nowMs + Math.max(0, cooldownSeconds) * 1000;
+  const marker = {
+    boxId: normalizedBoxId,
+    __refillPending: true,
+    refillCooldownSeconds: cooldownSeconds,
+    refillSource: "ordinary-resident-order-submitted",
+    cTime: new Date(nowMs).toISOString(),
+    cdTime: refillAtMs == null ? null : new Date(refillAtMs).toISOString(),
+  };
+  const markOrderFlower = (orderFlower) => {
+    if (!orderFlower || typeof orderFlower !== "object") return orderFlower;
+    const currentOrderMap = orderFlower.orderMap instanceof Map
+      ? Object.fromEntries(orderFlower.orderMap)
+      : orderFlower.orderMap || {};
+    return {
+      ...orderFlower,
+      orderMap: {
+        ...currentOrderMap,
+        [normalizedBoxId]: marker,
+      },
+    };
+  };
+  let out = syncValue;
+  if (syncValue.orderFlowerTot?.orderFlower) {
+    out = {
+      ...out,
+      orderFlowerTot: {
+        ...out.orderFlowerTot,
+        orderFlower: markOrderFlower(out.orderFlowerTot.orderFlower),
+      },
+    };
+  }
+  if (syncValue.orderFlower) {
+    out = {
+      ...out,
+      orderFlower: markOrderFlower(out.orderFlower),
+    };
+  }
+  return out;
 }
 
 function safeLoadFlowerArtConfig(options = {}) {
@@ -608,7 +690,11 @@ function summarizeSpecialOrder(order, kind, options = {}) {
   let statusText = "可完成";
   let canFinish = hasEnoughItems && !isVideo && remainingMs <= 0;
 
-  if (dailyLimitReached) {
+  if (isVideo) {
+    status = "video";
+    statusText = "视频订单";
+    canFinish = false;
+  } else if (dailyLimitReached) {
     status = "daily-limit";
     statusText = "已达上限";
     canFinish = false;
@@ -619,10 +705,6 @@ function summarizeSpecialOrder(order, kind, options = {}) {
   } else if (remainingMs > 0) {
     status = "cooldown";
     statusText = "冷却中";
-    canFinish = false;
-  } else if (isVideo) {
-    status = "video";
-    statusText = "视频订单";
     canFinish = false;
   } else if (!hasEnoughItems) {
     status = "missing-items";
@@ -707,12 +789,17 @@ function summarizeOrdinaryResidentOrder(entry, options = {}) {
       };
     });
   const isVideo = toNumber(order.isVideo) !== 0;
+  const refillPending = order.__refillPending === true;
   const hasEnoughItems = requirements.length > 0 && requirements.every((item) => item.enough);
   let status = "ready";
   let statusText = "可完成";
   let canFinish = Boolean(entry.boxId) && hasEnoughItems && !isVideo && remainingMs <= 0;
 
-  if (!entry.boxId || !requirements.length) {
+  if (refillPending) {
+    status = remainingMs > 0 ? "refill-cooldown" : "refill-pending";
+    statusText = "等待服务端补位";
+    canFinish = false;
+  } else if (!entry.boxId || !requirements.length) {
     status = "invalid";
     statusText = "数据不完整";
     canFinish = false;
@@ -740,12 +827,17 @@ function summarizeOrdinaryResidentOrder(entry, options = {}) {
     statusText,
     canFinish,
     isVideo,
+    refillPending,
+    refillCooldownSeconds: order.refillCooldownSeconds ?? null,
+    refillSource: order.refillSource ?? null,
     npcId: order.npcId ?? null,
     dialogId: order.dialogId ?? null,
     cdTime: order.cdTime ?? null,
     cdTimeText: formatDateTime(order.cdTime),
     remainingMs,
-    remainingText: formatDuration(remainingMs),
+    remainingText: refillPending && remainingMs <= 0
+      ? "等待服务端"
+      : formatDuration(remainingMs),
     cTime: order.cTime ?? null,
     cTimeText: formatDateTime(order.cTime),
     requirements,
@@ -1337,6 +1429,8 @@ export function getAutoSubmitOrderActions(orderStatus, options = {}) {
   const excludeKinds = new Set(options.excludeKinds || []);
   const teamOrderReady =
     orderStatus?.residentBoard?.teamOrderReady === true;
+  const teamOrderTriggerDecisionReady =
+    orderStatus?.residentBoard?.teamOrderTriggerDecisionReady === true;
   const readyActions = ["satin", "decorate"]
     .filter((kind) => !excludeKinds.has(kind))
     .map((kind) => {
@@ -1362,19 +1456,6 @@ export function getAutoSubmitOrderActions(orderStatus, options = {}) {
   }
 
   const currentCount = Number(residentBoardCount);
-  if (teamOrderReady) {
-    return [
-      ...readyActions.map((action, index) => ({
-        ...action,
-        residentBoardTotalBefore: currentCount + index,
-        residentBoardTotalAfter: currentCount + index + 1,
-        residentBoardNextTeamTriggerCount:
-          RESIDENT_BOARD_TEAM_TRIGGER_COUNTS.find((count) => currentCount < count) ?? null,
-        teamTriggerAvoided: false,
-      })),
-      ...ordinaryActions,
-    ];
-  }
   const nextTriggerCount = RESIDENT_BOARD_TEAM_TRIGGER_COUNTS.find((count) => currentCount < count);
   if (nextTriggerCount == null) {
     return [
@@ -1391,6 +1472,49 @@ export function getAutoSubmitOrderActions(orderStatus, options = {}) {
 
   const allowedCount = Math.max(0, nextTriggerCount - currentCount - 1);
   const candidateActions = [...readyActions, ...ordinaryActions];
+  if (
+    allowedCount === 0
+    && nextTriggerCount === currentCount + 1
+    && (teamOrderTriggerDecisionReady || teamOrderReady)
+    && typeof options.teamOrderCapability?.evaluateTrigger === "function"
+  ) {
+    for (const action of candidateActions) {
+      let decision;
+      try {
+        decision = options.teamOrderCapability.evaluateTrigger(action);
+      } catch (error) {
+        decision = {
+          blocked: true,
+          forceTriggerProtectionEnabled: true,
+          reason: "team-trigger-evaluation-failed",
+          message: error?.message || String(error),
+        };
+      }
+      if (decision?.blocked === false) {
+        return [{
+          ...action,
+          residentBoardTotalBefore: currentCount,
+          residentBoardTotalAfter: nextTriggerCount,
+          residentBoardNextTeamTriggerCount: nextTriggerCount,
+          teamTriggerAvoided: false,
+          teamTriggerDecision: decision,
+        }];
+      }
+    }
+    return [];
+  }
+  if (teamOrderReady) {
+    return [
+      ...readyActions.map((action, index) => ({
+        ...action,
+        residentBoardTotalBefore: currentCount + index,
+        residentBoardTotalAfter: currentCount + index + 1,
+        residentBoardNextTeamTriggerCount: nextTriggerCount,
+        teamTriggerAvoided: false,
+      })),
+      ...ordinaryActions,
+    ];
+  }
   const cappedActions = candidateActions.slice(0, allowedCount);
   const teamTriggerAvoided = candidateActions.length > cappedActions.length;
   return cappedActions.map((action, index) => ({
@@ -1408,7 +1532,10 @@ export function getAutoSubmitOrdinaryResidentOrderActions(orderStatus, mainTaskS
   const canProgressLevelUpMainTask = Boolean(mainTaskStatus?.canProgressLevelUpMainTask && allowLevelUp);
   const canSubmitForMainTask = canProgressResidentOrderMainTask || canProgressLevelUpMainTask;
   if (!canSubmitForMainTask) return [];
-  if (!orderStatus?.satin?.dailyLimitReached || !orderStatus?.decorate?.dailyLimitReached) return [];
+  if (
+    options.bypassSpecialOrderDailyLimit !== true
+    && (!orderStatus?.satin?.dailyLimitReached || !orderStatus?.decorate?.dailyLimitReached)
+  ) return [];
 
   const readyOrders = (orderStatus?.ordinary?.orders || [])
     .filter((order) => order.canFinish && !order.isVideo && order.boxId);

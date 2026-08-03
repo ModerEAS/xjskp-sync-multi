@@ -24,6 +24,15 @@ export const TEAM_ORDER_SCHEMA_NAMES = Object.freeze({
   takeStoredOrder: "G.GS.orderTeamIface.IArg_takeStoredOrder",
 });
 
+const TEAM_ORDER_REFRESH_ONLY_FLOWER_NAMES = new Set([
+  "曼珠沙华",
+  "伯利恒之星",
+]);
+
+export function shouldRefreshProtectedTeamOrderFlower(flowerName) {
+  return TEAM_ORDER_REFRESH_ONLY_FLOWER_NAMES.has(flowerName);
+}
+
 function toNumber(value, fallback = 0) {
   if (value == null || value === "") return fallback;
   const number = Number(value);

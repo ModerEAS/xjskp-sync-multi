@@ -18,7 +18,7 @@ export const PEARL_IFACES = {
   recvOneKey: "gs.pearlPlace.recvOneKey",
 };
 
-export const PEARL_HIRE_ITEM_RESERVE_COUNT = 6;
+export const PEARL_HIRE_ITEM_RESERVE_COUNT = 20;
 
 const DEFAULT_PEARL_CONFIG_PATH = getDefaultStaticConfigPath();
 const pearlConfigCache = new Map();
