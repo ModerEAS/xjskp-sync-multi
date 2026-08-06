@@ -6,11 +6,11 @@ export const LOCAL_SESSION_HEADER = "x-xjskp-session-token";
 export function createLocalRequestGuard(options = {}) {
   const token = String(options.token || crypto.randomBytes(32).toString("base64url"));
   const maxBodyBytes = Number(options.maxBodyBytes) || DEFAULT_MAX_BODY_BYTES;
+  let allowedHosts = normalizeAllowedHosts(options.allowedHosts);
 
   function assertLocalHost(req, port) {
     const host = String(req.headers.host || "").toLowerCase();
-    const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
-    if (!allowedHosts.has(host)) {
+    if (!isAllowedHost(host, port, allowedHosts)) {
       throw httpError(403, "LOCAL_REQUEST_FORBIDDEN", "Only the local console origin is allowed");
     }
     return host;
@@ -37,6 +37,10 @@ export function createLocalRequestGuard(options = {}) {
     }
   }
 
+  function setAllowedHosts(hosts) {
+    allowedHosts = normalizeAllowedHosts(hosts);
+  }
+
   async function readJsonBody(req) {
     const chunks = [];
     let size = 0;
@@ -56,7 +60,51 @@ export function createLocalRequestGuard(options = {}) {
     }
   }
 
-  return { token, assertLocalHost, assertMutation, readJsonBody };
+  return { token, assertLocalHost, assertMutation, setAllowedHosts, readJsonBody };
+}
+
+function normalizeAllowedHosts(allowedHosts) {
+  if (!Array.isArray(allowedHosts)) return [];
+  const entries = [];
+  for (const raw of allowedHosts) {
+    const value = String(raw || "").trim().toLowerCase();
+    if (!value) continue;
+    const colon = value.lastIndexOf(":");
+    if (colon > 0 && /^\d+$/.test(value.slice(colon + 1))) {
+      entries.push({ name: value.slice(0, colon), port: Number(value.slice(colon + 1)) });
+    } else {
+      entries.push({ name: value, port: null });
+    }
+  }
+  return entries;
+}
+
+function splitHostName(host) {
+  const colon = host.lastIndexOf(":");
+  if (colon > 0 && /^\d+$/.test(host.slice(colon + 1))) {
+    return { name: host.slice(0, colon), port: Number(host.slice(colon + 1)) };
+  }
+  return { name: host, port: null };
+}
+
+function isAllowedHost(host, port, allowedHosts = []) {
+  if (host === `localhost:${port}`) return true;
+  const parsed = splitHostName(host);
+  for (const entry of allowedHosts) {
+    if (parsed.name === entry.name && (entry.port === null || parsed.port === entry.port)) {
+      return true;
+    }
+  }
+  const match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):(\d+)$/);
+  if (!match) return false;
+  const [a, b, c, d] = [match[1], match[2], match[3], match[4]].map(Number);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+  if (Number(match[5]) !== port) return false;
+  if (a === 127) return true; // 回环
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  return false;
 }
 
 function httpError(statusCode, code, message) {

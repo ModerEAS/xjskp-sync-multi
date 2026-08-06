@@ -1,10 +1,13 @@
 import http from "node:http";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { createLegacyCredentialMigrator } from "./legacy-credentials.mjs";
+import { createGameVersionScheduler } from "./game-version-scheduler.mjs";
+import { createGameVersionService } from "./game-version-service.mjs";
 import { createLocalRequestGuard } from "./local-request-guard.mjs";
 import { createAutomationRunner } from "./process-manager.mjs";
 import { createProfileOperationCoordinator } from "./profile-operation-coordinator.mjs";
@@ -14,6 +17,7 @@ import {
   normalizeProfileSettings,
 } from "./profile-store.mjs";
 import { createRuntimeSettingsStore } from "./runtime-settings-store.mjs";
+import { createSystemSettingsStore } from "./system-settings-store.mjs";
 import {
   isSafeTeamOrderHtmlName,
   listTeamOrderArtifacts,
@@ -42,10 +46,33 @@ export function createSystemServer(options = {}) {
   const profileStore = options.profileStore || createProfileStore({
     accountsDir: path.join(runtimeDir, "accounts"),
   });
+  const gameVersionService = options.gameVersionService || createGameVersionService({
+    rootDir,
+    runtimeDir,
+    profileStore,
+    queryLatestVersion: options.queryLatestGameVersion,
+    timeoutMs: options.gameVersionTimeoutMs,
+    fs: options.gameVersionFs,
+    now: options.gameVersionNow,
+  });
+  const gameVersionScheduler = options.gameVersionScheduler || createGameVersionScheduler({
+    check: () => gameVersionService.checkScheduled(),
+    now: options.gameVersionScheduleNow,
+    setTimeoutFn: options.gameVersionSetTimeout,
+    clearTimeoutFn: options.gameVersionClearTimeout,
+    onError: ({ code }) => {
+      console.warn(JSON.stringify({ step: "scheduledGameVersionCheckFailed", code }));
+    },
+  });
   const runtimeSettingsStore = options.runtimeSettingsStore || createRuntimeSettingsStore({
     runtimeDir,
     fs: options.runtimeSettingsFs || fs,
     onWriteQueued: options.onRuntimeSettingsWriteQueued,
+  });
+  const systemSettingsStore = options.systemSettingsStore || createSystemSettingsStore({
+    runtimeDir,
+    fs: options.systemSettingsFs || fs,
+    onWriteQueued: options.onSystemSettingsWriteQueued,
   });
   const profileOperationCoordinator = options.profileOperationCoordinator || createProfileOperationCoordinator();
   const runner = options.runner || createAutomationRunner({
@@ -65,8 +92,10 @@ export function createSystemServer(options = {}) {
   const requestGuard = createLocalRequestGuard({
     token: options.localRequestToken,
     maxBodyBytes: options.maxBodyBytes,
+    allowedHosts: options.allowedHosts,
   });
   let httpServer = null;
+  let host = null;
   let port = null;
   let closing = false;
   let shutdownRunnerStopped = false;
@@ -131,6 +160,41 @@ export function createSystemServer(options = {}) {
         },
         ...(await (runner.snapshot ? runner.snapshot() : runner.runtime())),
       });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/system/game-version") {
+      sendJson(res, 200, await getGameVersionStatus());
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/system/game-version/check") {
+      const body = await requestGuard.readJsonBody(req);
+      const profileId = String(body?.profileId || "");
+      if (!/^[A-Za-z0-9_-]+$/.test(profileId)) {
+        const error = new Error("请选择用于检查游戏官方版本的账号");
+        error.statusCode = 400;
+        error.code = "INVALID_PROFILE_ID";
+        throw error;
+      }
+      sendJson(res, 200, {
+        ...await gameVersionService.check(profileId),
+        schedule: gameVersionScheduler.getStatus?.() || null,
+      });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/system/settings") {
+      sendJson(res, 200, await systemSettingsStore.read());
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/system/settings") {
+      const body = await requestGuard.readJsonBody(req);
+      const settings = validateSystemSettingsInput(body);
+      await systemSettingsStore.write(settings);
+      requestGuard.setAllowedHosts(settings.allowedHosts);
+      sendJson(res, 200, settings);
       return;
     }
 
@@ -581,18 +645,31 @@ export function createSystemServer(options = {}) {
     };
   }
 
+  async function getGameVersionStatus() {
+    return {
+      ...await gameVersionService.getStatus(),
+      schedule: gameVersionScheduler.getStatus?.() || null,
+    };
+  }
+
   async function listen(preferredPort = DEFAULT_PORT) {
     if (httpServer) return;
+    if (await systemSettingsStore.exists()) {
+      requestGuard.setAllowedHosts((await systemSettingsStore.read()).allowedHosts);
+    }
     httpServer = http.createServer(handle);
     port = await listenWithFallback(httpServer, preferredPort);
+    host = httpServer.address()?.address || "0.0.0.0";
     await writeServerLock({ runtimeDir, rootDir, port });
     await runner.restoreDesiredLoops?.();
+    gameVersionScheduler.start?.();
   }
 
   async function close(options = {}) {
     if (closing) return;
     closing = true;
     try {
+      gameVersionScheduler.stop?.();
       if (options.stopRunner !== false && !shutdownRunnerStopped && runner?.stop) {
         if (runner.shutdown) await runner.shutdown();
         else await runner.stop(null);
@@ -605,6 +682,7 @@ export function createSystemServer(options = {}) {
       }
       await clearServerLock(runtimeDir);
       httpServer = null;
+      host = null;
       port = null;
     } finally {
       closing = false;
@@ -614,6 +692,9 @@ export function createSystemServer(options = {}) {
   return {
     listen,
     close,
+    get host() {
+      return host;
+    },
     get port() {
       return port;
     },
@@ -719,6 +800,44 @@ function sendJson(res, statusCode, data) {
   sendText(res, statusCode, JSON.stringify(data), "application/json; charset=utf-8");
 }
 
+function validateSystemSettingsInput(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw invalidSystemSettings("请求体必须是 JSON 对象");
+  }
+  if (!Array.isArray(body.allowedHosts)) {
+    throw invalidSystemSettings("allowedHosts 必须是数组");
+  }
+  const allowedHosts = [];
+  for (const raw of body.allowedHosts) {
+    const value = String(raw ?? "").trim().toLowerCase();
+    if (!value) throw invalidSystemSettings("白名单条目不能为空");
+    if (value.length > 255) throw invalidSystemSettings("白名单条目过长");
+    if (/[\/?#\s]/.test(value) || value.includes("://")) {
+      throw invalidSystemSettings("白名单条目格式无法解析");
+    }
+    const colon = value.lastIndexOf(":");
+    let hostName = value;
+    if (colon > 0 && /^\d+$/.test(value.slice(colon + 1))) {
+      const port = Number(value.slice(colon + 1));
+      if (port < 1 || port > 65535) throw invalidSystemSettings("端口超出范围");
+      hostName = value.slice(0, colon);
+    }
+    const ipv4 = hostName.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4 && ipv4.slice(1).some((part) => Number(part) > 255)) {
+      throw invalidSystemSettings("IP 地址超出范围");
+    }
+    allowedHosts.push(value);
+  }
+  return { allowedHosts };
+}
+
+function invalidSystemSettings(message) {
+  const err = new Error(message);
+  err.statusCode = 400;
+  err.code = "INVALID_SYSTEM_SETTINGS";
+  return err;
+}
+
 function sendText(res, statusCode, text, type) {
   res.writeHead(statusCode, {
     "content-type": type,
@@ -787,18 +906,19 @@ function invalidPathParameter(message) {
 
 function listenWithFallback(server, preferredPort) {
   return new Promise((resolve, reject) => {
-    let candidate = Number(preferredPort) || DEFAULT_PORT;
+    let candidate = Number(preferredPort);
+    if (!Number.isInteger(candidate) || candidate < 0) candidate = DEFAULT_PORT;
     const maxPort = candidate + 30;
     const tryListen = () => {
       server.once("error", onError);
-      server.listen(candidate, "127.0.0.1", () => {
+      server.listen(candidate, "0.0.0.0", () => {
         server.off("error", onError);
-        resolve(candidate);
+        resolve(server.address().port);
       });
     };
     const onError = (err) => {
       server.off("error", onError);
-      if (err.code === "EADDRINUSE" && candidate < maxPort) {
+      if (err.code === "EADDRINUSE" && candidate > 0 && candidate < maxPort) {
         candidate += 1;
         tryListen();
         return;
@@ -807,6 +927,18 @@ function listenWithFallback(server, preferredPort) {
     };
     tryListen();
   });
+}
+
+function lanAccessUrls(port) {
+  const urls = [];
+  for (const infos of Object.values(os.networkInterfaces())) {
+    for (const info of infos || []) {
+      if (info.family === "IPv4" && !info.internal) {
+        urls.push(`http://${info.address}:${port}/`);
+      }
+    }
+  }
+  return urls;
 }
 
 function openBrowser(url) {
@@ -847,5 +979,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   await server.listen(preferredPort);
   const url = `http://127.0.0.1:${server.port}/`;
   console.log(`xjskp automation system: ${url}`);
+  for (const lanUrl of lanAccessUrls(server.port)) {
+    console.log(`LAN access: ${lanUrl}`);
+  }
   if (open) openBrowser(url);
 }

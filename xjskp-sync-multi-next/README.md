@@ -10,6 +10,7 @@
 - `run-auto-plant.cmd`：单账号持续循环自动化兼容入口。
 - `run-auto-plant-once.cmd`：只执行一轮自动化。
 - `重置账号凭据.cmd` / `reset-auto-plant-secrets.cmd`：清空并重新录入账号凭据。
+- `查询最新游戏版本.cmd`：直连官方接口，只读查询最新游戏版本与官方包地址。
 
 ## 多账号并行
 
@@ -29,7 +30,17 @@ npm run auto
 npm run once
 npm run orders
 npm run reset-secrets
+npm run query-version
 ```
+
+## 官方版本与客户端包
+
+- `npm run query-version`：只读查询官方最新版本和官方包地址；不打开浏览器，不下载或替换本地文件。
+- 控制台任务区的“检查游戏官方版本”会使用当前选中账号查询；顶栏显示当前运行版和最近一次成功查询到的最新版。
+- 控制服务会按本机时间每天 `03:00`、`15:00` 自动检查；无需保持控制台网页打开，服务重启后从下一个固定时点继续，不补跑错过的时点。
+- 版本检查只读取 `CTOKEN`、`PC_USER_ID`、`PC_TOKEN`，失败时保留上次成功版本；不会下载或替换游戏包，也不会调用游戏业务接口。
+- `npm run sync-config`：下载官方包，解出编译后的 `tar/game.js`，同步资源配置并执行兼容审计。
+- 查询凭据优先读取环境变量；否则读取本机 Profile Store。存在多个完整账号时设置 `XJSKP_QUERY_PROFILE_ID`。
 
 ## 输出文件
 

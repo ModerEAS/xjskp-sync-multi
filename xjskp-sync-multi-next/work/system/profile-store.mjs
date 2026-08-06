@@ -12,10 +12,19 @@ import {
   isAllowedFlowerRackTargetArtId,
   normalizeFlowerRackTargetArtId,
 } from "../flower-rack-state.mjs";
+import {
+  DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
+  isValidExperienceGuardThresholdPercent,
+  DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
+  isValidTeamOrderGuardMultiplier,
+} from "../experience-settlement.mjs";
 
 const SENSITIVE_FIELDS = ["CTOKEN", "PC_TOKEN", "BABI_TOKEN", "OPEN_ID"];
+const CREDENTIAL_FIELDS = new Set(["CTOKEN", "PC_USER_ID", "PC_TOKEN", "BABI_TOKEN", "OPEN_ID"]);
 export const DEFAULT_PROFILE_SETTINGS = {
   autoSubmitOrdinaryResidentOrdersForLevelUp: false,
+  autoSubmitCyclicStoryOrders: false,
+  experienceGuardThresholdPercent: DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
   flowerRackTargetArtId: null,
   materialShopMidnightRefreshEnabled: false,
   materialShopRefreshWindowStart: "23:50",
@@ -23,10 +32,13 @@ export const DEFAULT_PROFILE_SETTINGS = {
   pearlHireItemReserveCount: 100,
   teamOrderTriggerProtectionEnabled: true,
   teamOrderPaidRenewProtectionEnabled: true,
+  teamOrderGuardMultiplier: DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
 };
 export const PROFILE_SETTING_INPUT_KEYS = Object.freeze([
   "autoSubmitOrdinaryResidentOrdersForLevelUp",
   "autoSubmitOrdinaryResidentOrders",
+  "autoSubmitCyclicStoryOrders",
+  "experienceGuardThresholdPercent",
   "flowerRackTargetArtId",
   "materialShopMidnightRefreshEnabled",
   "materialShopRefreshWindowStart",
@@ -34,6 +46,7 @@ export const PROFILE_SETTING_INPUT_KEYS = Object.freeze([
   "pearlHireItemReserveCount",
   "teamOrderTriggerProtectionEnabled",
   "teamOrderPaidRenewProtectionEnabled",
+  "teamOrderGuardMultiplier",
 ]);
 
 export function normalizePearlHireItemReserveCount(value, fallback = 100) {
@@ -154,6 +167,22 @@ export function createProfileStore(options = {}) {
     return normalized;
   }
 
+  async function loadProfileCredentialFields(id, fields = []) {
+    const requested = Array.from(new Set(fields));
+    for (const field of requested) {
+      if (!CREDENTIAL_FIELDS.has(field)) {
+        const error = new Error(`Unsupported credential field: ${field}`);
+        error.code = "UNSUPPORTED_CREDENTIAL_FIELD";
+        throw error;
+      }
+    }
+    const record = await readProfileFile(id);
+    return Object.fromEntries(requested.map((field) => {
+      if (field === "PC_USER_ID") return [field, record.pcUserId || ""];
+      return [field, record.secrets?.[field] ? unprotect(record.secrets[field]) : ""];
+    }));
+  }
+
   async function markValidated(id, date = now(), details = {}) {
     return enqueueProfileWrite(id, async () => {
       const record = await readProfileFile(id);
@@ -220,6 +249,7 @@ export function createProfileStore(options = {}) {
     getProfile,
     getProfileSettings,
     updateProfileSettings,
+    loadProfileCredentialFields,
     loadProfileEnv,
     markValidated,
     resetCredentials,
@@ -246,6 +276,12 @@ export function normalizeProfileSettings(settings = {}) {
     ...DEFAULT_PROFILE_SETTINGS,
     autoSubmitOrdinaryResidentOrdersForLevelUp: levelUpEnabled,
     autoSubmitOrdinaryResidentOrders: levelUpEnabled,
+    autoSubmitCyclicStoryOrders: settings?.autoSubmitCyclicStoryOrders === true,
+    experienceGuardThresholdPercent: isValidExperienceGuardThresholdPercent(
+      settings?.experienceGuardThresholdPercent,
+    )
+      ? settings.experienceGuardThresholdPercent
+      : DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
     flowerRackTargetArtId: normalizeFlowerRackTargetArtId(settings?.flowerRackTargetArtId),
     materialShopMidnightRefreshEnabled:
       settings?.materialShopMidnightRefreshEnabled === true,
@@ -264,6 +300,11 @@ export function normalizeProfileSettings(settings = {}) {
       typeof settings?.teamOrderPaidRenewProtectionEnabled === "boolean"
         ? settings.teamOrderPaidRenewProtectionEnabled
         : true,
+    teamOrderGuardMultiplier: isValidTeamOrderGuardMultiplier(
+      settings?.teamOrderGuardMultiplier,
+    )
+      ? settings.teamOrderGuardMultiplier
+      : DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
   };
 }
 
@@ -289,6 +330,25 @@ export function mergeProfileSettings(existing = {}, input = {}) {
     }
     settings.autoSubmitOrdinaryResidentOrdersForLevelUp =
       input.autoSubmitOrdinaryResidentOrders;
+  }
+  if (Object.hasOwn(input || {}, "autoSubmitCyclicStoryOrders")) {
+    if (typeof input.autoSubmitCyclicStoryOrders !== "boolean") {
+      const err = new Error("Invalid autoSubmitCyclicStoryOrders");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.autoSubmitCyclicStoryOrders = input.autoSubmitCyclicStoryOrders;
+  }
+  if (Object.hasOwn(input || {}, "experienceGuardThresholdPercent")) {
+    const value = input.experienceGuardThresholdPercent;
+    if (!isValidExperienceGuardThresholdPercent(value)) {
+      const err = new Error("Invalid experienceGuardThresholdPercent");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.experienceGuardThresholdPercent = value;
   }
   if (Object.hasOwn(input || {}, "flowerRackTargetArtId")) {
     if (!isAllowedFlowerRackTargetArtId(input.flowerRackTargetArtId)) {
@@ -362,6 +422,16 @@ export function mergeProfileSettings(existing = {}, input = {}) {
     }
     settings.teamOrderPaidRenewProtectionEnabled =
       input.teamOrderPaidRenewProtectionEnabled;
+  }
+  if (Object.hasOwn(input || {}, "teamOrderGuardMultiplier")) {
+    const value = input.teamOrderGuardMultiplier;
+    if (!isValidTeamOrderGuardMultiplier(value)) {
+      const err = new Error("Invalid teamOrderGuardMultiplier");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.teamOrderGuardMultiplier = value;
   }
   settings.autoSubmitOrdinaryResidentOrders = settings.autoSubmitOrdinaryResidentOrdersForLevelUp;
   return settings;

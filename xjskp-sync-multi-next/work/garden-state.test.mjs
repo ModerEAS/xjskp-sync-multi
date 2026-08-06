@@ -265,7 +265,7 @@ test("mergeGameSync applies oi.bd water as an absolute bag count", () => {
   assert.equal(getBag(merged)[ITEM_IDS.WATER_DROP], 10);
 });
 
-test("mergeGameSync follows client 390.0.28 and does not apply display-only experience deltas", () => {
+test("mergeGameSync follows the current client and does not apply display-only experience deltas", () => {
   const base = {
     $usrTot: {
       data: {

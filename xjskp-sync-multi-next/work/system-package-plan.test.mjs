@@ -26,11 +26,15 @@ test("buildPackagePlan keeps the portable package focused on runtime files", () 
 
   assert(destinations.includes("package.json"));
   assert(destinations.includes("启动系统.cmd"));
+  assert(destinations.includes("查询最新游戏版本.cmd"));
   assert(destinations.includes("work/system/server.mjs"));
   assert(destinations.includes("work/package-system.ps1"));
   assert(destinations.includes("work/inspect-garden-dryrun.mjs"));
   assert(destinations.includes("work/automation-stop.mjs"));
+  assert(destinations.includes("work/official-game-info.mjs"));
+  assert(destinations.includes("work/query-official-game-version.mjs"));
   assert(destinations.includes("work/cyclic-note-state.mjs"));
+  assert(destinations.includes("work/cyclic-story-state.mjs"));
   assert(destinations.includes("work/team-order-state.mjs"));
   assert(destinations.includes("work/team-order-runner.mjs"));
   assert(destinations.includes("work/team-order-archive.mjs"));

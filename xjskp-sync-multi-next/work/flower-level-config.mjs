@@ -201,11 +201,15 @@ export function createFlowerLevelConfig({
   flowerLvlRows = [],
   flowerLvlCfgRows = [],
   flowerAdvanceSkillRows = [],
+  flowerRows = [],
 } = {}) {
+  const metaRow = flowerLvlRows.find((row) => row.$lvlMax != null) || {};
   return {
     flowerLvlById: new Map(flowerLvlRows.map((row) => [String(row.id), row])),
     flowerLvlCfgByLvl: new Map(flowerLvlCfgRows.map((row) => [String(row.id), row])),
     flowerAdvanceSkillById: new Map(flowerAdvanceSkillRows.map((row) => [String(row.id), row])),
+    flowerById: new Map(flowerRows.map((row) => [String(row.id), row])),
+    maxLvl: toNumber(metaRow.$lvlMax, 20),
   };
 }
 
@@ -222,8 +226,9 @@ export function loadFlowerLevelConfig(configPath = DEFAULT_STATIC_CONFIG_PATH) {
   const flowerLvlRows = decodeRows(findTable(config, "c_flowerLvl"), "c_flowerLvl");
   const flowerLvlCfgRows = decodeRows(findTable(config, "c_flowerLvlCfg"), "c_flowerLvlCfg");
   const flowerAdvanceSkillRows = decodeRows(findTable(config, "c_flowerAdvanceSkill"), "c_flowerAdvanceSkill");
+  const flowerRows = decodeRows(findTable(config, "c_flower"), "c_flower");
   cachedPath = configPath;
-  cachedConfig = createFlowerLevelConfig({ flowerLvlRows, flowerLvlCfgRows, flowerAdvanceSkillRows });
+  cachedConfig = createFlowerLevelConfig({ flowerLvlRows, flowerLvlCfgRows, flowerAdvanceSkillRows, flowerRows });
   return cachedConfig;
 }
 
@@ -300,6 +305,20 @@ export function getFlowerLevelInfo(flowerId, lvl = 1, config = loadFlowerLevelCo
 
   if (levelCd != null) return withAdvanceEffects(makeLevelInfo(Math.round(levelCd), "levelCfg"), cultivate, config);
   return withAdvanceEffects(makeLevelInfo(null, "missing"), cultivate, config);
+}
+
+export function getFlowerUpgradeRequirement(flowerId, lvl = 1, config = loadFlowerLevelConfig()) {
+  const id = toNumber(flowerId);
+  const level = toNumber(lvl, 1);
+  const maxLvl = toNumber(config?.maxLvl, 20);
+  const flower = config?.flowerById?.get(String(id)) || {};
+  const eliteId = toNumber(flower.eliteId);
+  const levelCfg = level != null && level < maxLvl ? config?.flowerLvlCfgByLvl?.get(String(level)) : null;
+  const gldCost = toNumber(levelCfg?.gldCost);
+  const eliteCost = toNumber(levelCfg?.lvlUpCost);
+  const upgradable =
+    Boolean(id && level != null && level < maxLvl && eliteId != null && gldCost != null && eliteCost != null);
+  return { flowerId: id, lvl: level, maxLvl, eliteId, eliteCost, gldCost, upgradable };
 }
 
 export function getFlowerMaturitySeconds(flowerId, lvl = 1, config = loadFlowerLevelConfig()) {

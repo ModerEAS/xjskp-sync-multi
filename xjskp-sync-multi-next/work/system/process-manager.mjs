@@ -362,16 +362,7 @@ export function createAutomationRunner(options = {}) {
       ]);
       const stoppedTasks = [];
       for (const id of ids) {
-        const desiredStopped = await stopDesiredRun(id, stopOptions);
-        const result = await stopOne(id, stopOptions);
-        if (desiredStopped && !result.stopped) {
-          stoppedTasks.push({
-            stopped: true,
-            profileId: id,
-            reason: stopOptions.preserveDesiredState ? "system-shutdown" : "desired-state-stopped",
-          });
-          continue;
-        }
+        const result = await stopProfile(id, stopOptions);
         if (result.stopped) stoppedTasks.push(result);
       }
       return {
@@ -380,15 +371,30 @@ export function createAutomationRunner(options = {}) {
         stoppedTasks,
       };
     }
-    const desiredStopped = await stopDesiredRun(profileId, stopOptions);
-    const result = await stopOne(profileId, stopOptions);
-    return desiredStopped && !result.stopped
+    return await stopProfile(profileId, stopOptions);
+  }
+
+  async function stopProfile(profileId, stopOptions = {}) {
+    cancelRecovery(profileId);
+    let result = null;
+    let stopError = null;
+    try {
+      result = await stopOne(profileId, stopOptions);
+    } catch (err) {
+      stopError = err;
+    }
+    const desiredOutcome = await stopDesiredRunSafely(profileId, stopOptions);
+    if (stopError) throw stopError;
+    const summary = desiredOutcome.stopped && !result.stopped
       ? {
         stopped: true,
         profileId,
         reason: stopOptions.preserveDesiredState ? "system-shutdown" : "desired-state-stopped",
       }
       : result;
+    return desiredOutcome.error
+      ? { ...summary, persistenceWarning: summarizePersistenceWarning(desiredOutcome.error) }
+      : summary;
   }
 
   async function stopLegacy() {
@@ -499,10 +505,14 @@ export function createAutomationRunner(options = {}) {
     if (persisted.healthy) {
       const statusDir = persisted.task.statusDir
         || path.join(runtimeDir, "status", profileId);
-      await writeAutomationStopRequest(
-        path.join(statusDir, "team-order-stop.json"),
-        "user-stop",
-      );
+      try {
+        await writeAutomationStopRequest(
+          path.join(statusDir, "team-order-stop.json"),
+          "user-stop",
+        );
+      } catch (err) {
+        await reportRuntimePersistenceWarning("write automation stop request", profileId, err, persisted.task);
+      }
       await delay(gracefulStopMs);
       const afterGrace = await getPersistedActive(await processProvider(), profileId);
       if (afterGrace.healthy) {
@@ -712,12 +722,16 @@ export function createAutomationRunner(options = {}) {
     }
     if (desired?.desiredState === "running") {
       cancelRecovery(run.profileId);
-      await desiredRunStore.write(run.profileId, {
-        desiredState: "stopped",
-        recoveryStatus: "blocked",
-        nextRetryAt: null,
-        lastReason: exit.reason || exit.category || "not-recoverable",
-      });
+      try {
+        await desiredRunStore.write(run.profileId, {
+          desiredState: "stopped",
+          recoveryStatus: exit.category === "operator" ? "stopped" : "blocked",
+          nextRetryAt: null,
+          lastReason: exit.reason || exit.category || "not-recoverable",
+        });
+      } catch (err) {
+        await reportRuntimePersistenceWarning("write desired state after terminal exit", run.profileId, err, run);
+      }
     }
   }
 
@@ -856,12 +870,11 @@ export function createAutomationRunner(options = {}) {
   }
 
   async function stopDesiredRun(profileId, stopOptions = {}) {
+    cancelRecovery(profileId);
     if (stopOptions.preserveDesiredState) {
-      cancelRecovery(profileId);
       return false;
     }
     const previous = await desiredRunStore.read(profileId);
-    cancelRecovery(profileId);
     if (!previous) return false;
     await desiredRunStore.write(profileId, {
       desiredState: "stopped",
@@ -870,6 +883,20 @@ export function createAutomationRunner(options = {}) {
       lastReason: "user-stopped",
     });
     return previous.desiredState === "running";
+  }
+
+  async function stopDesiredRunSafely(profileId, stopOptions = {}) {
+    try {
+      return { stopped: await stopDesiredRun(profileId, stopOptions), error: null };
+    } catch (err) {
+      await reportRuntimePersistenceWarning(
+        "write desired state for user stop",
+        profileId,
+        err,
+        activeRuns.get(profileId) || {},
+      );
+      return { stopped: false, error: err };
+    }
   }
 
   async function restoreDesiredLoops() {
@@ -1230,13 +1257,20 @@ export function createAutomationRunner(options = {}) {
       if (!Number.isFinite(lastProgressAtMs)) continue;
       const staleForMs = checkedAtMs - lastProgressAtMs;
       if (staleForMs <= watchdogStaleMs) continue;
-      const stalled = {
-        reason: "stalled",
-        category: "stalled",
-        message: `worker 超过 ${Math.ceil(watchdogStaleMs / 1000)} 秒无进展，已停止并等待恢复。`,
-        stoppedAt: formatDateTime(checkedAt),
-        step: run.lastProgressStep || null,
-      };
+      const preservedExit = run.exitClassification || null;
+      const stalled = preservedExit
+        ? {
+            ...preservedExit,
+            stoppedAt: formatDateTime(checkedAt),
+            step: run.lastProgressStep || null,
+          }
+        : {
+            reason: "stalled",
+            category: "stalled",
+            message: `worker 超过 ${Math.ceil(watchdogStaleMs / 1000)} 秒无进展，已停止并等待恢复。`,
+            stoppedAt: formatDateTime(checkedAt),
+            step: run.lastProgressStep || null,
+          };
       run.watchdogStopping = true;
       run.stopOverride = stalled;
       stalledRuns.push({
@@ -1251,6 +1285,7 @@ export function createAutomationRunner(options = {}) {
         staleForMs,
         lastProgressAt: run.lastProgressAt,
         lastProgressStep: run.lastProgressStep,
+        preservedExitReason: preservedExit?.reason || null,
       })}\n`);
       try {
         await stopActiveRun(run, stalled);
@@ -1288,7 +1323,11 @@ export function createAutomationRunner(options = {}) {
     if (["user-stopped", "system-shutdown"].includes(stopped?.reason)) {
       const stopPath = path.join(run.statusDir, "team-order-stop.json");
       const stopReason = stopped.reason === "system-shutdown" ? "system-shutdown" : "user-stop";
-      await writeAutomationStopRequest(stopPath, stopReason);
+      try {
+        await writeAutomationStopRequest(stopPath, stopReason);
+      } catch (err) {
+        await reportRuntimePersistenceWarning("write automation stop request", run.profileId, err, run);
+      }
       if (run.runtimeMode === "worker" && run.worker?.postMessage) {
         run.worker.postMessage({ type: "stop", reason: stopReason });
       }
@@ -1506,6 +1545,13 @@ function buildOperatorStop(now) {
     category: "operator",
     message: "用户停止。",
     stoppedAt: formatDateTime(now),
+  };
+}
+
+function summarizePersistenceWarning(error) {
+  return {
+    code: error?.code || null,
+    message: error?.message || String(error),
   };
 }
 

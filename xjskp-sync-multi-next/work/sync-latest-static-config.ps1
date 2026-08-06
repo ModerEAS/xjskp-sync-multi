@@ -30,9 +30,6 @@ function Unprotect-Value {
   }
 }
 
-if (!(Test-Path -LiteralPath $SecretPath)) {
-  throw "Missing encrypted credential file: $SecretPath. Run npm run reset-secrets first."
-}
 if (!(Test-Path -LiteralPath $NodeScript)) {
   throw "Missing sync script: $NodeScript"
 }
@@ -51,6 +48,20 @@ foreach ($candidate in $nodeCandidates) {
 }
 if (!$NodeExe) {
   throw "Cannot find node executable."
+}
+
+if (!(Test-Path -LiteralPath $SecretPath)) {
+  Push-Location $RootDir
+  try {
+    & $NodeExe $NodeScript
+    if ($LASTEXITCODE -ne 0) {
+      throw "sync-latest-static-config.mjs failed with exit code $LASTEXITCODE"
+    }
+  }
+  finally {
+    Pop-Location
+  }
+  return
 }
 
 $secrets = Get-Content -LiteralPath $SecretPath -Raw -Encoding UTF8 | ConvertFrom-Json

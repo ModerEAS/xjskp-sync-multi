@@ -10,22 +10,69 @@ const EXPERIENCE_ITEM_ID = 2;
 const ORDER_EXPERIENCE_SKILL_TYPE = 2;
 const configCache = new Map();
 
-export const EXPERIENCE_GUARD_REMAINING_RATE = 0.005;
+export const DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT = 0.5;
+export const MIN_EXPERIENCE_GUARD_THRESHOLD_PERCENT = 0;
+export const EXPERIENCE_GUARD_REMAINING_RATE =
+  DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT / 100;
 
-export function calculateExperienceGuardThreshold(requiredExp) {
+export const DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER = 2;
+export const MIN_TEAM_ORDER_GUARD_MULTIPLIER = 0;
+export const MAX_TEAM_ORDER_GUARD_MULTIPLIER = 10;
+
+export function isValidTeamOrderGuardMultiplier(value) {
+  if (
+    typeof value !== "number"
+    || !Number.isFinite(value)
+    || value < MIN_TEAM_ORDER_GUARD_MULTIPLIER
+    || value > MAX_TEAM_ORDER_GUARD_MULTIPLIER
+  ) {
+    return false;
+  }
+  const scaled = value * 100;
+  const tolerance = Number.EPSILON * Math.max(1, Math.abs(scaled)) * 4;
+  return Number.isFinite(scaled)
+    && Math.abs(scaled - Math.round(scaled)) <= tolerance;
+}
+
+export function isValidExperienceGuardThresholdPercent(value) {
+  if (
+    typeof value !== "number"
+    || !Number.isFinite(value)
+    || value < MIN_EXPERIENCE_GUARD_THRESHOLD_PERCENT
+  ) {
+    return false;
+  }
+  const scaled = value * 100;
+  const tolerance = Number.EPSILON * Math.max(1, Math.abs(scaled)) * 4;
+  return Number.isFinite(scaled)
+    && Math.abs(scaled - Math.round(scaled)) <= tolerance;
+}
+
+function assertExperienceGuardThresholdPercent(value) {
+  if (isValidExperienceGuardThresholdPercent(value)) return;
+  const error = new RangeError("Invalid experience guard threshold percent");
+  error.code = "INVALID_EXPERIENCE_GUARD_THRESHOLD_PERCENT";
+  throw error;
+}
+
+export function calculateExperienceGuardThreshold(
+  requiredExp,
+  thresholdPercent = DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
+) {
+  assertExperienceGuardThresholdPercent(thresholdPercent);
   const required = Number(requiredExp);
   if (!Number.isFinite(required) || required <= 0) {
     return {
-      thresholdPercent: 0.5,
+      thresholdPercent,
       thresholdRemainingExp: null,
       protectionLimitExp: null,
     };
   }
   const thresholdRemainingExp = Math.ceil(
-    required * EXPERIENCE_GUARD_REMAINING_RATE,
+    required * (thresholdPercent / 100),
   );
   return {
-    thresholdPercent: EXPERIENCE_GUARD_REMAINING_RATE * 100,
+    thresholdPercent,
     thresholdRemainingExp,
     protectionLimitExp: required - thresholdRemainingExp,
   };
@@ -45,6 +92,7 @@ export const DIRECT_EXPERIENCE_IFACES = new Set([
 export const CONDITIONAL_EXPERIENCE_IFACES = new Set([
   "gs.taskMain.recv",
   "gs.actCyclicNote.recvTaskRwd",
+  "gs.actCyclicStory.recvOrderRwd",
 ]);
 
 export const PENDING_EXPERIENCE_IFACES = new Set([
@@ -82,6 +130,7 @@ export const NO_DIRECT_EXPERIENCE_IFACES = new Set([
   "gs.shopCultivate.refresh",
   "gs.shopCultivate.buy",
   "gs.shopCultivate.buyOneKey",
+  "gs.cultivate.upgrade",
   "gs.pearl.recvDailyFree",
   "gs.pearl.getRecommendList",
   "gs.pearl.getHireStateByUids",
@@ -92,6 +141,7 @@ export const NO_DIRECT_EXPERIENCE_IFACES = new Set([
   "gs.waterwheel.enter",
   "gs.waterwheel.recv",
   "gs.actCyclicNote.enter",
+  "gs.actCyclicStory.enter",
 ]);
 
 export function classifyExperienceInterface(iface) {
@@ -167,6 +217,7 @@ function buildConfig(filePath, raw) {
   const teamOrderRows = requiredTable(raw, "c_orderTeam", reasons);
   const mainTaskRows = requiredTable(raw, "c_task_main", reasons);
   const cyclicNoteRows = requiredTable(raw, "c_actCyclicNote", reasons);
+  const cyclicStoryRows = requiredTable(raw, "c_actCyclicStory", reasons);
   const advanceSkillRows = requiredTable(raw, "c_flowerAdvanceSkill", reasons);
   const fashionSuitRows = requiredTable(raw, "c_fashionSuit", reasons);
 
@@ -215,6 +266,19 @@ function buildConfig(filePath, raw) {
     id,
     experienceReward: itemAmount(row.reward),
   }));
+  const cyclicStoryGlobals = cyclicStoryRows.find((row) => Number(row.id) === -1) || null;
+  const cyclicStories = mapByNumericId(
+    cyclicStoryRows.filter((row) => Number(row.id) > 0),
+    (row, id) => ({
+      id,
+      cost: toFiniteNumber(row.cost, null),
+    }),
+  );
+  const cyclicStoryExpOrderMax = toFiniteNumber(cyclicStoryGlobals?.$expValueMax, null);
+  const cyclicStoryExpValueRaw = toFiniteNumber(cyclicStoryGlobals?.$expValue, null);
+  if (cyclicStoryExpOrderMax == null || cyclicStoryExpValueRaw == null) {
+    reasons.push("missing-field:c_actCyclicStory.$expValueMax/$expValue");
+  }
   const teamOrders = mapByNumericId(
     teamOrderRows.filter((row) => Number(row.id) > 0),
     (row, id) => ({
@@ -259,6 +323,11 @@ function buildConfig(filePath, raw) {
     flowerArts,
     mainTasks,
     cyclicNotes,
+    cyclicStories,
+    cyclicStory: {
+      expOrderMax: cyclicStoryExpOrderMax,
+      expValue: cyclicStoryExpValueRaw == null ? null : cyclicStoryExpValueRaw / 10_000,
+    },
     flowerAdvanceSkillById,
     fashionSuits,
     teamOrder: {
@@ -288,6 +357,11 @@ export function loadExperienceSettlementConfig(filePath = getDefaultStaticConfig
       flowerArts: new Map(),
       mainTasks: new Map(),
       cyclicNotes: new Map(),
+      cyclicStories: new Map(),
+      cyclicStory: {
+        expOrderMax: null,
+        expValue: null,
+      },
       flowerAdvanceSkillById: new Map(),
       fashionSuits: new Map(),
       teamOrder: {
@@ -751,6 +825,67 @@ function currentCyclicNoteTaskId(syncValue, arg) {
   );
 }
 
+function findCyclicStoryActivity(syncValue, batchId) {
+  const map = syncValue?.actTot?.map;
+  if (!map || typeof map !== "object") return null;
+  const requestedBatchId = toPositiveInteger(batchId);
+  const activities = Object.values(map).filter((act) => {
+    const activityType = toPositiveInteger(
+      act?.tmpType ?? act?.tmpId ?? act?.d?.tmpType ?? act?.d?.tmpId,
+    );
+    if (activityType !== 4003) return false;
+    if (!requestedBatchId) return true;
+    return toPositiveInteger(act?.batchId ?? act?.d?.batchId) === requestedBatchId;
+  });
+  return activities.find((act) => Number(act?.phase ?? act?.d?.phase) === 2) || activities[0] || null;
+}
+
+function estimateCyclicStoryOrder(arg, syncValue, config) {
+  const batchId = toPositiveInteger(arg?.batchId);
+  const orderIdx = toFiniteNumber(arg?.orderIdx, null);
+  const act = findCyclicStoryActivity(syncValue, batchId);
+  const data = act?.ext?.cyclicStory || act?.d?.ext?.cyclicStory;
+  const info = orderIdx == null
+    ? null
+    : data?.orderInfo?.[orderIdx] ?? data?.orderInfo?.[String(orderIdx)] ?? null;
+  const orderId = toPositiveInteger(info?.orderId, 1);
+  const flowerId = toPositiveInteger(info?.flowerId);
+  const order = config.cyclicStories.get(orderId);
+  const flower = config.flowers.get(flowerId);
+  const expOrderNum = toFiniteNumber(data?.expOrderNum, null);
+  const expOrderMax = toFiniteNumber(config.cyclicStory?.expOrderMax, null);
+  const expValue = toFiniteNumber(config.cyclicStory?.expValue, null);
+  const details = {
+    batchId: batchId ?? toPositiveInteger(act?.batchId ?? act?.d?.batchId),
+    orderIdx,
+    orderId,
+    flowerId,
+    flowerExperience: toFiniteNumber(flower?.experience, null),
+    cost: toFiniteNumber(order?.cost, null),
+    expOrderNum,
+    expOrderMax,
+    expValue,
+  };
+
+  if (!act || !info || orderIdx == null || !order || !flower) {
+    return unknown("cyclic-story-order-state-missing", details);
+  }
+  if (expOrderNum == null || expOrderMax == null || expValue == null) {
+    return unknown("cyclic-story-experience-state-missing", details);
+  }
+  if (expOrderNum >= expOrderMax) {
+    return known(0, "cyclic-story-order-config", details);
+  }
+  if (details.flowerExperience == null || details.cost == null) {
+    return unknown("cyclic-story-experience-config-missing", details);
+  }
+  return known(
+    Math.ceil(details.flowerExperience * details.cost * expValue),
+    "cyclic-story-order-config",
+    details,
+  );
+}
+
 export function estimateExperienceAction({
   iface,
   arg = {},
@@ -808,10 +943,17 @@ export function estimateExperienceAction({
       ? known(task.experienceReward, "cyclic-note-config", { taskId })
       : unknown("cyclic-note-config-missing", { taskId: taskId ?? null });
   }
+  if (iface === "gs.actCyclicStory.recvOrderRwd") {
+    return estimateCyclicStoryOrder(arg, syncValue, config);
+  }
   return unknown("unsupported-experience-interface", { iface });
 }
 
-export function evaluateExperienceAction({ account, estimate } = {}) {
+export function evaluateExperienceAction({
+  account,
+  estimate,
+  thresholdPercent = DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
+} = {}) {
   const currentExp = toFiniteNumber(account?.currentExp, null);
   const requiredExp = toFiniteNumber(account?.requiredExp, null);
   const maxExp = toFiniteNumber(estimate?.maxExp, null);
@@ -838,8 +980,10 @@ export function evaluateExperienceAction({ account, estimate } = {}) {
     };
   }
   const projectedExp = currentExp + maxExp;
-  const threshold = calculateExperienceGuardThreshold(requiredExp);
-  const blocked = maxExp > 0 && projectedExp >= threshold.protectionLimitExp;
+  const threshold = calculateExperienceGuardThreshold(requiredExp, thresholdPercent);
+  const blocked = thresholdPercent > 0
+    && maxExp > 0
+    && projectedExp >= threshold.protectionLimitExp;
   return {
     blocked,
     reason: blocked

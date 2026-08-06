@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -532,6 +532,8 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
     assert.deepEqual(JSON.parse(await readFile(settingsPath, "utf8")), {
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
+      autoSubmitCyclicStoryOrders: false,
+      experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: 302003,
       materialShopMidnightRefreshEnabled: false,
       materialShopRefreshWindowStart: "23:50",
@@ -539,6 +541,7 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
       pearlHireItemReserveCount: 100,
       teamOrderTriggerProtectionEnabled: true,
       teamOrderPaidRenewProtectionEnabled: true,
+      teamOrderGuardMultiplier: 2,
     });
     const runtime = await runner.runtime();
     assert.equal(runtime.active.profileId, "main");
@@ -1523,6 +1526,112 @@ test("desired run store persists only recovery metadata without profile credenti
   }
 });
 
+test("desired run store retries transient Windows rename locks and cleans its temp file", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-desired-run-store-eperm-"));
+  try {
+    const runtimeDir = path.join(dir, "runtime");
+    let renameCalls = 0;
+    const store = createDesiredRunStore({
+      runtimeDir,
+      retryDelayMs: 0,
+      fs: {
+        mkdir,
+        readFile,
+        readdir,
+        rename: async (...args) => {
+          renameCalls++;
+          if (renameCalls < 3) {
+            const error = new Error("simulated Windows file lock");
+            error.code = "EPERM";
+            throw error;
+          }
+          return await rename(...args);
+        },
+        rm,
+        writeFile,
+      },
+    });
+
+    await store.write("main", {
+      desiredState: "stopped",
+      recoveryStatus: "stopped",
+      lastReason: "user-stopped",
+    });
+
+    assert.equal(renameCalls, 3);
+    assert.equal((await store.read("main")).desiredState, "stopped");
+    assert.deepEqual(
+      (await readdir(path.dirname(store.filePath("main"))))
+        .filter((name) => name.endsWith(".tmp")),
+      [],
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("desired run store serializes concurrent patches for the same profile", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-desired-run-store-queue-"));
+  try {
+    const store = createDesiredRunStore({ runtimeDir: path.join(dir, "runtime") });
+
+    await Promise.all([
+      store.write("main", {
+        desiredState: "running",
+        restartAttempt: 1,
+      }),
+      store.write("main", {
+        recoveryStatus: "scheduled",
+        nextRetryAt: "2026-08-04T03:00:00.000Z",
+      }),
+    ]);
+
+    const record = await store.read("main");
+    assert.equal(record.desiredState, "running");
+    assert.equal(record.restartAttempt, 1);
+    assert.equal(record.recoveryStatus, "scheduled");
+    assert.equal(record.nextRetryAt, "2026-08-04T03:00:00.000Z");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("desired run store removes its temp file after rename retries are exhausted", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-desired-run-store-eperm-final-"));
+  try {
+    const runtimeDir = path.join(dir, "runtime");
+    const store = createDesiredRunStore({
+      runtimeDir,
+      maxWriteAttempts: 2,
+      retryDelayMs: 0,
+      fs: {
+        mkdir,
+        readFile,
+        readdir,
+        rename: async () => {
+          const error = new Error("simulated persistent Windows file lock");
+          error.code = "EPERM";
+          throw error;
+        },
+        rm,
+        writeFile,
+      },
+    });
+
+    await assert.rejects(
+      () => store.write("main", { desiredState: "stopped" }),
+      (error) => error?.code === "EPERM",
+    );
+    assert.deepEqual(
+      (await readdir(path.dirname(store.filePath("main"))))
+        .filter((name) => name.endsWith(".tmp")),
+      [],
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("recovery policy allows network and stalled exits but rejects operator and account state exits", () => {
   for (const exit of [
     { mode: "loop", category: "network", reason: "ws-timeout" },
@@ -1585,6 +1694,68 @@ test("createAutomationRunner turns a stalled watchdog exit into scheduled recove
     assert.deepEqual(stalled.map((item) => item.profileId), ["stalled"]);
     assert.equal(fixture.nextTimer().delayMs, 2_000);
     assert.equal((await fixture.store.read("stalled")).recoveryStatus, "scheduled");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("createAutomationRunner preserves a structured session expiry when watchdog finds the worker stale", async () => {
+  let currentTime = new Date("2026-07-30T03:00:00.000Z");
+  const fixture = await createRecoveryRunnerFixture({
+    now: () => currentTime,
+    watchdogStaleMs: 180_000,
+  });
+  try {
+    await fixture.runner.startLoop(makeProfile("expired-stale"));
+    fixture.workers[0].emit("message", {
+      type: "automationExit",
+      classification: {
+        reason: "session-expired",
+        category: "login-state",
+        message: "session expired",
+        exitCode: 42,
+      },
+    });
+    currentTime = new Date("2026-07-30T03:03:01.000Z");
+
+    await fixture.runner.checkWatchdogs();
+    await new Promise((resolve) => setImmediate(resolve));
+    await fixture.runner.runtime();
+
+    assert.equal((await readLastTaskExit(fixture.runtimeDir, "expired-stale")).reason, "session-expired");
+    assert.equal((await fixture.store.read("expired-stale")).desiredState, "stopped");
+    assert.equal(fixture.pendingTimers().length, 0);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("createAutomationRunner still stops the active worker when desired-state persistence fails", async () => {
+  const warnings = [];
+  const fixture = await createRecoveryRunnerFixture({
+    warnFn: (message) => warnings.push(String(message)),
+  });
+  try {
+    await fixture.runner.startLoop(makeProfile("stop-write-failure"));
+    const originalWrite = fixture.store.write;
+    fixture.store.write = async (profileId, patch) => {
+      if (patch?.desiredState === "stopped") {
+        const error = new Error("simulated desired state EPERM");
+        error.code = "EPERM";
+        throw error;
+      }
+      return await originalWrite(profileId, patch);
+    };
+    const stopped = await fixture.runner.stop("stop-write-failure");
+    await fixture.runner.runtime();
+
+    assert.equal(stopped.stopped, true);
+    assert.equal(stopped.reason, "user-stopped");
+    assert.equal(stopped.persistenceWarning?.code, "EPERM");
+    assert.equal(fixture.workers[0].exited, true);
+    assert.equal((await readLastTaskExit(fixture.runtimeDir, "stop-write-failure")).reason, "user-stopped");
+    assert.equal(fixture.pendingTimers().length, 0);
+    assert.match(warnings.join("\n"), /desired state|EPERM/i);
   } finally {
     await fixture.close();
   }
@@ -2351,6 +2522,7 @@ async function createRecoveryRunnerFixture(options = {}) {
     watchdogIntervalMs: 0,
     watchdogStaleMs: options.watchdogStaleMs,
     now: options.now,
+    warnFn: options.warnFn,
     processProvider: async () => [{
       ProcessId: process.pid,
       Name: "node.exe",

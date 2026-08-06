@@ -4,6 +4,7 @@ import test from "node:test";
 const viewModule = await import("./system/public/team-order-view.js").catch(() => ({}));
 const {
   TEAM_ORDER_VISIBLE_DAY_COUNT,
+  computeTeamOrderGuardExp,
   getRecentCompletedTeamOrderGroups,
 } = viewModule;
 
@@ -65,4 +66,16 @@ test("team-order view keeps all completed records in the same day group", () => 
     "same-day-4",
     "same-day-5",
   ]);
+});
+
+test("team-order view computes guard experience locally from history max and multiplier", () => {
+  assert.equal(typeof computeTeamOrderGuardExp, "function");
+  assert.equal(computeTeamOrderGuardExp(893860, 0.02), 17877.2);
+  assert.equal(computeTeamOrderGuardExp(5000, 2), 10000);
+  assert.equal(computeTeamOrderGuardExp(5000, 0), 0);
+  assert.equal(computeTeamOrderGuardExp(null, 2), null);
+  assert.equal(computeTeamOrderGuardExp("abc", 2), null);
+  assert.equal(computeTeamOrderGuardExp(5000, null), 10000);
+  assert.equal(computeTeamOrderGuardExp(5000, 99), 10000);
+  assert.equal(computeTeamOrderGuardExp("893860", "0.02"), 17877.2);
 });

@@ -39,7 +39,7 @@ function syncWithAccount({
   };
 }
 
-test("classifyExperienceInterface matches client 390.0.28 settlement points", () => {
+test("classifyExperienceInterface matches the current client settlement points", () => {
   for (const iface of [
     "gs.usrLand.harvest",
     "gs.usrLand.harvestOneKey",
@@ -56,6 +56,7 @@ test("classifyExperienceInterface matches client 390.0.28 settlement points", ()
   for (const iface of [
     "gs.taskMain.recv",
     "gs.actCyclicNote.recvTaskRwd",
+    "gs.actCyclicStory.recvOrderRwd",
   ]) {
     assert.equal(classifyExperienceInterface(iface).kind, "conditional");
   }
@@ -78,10 +79,12 @@ test("classifyExperienceInterface matches client 390.0.28 settlement points", ()
     "gs.freeWater.recv",
     "gs.pearlPlace.recv",
     "gs.shopCultivate.buy",
+    "gs.cultivate.upgrade",
     "gs.waterwheel.recv",
     "gs.usr.lazySync",
     "gs.orderTeam.refreshOrder",
     "gs.orderTeam.storeOrder",
+    "gs.actCyclicStory.enter",
   ]) {
     assert.equal(classifyExperienceInterface(iface).kind, "none");
   }
@@ -93,9 +96,10 @@ test("classifyExperienceInterface matches client 390.0.28 settlement points", ()
 test("loadExperienceSettlementConfig decodes the current experience contract", () => {
   const config = loadExperienceSettlementConfig(CONFIG_PATH);
 
-  assert.match(CONFIG_PATH, /g-data\.4fd7c\.text$/);
+  assert.match(CONFIG_PATH, /g-data\.[0-9a-f]+\.text$/i);
   assert.equal(config.compatible, true);
-  assert.equal(config.flowers.size, 533);
+  assert.equal(config.flowers.size > 500, true);
+  assert.equal(config.flowers.has(23_603), true);
   assert.equal(config.flowerArts.size, 1_346);
   assert.equal(config.monthCardExpAdd, 0.25);
   assert.equal(config.flowerLevelCfg.get(1).harvestExp, 20);
@@ -107,6 +111,9 @@ test("loadExperienceSettlementConfig decodes the current experience contract", (
     [...config.cyclicNotes.values()].some((row) => row.experienceReward > 0),
     false,
   );
+  assert.equal(config.cyclicStories.get(1).cost, 80);
+  assert.equal(config.cyclicStory.expOrderMax, 400);
+  assert.equal(config.cyclicStory.expValue, 1.25);
   assert.equal(config.teamOrder.rewardBaseExperience, 8_000);
   assert.deepEqual(config.fashionSuits.get(10040), {
     id: 10040,
@@ -644,6 +651,60 @@ test("estimateExperienceAction predicts team reward and configured task rewards"
   assert.equal(cyclic.maxExp, 0);
 });
 
+test("estimateExperienceAction predicts cyclic story order experience from official config", () => {
+  const config = loadExperienceSettlementConfig(CONFIG_PATH);
+  const makeStorySync = (expOrderNum) => ({
+    ...syncWithAccount(),
+    actTot: {
+      map: {
+        99001: {
+          batchId: 99001,
+          tmpType: 4003,
+          phase: 2,
+          ext: {
+            cyclicStory: {
+              expOrderNum,
+              orderInfo: {
+                0: { orderId: 1, flowerId: 23001, validTime: Date.now() - 1 },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  const earning = estimateExperienceAction({
+    iface: "gs.actCyclicStory.recvOrderRwd",
+    arg: { batchId: 99001, orderIdx: 0 },
+    syncValue: makeStorySync(399),
+    config,
+  });
+  const exhausted = estimateExperienceAction({
+    iface: "gs.actCyclicStory.recvOrderRwd",
+    arg: { batchId: 99001, orderIdx: 0 },
+    syncValue: makeStorySync(400),
+    config,
+  });
+
+  assert.equal(earning.known, true);
+  assert.equal(earning.maxExp, 2_500);
+  assert.equal(earning.source, "cyclic-story-order-config");
+  assert.deepEqual(earning.details, {
+    batchId: 99001,
+    orderIdx: 0,
+    orderId: 1,
+    flowerId: 23001,
+    flowerExperience: 25,
+    cost: 80,
+    expOrderNum: 399,
+    expOrderMax: 400,
+    expValue: 1.25,
+  });
+  assert.equal(exhausted.known, true);
+  assert.equal(exhausted.maxExp, 0);
+});
+
 test("calculateExperienceGuardThreshold reserves 0.5 percent of the level requirement", () => {
   assert.equal(EXPERIENCE_GUARD_REMAINING_RATE, 0.005);
   assert.deepEqual(calculateExperienceGuardThreshold(100_000), {
@@ -656,6 +717,38 @@ test("calculateExperienceGuardThreshold reserves 0.5 percent of the level requir
     thresholdRemainingExp: 6,
     protectionLimitExp: 995,
   });
+});
+
+test("calculateExperienceGuardThreshold accepts a user percentage with two decimal precision", () => {
+  assert.deepEqual(calculateExperienceGuardThreshold(100_000, 0), {
+    thresholdPercent: 0,
+    thresholdRemainingExp: 0,
+    protectionLimitExp: 100_000,
+  });
+  assert.deepEqual(calculateExperienceGuardThreshold(100_000, 0.01), {
+    thresholdPercent: 0.01,
+    thresholdRemainingExp: 10,
+    protectionLimitExp: 99_990,
+  });
+  assert.deepEqual(calculateExperienceGuardThreshold(1_001, 1.25), {
+    thresholdPercent: 1.25,
+    thresholdRemainingExp: 13,
+    protectionLimitExp: 988,
+  });
+  assert.deepEqual(calculateExperienceGuardThreshold(1_000, 100.01), {
+    thresholdPercent: 100.01,
+    thresholdRemainingExp: 1_001,
+    protectionLimitExp: -1,
+  });
+});
+
+test("calculateExperienceGuardThreshold rejects invalid user percentages", () => {
+  for (const thresholdPercent of [0.001, 0.009, 0.011, -1, NaN, Infinity, "0.5"]) {
+    assert.throws(
+      () => calculateExperienceGuardThreshold(100_000, thresholdPercent),
+      (error) => error?.code === "INVALID_EXPERIENCE_GUARD_THRESHOLD_PERCENT",
+    );
+  }
 });
 
 test("evaluateExperienceAction uses a strict 0.5 percent protection boundary", () => {
@@ -678,6 +771,55 @@ test("evaluateExperienceAction uses a strict 0.5 percent protection boundary", (
     account: { known: true, currentExp: 900, requiredExp: 1_000 },
     estimate: { known: false, maxExp: null },
   }).blocked, true);
+});
+
+test("evaluateExperienceAction disables the boundary entirely at 0 percent", () => {
+  const crossing = evaluateExperienceAction({
+    account: { known: true, currentExp: 999_000, requiredExp: 1_000_000 },
+    estimate: { known: true, maxExp: 2_000 },
+    thresholdPercent: 0,
+  });
+  assert.equal(crossing.blocked, false);
+  assert.equal(crossing.reason, "experience-space-available");
+  assert.equal(crossing.thresholdRemainingExp, 0);
+  assert.equal(crossing.protectionLimitExp, 1_000_000);
+
+  assert.equal(evaluateExperienceAction({
+    account: { known: true, currentExp: 900, requiredExp: 1_000 },
+    estimate: { known: true, maxExp: 200 },
+    thresholdPercent: 0,
+  }).blocked, false);
+
+  assert.equal(evaluateExperienceAction({
+    account: { known: false, currentExp: null, requiredExp: 1_000 },
+    estimate: { known: true, maxExp: 10 },
+    thresholdPercent: 0,
+  }).blocked, true);
+
+  assert.equal(evaluateExperienceAction({
+    account: { known: true, currentExp: 900, requiredExp: 1_000 },
+    estimate: { known: false, maxExp: null },
+    thresholdPercent: 0,
+  }).blocked, true);
+});
+
+test("evaluateExperienceAction applies the configured percentage at the strict boundary", () => {
+  assert.equal(evaluateExperienceAction({
+    account: { known: true, currentExp: 900, requiredExp: 1_000 },
+    estimate: { known: true, maxExp: 86 },
+    thresholdPercent: 1.25,
+  }).blocked, false);
+
+  const equality = evaluateExperienceAction({
+    account: { known: true, currentExp: 900, requiredExp: 1_000 },
+    estimate: { known: true, maxExp: 87 },
+    thresholdPercent: 1.25,
+  });
+  assert.equal(equality.blocked, true);
+  assert.equal(equality.thresholdPercent, 1.25);
+  assert.equal(equality.thresholdRemainingExp, 13);
+  assert.equal(equality.protectionLimitExp, 987);
+  assert.equal(equality.remainingToProtectionExp, 87);
 });
 
 test("evaluateExperienceAction allows a known zero-experience action at the protection line", () => {

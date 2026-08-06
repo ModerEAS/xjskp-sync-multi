@@ -1,4 +1,4 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import {
   ORDER_FLOWER_IFACES,
@@ -729,6 +729,29 @@ test("failed team capability keeps the 49 and 99 stop even when the user disable
     assert.equal(status.residentBoard.pauseSpecialOrders, true);
     assert.deepEqual(getAutoSubmitOrderActions(status, { teamOrderReady: false }), []);
   }
+});
+
+test("resident board exposes team-order guard fields from capability", () => {
+  const capability = {
+    ready: true,
+    teamOrderTriggerProtectionEnabled: false,
+    teamOrderGuardMultiplier: 3,
+    teamOrderGuardExp: 15_000,
+    accountHistoricalMaxTeamExp: 5_000,
+  };
+  const status = summarizeOrderFlowerStatus(syncAtResidentTotal(1), {
+    teamOrderCapability: capability,
+  });
+
+  assert.equal(status.residentBoard.teamOrderGuardMultiplier, 3);
+  assert.equal(status.residentBoard.teamOrderGuardExp, 15_000);
+  assert.equal(status.residentBoard.accountHistoricalMaxTeamExp, 5_000);
+
+  // 无 capability 时回退 null
+  const plain = summarizeOrderFlowerStatus(syncAtResidentTotal(1), {});
+  assert.equal(plain.residentBoard.teamOrderGuardMultiplier, null);
+  assert.equal(plain.residentBoard.teamOrderGuardExp, null);
+  assert.equal(plain.residentBoard.accountHistoricalMaxTeamExp, null);
 });
 
 test("getAutoSubmitOrderActions caps special orders before team-order trigger totals", () => {

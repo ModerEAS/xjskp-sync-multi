@@ -63,6 +63,69 @@ test("team trigger enforces historical maximum times two even when protection is
   assert.equal(equal.reason, "insufficient-experience-space");
 });
 
+test("team trigger uses the configured guard multiplier when provided", () => {
+  const history = { accountHistoricalMaxFinalExp: 5_000 };
+  const base = {
+    remainingLevelExp: 50_000,
+    minimumRemainingExp: 500,
+    triggeringResidentOrderMaxExp: 500,
+    triggerProtectionEnabled: false,
+    history,
+  };
+
+  const tripled = evaluateTeamOrderTrigger({ ...base, guardMultiplier: 3 });
+  assert.equal(tripled.teamOrderGuardExp, 15_000);
+  assert.equal(tripled.requiredExperienceSpace, 16_000);
+
+  const zero = evaluateTeamOrderTrigger({ ...base, guardMultiplier: 0 });
+  assert.equal(zero.teamOrderGuardExp, 0);
+  assert.equal(zero.requiredExperienceSpace, 1_000);
+
+  const fractional = evaluateTeamOrderTrigger({ ...base, guardMultiplier: 2.25 });
+  assert.equal(fractional.teamOrderGuardExp, 11_250);
+  assert.equal(fractional.requiredExperienceSpace, 12_250);
+
+  const maxBoundary = evaluateTeamOrderTrigger({ ...base, guardMultiplier: 10 });
+  assert.equal(maxBoundary.teamOrderGuardExp, 50_000);
+  assert.equal(maxBoundary.requiredExperienceSpace, 51_000);
+});
+
+test("team trigger falls back to the default multiplier for invalid guard values", () => {
+  const history = { accountHistoricalMaxFinalExp: 5_000 };
+  const base = {
+    remainingLevelExp: 50_000,
+    minimumRemainingExp: 500,
+    triggeringResidentOrderMaxExp: 500,
+    triggerProtectionEnabled: false,
+    history,
+  };
+
+  for (const guardMultiplier of [-1, 10.01, 1.234, "3", null, undefined, NaN]) {
+    const result = evaluateTeamOrderTrigger({ ...base, guardMultiplier });
+    assert.equal(
+      result.teamOrderGuardExp,
+      10_000,
+      `guardMultiplier=${String(guardMultiplier)} should fall back to default`,
+    );
+    assert.equal(result.requiredExperienceSpace, 11_000);
+  }
+});
+
+test("team trigger keeps the guard exp null while historical maximum is unknown", () => {
+  const result = evaluateTeamOrderTrigger({
+    remainingLevelExp: 50_000,
+    minimumRemainingExp: 500,
+    triggeringResidentOrderMaxExp: 500,
+    triggerProtectionEnabled: false,
+    history: null,
+    guardMultiplier: 3,
+  });
+
+  assert.equal(result.teamOrderGuardExp, null);
+  assert.equal(result.accountHistoricalMaxFinalExp, null);
+  assert.equal(result.reason, "cold-start-user-authorized");
+});
+
 test("team trigger fails closed for damaged history or unknown trigger experience", () => {
   assert.equal(evaluateTeamOrderTrigger({
     remainingLevelExp: 100_000,

@@ -16,6 +16,112 @@ test("profile settings default pearl hire item reserve to one hundred", () => {
   assert.equal(normalizeProfileSettings({}).pearlHireItemReserveCount, 100);
 });
 
+test("profile settings validate a configurable experience guard threshold percentage", () => {
+  assert.equal(normalizeProfileSettings({}).experienceGuardThresholdPercent, 0.5);
+  assert.equal(
+    PROFILE_SETTING_INPUT_KEYS.includes("experienceGuardThresholdPercent"),
+    true,
+  );
+  for (const value of [0, 0.01, 0.37, 0.5, 1.25, 100.01]) {
+    assert.equal(
+      mergeProfileSettings({}, { experienceGuardThresholdPercent: value })
+        .experienceGuardThresholdPercent,
+      value,
+    );
+  }
+  for (const value of [0.001, 0.009, 0.011, -1, NaN, Infinity, "0.5", null]) {
+    assert.throws(
+      () => mergeProfileSettings({}, { experienceGuardThresholdPercent: value }),
+      (error) => (
+        error?.code === "INVALID_PROFILE_SETTINGS"
+        && error?.statusCode === 400
+      ),
+    );
+    assert.equal(
+      normalizeProfileSettings({ experienceGuardThresholdPercent: value })
+        .experienceGuardThresholdPercent,
+      0.5,
+    );
+  }
+});
+
+test("profile settings validate a configurable team-order guard multiplier", () => {
+  assert.equal(normalizeProfileSettings({}).teamOrderGuardMultiplier, 2);
+  assert.equal(
+    PROFILE_SETTING_INPUT_KEYS.includes("teamOrderGuardMultiplier"),
+    true,
+  );
+  for (const value of [0, 0.5, 1.5, 2, 2.25, 10]) {
+    assert.equal(
+      mergeProfileSettings({}, { teamOrderGuardMultiplier: value })
+        .teamOrderGuardMultiplier,
+      value,
+    );
+  }
+  for (const value of [-1, 10.01, 1.234, "2", null, NaN, Infinity]) {
+    assert.throws(
+      () => mergeProfileSettings({}, { teamOrderGuardMultiplier: value }),
+      (error) => (
+        error?.code === "INVALID_PROFILE_SETTINGS"
+        && error?.statusCode === 400
+      ),
+    );
+    assert.equal(
+      normalizeProfileSettings({ teamOrderGuardMultiplier: value })
+        .teamOrderGuardMultiplier,
+      2,
+    );
+  }
+});
+
+test("profile store persists experience guard threshold percentage per account", async () => {
+  const fixture = await createProfileStoreFixture();
+  try {
+    await fixture.store.importProfile(makeCredentialProfile("main"));
+    await fixture.store.importProfile(makeCredentialProfile("alt"));
+
+    await fixture.store.updateProfileSettings("main", {
+      experienceGuardThresholdPercent: 0.37,
+    });
+
+    assert.equal(
+      (await fixture.store.getProfileSettings("main"))
+        .experienceGuardThresholdPercent,
+      0.37,
+    );
+    assert.equal(
+      (await fixture.store.getProfileSettings("alt"))
+        .experienceGuardThresholdPercent,
+      0.5,
+    );
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("profile store persists team-order guard multiplier per account", async () => {
+  const fixture = await createProfileStoreFixture();
+  try {
+    await fixture.store.importProfile(makeCredentialProfile("main"));
+    await fixture.store.importProfile(makeCredentialProfile("alt"));
+
+    await fixture.store.updateProfileSettings("main", {
+      teamOrderGuardMultiplier: 3,
+    });
+
+    assert.equal(
+      (await fixture.store.getProfileSettings("main")).teamOrderGuardMultiplier,
+      3,
+    );
+    assert.equal(
+      (await fixture.store.getProfileSettings("alt")).teamOrderGuardMultiplier,
+      2,
+    );
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("profile settings keep material shop midnight refresh disabled with a validated start time", () => {
   const defaults = normalizeProfileSettings({});
   assert.equal(defaults.materialShopMidnightRefreshEnabled, false);
@@ -159,6 +265,29 @@ test("profile settings persist only boolean ordinary resident switches", () => {
   }
 });
 
+test("profile settings persist boolean cyclic story auto submit switch", () => {
+  assert.equal(
+    mergeProfileSettings({}, { autoSubmitCyclicStoryOrders: true })
+      .autoSubmitCyclicStoryOrders,
+    true,
+  );
+  assert.equal(
+    normalizeProfileSettings({}).autoSubmitCyclicStoryOrders,
+    false,
+  );
+  assert.equal(
+    PROFILE_SETTING_INPUT_KEYS.includes("autoSubmitCyclicStoryOrders"),
+    true,
+  );
+  assert.throws(
+    () => mergeProfileSettings({}, { autoSubmitCyclicStoryOrders: "true" }),
+    (err) => (
+      err.code === "INVALID_PROFILE_SETTINGS"
+      && err.statusCode === 400
+    ),
+  );
+});
+
 test("profile settings accept non-negative safe pearl hire item reserves", () => {
   for (const value of [0, 6, 20, 100, Number.MAX_SAFE_INTEGER]) {
     assert.equal(mergeProfileSettings({}, { pearlHireItemReserveCount: value }).pearlHireItemReserveCount, value);
@@ -241,6 +370,8 @@ test("profile store encrypts sensitive fields and lists profiles without secrets
         settings: {
           autoSubmitOrdinaryResidentOrdersForLevelUp: false,
           autoSubmitOrdinaryResidentOrders: false,
+          autoSubmitCyclicStoryOrders: false,
+          experienceGuardThresholdPercent: 0.5,
           flowerRackTargetArtId: null,
           materialShopMidnightRefreshEnabled: false,
           materialShopRefreshWindowStart: "23:50",
@@ -248,6 +379,7 @@ test("profile store encrypts sensitive fields and lists profiles without secrets
           pearlHireItemReserveCount: 100,
           teamOrderTriggerProtectionEnabled: true,
           teamOrderPaidRenewProtectionEnabled: true,
+          teamOrderGuardMultiplier: 2,
         },
         createdAt: "2026-06-29T08:00:00.000Z",
         updatedAt: "2026-06-29T08:00:00.000Z",
@@ -269,6 +401,44 @@ test("profile store encrypts sensitive fields and lists profiles without secrets
     });
   }
   finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("profile store decrypts only explicitly requested version-query credential fields", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-profile-version-fields-"));
+  const unprotected = [];
+  try {
+    const store = createProfileStore({
+      accountsDir: dir,
+      protect: (value) => `p:${value}`,
+      unprotect: (value) => {
+        unprotected.push(value);
+        return value.slice(2);
+      },
+    });
+    await store.importProfile({
+      id: "main",
+      credentials: {
+        CTOKEN: "ct",
+        PC_USER_ID: "2088",
+        PC_TOKEN: "pc",
+        BABI_TOKEN: "babi",
+        OPEN_ID: "open",
+      },
+    });
+    unprotected.length = 0;
+
+    assert.deepEqual(
+      await store.loadProfileCredentialFields("main", ["CTOKEN", "PC_USER_ID", "PC_TOKEN"]),
+      { CTOKEN: "ct", PC_USER_ID: "2088", PC_TOKEN: "pc" },
+    );
+    assert.deepEqual(unprotected.sort(), ["p:ct", "p:pc"]);
+    await assert.rejects(
+      store.loadProfileCredentialFields("main", ["COOKIE"]),
+      (error) => error.code === "UNSUPPORTED_CREDENTIAL_FIELD",
+    );
+  } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -298,6 +468,8 @@ test("profile store persists level-up ordinary resident order auto-submit settin
     assert.deepEqual(await store.getProfileSettings("main"), {
       autoSubmitOrdinaryResidentOrdersForLevelUp: false,
       autoSubmitOrdinaryResidentOrders: false,
+      autoSubmitCyclicStoryOrders: false,
+      experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
       materialShopMidnightRefreshEnabled: false,
       materialShopRefreshWindowStart: "23:50",
@@ -305,6 +477,7 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       pearlHireItemReserveCount: 100,
       teamOrderTriggerProtectionEnabled: true,
       teamOrderPaidRenewProtectionEnabled: true,
+      teamOrderGuardMultiplier: 2,
     });
 
     const updated = await store.updateProfileSettings("main", {
@@ -314,6 +487,8 @@ test("profile store persists level-up ordinary resident order auto-submit settin
     assert.deepEqual(updated.settings, {
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
+      autoSubmitCyclicStoryOrders: false,
+      experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
       materialShopMidnightRefreshEnabled: false,
       materialShopRefreshWindowStart: "23:50",
@@ -321,10 +496,13 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       pearlHireItemReserveCount: 100,
       teamOrderTriggerProtectionEnabled: true,
       teamOrderPaidRenewProtectionEnabled: true,
+      teamOrderGuardMultiplier: 2,
     });
     assert.deepEqual(await store.getProfileSettings("main"), {
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
+      autoSubmitCyclicStoryOrders: false,
+      experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
       materialShopMidnightRefreshEnabled: false,
       materialShopRefreshWindowStart: "23:50",
@@ -332,6 +510,7 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       pearlHireItemReserveCount: 100,
       teamOrderTriggerProtectionEnabled: true,
       teamOrderPaidRenewProtectionEnabled: true,
+      teamOrderGuardMultiplier: 2,
     });
     assert.equal((await store.listProfiles())[0].settings.autoSubmitOrdinaryResidentOrdersForLevelUp, true);
 
@@ -341,6 +520,8 @@ test("profile store persists level-up ordinary resident order auto-submit settin
     assert.deepEqual(legacyUpdated.settings, {
       autoSubmitOrdinaryResidentOrdersForLevelUp: false,
       autoSubmitOrdinaryResidentOrders: false,
+      autoSubmitCyclicStoryOrders: false,
+      experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
       materialShopMidnightRefreshEnabled: false,
       materialShopRefreshWindowStart: "23:50",
@@ -348,6 +529,7 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       pearlHireItemReserveCount: 100,
       teamOrderTriggerProtectionEnabled: true,
       teamOrderPaidRenewProtectionEnabled: true,
+      teamOrderGuardMultiplier: 2,
     });
   }
   finally {

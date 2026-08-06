@@ -253,9 +253,131 @@ test("system server rejects invalid Host before API, artifact, and static dispat
       assert.equal(rsp.status, 403);
       assert.doesNotMatch(rsp.body, /artifact-secret|public-safe/);
     }
+    const publicIp = await rawGet(server.port, "/api/health", { host: `8.8.8.8:${server.port}` });
+    assert.equal(publicIp.status, 403);
+    const lan = await rawGet(server.port, "/api/health", { host: `192.168.1.50:${server.port}` });
+    assert.equal(lan.status, 200);
+    assert.equal(server.host, "0.0.0.0");
     const legal = await fetch(`${base}/artifacts/main/garden-status.json`);
     assert.equal(legal.status, 200);
     assert.equal(await legal.text(), "artifact-secret");
+  } finally {
+    await server.close().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("system server allows a whitelisted CGN host and rejects others", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-allowed-hosts-"));
+  const publicDir = path.join(dir, "public");
+  const runtimeDir = path.join(dir, "runtime");
+  const runner = {
+    snapshot: async () => ({ activeTasks: [], activeByProfile: {}, runningCount: 0, legacyProcesses: [] }),
+    runtime: async () => ({ activeTasks: [], activeByProfile: {}, runningCount: 0, legacyProcesses: [] }),
+    stop: async () => ({ stopped: false }),
+  };
+  await mkdir(path.join(runtimeDir, "status", "main"), { recursive: true });
+  await mkdir(publicDir, { recursive: true });
+  await writeFile(path.join(publicDir, "index.html"), "public-safe", "utf8");
+  const server = createSystemServer({
+    rootDir: dir,
+    runtimeDir,
+    publicDir,
+    runner,
+    localRequestToken: "test-local-token",
+    allowedHosts: ["100.110.1.2"],
+  });
+  await server.listen(0);
+  try {
+    const cgn = await rawGet(server.port, "/api/health", { host: `100.110.1.2:${server.port}` });
+    assert.equal(cgn.status, 200);
+    const other = await rawGet(server.port, "/api/health", { host: `100.110.1.3:${server.port}` });
+    assert.equal(other.status, 403);
+  } finally {
+    await server.close().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("system API saves allowed hosts and applies them without a restart", async () => {
+  const fixture = await createGuardedServerFixture({ localRequestToken: "test-local-token" });
+  const port = Number(new URL(fixture.base).port);
+  try {
+    const denied = await rawGet(port, "/api/health", { host: `100.110.1.2:${port}` });
+    assert.equal(denied.status, 403);
+
+    const saved = await postJsonResponse(`${fixture.base}/api/system/settings`, { allowedHosts: ["100.110.1.2"] });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.json, { allowedHosts: ["100.110.1.2"] });
+
+    const allowed = await rawGet(port, "/api/health", { host: `100.110.1.2:${port}` });
+    assert.equal(allowed.status, 200);
+    const other = await rawGet(port, "/api/health", { host: `100.110.1.3:${port}` });
+    assert.equal(other.status, 403);
+
+    const current = await (await fetch(`${fixture.base}/api/system/settings`)).json();
+    assert.deepEqual(current, { allowedHosts: ["100.110.1.2"] });
+
+    const persisted = JSON.parse(
+      await fsPromises.readFile(path.join(fixture.runtimeDir, "settings", "system.json"), "utf8"),
+    );
+    assert.deepEqual(persisted, { allowedHosts: ["100.110.1.2"] });
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("system API rejects invalid allowed hosts with 400 and does not persist them", async () => {
+  const fixture = await createGuardedServerFixture({ localRequestToken: "test-local-token" });
+  try {
+    const outOfRange = await postJsonResponse(`${fixture.base}/api/system/settings`, { allowedHosts: ["999.999.1.1"] });
+    assert.equal(outOfRange.status, 400);
+    assert.equal(outOfRange.json.error, "INVALID_SYSTEM_SETTINGS");
+
+    const notArray = await postJsonResponse(`${fixture.base}/api/system/settings`, { allowedHosts: "100.66.1.2" });
+    assert.equal(notArray.status, 400);
+
+    const badFormat = await postJsonResponse(`${fixture.base}/api/system/settings`, { allowedHosts: ["http://evil.example"] });
+    assert.equal(badFormat.status, 400);
+
+    const settingsPath = path.join(fixture.runtimeDir, "settings", "system.json");
+    const persisted = await fsPromises.readFile(settingsPath, "utf8").then(() => true).catch(() => false);
+    assert.equal(persisted, false);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("system server loads persisted allowed hosts at startup", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-load-settings-"));
+  const publicDir = path.join(dir, "public");
+  const runtimeDir = path.join(dir, "runtime");
+  const runner = {
+    snapshot: async () => ({ activeTasks: [], activeByProfile: {}, runningCount: 0, legacyProcesses: [] }),
+    runtime: async () => ({ activeTasks: [], activeByProfile: {}, runningCount: 0, legacyProcesses: [] }),
+    stop: async () => ({ stopped: false }),
+  };
+  await mkdir(path.join(runtimeDir, "settings"), { recursive: true });
+  await mkdir(publicDir, { recursive: true });
+  await writeFile(path.join(publicDir, "index.html"), "public-safe", "utf8");
+  await writeFile(
+    path.join(runtimeDir, "settings", "system.json"),
+    JSON.stringify({ allowedHosts: ["100.110.1.2"] }),
+    "utf8",
+  );
+  const server = createSystemServer({
+    rootDir: dir,
+    runtimeDir,
+    publicDir,
+    runner,
+    localRequestToken: "test-local-token",
+  });
+  await server.listen(0);
+  try {
+    const allowed = await rawGet(server.port, "/api/health", { host: `100.110.1.2:${server.port}` });
+    assert.equal(allowed.status, 200);
+    const other = await rawGet(server.port, "/api/health", { host: `100.110.1.3:${server.port}` });
+    assert.equal(other.status, 403);
   } finally {
     await server.close().catch(() => {});
     await rm(dir, { recursive: true, force: true });
@@ -396,6 +518,8 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
       assert.deepEqual(defaultSettings.settings, {
         autoSubmitOrdinaryResidentOrdersForLevelUp: false,
         autoSubmitOrdinaryResidentOrders: false,
+        autoSubmitCyclicStoryOrders: false,
+        experienceGuardThresholdPercent: 0.5,
         flowerRackTargetArtId: null,
         materialShopMidnightRefreshEnabled: false,
         materialShopRefreshWindowStart: "23:50",
@@ -403,10 +527,12 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
         pearlHireItemReserveCount: 100,
         teamOrderTriggerProtectionEnabled: true,
         teamOrderPaidRenewProtectionEnabled: true,
+        teamOrderGuardMultiplier: 2,
       });
 
       const savedSettings = await postJson(`${base}/api/profiles/2088/settings/`, {
         autoSubmitOrdinaryResidentOrdersForLevelUp: true,
+        experienceGuardThresholdPercent: 0.37,
         flowerRackTargetArtId: null,
         materialShopMidnightRefreshEnabled: true,
         materialShopRefreshWindowStart: "23:40",
@@ -419,6 +545,8 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
       assert.deepEqual(savedSettings.settings, {
         autoSubmitOrdinaryResidentOrdersForLevelUp: true,
         autoSubmitOrdinaryResidentOrders: true,
+        autoSubmitCyclicStoryOrders: false,
+        experienceGuardThresholdPercent: 0.37,
         flowerRackTargetArtId: null,
         materialShopMidnightRefreshEnabled: true,
         materialShopRefreshWindowStart: "23:40",
@@ -426,8 +554,10 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
         pearlHireItemReserveCount: 20,
         teamOrderTriggerProtectionEnabled: false,
         teamOrderPaidRenewProtectionEnabled: true,
+        teamOrderGuardMultiplier: 2,
       });
       assert.equal(savedSettings.settings.teamOrderTriggerProtectionEnabled, false);
+      assert.equal(savedSettings.settings.experienceGuardThresholdPercent, 0.37);
 
       const flowerSettings = await postJson(`${base}/api/profiles/2088/settings/`, {
         flowerRackTargetArtId: 305101,
@@ -513,6 +643,47 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
         (await profileStore.getProfileSettings("2088"))
           .autoSubmitOrdinaryResidentOrdersForLevelUp,
         false,
+      );
+
+      const cyclicStorySettings = await postJsonResponse(
+        `${base}/api/profiles/2088/settings/`,
+        { autoSubmitCyclicStoryOrders: true },
+      );
+      assert.equal(cyclicStorySettings.status, 200);
+      assert.equal(
+        cyclicStorySettings.json.settings.autoSubmitCyclicStoryOrders,
+        true,
+      );
+      assert.equal(
+        (await profileStore.getProfileSettings("2088"))
+          .autoSubmitCyclicStoryOrders,
+        true,
+      );
+
+      const invalidCyclicStorySwitch = await postJsonResponse(
+        `${base}/api/profiles/2088/settings/`,
+        { autoSubmitCyclicStoryOrders: "true" },
+      );
+      assert.equal(invalidCyclicStorySwitch.status, 400);
+      assert.equal(
+        (await profileStore.getProfileSettings("2088"))
+          .autoSubmitCyclicStoryOrders,
+        true,
+      );
+
+      const invalidExperienceGuardThreshold = await postJsonResponse(
+        `${base}/api/profiles/2088/settings/`,
+        { experienceGuardThresholdPercent: 0.001 },
+      );
+      assert.equal(invalidExperienceGuardThreshold.status, 400);
+      assert.equal(
+        invalidExperienceGuardThreshold.json.error,
+        "INVALID_PROFILE_SETTINGS",
+      );
+      assert.equal(
+        (await profileStore.getProfileSettings("2088"))
+          .experienceGuardThresholdPercent,
+        0.37,
       );
 
       const unknownSettings = await postJsonResponse(
@@ -1367,6 +1538,70 @@ test("system API validate reports missing server only after a successful orders 
   }
 });
 
+test("game version API is cache-only on GET, checks the selected profile on POST, and starts the scheduler", async () => {
+  const checkedProfiles = [];
+  let schedulerStarts = 0;
+  let schedulerStops = 0;
+  const fixture = await createGuardedServerFixture({
+    localRequestToken: "test-local-token",
+    gameVersionService: {
+      getStatus: async () => ({ localVersion: "391.0.17", remoteVersion: "392.0.1", comparison: "newer" }),
+      check: async (profileId) => {
+        checkedProfiles.push(profileId);
+        return { localVersion: "391.0.17", remoteVersion: "392.0.1", comparison: "newer" };
+      },
+    },
+    gameVersionScheduler: {
+      start() { schedulerStarts += 1; },
+      stop() { schedulerStops += 1; },
+      getStatus: () => ({ running: true, nextCheckAt: "2026-08-03T07:00:00.000Z", hours: [3, 15] }),
+    },
+  });
+  try {
+    assert.equal(schedulerStarts, 1);
+    const status = await (await fetch(`${fixture.base}/api/system/game-version`)).json();
+    assert.equal(status.localVersion, "391.0.17");
+    assert.equal(status.remoteVersion, "392.0.1");
+    assert.deepEqual(status.schedule.hours, [3, 15]);
+    assert.deepEqual(checkedProfiles, []);
+
+    const checked = await postJsonResponse(
+      `${fixture.base}/api/system/game-version/check`,
+      { profileId: "main" },
+    );
+    assert.equal(checked.status, 200);
+    assert.equal(checked.json.comparison, "newer");
+    assert.deepEqual(checkedProfiles, ["main"]);
+    assert.deepEqual(fixture.stopCalls, []);
+  } finally {
+    await fixture.close();
+  }
+  assert.equal(schedulerStops, 1);
+});
+
+test("game version POST rejects an invalid profile id before invoking the service", async () => {
+  const checkedProfiles = [];
+  const fixture = await createGuardedServerFixture({
+    localRequestToken: "test-local-token",
+    gameVersionService: {
+      getStatus: async () => ({}),
+      check: async (profileId) => { checkedProfiles.push(profileId); return {}; },
+    },
+    gameVersionScheduler: { start() {}, stop() {}, getStatus: () => ({}) },
+  });
+  try {
+    const response = await postJsonResponse(
+      `${fixture.base}/api/system/game-version/check`,
+      { profileId: "bad/id" },
+    );
+    assert.equal(response.status, 400);
+    assert.equal(response.json.error, "INVALID_PROFILE_ID");
+    assert.deepEqual(checkedProfiles, []);
+  } finally {
+    await fixture.close();
+  }
+});
+
 async function createGuardedServerFixture(options = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-guarded-server-"));
   const runtimeDir = path.join(dir, "runtime");
@@ -1391,6 +1626,8 @@ async function createGuardedServerFixture(options = {}) {
     runtimeDir,
     profileStore,
     runner,
+    gameVersionService: options.gameVersionService,
+    gameVersionScheduler: options.gameVersionScheduler,
     localRequestToken: options.localRequestToken,
     legacyMigrator: {
       inspect: async () => ({ complete: false }),

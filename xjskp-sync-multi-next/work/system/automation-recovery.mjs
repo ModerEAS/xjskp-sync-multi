@@ -33,6 +33,10 @@ export function createDesiredRunStore(options = {}) {
   const fs = options.fs || fsp;
   const now = options.now || (() => new Date());
   const dir = options.dir || path.join(runtimeDir, "system", "desired-runs");
+  const retryDelayMs = Math.max(0, Math.floor(Number(options.retryDelayMs ?? 50)));
+  const maxWriteAttempts = Math.max(1, Math.floor(Number(options.maxWriteAttempts ?? 8)));
+  const waitFn = options.waitFn || delay;
+  const writeQueues = new Map();
 
   function filePath(profileId) {
     const id = normalizeProfileId(profileId);
@@ -72,6 +76,19 @@ export function createDesiredRunStore(options = {}) {
 
   async function write(profileId, patch = {}) {
     const id = normalizeProfileId(profileId);
+    const previousWrite = writeQueues.get(id) || Promise.resolve();
+    let tracked;
+    const current = previousWrite
+      .catch(() => {})
+      .then(() => writeUnlocked(id, patch));
+    tracked = current.finally(() => {
+      if (writeQueues.get(id) === tracked) writeQueues.delete(id);
+    });
+    writeQueues.set(id, tracked);
+    return await tracked;
+  }
+
+  async function writeUnlocked(id, patch) {
     const previous = await read(id);
     const record = normalizeRecord({
       ...(previous || {}),
@@ -85,8 +102,20 @@ export function createDesiredRunStore(options = {}) {
     const target = filePath(id);
     const temp = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
     await fs.writeFile(temp, `${JSON.stringify(record, null, 2)}\n`, "utf8");
-    await fs.rename(temp, target);
-    return record;
+    try {
+      for (let attempt = 1; attempt <= maxWriteAttempts; attempt++) {
+        try {
+          await fs.rename(temp, target);
+          return record;
+        } catch (err) {
+          if (!isRetryableWindowsRenameError(err) || attempt >= maxWriteAttempts) throw err;
+          await waitFn(retryDelayMs * attempt);
+        }
+      }
+      return record;
+    } finally {
+      await fs.rm(temp, { force: true }).catch(() => {});
+    }
   }
 
   return {
@@ -96,6 +125,14 @@ export function createDesiredRunStore(options = {}) {
     list,
     write,
   };
+}
+
+function isRetryableWindowsRenameError(error) {
+  return ["EPERM", "EBUSY", "EACCES"].includes(error?.code);
+}
+
+function delay(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
 function normalizeRecord(value) {

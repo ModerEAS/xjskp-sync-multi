@@ -1290,10 +1290,7 @@ export function createTeamOrderRunner(deps = {}) {
 
       const responseError = requested.kind === "response"
         && requested.response?.errMsg
-          ? safeErrorSummary({
-              message: requested.response.errMsg,
-              code: requested.response.dsName || undefined,
-            })
+          ? safeServerErrorSummary(requested.response)
           : null;
       const requestError = requested.kind === "error"
         ? safeErrorSummary(requested.error)
@@ -1397,10 +1394,7 @@ export function createTeamOrderRunner(deps = {}) {
           status: "server-rejected",
           reason: "paid-renew-server-rejected",
           description: "服务端拒绝付费续开，已停止且不会重试",
-          error: safeErrorSummary({
-            message: response.errMsg,
-            code: response.dsName || undefined,
-          }),
+          error: safeServerErrorSummary(response),
           costItemId: cost.itemId,
           costAmount: cost.amount,
           remainingNumBefore: remainingNum,
@@ -2002,10 +1996,7 @@ export function createTeamOrderRunner(deps = {}) {
         if (isAlreadyReceivedMessage(response.errMsg)) {
           return confirmSettlementTruth(
             before,
-            {
-              message: response.errMsg,
-              code: response.dsName || undefined,
-            },
+            safeServerErrorSummary(response),
             true,
           );
         }
@@ -2013,10 +2004,7 @@ export function createTeamOrderRunner(deps = {}) {
           action: "failure",
           status: "server-rejected",
           reason: "settle",
-          error: safeErrorSummary({
-            message: response.errMsg,
-            code: response.dsName || undefined,
-          }),
+          error: safeServerErrorSummary(response),
           ...eventFields(before),
         });
         return { kind: "failed", reason: "server-rejected" };

@@ -14,12 +14,14 @@ const ROOT_FILES = [
   "启动系统.cmd",
   "停止系统.cmd",
   "重置账号凭据.cmd",
+  "查询最新游戏版本.cmd",
   "打包绿色版.cmd",
 ];
 
 const WORK_FILES = [
   "automation-stop.mjs",
   "cyclic-note-state.mjs",
+  "cyclic-story-state.mjs",
   "experience-settlement.mjs",
   "extract-flower-names.mjs",
   "flower-level-config.mjs",
@@ -33,9 +35,11 @@ const WORK_FILES = [
   "loop-interval.mjs",
   "main-task-state.mjs",
   "material-shop-state.mjs",
+  "official-game-info.mjs",
   "order-state.mjs",
   "pearl-state.mjs",
   "package-system.ps1",
+  "query-official-game-version.mjs",
   "reset-system-accounts.ps1",
   "run-auto-plant.ps1",
   "run-history.mjs",

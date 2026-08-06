@@ -17,11 +17,34 @@
         <span class="meta-pill">端口 <strong id="servicePort">-</strong></span>
         <span class="meta-pill">服务 PID <strong id="servicePid">-</strong></span>
         <span class="meta-pill">刷新 <strong id="refreshTime">-</strong></span>
-        <span class="meta-pill" id="lockState">运行锁 -</span>
+        <span class="meta-pill">运行锁 <strong id="lockState">-</strong></span>
+        <span id="gameVersionMeta" class="meta-pill game-version-meta" data-state="unknown" title="官方版本尚未检查">
+          运行版 <strong id="localGameVersion">-</strong>
+          <span class="version-divider">/</span>
+          最新版 <strong id="remoteGameVersion">-</strong>
+        </span>
+        <button id="remoteAccessButton" title="配置节点小宝等远程访问地址">远程访问设置</button>
         <button id="refreshButton" title="重新读取账号、任务和监控状态">刷新</button>
         <button id="closeSystemButton" class="danger">关闭系统</button>
       </div>
     </header>
+
+    <section id="remoteAccessPanel" class="remote-access-panel" hidden>
+      <div class="remote-access-heading">
+        <div>
+          <h2>远程访问设置</h2>
+          <p>默认仅本机可访问控制台。配置节点小宝等内网穿透的访问地址后，可通过对应 IP 访问；不配置则节点小宝转发一律拒绝。</p>
+        </div>
+      </div>
+      <label class="remote-access-field">
+        允许的访问地址（逗号分隔）
+        <textarea id="allowedHostsInput" rows="3" spellcheck="false" placeholder="例如：100.66.1.2"></textarea>
+      </label>
+      <div class="remote-access-actions">
+        <button id="saveAllowedHostsButton" class="primary">保存</button>
+        <span class="hint">保存后立即生效，无需重启系统。</span>
+      </div>
+    </section>
 
     <section id="legacyBanner" class="legacy-banner" hidden>
       <div>
@@ -49,10 +72,22 @@
             <span id="wizardBadge" class="status-badge neutral">检查中</span>
             <div>
               <h3 id="wizardTitle">正在检查账号凭据</h3>
-              <p id="wizardText">控制台会优先检查绿色包账号；若发现旧 work/game-secrets.json，会引导一键迁移。</p>
+              <p id="wizardText">
+                <span id="wizardCopyLoading">控制台会优先检查绿色包账号；若发现旧 work/game-secrets.json，会引导一键迁移。</span>
+                <span id="wizardCopyMissing" hidden>粘贴 cURL / HAR / 请求头，或手动补齐 CTOKEN、PC_USER_ID、PC_TOKEN、BABI_TOKEN、OPEN_ID。</span>
+                <span id="wizardCopyInvalid" hidden><span id="wizardValidationError"></span></span>
+                <span id="wizardCopyReadyValidated" hidden>凭据完整，已验证 <span id="wizardValidatedAt">-</span>。建议先查订单，再启动循环。</span>
+                <span id="wizardCopyReadyUnvalidated" hidden>凭据完整。建议先点击“验证账号”执行一次只读订单查询。</span>
+                <span id="wizardCopyLegacyFound" hidden>已在旧 work/game-secrets.json 中发现完整凭据，可迁移为绿色包账号：<span id="wizardMigrationProfileId">旧账号</span>。</span>
+                <span id="wizardCopyProfileMissing" hidden>账号档案存在，但凭据不完整。可重新导入，或先迁移旧凭据。</span>
+                <span id="wizardCopyLegacyIncomplete" hidden>检测到旧 game-secrets.json，但字段不完整，请重新粘贴请求凭据。</span>
+              </p>
             </div>
           </div>
-          <div id="wizardMissing" class="missing-fields" hidden></div>
+          <div id="wizardMissing" class="missing-fields" hidden>
+            <strong>缺少字段</strong>
+            <div id="wizardMissingItems" class="missing-field-items"></div>
+          </div>
           <div class="wizard-actions">
             <button id="migrateLegacyButton" class="primary">一键迁移旧账号</button>
             <button id="validateProfileButton">验证账号</button>
@@ -62,9 +97,12 @@
 
         <div class="profile-toolbar">
           <p class="eyebrow">ACCOUNTS</p>
-          <span id="profileCount">0 个账号</span>
+          <span id="profileCount"><span id="profileCountValue">0</span> 个账号</span>
         </div>
-        <div id="profiles" class="profile-list"></div>
+        <div id="profiles" class="profile-list">
+          <div id="profilesEmpty" class="empty-state">暂无绿色包账号。可迁移旧凭据，或粘贴 cURL / HAR / 请求头导入。</div>
+          <div id="profileItems" class="profile-items"></div>
+        </div>
         <div class="account-actions">
           <button id="resetCredentialsButton">重置当前账号凭据</button>
         </div>
@@ -77,7 +115,7 @@
             <div>
               <h2>任务控制</h2>
             </div>
-            <span id="selectedProfileLabel" class="profile-chip">未选择账号</span>
+            <span class="profile-chip"><span id="selectedProfileLabel">未选择账号</span><span id="selectedProfileIdWrap" hidden> (<span id="selectedProfileIdValue"></span>)</span></span>
           </div>
 
           <div class="task-grid">
@@ -104,10 +142,19 @@
             <button id="stopButton">停止任务</button>
             <button id="onceButton">执行一轮</button>
             <button id="ordersButton">只查订单</button>
+            <button id="checkGameVersionButton" disabled title="请先选择账号">检查游戏官方版本</button>
           </div>
 
-          <div id="accountLevelSummary" class="account-level-summary"></div>
-          <div id="artifactLinks" class="artifact-links task-artifact-links"></div>
+          <div id="accountLevelSummary" class="account-level-summary">
+            <span id="accountServerSummary" class="account-summary-chip">区服 <strong id="accountServerSummaryValue">-</strong></span>
+            <span id="accountLevelValueSummary" class="account-summary-chip">等级 <strong id="accountLevelValueSummaryValue">-</strong></span>
+            <span id="accountExperienceSummary" class="account-summary-chip">经验 <strong id="accountExperienceSummaryValue">-</strong></span>
+          </div>
+          <div id="artifactLinks" class="artifact-links task-artifact-links" hidden>
+            <a id="artifactStatusPageLink" target="_blank" rel="noreferrer">状态页</a>
+            <a id="artifactStatusJsonLink" target="_blank" rel="noreferrer">状态 JSON</a>
+            <a id="artifactOrderJsonLink" target="_blank" rel="noreferrer">订单 JSON</a>
+          </div>
         </section>
 
         <aside class="panel summary-panel">
@@ -115,7 +162,7 @@
             <div>
               <h2>状态摘要</h2>
             </div>
-            <span id="statusAge" class="status-dot muted">暂无状态</span>
+            <span id="statusAge" class="status-dot muted"><span id="statusAgeLabel">暂无状态</span> <span id="statusAgeValue"></span></span>
           </div>
 
           <div class="summary-columns">
@@ -141,12 +188,25 @@
 
             <section class="summary-section resource-section">
               <h3>资源</h3>
-              <div id="resourceGrid" class="resource-grid"></div>
+              <div id="resourceGrid" class="resource-grid">
+                <div class="metric"><span>金币</span><strong id="resourceGoldValue">-</strong></div>
+                <div class="metric"><span>珍珠</span><strong id="resourcePearlValue">-</strong></div>
+                <div class="metric"><span>花坊币</span><strong id="resourceFlowerShopCoinValue">-</strong></div>
+                <div class="metric"><span>丝绸</span><strong id="resourceSatinSilkValue">-</strong></div>
+                <div class="metric"><span>建材</span><strong id="resourceBuildingMaterialValue">-</strong></div>
+                <div class="metric"><span>元宝</span><strong id="resourceYuanbaoValue">-</strong></div>
+                <div class="metric"><span>雇佣卡</span><strong id="resourceHireItemCountValue">-</strong></div>
+              </div>
             </section>
 
             <section class="summary-section risk-section risk">
               <h3>风险</h3>
-              <div id="riskGrid" class="risk-grid"></div>
+              <div id="riskGrid" class="risk-grid">
+                <div id="riskErrorsMetric" class="metric"><span>错误数</span><strong id="riskErrorsValue">0</strong></div>
+                <div id="riskStatusMetric" class="metric"><span>状态</span><strong id="riskStatusValue">暂无状态</strong></div>
+                <div id="riskLoginMetric" class="metric"><span>登录态</span><strong id="riskLoginValue">待验证</strong></div>
+                <div id="riskCredentialsMetric" class="metric"><span>凭据</span><strong id="riskCredentialsValue">不完整</strong></div>
+              </div>
             </section>
           </div>
         </aside>
@@ -157,15 +217,19 @@
         <div>
           <h2>自动化监控</h2>
           <div id="queueTabs" class="queue-tabs" role="tablist" aria-label="自动化监控分类">
-            <button type="button" class="active" data-queue-tab="common" role="tab" aria-selected="true">常用</button>
-            <button type="button" data-queue-tab="secondary" role="tab" aria-selected="false">不常用</button>
-            <button type="button" data-queue-tab="team-orders" role="tab" aria-selected="false">组团订单</button>
+            <button id="queueTabCommon" type="button" class="active" data-queue-tab="common" role="tab" aria-selected="true">常用</button>
+            <button id="queueTabSecondary" type="button" data-queue-tab="secondary" role="tab" aria-selected="false">不常用</button>
+            <button id="queueTabActivities" type="button" data-queue-tab="activities" role="tab" aria-selected="false">莳花纪闻</button>
+            <button id="queueTabTeamOrders" type="button" data-queue-tab="team-orders" role="tab" aria-selected="false">组团订单</button>
           </div>
         </div>
-        <span id="cycleLine">周期 - / 步骤 -</span>
+        <span id="cycleLine"><span>周期 </span><strong id="queueCycleValue">-</strong><span> / 步骤 </span><strong id="queueStepValue">-</strong></span>
       </div>
 
-      <div id="automationStopBanner" class="automation-stop-banner" hidden></div>
+      <div id="automationStopBanner" class="automation-stop-banner" hidden>
+        <strong id="automationStopTitle"></strong>
+        <span id="automationStopMessage"></span>
+      </div>
       <div id="queueMatrix" class="queue-matrix"></div>
       <section id="teamOrderPanel" class="team-order-console" aria-labelledby="teamOrderTitle" hidden>
         <div class="team-order-heading">
@@ -173,7 +237,7 @@
             <h3 id="teamOrderTitle">组团订单挑战</h3>
             <p>仅显示最近 7 天的完成记录，硬盘归档与日志保持不变</p>
           </div>
-          <span id="teamOrderPageText">最近 7 天 · 0 条</span>
+          <span id="teamOrderPageText"></span>
         </div>
         <div id="teamOrderProtectionControl" class="team-order-protection-control"></div>
         <div id="teamOrderArchiveList" class="team-order-archive-list"></div>

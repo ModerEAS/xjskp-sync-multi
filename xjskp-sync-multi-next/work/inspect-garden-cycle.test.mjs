@@ -1,4 +1,4 @@
-﻿import assert from "node:assert/strict";
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,9 +11,14 @@ import {
   loadCyclicNoteConfig,
 } from "./cyclic-note-state.mjs";
 import {
+  CYCLIC_STORY_ACTIVITY_TYPE,
+  loadCyclicStoryConfig,
+} from "./cyclic-story-state.mjs";
+import {
   RESIDENT_ORDER_MAIN_TASK_TYPES,
   loadMainTaskConfig,
 } from "./main-task-state.mjs";
+import { createFlowerLevelConfig } from "./flower-level-config.mjs";
 
 const EXPECTED_DEFAULT_RACK_ART_ID = 301722;
 const EXPECTED_DEFAULT_RACK_VASE_ID = 3017;
@@ -107,6 +112,53 @@ test("runtime pearl reserve settings normalize only numeric non-negative safe in
     normalizeProfileAutomationSettings({ pearlHireItemReserveCount: Number.MAX_SAFE_INTEGER }).pearlHireItemReserveCount,
     Number.MAX_SAFE_INTEGER,
   );
+});
+
+test("runtime profile settings normalize the cyclic story auto submit switch", async () => {
+  const { normalizeProfileAutomationSettings } = await import(
+    `./inspect-garden-dryrun.mjs?cyclic-story-settings-normalize=${Date.now()}`
+  );
+  assert.equal(
+    normalizeProfileAutomationSettings({}).autoSubmitCyclicStoryOrders,
+    false,
+  );
+  assert.equal(
+    normalizeProfileAutomationSettings({ autoSubmitCyclicStoryOrders: true })
+      .autoSubmitCyclicStoryOrders,
+    true,
+  );
+  assert.equal(
+    normalizeProfileAutomationSettings({ autoSubmitCyclicStoryOrders: "true" })
+      .autoSubmitCyclicStoryOrders,
+    false,
+  );
+});
+
+test("runtime cyclic story auto submit setting reads the persisted profile switch", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "cyclic-story-auto-submit-setting-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  process.env.PROFILE_SETTINGS_PATH = settingsPath;
+  try {
+    const { getCyclicStoryAutoSubmitSetting } = await import(
+      `./inspect-garden-dryrun.mjs?cyclic-story-setting-helper=${Date.now()}`
+    );
+    fs.writeFileSync(settingsPath, JSON.stringify({ autoSubmitCyclicStoryOrders: false }), "utf8");
+    assert.deepEqual(getCyclicStoryAutoSubmitSetting(), {
+      enabled: false,
+      reason: "auto-submit-disabled-by-profile-setting",
+      source: "profile-setting",
+    });
+    fs.writeFileSync(settingsPath, JSON.stringify({ autoSubmitCyclicStoryOrders: true }), "utf8");
+    assert.deepEqual(getCyclicStoryAutoSubmitSetting(), {
+      enabled: true,
+      reason: null,
+      source: "profile-setting",
+    });
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
 });
 
 test("runtime team-order protections reload the current profile settings without restart", async () => {
@@ -272,6 +324,35 @@ test("team-order checkpoint passes the live paid-renew protection reader into th
   );
 });
 
+test("runtime experience guard settings preserve the account percentage contract", async () => {
+  const { normalizeProfileAutomationSettings } = await import(
+    `./inspect-garden-dryrun.mjs?experience-profile-settings-normalization=${Date.now()}`
+  );
+
+  assert.equal(
+    normalizeProfileAutomationSettings({}).experienceGuardThresholdPercent,
+    0.5,
+  );
+  assert.equal(
+    normalizeProfileAutomationSettings({ experienceGuardThresholdPercent: 0.01 })
+      .experienceGuardThresholdPercent,
+    0.01,
+  );
+  assert.equal(
+    normalizeProfileAutomationSettings({ experienceGuardThresholdPercent: 0 })
+      .experienceGuardThresholdPercent,
+    0,
+  );
+  for (const value of ["0.50", 0.001, 1.234, Number.POSITIVE_INFINITY]) {
+    assert.equal(
+      normalizeProfileAutomationSettings({ experienceGuardThresholdPercent: value })
+        .experienceGuardThresholdPercent,
+      0.5,
+      String(value),
+    );
+  }
+});
+
 test("runtime material shop refresh settings load per profile and keep the hard cost ceiling", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "material-shop-runtime-settings-"));
   const settingsPath = path.join(outDir, "profile-settings.json");
@@ -316,6 +397,7 @@ test("team-order runtime applies persisted account history times two at the 49/9
   process.env.AUTO_HANDLE_TEAM_ORDERS = "1";
   fs.writeFileSync(settingsPath, JSON.stringify({
     teamOrderTriggerProtectionEnabled: false,
+    experienceGuardThresholdPercent: 1.25,
   }), "utf8");
 
   const teamOrderConfig = {
@@ -421,10 +503,13 @@ test("team-order runtime applies persisted account history times two at the 49/9
 
     assert.equal(capability.requiresExperienceTriggerDecision, true);
     assert.equal(capability.accountHistoricalMaxTeamExp, 5_000);
+    assert.equal(capability.thresholdPercent, 1.25);
+    assert.equal(capability.minimumRemainingExp, 132);
     assert.equal(decision.triggeringResidentOrderMaxExp, 500);
-    assert.equal(decision.minimumRemainingExp, 53);
+    assert.equal(decision.minimumRemainingExp, 132);
+    assert.equal(decision.minimumRemainingExp, capability.minimumRemainingExp);
     assert.equal(decision.teamOrderGuardExp, 10_000);
-    assert.equal(decision.requiredExperienceSpace, 10_553);
+    assert.equal(decision.requiredExperienceSpace, 10_632);
     assert.equal(decision.blocked, true);
     assert.equal(decision.forceTriggerProtectionEnabled, true);
     await historicalRuntime.flush();
@@ -499,6 +584,128 @@ test("team-order runtime applies persisted account history times two at the 49/9
       true,
     );
     await reservedRuntime.flush();
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("team-order runtime applies an injected custom guard multiplier", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "team-order-guard-multiplier-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const historyPath = path.join(outDir, "team-order-experience-history.json");
+  const oldEnv = { ...process.env };
+  process.env.PROFILE_SETTINGS_PATH = settingsPath;
+  process.env.PROFILE_ID = "p1";
+  process.env.AUTO_HANDLE_TEAM_ORDERS = "1";
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    teamOrderTriggerProtectionEnabled: false,
+    experienceGuardThresholdPercent: 1.25,
+  }), "utf8");
+
+  const teamOrderConfig = {
+    durationSeconds: 50,
+    maxOrderNum: 160,
+    refreshPerSecond: 4,
+    orders: new Map(Array.from({ length: 160 }, (_, index) => [
+      index + 1,
+      { orderNum: index + 1, flowerNum: 15 },
+    ])),
+  };
+  const experienceConfig = {
+    compatible: true,
+    reasons: [],
+    monthCardExpAdd: 0,
+    flowers: new Map([
+      [23001, { id: 23001, experience: 500 }],
+    ]),
+    flowerLevelExact: new Map(),
+    flowerLevelCfg: new Map(),
+    flowerArts: new Map(),
+    mainTasks: new Map(),
+    cyclicNotes: new Map(),
+    flowerAdvanceSkillById: new Map(),
+    teamOrder: {
+      rewardBaseExperience: 8_000,
+      orders: new Map(),
+    },
+  };
+  const sync = {
+    $usrTot: {
+      data: {
+        id: "u1",
+        lvl: 40,
+        lvlExp: 100,
+        nextExp: 10_500,
+        bag: { 23001: 1 },
+      },
+    },
+    cultivateTot: {
+      cultivateMap: {
+        23001: { flowerId: 23001, lvl: 1 },
+      },
+    },
+    orderFlowerTot: {
+      orderFlower: {
+        orderMap: {
+          8: {
+            boxId: 8,
+            flowers: [[23001, 1]],
+          },
+        },
+      },
+    },
+    orderTeamTot: {
+      orderTeam: { status: 0 },
+    },
+  };
+
+  try {
+    const {
+      createTeamOrderSessionRuntime,
+    } = await import(`./inspect-garden-dryrun.mjs?team-order-guard-multiplier=${Date.now()}`);
+    const {
+      saveTeamOrderExperienceHistory,
+    } = await import("./team-order-experience-history.mjs");
+
+    saveTeamOrderExperienceHistory(historyPath, {
+      version: 1,
+      accounts: {
+        u1: {
+          accountHistoricalMaxFinalExp: 5_000,
+        },
+      },
+    });
+    const runtime = createTeamOrderSessionRuntime(sync, {
+      profileId: "p1",
+      statusDir: outDir,
+      teamOrderConfig,
+      experienceConfig,
+      teamOrderExperienceHistoryPath: historyPath,
+      getTeamOrderGuardMultiplier: () => 3,
+    });
+    const capability = runtime.capability(sync);
+    const decision = capability.evaluateTrigger({
+      iface: "gs.orderFlower.finishOrder",
+      args: { boxId: 8 },
+    });
+
+    assert.equal(capability.teamOrderGuardMultiplier, 3);
+    assert.equal(capability.teamOrderGuardExp, 15_000);
+    assert.equal(capability.accountHistoricalMaxTeamExp, 5_000);
+    assert.equal(decision.teamOrderGuardExp, 15_000);
+    assert.equal(decision.requiredExperienceSpace, 15_632);
+    await runtime.flush();
+
+    const defaultRuntime = createTeamOrderSessionRuntime(sync, {
+      profileId: "p1",
+      statusDir: outDir,
+      teamOrderConfig,
+      experienceConfig,
+      teamOrderExperienceHistoryPath: historyPath,
+    });
+    assert.equal(defaultRuntime.capability(sync).teamOrderGuardMultiplier, 2);
+    await defaultRuntime.flush();
   } finally {
     process.env = oldEnv;
     fs.rmSync(outDir, { recursive: true, force: true });
@@ -1030,6 +1237,92 @@ function makeCyclicNoteRequestFixture({
   };
 }
 
+function makeCyclicStorySync({
+  batchId = 99001,
+  includeBatchId = true,
+  phase = 2,
+  expOrderNum = 12,
+  orderInfo = {},
+  score = 21,
+} = {}) {
+  const act = {
+    tmpId: CYCLIC_STORY_ACTIVITY_TYPE,
+    tmpType: CYCLIC_STORY_ACTIVITY_TYPE,
+    phase,
+    score,
+    ext: {
+      cyclicStory: {
+        expOrderNum,
+        orderInfo,
+      },
+    },
+  };
+  if (includeBatchId) act.batchId = batchId;
+  return {
+    actTot: {
+      map: {
+        [batchId]: act,
+      },
+    },
+  };
+}
+
+const FORBIDDEN_CYCLIC_STORY_ACTIONS = new Set([
+  "giftBuy",
+  "recv",
+  "resetGiftCd",
+  "reRandomOrder",
+  "removeOrderCd",
+]);
+
+function makeCyclicStoryRequestFixture({
+  refreshSync,
+  enterResponses = [],
+  recvOrderRwdResponses = [],
+  lazySyncResponses = [],
+}) {
+  const requestLog = [];
+  const enterQueue = [...enterResponses];
+  const recvQueue = [...recvOrderRwdResponses];
+  const lazySyncQueue = [...lazySyncResponses];
+  const takeResponse = (queue, fallback, args) => {
+    if (!queue.length) return fallback;
+    const next = queue.shift();
+    return typeof next === "function" ? next(args) : next;
+  };
+
+  return {
+    requestLog,
+    ws: {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface.startsWith("gs.actCyclicStory.")) {
+          const actionName = iface.slice("gs.actCyclicStory.".length);
+          assert.equal(
+            FORBIDDEN_CYCLIC_STORY_ACTIONS.has(actionName),
+            false,
+            `forbidden cyclic story iface ${iface}`,
+          );
+        }
+        if (iface === "gs.usrLand.refresh") return raw(refreshSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.actCyclicStory.enter") {
+          return raw(takeResponse(enterQueue, refreshSync, args));
+        }
+        if (iface === "gs.actCyclicStory.recvOrderRwd") {
+          const response = takeResponse(recvQueue, {}, args);
+          if (response instanceof Error) throw response;
+          return raw(response);
+        }
+        if (iface === "gs.usr.lazySync") {
+          return raw(takeResponse(lazySyncQueue, {}, args));
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    },
+  };
+}
+
 test("summarizeAccountLevel reads current exp from usrTot lvlExp", async () => {
   const { summarizeAccountLevel } = await import(`./inspect-garden-dryrun.mjs?account-level-test=${Date.now()}`);
   const summary = summarizeAccountLevel({
@@ -1106,6 +1399,160 @@ test("summarizeExperienceGuard blocks at the actual 0.5 percent protection line"
   assert.equal(allowed.remainingToProtectionExp, 1);
   assert.equal(allowed.blocked, false);
   assert.equal(allowed.thresholdReached, false);
+});
+
+test("summarizeExperienceGuard uses the configured account percentage for its line and distance", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "experience-guard-summary-settings-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  process.env.PROFILE_SETTINGS_PATH = settingsPath;
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    experienceGuardThresholdPercent: 1.25,
+  }), "utf8");
+
+  try {
+    const { summarizeExperienceGuard } = await import(
+      `./inspect-garden-dryrun.mjs?experience-guard-custom-percent-summary=${Date.now()}`
+    );
+    const guard = summarizeExperienceGuard({
+      $usrTot: {
+        data: {
+          lvl: 40,
+          lvlExp: 98_000,
+          nextExp: 100_000,
+        },
+      },
+    });
+
+    assert.equal(guard.thresholdPercent, 1.25);
+    assert.equal(guard.thresholdRemainingExp, 1_250);
+    assert.equal(guard.protectionLimitExp, 98_750);
+    assert.equal(guard.remainingExp, 2_000);
+    assert.equal(guard.remainingToProtectionExp, 750);
+    assert.equal(guard.blocked, false);
+    assert.match(guard.reasonText, /1\.25%门槛/);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("summarizeExperienceGuard disables the line and shows the no-threshold copy at 0 percent", async () => {
+  const { summarizeExperienceGuard } = await import(`./inspect-garden-dryrun.mjs?experience-guard-zero-summary=${Date.now()}`);
+
+  const guard = summarizeExperienceGuard({
+    $usrTot: {
+      data: {
+        lvl: 40,
+        lvlExp: 999_500,
+        nextExp: 1_000_000,
+      },
+    },
+  }, { thresholdPercent: 0 });
+
+  assert.equal(guard.thresholdPercent, 0);
+  assert.equal(guard.thresholdRemainingExp, 0);
+  assert.equal(guard.protectionLimitExp, 1_000_000);
+  assert.equal(guard.remainingExp, 500);
+  assert.equal(guard.remainingToProtectionExp, 500);
+  assert.equal(guard.thresholdReached, false);
+  assert.equal(guard.blocked, false);
+  assert.equal(guard.reason, "action-level-check");
+  assert.match(guard.reasonText, /不设门槛/);
+  assert.doesNotMatch(guard.reasonText, /0\.00%/);
+});
+
+test("experience action guard hot-loads the configured account percentage without restart", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "experience-action-guard-settings-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  process.env.PROFILE_SETTINGS_PATH = settingsPath;
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    experienceGuardThresholdPercent: 0.01,
+  }), "utf8");
+
+  const experienceConfig = {
+    compatible: true,
+    reasons: [],
+    monthCardExpAdd: 0,
+    flowers: new Map(),
+    flowerLevelExact: new Map([
+      ["2310801", { id: "2310801", harvestExp: 87 }],
+    ]),
+    flowerLevelCfg: new Map(),
+    flowerArts: new Map(),
+    mainTasks: new Map(),
+    cyclicNotes: new Map(),
+    flowerAdvanceSkillById: new Map(),
+    teamOrder: {
+      rewardBaseExperience: 8_000,
+      orders: new Map(),
+    },
+  };
+  const syncRef = {
+    current: {
+      $usrTot: {
+        data: {
+          lvl: 40,
+          lvlExp: 900,
+          nextExp: 1_000,
+        },
+      },
+      usrLandTot: {
+        usrLand: {
+          landMap: {
+            1001: { flowerId: 23108, state: 3 },
+            1002: { flowerId: 23108, state: 3 },
+          },
+        },
+      },
+      cultivateTot: {
+        cultivateMap: {
+          23108: { flowerId: 23108, lvl: 1 },
+        },
+      },
+    },
+  };
+  let harvestRequests = 0;
+  const ws = {
+    async request(iface) {
+      if (iface === "gs.usr.lazySync") return raw({});
+      if (iface === "gs.usrLand.harvest") {
+        harvestRequests += 1;
+        return raw({});
+      }
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  };
+
+  try {
+    const { createExperienceGuardedWs } = await import(
+      `./inspect-garden-dryrun.mjs?experience-action-guard-hot-load=${Date.now()}`
+    );
+    const guarded = createExperienceGuardedWs(ws, "token", syncRef, {
+      experienceConfig,
+      cycle: 1,
+    });
+
+    await guarded.request("gs.usrLand.harvest", { landId: 1001 });
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      experienceGuardThresholdPercent: 1.25,
+    }), "utf8");
+    await assert.rejects(
+      guarded.request("gs.usrLand.harvest", { landId: 1002 }),
+      (error) => (
+        error?.reason === "experience-action-blocked"
+        && error?.experienceGuard?.thresholdPercent === 1.25
+        && error?.experienceGuard?.thresholdRemainingExp === 13
+        && error?.experienceGuard?.remainingToProtectionExp === 87
+        && /1\.25%门槛/.test(error?.experienceGuard?.reasonText || "")
+      ),
+    );
+    assert.equal(harvestRequests, 1);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
 });
 
 test("readPackageAppVersionFromManifest reads package appVersion and falls back when missing", async () => {
@@ -2109,6 +2556,7 @@ test("experience guard blocks an unclassified interface before sending it", asyn
   };
   const guarded = createExperienceGuardedWs(ws, "token", syncRef, {
     experienceConfig,
+    getExperienceGuardThresholdPercent: () => 1.25,
   });
 
   await assert.rejects(
@@ -2116,6 +2564,9 @@ test("experience guard blocks an unclassified interface before sending it", asyn
     (error) => (
       error?.reason === "experience-action-blocked"
       && error?.experienceGuard?.reason === "experience-estimate-unknown"
+      && error?.experienceGuard?.thresholdPercent === 1.25
+      && error?.experienceGuard?.thresholdRemainingExp === 13
+      && error?.experienceGuard?.protectionLimitExp === 987
     ),
   );
 
@@ -6383,7 +6834,7 @@ test("runGardenCycle keeps online heartTick on client cadence and merges returne
   }
 });
 
-test("runGardenCycle no longer handles or displays cyclic story orders", async () => {
+test("runGardenCycle ignores incomplete cyclic story state without type, phase, or batchId", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-no-cyclic-story-"));
   const oldEnv = { ...process.env };
   assignCycleEnv({
@@ -6432,8 +6883,12 @@ test("runGardenCycle no longer handles or displays cyclic story orders", async (
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
 
     assert.doesNotMatch(statusHtml, /莳花纪闻/);
-    assert.doesNotMatch(statusHtml, /cyclicStory/i);
-    assert.equal(Object.hasOwn(statusJson, "cyclicStoryOrders"), false);
+    assert.equal(statusJson.cyclicStory.exists, false);
+    assert.equal(statusJson.cyclicStory.active, false);
+    assert.equal(
+      statusJson.automationQueue.rows.some((row) => row.area === "莳花纪闻"),
+      false,
+    );
     assert.equal(requestLog.some((item) => item.iface.startsWith("gs.actCyclicStory.")), false);
   } finally {
     process.env = oldEnv;
@@ -12301,6 +12756,184 @@ test("runGardenCycle does not submit ordinary resident orders for non-resident o
   }
 });
 
+test("runGardenCycle submits one ready cyclic story order and re-enters after success", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-story-submit-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  fs.writeFileSync(settingsPath, JSON.stringify({ autoSubmitCyclicStoryOrders: true }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-story-submit-cycle-test=${Date.now()}`);
+    const config = loadCyclicStoryConfig();
+    const orderCfg = config.orders.get(1);
+    const batchId = 99001;
+    const initialSync = {
+      ...makeSync({}, orderCfg.cost + 20),
+      ...makeCyclicStorySync({
+        batchId,
+        expOrderNum: 12,
+        orderInfo: {
+          0: { orderId: 1, flowerId: 23001, validTime: Date.now() - 1 },
+        },
+      }),
+    };
+    const afterSubmitSync = makeCyclicStorySync({
+      batchId,
+      expOrderNum: 13,
+      orderInfo: {},
+      score: 29,
+    });
+    const { requestLog, ws } = makeCyclicStoryRequestFixture({
+      refreshSync: initialSync,
+      enterResponses: [initialSync, afterSubmitSync],
+      recvOrderRwdResponses: [{}],
+      lazySyncResponses: [{
+        $usrTot: { data: { lvl: 40, lvlExp: 1_000_000, nextExp: 10_000_000 } },
+      }],
+    });
+
+    const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", initialSync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((entry) => entry.iface.startsWith("gs.actCyclicStory."))
+        .map((entry) => [entry.iface, entry.args]),
+      [
+        ["gs.actCyclicStory.enter", { batchId }],
+        ["gs.actCyclicStory.recvOrderRwd", { batchId, orderIdx: 0 }],
+        ["gs.actCyclicStory.enter", { batchId }],
+      ],
+    );
+    assert.deepEqual(result.actTot.map[batchId].ext.cyclicStory.orderInfo, {});
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.cyclicStorySubmittedCount, 1);
+    assert.equal(statusJson.cyclicStory.submittedCount, 1);
+    assert.equal(statusJson.cyclicStory.expOrderNum, 13);
+    assert.equal(
+      statusJson.automationQueue.rows.some((row) => row.area === "莳花纪闻"),
+      true,
+    );
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle skips cyclic story submission when the profile switch is off", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-story-switch-off-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  const oldLog = console.log;
+  const logs = [];
+  console.log = (line = "") => { logs.push(String(line)); };
+  fs.writeFileSync(settingsPath, JSON.stringify({ autoSubmitCyclicStoryOrders: false }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-story-switch-off-cycle-test=${Date.now()}`);
+    const config = loadCyclicStoryConfig();
+    const orderCfg = config.orders.get(1);
+    const batchId = 99003;
+    const initialSync = {
+      ...makeSync({}, orderCfg.cost + 20),
+      ...makeCyclicStorySync({
+        batchId,
+        expOrderNum: 12,
+        orderInfo: { 0: { orderId: 1, flowerId: 23001, validTime: Date.now() - 1 } },
+      }),
+    };
+    const { requestLog, ws } = makeCyclicStoryRequestFixture({
+      refreshSync: initialSync,
+      lazySyncResponses: [{ $usrTot: { data: { lvl: 40, lvlExp: 1_000_000, nextExp: 10_000_000 } } }],
+    });
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", initialSync, 1);
+    assert.equal(requestLog.some((entry) => entry.iface.startsWith("gs.actCyclicStory.")), false, "expected no cyclic story requests when the profile switch is off");
+    const skipLog = logs.find((line) => {
+      try { return JSON.parse(line).step === "cyclicStorySkip"; } catch { return false; }
+    });
+    assert.ok(skipLog, "expected a cyclicStorySkip log");
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.cyclicStory.autoSubmitEnabled, false);
+    assert.deepEqual(statusJson.cyclicStory.pendingAutoSubmitActions, []);
+    const row = statusJson.automationQueue.rows.find((item) => item.area === "莳花纪闻");
+    assert.equal(row.pending, 0);
+    assert.equal(row.state, "idle");
+  } finally {
+    console.log = oldLog;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle lets experience protection block cyclic story submission", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-story-exp-block-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  fs.writeFileSync(settingsPath, JSON.stringify({ autoSubmitCyclicStoryOrders: true }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-story-exp-block-cycle-test=${Date.now()}`);
+    const config = loadCyclicStoryConfig();
+    const orderCfg = config.orders.get(1);
+    const batchId = 99002;
+    const initialSync = {
+      ...makeSync({}, orderCfg.cost),
+      ...makeCyclicStorySync({
+        batchId,
+        expOrderNum: 399,
+        orderInfo: {
+          0: { orderId: 1, flowerId: 23001, validTime: Date.now() - 1 },
+        },
+      }),
+    };
+    initialSync.$usrTot.data.lvlExp = 9_948_000;
+    initialSync.$usrTot.data.nextExp = 10_000_000;
+    const { requestLog, ws } = makeCyclicStoryRequestFixture({
+      refreshSync: initialSync,
+      enterResponses: [initialSync],
+      lazySyncResponses: [{
+        $usrTot: { data: { lvl: 40, lvlExp: 9_948_000, nextExp: 10_000_000 } },
+      }],
+    });
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", initialSync, 1);
+
+    assert.equal(
+      requestLog.some((entry) => entry.iface === "gs.actCyclicStory.recvOrderRwd"),
+      false,
+    );
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
 test("runGardenCycle receives one ready cyclic note task and re-enters after success", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-receive-"));
   const oldEnv = { ...process.env };
@@ -12923,4 +13556,197 @@ test("runGardenCycle skips an experience action with unknown account experience 
     process.env = oldEnv;
     fs.rmSync(outDir, { recursive: true, force: true });
   }
+});
+
+function makeUpgradeLevelConfig() {
+  return createFlowerLevelConfig({
+    flowerLvlRows: [{ id: -1, $lvlMax: 20 }],
+    flowerLvlCfgRows: [
+      { id: 1, gldCost: 100, lvlUpCost: 1 },
+      { id: 2, gldCost: 200, lvlUpCost: 2 },
+      { id: 3, gldCost: 300, lvlUpCost: 3 },
+    ],
+    flowerRows: [
+      { id: 23001, eliteId: 22001 },
+      { id: 23002, eliteId: 22002 },
+    ],
+  });
+}
+
+function makeUpgradeSync(gld = 1000) {
+  return {
+    $usrTot: {
+      data: {
+        gld,
+        bag: { 22001: 10, 22002: 10 },
+      },
+    },
+    cultivateTot: {
+      cultivateMap: {
+        23001: { flowerId: 23001, lvl: 1 },
+        23002: { flowerId: 23002, lvl: 2 },
+      },
+    },
+  };
+}
+
+test("autoUpgradeFlowers requests upgrade for upgradable flowers in level order", async () => {
+  const upgradeLog = [];
+  const ws = {
+    async request(iface, args, token) {
+      if (iface === "gs.cultivate.upgrade") {
+        upgradeLog.push({ args, token });
+        return raw({});
+      }
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  };
+  const { autoUpgradeFlowers } = await import(
+    `./inspect-garden-dryrun.mjs?flower-upgrade-call=${Date.now()}`
+  );
+  const result = await autoUpgradeFlowers(ws, "test-token", makeUpgradeSync(), {
+    cycle: 1,
+    flowerLevelConfig: makeUpgradeLevelConfig(),
+  });
+  assert.deepEqual(upgradeLog.map((entry) => entry.args), [
+    { flowerId: 23001 },
+    { flowerId: 23002 },
+  ]);
+  assert.equal(upgradeLog.every((entry) => entry.token === "test-token"), true);
+  assert.equal(result.upgradedCount, 2);
+});
+
+test("autoUpgradeFlowers skips when AUTO_HANDLE_FLOWER_UPGRADE is disabled", async () => {
+  const oldEnv = { ...process.env };
+  const oldLog = console.log;
+  const logs = [];
+  console.log = (line = "") => { logs.push(String(line)); };
+  process.env.AUTO_HANDLE_FLOWER_UPGRADE = "0";
+  try {
+    const ws = {
+      async request() {
+        throw new Error("unexpected request");
+      },
+    };
+    const { autoUpgradeFlowers } = await import(
+      `./inspect-garden-dryrun.mjs?flower-upgrade-skip=${Date.now()}`
+    );
+    const result = await autoUpgradeFlowers(ws, "test-token", makeUpgradeSync(), {
+      cycle: 1,
+      flowerLevelConfig: makeUpgradeLevelConfig(),
+    });
+    assert.equal(result.upgradedCount, 0);
+    const parsedLogs = logs.map((line) => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        return null;
+      }
+    }).filter(Boolean);
+    const skip = parsedLogs.find((entry) => entry.step === "flowerUpgradeSkip");
+    assert.equal(skip?.reason, "disabled");
+  } finally {
+    console.log = oldLog;
+    process.env = oldEnv;
+  }
+});
+
+test("autoUpgradeFlowers logs errMsg and continues with the next candidate", async () => {
+  const oldLog = console.log;
+  const logs = [];
+  console.log = (line = "") => { logs.push(String(line)); };
+  const upgradeLog = [];
+  const ws = {
+    async request(iface, args) {
+      if (iface === "gs.cultivate.upgrade") {
+        upgradeLog.push(args.flowerId);
+        if (args.flowerId === 23001) return { m: "upgrade blocked" };
+        return raw({ cultivateTot: { cultivateMap: { 23002: { lvl: 20 } } } });
+      }
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  };
+  try {
+    const { autoUpgradeFlowers } = await import(
+      `./inspect-garden-dryrun.mjs?flower-upgrade-errmsg=${Date.now()}`
+    );
+    const result = await autoUpgradeFlowers(ws, "test-token", makeUpgradeSync(), {
+      cycle: 1,
+      flowerLevelConfig: makeUpgradeLevelConfig(),
+    });
+    assert.deepEqual(upgradeLog, [23001, 23002]);
+    assert.equal(result.upgradedCount, 1);
+    const parsedLogs = logs.map((line) => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        return null;
+      }
+    }).filter(Boolean);
+    const errorEntry = parsedLogs.find((entry) => entry.step === "flowerUpgradeError");
+    assert.equal(errorEntry?.flowerId, 23001);
+    assert.equal(errorEntry?.err, "upgrade blocked");
+  } finally {
+    console.log = oldLog;
+  }
+});
+
+test("autoUpgradeFlowers tries the same flower only once per cycle", async () => {
+  const syncValue = {
+    $usrTot: { data: { gld: 1000, bag: { 22001: 10 } } },
+    cultivateTot: { cultivateMap: { 23001: { flowerId: 23001, lvl: 1 } } },
+  };
+  let upgradeRequests = 0;
+  const ws = {
+    async request(iface) {
+      if (iface === "gs.cultivate.upgrade") {
+        upgradeRequests += 1;
+        return raw({});
+      }
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  };
+  const { autoUpgradeFlowers } = await import(
+    `./inspect-garden-dryrun.mjs?flower-upgrade-once=${Date.now()}`
+  );
+  const result = await autoUpgradeFlowers(ws, "test-token", syncValue, {
+    cycle: 1,
+    flowerLevelConfig: makeUpgradeLevelConfig(),
+  });
+  assert.equal(upgradeRequests, 1);
+  assert.equal(result.upgradedCount, 1);
+});
+
+test("autoUpgradeFlowers recomputes candidates after a successful upgrade", async () => {
+  const upgradeLog = [];
+  const ws = {
+    async request(iface, args) {
+      if (iface === "gs.cultivate.upgrade") {
+        upgradeLog.push(args.flowerId);
+        if (args.flowerId === 23001) {
+          return raw({
+            cultivateTot: { cultivateMap: { 23001: { lvl: 20 } } },
+            $usrTot: { data: { gld: 900, bag: { 22001: 9 } } },
+          });
+        }
+        return raw({
+          cultivateTot: { cultivateMap: { 23002: { lvl: 20 } } },
+          $usrTot: { data: { gld: 800, bag: { 22002: 9 } } },
+        });
+      }
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  };
+  const { autoUpgradeFlowers } = await import(
+    `./inspect-garden-dryrun.mjs?flower-upgrade-recompute=${Date.now()}`
+  );
+  const result = await autoUpgradeFlowers(ws, "test-token", makeUpgradeSync(), {
+    cycle: 1,
+    flowerLevelConfig: makeUpgradeLevelConfig(),
+  });
+  assert.deepEqual(upgradeLog, [23001, 23002]);
+  assert.equal(result.upgradedCount, 2);
+  assert.equal(result.syncValue.cultivateTot.cultivateMap["23001"].lvl, 20);
+  assert.equal(result.syncValue.cultivateTot.cultivateMap["23002"].lvl, 20);
+  assert.equal(result.syncValue.$usrTot.data.gld, 800);
 });

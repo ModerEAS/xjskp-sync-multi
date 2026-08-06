@@ -313,3 +313,119 @@ test("diffStaticConfigTableCounts reports current minus baseline deltas", () => 
     c_item: { rowCountDelta: 10, effectiveRowCountDelta: 9 },
   });
 });
+
+test("collectAutomationInterfaceReferences scans production sources and excludes tests and package artifacts", () => {
+  const sourceDir = fs.mkdtempSync(path.join(os.tmpdir(), "automation-interface-scan-"));
+  try {
+    fs.mkdirSync(path.join(sourceDir, "nested"), { recursive: true });
+    fs.mkdirSync(path.join(sourceDir, "game-pkg-latest", "tar"), { recursive: true });
+    fs.writeFileSync(
+      path.join(sourceDir, "runner.mjs"),
+      'const first = "gs.orderTeam.submitOrder"; const ignored = "gw.index.login";',
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(sourceDir, "nested", "state.js"),
+      "export const second = 'gs.waterwheel.recv';",
+      "utf8",
+    );
+    fs.writeFileSync(path.join(sourceDir, "runner.test.mjs"), '"gs.test.only";', "utf8");
+    fs.writeFileSync(path.join(sourceDir, "sync-latest-static-config.mjs"), '"gs.sync.only";', "utf8");
+    fs.writeFileSync(path.join(sourceDir, "game-pkg-latest", "tar", "game.js"), '"gs.package.only";', "utf8");
+
+    assert.deepEqual(
+      syncLatestStatic.collectAutomationInterfaceReferences({ sourceDir }),
+      ["gs.orderTeam.submitOrder", "gs.waterwheel.recv"],
+    );
+  } finally {
+    fs.rmSync(sourceDir, { recursive: true, force: true });
+  }
+});
+
+test("compareAutomationInterfaceCompatibility distinguishes removals from historically unverified interfaces", () => {
+  const audit = syncLatestStatic.compareAutomationInterfaceCompatibility({
+    interfaces: [
+      "gs.orderTeam.submitOrder",
+      "gs.orderTeam.refreshOrder",
+      "gs.actCyclicNote.enter",
+    ],
+    baselineGameJsSource: "gs.orderTeam.submitOrder gs.orderTeam.refreshOrder",
+    latestGameJsSource: "gs.orderTeam.refreshOrder",
+  });
+
+  assert.deepEqual(audit.removedFromLatest, ["gs.orderTeam.submitOrder"]);
+  assert.deepEqual(audit.preservedInLatest, ["gs.orderTeam.refreshOrder"]);
+  assert.deepEqual(audit.unverified, ["gs.actCyclicNote.enter"]);
+  assert.equal(audit.compatible, false);
+});
+
+test("auditBusinessConfigLoaders reports thrown and explicit compatibility failures without dumping loaded data", () => {
+  const audit = syncLatestStatic.auditBusinessConfigLoaders("fixture.text", [
+    {
+      name: "healthy",
+      load: () => ({ rows: new Map([[1, {}]]) }),
+      validate: (value) => value.rows.size > 0 ? [] : ["rows-empty"],
+    },
+    {
+      name: "explicit-incompatible",
+      load: () => ({ compatible: false, reasons: ["missing-field:c_orderTeam.$orderRwdBase"] }),
+    },
+    {
+      name: "throws",
+      load: () => { throw new Error("missing c_item"); },
+    },
+  ]);
+
+  assert.equal(audit.compatible, false);
+  assert.deepEqual(audit.results, [
+    { name: "healthy", compatible: true, reasons: [] },
+    {
+      name: "explicit-incompatible",
+      compatible: false,
+      reasons: ["missing-field:c_orderTeam.$orderRwdBase"],
+    },
+    { name: "throws", compatible: false, reasons: ["missing c_item"] },
+  ]);
+  assert.equal(JSON.stringify(audit).includes('"rows":'), false);
+});
+
+test("assertSyncCompatibility fails closed when interfaces were removed or a business loader is incompatible", () => {
+  assert.throws(
+    () => syncLatestStatic.assertSyncCompatibility({
+      automationInterfaces: {
+        compatible: false,
+        removedFromLatest: ["gs.orderTeam.submitOrder"],
+      },
+      businessConfig: {
+        compatible: false,
+        results: [{ name: "teamOrder", compatible: false, reasons: ["orders-empty"] }],
+      },
+    }),
+    (error) => {
+      assert.equal(error.code, "SYNC_COMPATIBILITY_FAILED");
+      assert.match(error.message, /gs\.orderTeam\.submitOrder/);
+      assert.match(error.message, /teamOrder/);
+      return true;
+    },
+  );
+});
+
+test("selectSyncProfile auto-selects one complete profile and requires an explicit id for multiple profiles", () => {
+  const only = { id: "only", hasCredentials: true };
+  assert.equal(syncLatestStatic.selectSyncProfile([only]), only);
+
+  const profiles = [
+    { id: "first", hasCredentials: true },
+    { id: "second", hasCredentials: true },
+    { id: "incomplete", hasCredentials: false },
+  ];
+  assert.equal(syncLatestStatic.selectSyncProfile(profiles, "second"), profiles[1]);
+  assert.throws(
+    () => syncLatestStatic.selectSyncProfile(profiles),
+    /XJSKP_SYNC_PROFILE_ID/,
+  );
+  assert.throws(
+    () => syncLatestStatic.selectSyncProfile(profiles, "missing"),
+    /not found or incomplete/,
+  );
+});

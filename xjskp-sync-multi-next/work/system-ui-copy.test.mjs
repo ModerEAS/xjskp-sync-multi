@@ -20,6 +20,32 @@ test("console html uses readable Chinese wizard-first account copy", async () =>
   assert.doesNotMatch(html, mojibakePattern);
 });
 
+test("console places the official version control in the requested toolbar and topbar positions", async () => {
+  const [html, script, styles] = await Promise.all([
+    readFile(path.join(publicDir, "index.html"), "utf8"),
+    readFile(path.join(publicDir, "app.js"), "utf8"),
+    readFile(path.join(publicDir, "styles.css"), "utf8"),
+  ]);
+  const lockIndex = html.indexOf('id="lockState"');
+  const versionIndex = html.indexOf('id="gameVersionMeta"');
+  const refreshIndex = html.indexOf('id="refreshButton"');
+  const ordersIndex = html.indexOf('id="ordersButton"');
+  const checkIndex = html.indexOf('id="checkGameVersionButton"');
+
+  assert.ok(lockIndex >= 0 && lockIndex < versionIndex && versionIndex < refreshIndex);
+  assert.ok(ordersIndex >= 0 && ordersIndex < checkIndex);
+  assert.match(html, /运行版\s*<strong id="localGameVersion">-<\/strong>/);
+  assert.match(html, /最新版\s*<strong id="remoteGameVersion">-<\/strong>/);
+  assert.match(html, />检查游戏官方版本<\/button>/);
+  assert.match(script, /api\("\/api\/system\/game-version"\)/);
+  assert.match(script, /api\("\/api\/system\/game-version\/check"/);
+  assert.match(script, /function renderGameVersion\(\)/);
+  assert.match(script, /检查游戏官方版本/);
+  assert.match(styles, /\.game-version-meta/);
+  assert.match(styles, /\.game-version-meta\[data-state="newer"\]/);
+  assert.doesNotMatch(html, /id="gameVersionPanel"/);
+});
+
 test("console removes redundant visible English section labels and task hint row", async () => {
   const [html, script, styles] = await Promise.all([
     readFile(path.join(publicDir, "index.html"), "utf8"),
@@ -80,13 +106,15 @@ test("console styles keep the live summary compact without fixed-width overflow"
 });
 
 test("console styles keep the account panel compact for multiple profiles", async () => {
-  const [script, styles] = await Promise.all([
+  const [script, collections, styles] = await Promise.all([
     readFile(path.join(publicDir, "app.js"), "utf8"),
+    readFile(path.join(publicDir, "keyed-collections-view.js"), "utf8"),
     readFile(path.join(publicDir, "styles.css"), "utf8"),
   ]);
 
   assert.match(script, /formatCompactDateTime/);
-  assert.match(script, /缺 \$\{profile\.missingFields\?\.length \|\| 0\} 项/);
+  assert.match(script, /missingCount:\s*String\(missingCount\)/);
+  assert.match(collections, /createTextLeaf\(document,\s*"span",\s*"",\s*"missing-count"\)/);
   assert.match(styles, /grid-template-columns:\s*minmax\(280px,\s*clamp\(300px,\s*22vw,\s*360px\)\)\s+minmax\(0,\s*1fr\)/);
   assert.match(styles, /\.account-panel\s*{[^}]*overflow:\s*hidden/s);
   assert.match(styles, /\.account-panel\s*{[^}]*grid-template-rows:\s*auto\s+auto\s+auto\s+minmax\(0,\s*1fr\)\s+auto/s);
@@ -137,16 +165,19 @@ test("console lays out account sidebar, right workspace, and removes inline deta
   assert.match(styles, /\.task-artifact-links\s+a\s*{[^}]*min-height:\s*30px/s);
 });
 
-test("console monitor uses common, secondary, and team-order tabs", async () => {
-  const [html, script, styles] = await Promise.all([
+test("console monitor uses common, secondary, cyclic-story, and team-order tabs", async () => {
+  const [html, script, queueView, cyclicView, styles] = await Promise.all([
     readFile(path.join(publicDir, "index.html"), "utf8"),
     readFile(path.join(publicDir, "app.js"), "utf8"),
+    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
+    readFile(path.join(publicDir, "cyclic-story-view.js"), "utf8"),
     readFile(path.join(publicDir, "styles.css"), "utf8"),
   ]);
 
   assert.match(html, /id="queueTabs"/);
   assert.match(html, /data-queue-tab="common"[^>]*aria-selected="true"[^>]*>常用/);
   assert.match(html, /data-queue-tab="secondary"[^>]*>不常用/);
+  assert.match(html, /data-queue-tab="activities"[^>]*>莳花纪闻/);
   assert.match(html, /data-queue-tab="team-orders"[^>]*>组团订单/);
   assert.match(html, /id="teamOrderPanel"[^>]*class="team-order-console"[^>]*hidden/);
   assert.ok(
@@ -155,16 +186,21 @@ test("console monitor uses common, secondary, and team-order tabs", async () => 
   );
   assert.equal((html.match(/class="team-order-console"/g) || []).length, 1);
   assert.match(script, /queueTab:\s*"common"/);
-  assert.match(script, /QUEUE_TAB_KEYS\s*=\s*new Set\(\["common",\s*"secondary",\s*"team-orders"\]\)/);
-  assert.match(script, /const teamOrdersActive = activeTab === "team-orders"/);
-  assert.match(script, /\$\("queueMatrix"\)\.hidden = teamOrdersActive/);
-  assert.match(script, /\$\("teamOrderPanel"\)\.hidden = !teamOrdersActive/);
+  assert.match(script, /QUEUE_TAB_KEYS\s*=\s*new Set\(\["common",\s*"secondary",\s*"activities",\s*"team-orders"\]\)/);
+  assert.match(script, /queueDashboard\.render\(view/);
+  assert.match(queueView, /setBooleanPropertyIfChanged\(shell\.queueMatrix, "hidden", activeTab === "team-orders"\)/);
+  assert.match(queueView, /setBooleanPropertyIfChanged\(shell\.teamOrderPanel, "hidden", activeTab !== "team-orders"\)/);
   assert.match(script, /QUEUE_MODULE_GROUPS\s*=\s*{[\s\S]*common:\s*\[[\s\S]*水车水滴[\s\S]*挑水工水滴[\s\S]*普通居民订单[\s\S]*丝绸建材[\s\S]*经验保护[\s\S]*土地补种[\s\S]*主线任务/s);
   assert.match(script, /secondary:\s*\[[\s\S]*宫廷订单[\s\S]*顾客订单[\s\S]*公会土地[\s\S]*花架金币[\s\S]*珍珠采集[\s\S]*材料商城/s);
-  assert.match(script, /QUEUE_MODULE_GROUPS\[activeTab\]/);
-  assert.match(script, /queue-matrix-\$\{activeTab\}/);
-  assert.match(script, /updateQueueTabs\(activeTab\)/);
+  assert.match(script, /activities:\s*\[[\s\S]*area:\s*"莳花纪闻"[\s\S]*\]/s);
+  assert.match(script, /function buildQueueDashboardView\(/);
+  assert.match(script, /cyclicStory:\s*buildCyclicStoryView\(/);
+  assert.match(queueView, /function patchTabs\(/);
+  assert.match(queueView, /`queue-matrix queue-matrix-\$\{activeTab\}`/);
+  assert.match(queueView, /createCyclicStoryRenderer\(/);
+  assert.match(cyclicView, /const SLOT_COUNT = 3/);
   assert.match(styles, /\.queue-tabs\s*{/);
+  assert.match(styles, /\.queue-card\.cyclic-story-queue-card\s*{[^}]*border:\s*0[^}]*padding:\s*0[^}]*background:\s*transparent/s);
   assert.match(styles, /\.queue-tabs\s+button\.active/);
   assert.match(styles, /\.team-order-console\[hidden\]\s*{\s*display:\s*none/);
   assert.match(html, /仅显示最近 7 天的完成记录，硬盘归档与日志保持不变/);
@@ -172,28 +208,66 @@ test("console monitor uses common, secondary, and team-order tabs", async () => 
   assert.doesNotMatch(html, /id="teamOrderPrevButton"|id="teamOrderNextButton"/);
   assert.match(styles, /\.team-order-day-group\s*{[^}]*grid-template-columns:\s*92px\s+minmax\(0,\s*1fr\)/s);
   assert.match(styles, /\.team-order-day-grid\s*{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/s);
+  assert.match(styles, /\.team-order-archive-item\s*{[^}]*gap:\s*6px;[^}]*padding:\s*7px\s+8px/s);
+  assert.match(
+    styles,
+    /@media\s*\(min-width:\s*1920px\)[\s\S]*?\.team-order-card-metrics\s*{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*0\.8fr\)\)\s+repeat\(2,\s*minmax\(0,\s*1\.3fr\)\)/s,
+  );
+  assert.match(
+    styles,
+    /@media\s*\(min-width:\s*1920px\)[\s\S]*?\.team-order-card-metric-row\s*{[^}]*display:\s*contents/s,
+  );
   assert.match(styles, /\.queue-matrix\s+\.queue-card\s*{[\s\S]*grid-column:\s*span\s+3/s);
+  assert.match(styles, /#queueMatrix\.queue-matrix-activities\s+\.queue-card\s*{[^}]*grid-column:\s*1\s*\/\s*-1/s);
+  assert.match(styles, /\.cyclic-story-order-grid\s*{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/s);
   assert.doesNotMatch(styles, /\.queue-matrix-common\s+\.queue-layout-common-4[\s\S]*grid-column:\s*span\s+6/s);
   assert.doesNotMatch(styles, /\.queue-matrix-secondary\s+\.queue-layout-secondary-5[\s\S]*grid-column:\s*span\s+(?:6|8)/s);
 });
 
+test("flower rack target selector reserves enough width for complete option text", async () => {
+  const [queueView, styles] = await Promise.all([
+    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
+    readFile(path.join(publicDir, "styles.css"), "utf8"),
+  ]);
+
+  assert.match(queueView, /\["queue-switch", "flower-rack-target-switch"\]/);
+  assert.match(
+    styles,
+    /\.flower-rack-target-switch\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(0,\s*168px\)/s,
+  );
+  assert.match(styles, /\.flower-rack-target-switch\s+select\s*{[^}]*width:\s*100%/s);
+  assert.match(styles, /\.flower-rack-target-switch\s+b\s*{[^}]*grid-column:\s*1\s*\/\s*-1/s);
+});
+
 test("console monitor uses queue data without inline detail tab rendering code", async () => {
-  const script = await readFile(path.join(publicDir, "app.js"), "utf8");
+  const [script, queueView, queueCollections, archiveView] = await Promise.all([
+    readFile(path.join(publicDir, "app.js"), "utf8"),
+    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
+    readFile(path.join(publicDir, "queue-collections-view.js"), "utf8"),
+    readFile(path.join(publicDir, "team-order-archive-view.js"), "utf8"),
+  ]);
 
   assert.doesNotMatch(script, /renderTabs/);
   assert.doesNotMatch(script, /detailTabs/);
-  assert.match(script, /function renderQueue\(\)/);
+  assert.match(script, /function renderQueue\(/);
   assert.match(script, /state\.status\?\.queue/);
-  assert.match(script, /\$\("queueMatrix"\)\.innerHTML/);
+  assert.doesNotMatch(script, /\$\("queueMatrix"\)\.innerHTML/);
+  assert.doesNotMatch(queueView, /innerHTML|outerHTML|replaceChildren|insertAdjacentHTML/);
+  assert.doesNotMatch(queueCollections, /innerHTML|outerHTML|replaceChildren|insertAdjacentHTML/);
+  assert.doesNotMatch(archiveView, /innerHTML|outerHTML|replaceChildren|insertAdjacentHTML/);
+  assert.match(script, /queueCollections\.renderOrdinary\(/);
+  assert.match(script, /queueCollections\.renderCyclicNote\(/);
+  assert.match(script, /teamOrderArchive\.render\(/);
   assert.match(script, /doubleGoldRemainingText/);
   assert.doesNotMatch(script, /nextRunText"\)\.textContent = state\.status\?\.land\?\.nextMatureText/);
   assert.match(script, /row\?\.rule/);
-  assert.match(script, /queue-empty/);
+  assert.match(queueView, /queue-empty/);
 });
 
 test("console monitor maps queue aliases and shows waterwheel and satin material data", async () => {
-  const [script, styles] = await Promise.all([
+  const [script, queueView, styles] = await Promise.all([
     readFile(path.join(publicDir, "app.js"), "utf8"),
+    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
     readFile(path.join(publicDir, "styles.css"), "utf8"),
   ]);
 
@@ -210,16 +284,16 @@ test("console monitor maps queue aliases and shows waterwheel and satin material
   assert.match(script, /specialOrders\?\.decorate/);
   assert.match(script, /completedCount/);
   assert.match(script, /dailyLimit/);
-  assert.match(script, /formatOrderCompletion/);
+  assert.match(script, /getOrderCompletionParts/);
   assert.match(script, /remainingText/);
   assert.match(script, /formatOrderCooldown/);
   assert.match(script, /function formatOrderCooldown\(order\)\s*{\s*if \(order\?\.isVideo\) return "视频订单";\s*if \(order\?\.dailyLimitReached/s);
-  assert.match(script, /丝绸完成/);
-  assert.match(script, /建材完成/);
-  assert.match(script, /丝绸冷却/);
-  assert.match(script, /建材冷却/);
-  assert.match(script, /queue-stats/);
-  assert.match(script, /queue-stat/);
+  assert.match(queueView, /丝绸完成/);
+  assert.match(queueView, /建材完成/);
+  assert.match(queueView, /丝绸冷却/);
+  assert.match(queueView, /建材冷却/);
+  assert.match(queueView, /queue-stats/);
+  assert.match(queueView, /queue-stat/);
   assert.match(styles, /\.queue-stats\s*{/);
   assert.match(styles, /\.queue-stat\s*{/);
   assert.match(styles, /@media\s*\(min-width:\s*1241px\)/);
@@ -237,9 +311,21 @@ test("console styles include responsive overflow guardrails across desktop and m
   assert.match(styles, /\.queue-card\s*>\s*\*\s*{[^}]*min-width:\s*0/s);
   assert.match(styles, /\.queue-switch\s+span\s*{[^}]*white-space:\s*normal/s);
   assert.match(styles, /\.queue-stat\s+strong\s*{[^}]*overflow-wrap:\s*anywhere/s);
+  assert.match(
+    styles,
+    /\.cyclic-story-order-metrics\s*{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(82px,\s*100%\),\s*1fr\)\)/s,
+  );
+  assert.match(
+    styles,
+    /\.cyclic-story-flower\s*>\s*small\s*{[^}]*white-space:\s*normal[^}]*overflow-wrap:\s*anywhere/s,
+  );
   assert.match(styles, /@media\s*\(max-width:\s*1500px\)/);
   assert.match(styles, /@media\s*\(max-width:\s*1180px\)/);
   assert.match(styles, /@media\s*\(max-width:\s*720px\)/);
+  assert.match(
+    styles,
+    /@media\s*\(max-width:\s*720px\)[\s\S]*?\.game-version-meta\s*{[^}]*flex:\s*1 1 100%[^}]*white-space:\s*normal/s,
+  );
 });
 
 test("console styles expand high-resolution layouts and avoid desktop monitor clipping", async () => {
@@ -267,20 +353,16 @@ test("console styles expand high-resolution layouts and avoid desktop monitor cl
 });
 
 test("console monitor renders six compact ordinary resident order slots", async () => {
-  const [script, styles] = await Promise.all([
+  const [script, queueView, queueCollections, styles] = await Promise.all([
     readFile(path.join(publicDir, "app.js"), "utf8"),
+    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
+    readFile(path.join(publicDir, "queue-collections-view.js"), "utf8"),
     readFile(path.join(publicDir, "styles.css"), "utf8"),
   ]);
-  const ordinarySlots = script.slice(
-    script.indexOf("function renderOrdinaryResidentOrderSlots"),
-    script.indexOf("function renderOrdinaryResidentQueueCard"),
-  );
-  const ordinaryCard = script.slice(
-    script.indexOf("function renderOrdinaryResidentQueueCard"),
-    script.indexOf("function renderMainTaskQueueCard"),
-  );
+  const ordinarySlots = queueCollections;
 
-  assert.match(script, /renderOrdinaryResidentQueueCard/);
+  assert.match(queueView, /function createOrdinaryCard\(/);
+  assert.match(queueView, /function patchOrdinaryCard\(/);
   assert.match(script, /ordinaryResidentOrders/);
   assert.match(script, /readyCount/);
   assert.match(script, /pendingAutoSubmitActions/);
@@ -291,35 +373,34 @@ test("console monitor renders six compact ordinary resident order slots", async 
   assert.match(script, /pearlHireItemReserveInput/);
   assert.match(script, /teamOrderTriggerProtectionEnabled/);
   assert.match(script, /teamOrderProtectionToggle/);
-  assert.match(script, /49\/99 组团触发保护/);
-  assert.match(script, /珍珠雇佣卡保留量/);
+  assert.match(script, /49\/99 组团触发放行/);
+  assert.match(queueView, /珍珠雇佣卡保留量/);
   assert.match(script, /levelUpAutoSubmitEnabled/);
   assert.match(script, /ordinaryAutoSubmitToggle/);
   assert.match(script, /mainTaskStatusAfter/);
   assert.match(script, /ordinaryResidentOrderGateReason/);
   assert.match(script, /formatOrdinaryResidentGateReason/);
   assert.match(script, /const ORDINARY_RESIDENT_ORDER_SLOT_COUNT = 6/);
-  assert.match(ordinarySlots, /Array\.from\(\{\s*length:\s*ORDINARY_RESIDENT_ORDER_SLOT_COUNT\s*\}/);
-  assert.match(ordinarySlots, /order\.isVideo/);
+  assert.match(ordinarySlots, /const ORDINARY_SLOT_COUNT = 6/);
+  assert.match(ordinarySlots, /length:\s*ORDINARY_SLOT_COUNT/);
+  assert.match(script, /order\.isVideo/);
   assert.match(ordinarySlots, /视频订单/);
-  assert.match(ordinarySlots, /order\.refillPending/);
+  assert.match(script, /order\.refillPending/);
   assert.match(ordinarySlots, /等待补位/);
   assert.match(ordinarySlots, /等待服务端补位/);
-  assert.match(ordinarySlots, /requirement\.name/);
-  assert.match(ordinarySlots, /\$\{name\}\*\$\{need\}/);
-  assert.match(ordinaryCard, /autoSubmitOrdinaryResidentOrdersForLevelUp/);
-  assert.match(ordinaryCard, /levelUpAutoSubmitEnabled/);
-  assert.match(ordinaryCard, /今日完成/);
-  assert.match(ordinaryCard, /可完成/);
-  assert.match(ordinaryCard, /放行原因/);
+  assert.match(ordinarySlots, /requirement\?\.name/);
+  assert.match(ordinarySlots, /createTextLeaf\(document, "span", "\*"\)/);
+  assert.match(script, /function buildOrdinaryResidentQueueView\(/);
+  assert.match(script, /autoSubmitOrdinaryResidentOrdersForLevelUp/);
+  assert.match(script, /levelUpAutoSubmitEnabled/);
+  assert.match(queueView, /今日完成/);
+  assert.match(queueView, /可完成/);
+  assert.match(queueView, /放行原因/);
   assert.match(script, /等级提升主线未完成/);
-  assert.match(ordinaryCard, /renderOrdinaryResidentOrderSlots\(ordinaryResidentOrders\.orders\)/);
-  assert.doesNotMatch(ordinaryCard, /<small>/);
-  assert.doesNotMatch(ordinaryCard, /renderQueueNote/);
-  assert.doesNotMatch(ordinaryCard, /ruleText/);
-  assert.doesNotMatch(ordinaryCard, /\["自动提交"/);
-  assert.doesNotMatch(ordinaryCard, /\["主线 type"/);
-  assert.doesNotMatch(ordinaryCard, /\["剩余"/);
+  assert.match(script, /queueCollections\.renderOrdinary\(/);
+  assert.doesNotMatch(queueView, /renderOrdinaryResidentOrderSlots/);
+  assert.doesNotMatch(queueView, /requirements/);
+  assert.doesNotMatch(queueCollections, /innerHTML|outerHTML|replaceChildren|insertAdjacentHTML/);
   assert.match(styles, /\.queue-switch/);
   assert.match(styles, /\.queue-card\.blocked/);
   assert.match(styles, /\.ordinary-resident-order-slots\s*{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/s);
@@ -341,10 +422,66 @@ test("console task panel shows account level and experience above artifact links
   assert.ok(html.indexOf("accountLevelSummary") < html.indexOf("artifactLinks"));
 });
 
-test("console monitor shows actionable main task details instead of generic queue text", async () => {
-  const script = await readFile(path.join(publicDir, "app.js"), "utf8");
+test("console moves the editable experience guard fields into the automation card without duplication", async () => {
+  const [html, script, queueView, styles] = await Promise.all([
+    readFile(path.join(publicDir, "index.html"), "utf8"),
+    readFile(path.join(publicDir, "app.js"), "utf8"),
+    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
+    readFile(path.join(publicDir, "styles.css"), "utf8"),
+  ]);
+  const accountSummary = script.slice(
+    script.indexOf("function renderAccountLevelSummary"),
+    script.indexOf("function renderArtifactLinks"),
+  );
+  const experienceGuardCard = queueView.slice(
+    queueView.indexOf("function createExperienceGuardCard"),
+    queueView.indexOf("function patchExperienceGuardCard"),
+  );
+  const riskSummary = script.slice(
+    script.indexOf("function renderSummary"),
+    script.indexOf("function renderQueue"),
+  );
+  const percentIndex = experienceGuardCard.indexOf("经验保护百分比");
+  const statusIndex = experienceGuardCard.indexOf("经验保护状态");
+  const lineIndex = experienceGuardCard.indexOf("经验保护线");
+  const distanceIndex = experienceGuardCard.indexOf("距离经验保护线");
 
-  assert.match(script, /renderMainTaskQueueCard/);
+  assert.doesNotMatch(accountSummary, /经验保护百分比|经验保护状态|经验保护线|experienceGuardThresholdInput/);
+  assert.match(html, /accountServerSummaryValue[\s\S]*accountLevelValueSummaryValue[\s\S]*accountExperienceSummaryValue/s);
+  assert.match(accountSummary, /upperDashboard\.renderAccountLevel\(\{[\s\S]*server:\s*formatAccountServerValue\(accountLevel\)[\s\S]*level:\s*valueOrDash\(accountLevel\?\.level\)[\s\S]*experience:\s*formatAccountLevelProgress\(accountLevel \|\| \{\}\)/s);
+  assert.match(script, /\{ label: "经验保护"/);
+  assert.match(script, /experienceGuard:\s*buildExperienceGuardQueueView\(/);
+  assert.ok(percentIndex >= 0, "percentage input is rendered in the automation card");
+  assert.ok(percentIndex < statusIndex, "status follows percentage input");
+  assert.ok(statusIndex < lineIndex, "guard line follows status");
+  assert.ok(lineIndex < distanceIndex, "distance follows guard line");
+  assert.match(experienceGuardCard, /experience-guard-queue-card/);
+  assert.match(experienceGuardCard, /"experienceGuardThresholdInput"/);
+  assert.match(experienceGuardCard, /type:\s*"number"/);
+  assert.match(experienceGuardCard, /min:\s*"0"/);
+  assert.match(experienceGuardCard, /step:\s*"0\.01"/);
+  assert.match(queueView, /record\.input, "disabled", view\.inputDisabled/);
+  assert.doesNotMatch(riskSummary, /经验保护门槛/);
+  for (const label of ["错误数", "状态", "登录态", "凭据"]) {
+    assert.match(html, new RegExp(label));
+  }
+  assert.match(riskSummary, /upperDashboard\.renderSummary\(\{[\s\S]*risks:\s*\{[\s\S]*errors:[\s\S]*status:[\s\S]*login:[\s\S]*credentials:/s);
+  assert.match(styles, /\.experience-guard-panel\s*\{[^}]*display:\s*grid/s);
+  assert.match(styles, /\.experience-guard-field\s*\{[^}]*justify-content:\s*flex-start/s);
+  assert.match(styles, /\.experience-guard-field strong\s*\{[^}]*text-align:\s*left/s);
+  assert.match(styles, /\.experience-guard-percent-control\s*\{[^}]*white-space:\s*nowrap/s);
+  assert.match(styles, /\.experience-guard-queue-card \.experience-guard-panel\s*\{[^}]*grid-template-columns:\s*1fr/s);
+});
+
+test("console monitor shows actionable main task details instead of generic queue text", async () => {
+  const [script, queueView] = await Promise.all([
+    readFile(path.join(publicDir, "app.js"), "utf8"),
+    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
+  ]);
+
+  assert.match(script, /function buildMainTaskQueueView\(/);
+  assert.match(queueView, /function createMainTaskCard\(/);
+  assert.match(queueView, /function patchMainTaskCard\(/);
   assert.match(script, /mainTaskStatus/);
   assert.match(script, /taskId/);
   assert.match(script, /taskType/);
@@ -352,20 +489,24 @@ test("console monitor shows actionable main task details instead of generic queu
   assert.match(script, /progressText/);
   assert.match(script, /remainingValue/);
   assert.match(script, /canReceive/);
-  assert.match(script, /任务详情/);
-  assert.match(script, /还差/);
+  assert.match(queueView, /任务详情/);
+  assert.match(queueView, /还差/);
   assert.match(script, /可领取/);
   assert.match(script, /当前主线任务是种植任务，自动化会等土地成熟\/空地出现后继续推进；当前不可领取/);
 });
 
 test("console surfaces login-state auto stop without marking credentials missing", async () => {
-  const [html, script, styles] = await Promise.all([
+  const [html, script, queueView, styles] = await Promise.all([
     readFile(path.join(publicDir, "index.html"), "utf8"),
     readFile(path.join(publicDir, "app.js"), "utf8"),
+    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
     readFile(path.join(publicDir, "styles.css"), "utf8"),
   ]);
 
   assert.match(html, /id="automationStopBanner"/);
+  assert.match(html, /id="automationStopTitle"/);
+  assert.match(html, /id="automationStopMessage"/);
+  assert.match(queueView, /function patchStopBanner\(/);
   assert.match(script, /getLoginStopInfo/);
   assert.match(script, /已自动停止：登录态失效/);
   assert.match(script, /账号可能在手机端登录，建议先验证账号，再重新启动循环。/);
@@ -376,4 +517,43 @@ test("console surfaces login-state auto stop without marking credentials missing
   assert.match(script, /验证账号/);
   assert.match(styles, /\.automation-stop-banner/);
   assert.match(styles, /\.automation-stop-banner\.visible/);
+});
+
+test("console embeds a collapsible remote access settings panel next to the topbar", async () => {
+  const [html, script, view, styles] = await Promise.all([
+    readFile(path.join(publicDir, "index.html"), "utf8"),
+    readFile(path.join(publicDir, "app.js"), "utf8"),
+    readFile(path.join(publicDir, "allowed-hosts-view.js"), "utf8"),
+    readFile(path.join(publicDir, "styles.css"), "utf8"),
+  ]);
+
+  const topbarActionsStart = html.indexOf("class=\"topbar-actions\"");
+  const buttonIndex = html.indexOf('id="remoteAccessButton"');
+  const panelIndex = html.indexOf('id="remoteAccessPanel"');
+  assert.ok(buttonIndex > topbarActionsStart, "remote access button lives in the topbar actions");
+  assert.match(html, />远程访问设置<\/button>/);
+  assert.ok(panelIndex > 0, "remote access panel is embedded in the page");
+  assert.ok(panelIndex > html.indexOf("</header>"), "panel is below the topbar header");
+  assert.match(html, /id="allowedHostsInput"/);
+  assert.match(html, /id="saveAllowedHostsButton"/);
+  assert.match(html, /远程访问设置/);
+  assert.match(html, /逗号分隔/);
+  assert.doesNotMatch(html, /<dialog[^>]*remoteAccessPanel/);
+  assert.doesNotMatch(html, /<dialog[\s\S]*?id="remoteAccessPanel"/);
+
+  assert.match(script, /api\("\/api\/system\/settings"\)/);
+  assert.match(script, /api\("\/api\/system\/settings",\s*\{\s*method: "POST"/);
+  assert.match(script, /function loadSystemSettings\(/);
+  assert.match(script, /function saveAllowedHosts\(/);
+  assert.match(script, /parseAllowedHostsInput/);
+  assert.match(script, /formatAllowedHostsInput/);
+  assert.match(script, /on\("remoteAccessButton", "click"/);
+  assert.match(script, /on\("saveAllowedHostsButton", "click"/);
+  assert.match(script, /remoteAccessPanel/);
+  assert.match(script, /仅本机可访问/);
+
+  assert.match(view, /export function parseAllowedHostsInput\(/);
+  assert.match(view, /export function formatAllowedHostsInput\(/);
+  assert.match(styles, /\.remote-access-panel/);
+  assert.match(styles, /\.remote-access-panel\[hidden\]\s*{\s*display:\s*none/);
 });

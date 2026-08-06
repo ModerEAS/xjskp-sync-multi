@@ -3462,6 +3462,42 @@ test("an official paid renewal decline is never retried after a transport failur
   assert.match(skipEvent.error.message, /decline transport lost/);
 });
 
+test("an official paid renewal decline preserves structured server rejection details", async () => {
+  const archiveFixture = createRecordingOneShotArchive();
+  const { runner, archive } = createFixtureRunner({
+    archiveFixture,
+    request: async (iface) => {
+      if (iface === TEAM_ORDER_IFACES.submitOrder) {
+        return response(activeOrder({ status: 3, orderNum: 2, remainingNum: 1 }));
+      }
+      if (iface === TEAM_ORDER_IFACES.recvRwd) {
+        return response(syncWithTeam({ status: 0, remainingNum: 1 }));
+      }
+      return {
+        value: null,
+        dsName: "G.ISyncData",
+        errMsg: { code: 301, param: { iid: 23_567 } },
+      };
+    },
+  });
+
+  await runner.handle(activeOrder({ remainingNum: 1 }), {
+    trigger: "paid-renew-decline-structured-error",
+    config: fixtureRunnerConfig(),
+    getPaidRenewProtectionEnabled: () => true,
+  });
+
+  const skipEvent = archive.commit[0].events.find(
+    (event) => event.action === "paid-renew-skipped",
+  );
+  assert.deepEqual(skipEvent.error, {
+    code: 301,
+    param: { iid: 23_567 },
+    schema: "G.ISyncData",
+  });
+  assert.equal(JSON.stringify(skipEvent).includes("[object Object]"), false);
+});
+
 test("paid renewal rejection and unknown result each send at most one paid request", async () => {
   for (const mode of ["rejected", "unknown"]) {
     const archiveFixture = createRecordingOneShotArchive();
@@ -3524,6 +3560,63 @@ test("paid renewal rejection and unknown result each send at most one paid reque
       true,
       mode,
     );
+  }
+});
+
+test("paid renewal and settlement preserve structured server rejection details", async () => {
+  for (const mode of ["paid-renew", "settlement"]) {
+    const archiveFixture = mode === "paid-renew"
+      ? createRecordingOneShotArchive()
+      : createRecordingArchive();
+    const { runner, archive } = createFixtureRunner({
+      archiveFixture,
+      request: async (iface) => {
+        if (mode === "settlement" && iface === TEAM_ORDER_IFACES.recvRwd) {
+          return {
+            value: null,
+            dsName: "G.ISyncData",
+            errMsg: { code: 301, param: { iid: 23_567 } },
+          };
+        }
+        if (iface === TEAM_ORDER_IFACES.submitOrder) {
+          return response(activeOrder({ status: 3, orderNum: 2, remainingNum: 1 }));
+        }
+        if (iface === TEAM_ORDER_IFACES.recvRwd) {
+          return response(syncWithTeam({ status: 0, remainingNum: 1 }, { 1: 120 }));
+        }
+        return {
+          value: null,
+          dsName: "G.ISyncData",
+          errMsg: { code: 301, param: { iid: 23_567 } },
+        };
+      },
+    });
+
+    await runner.handle(
+      mode === "settlement"
+        ? syncWithTeam({ status: 3, startTime: 10, expireTime: 60 })
+        : activeOrder({ remainingNum: 1, bag: { 1: 120, 23_001: 15 } }),
+      {
+        trigger: `${mode}-structured-error`,
+        config: fixtureRunnerConfig(),
+        getPaidRenewProtectionEnabled: () => false,
+        experienceGuard: { blocked: false },
+      },
+    );
+
+    const events = [
+      ...archive.append,
+      ...(archive.commit || []).flatMap((entry) => entry.events || []),
+    ];
+    const rejected = events.find(
+      (event) => event.status === "server-rejected",
+    );
+    assert.deepEqual(rejected.error, {
+      code: 301,
+      param: { iid: 23_567 },
+      schema: "G.ISyncData",
+    }, mode);
+    assert.equal(JSON.stringify(rejected).includes("[object Object]"), false, mode);
   }
 });
 

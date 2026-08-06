@@ -3,7 +3,27 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
+import { loadCyclicNoteConfig } from "./cyclic-note-state.mjs";
+import { loadCyclicStoryConfig } from "./cyclic-story-state.mjs";
+import { loadExperienceSettlementConfig } from "./experience-settlement.mjs";
 import { decodeConfigRows, findConfigTable } from "./flower-level-config.mjs";
+import { loadFlowerLevelConfig } from "./flower-level-config.mjs";
+import { loadFlowerSourceConfig } from "./flower-source-state.mjs";
+import { loadFmlLandLevelConfig } from "./fml-land-state.mjs";
+import { loadFreeWaterConfig } from "./free-water-state.mjs";
+import { loadMainTaskConfig } from "./main-task-state.mjs";
+import { loadMaterialShopConfig } from "./material-shop-state.mjs";
+import {
+  loadFlowerArtConfig,
+  loadItemNameMap,
+  loadOrderCustomerNpcConfig,
+  loadOrderFlowerConfig,
+} from "./order-state.mjs";
+import { loadPearlConfig } from "./pearl-state.mjs";
+import { fetchOfficialGameInfo } from "./official-game-info.mjs";
+import { createProfileStore } from "./system/profile-store.mjs";
+import { loadTeamOrderConfig } from "./team-order-state.mjs";
+import { loadWaterwheelConfig } from "./waterwheel-state.mjs";
 
 const GAME_ID = "xjskp";
 const APP_ID = "2021004163668677";
@@ -35,6 +55,35 @@ const cfg = {
 };
 
 let schemas = null;
+
+export function selectSyncProfile(profiles = [], requestedId = null) {
+  const complete = profiles.filter((profile) => profile?.hasCredentials === true);
+  if (requestedId) {
+    const selected = complete.find((profile) => profile.id === requestedId);
+    if (selected) return selected;
+    throw new Error(`Sync profile ${requestedId} was not found or incomplete`);
+  }
+  if (complete.length === 1) return complete[0];
+  if (complete.length === 0) {
+    throw new Error("No complete profile is available for static config sync");
+  }
+  throw new Error("Multiple complete profiles are available; set XJSKP_SYNC_PROFILE_ID explicitly");
+}
+
+async function hydrateConfigFromProfileStore() {
+  if (cfg.ctoken && cfg.pcUserId && cfg.pcToken && cfg.babiToken && cfg.openId) return;
+  const profileStore = createProfileStore();
+  const selected = selectSyncProfile(
+    await profileStore.listProfiles(),
+    process.env.XJSKP_SYNC_PROFILE_ID || null,
+  );
+  const credentials = await profileStore.loadProfileEnv(selected.id);
+  cfg.ctoken = credentials.CTOKEN;
+  cfg.pcUserId = credentials.PC_USER_ID;
+  cfg.pcToken = credentials.PC_TOKEN;
+  cfg.babiToken = credentials.BABI_TOKEN;
+  cfg.openId = credentials.OPEN_ID;
+}
 
 function validateConfig() {
   for (const [key, value] of Object.entries(cfg)) {
@@ -284,6 +333,215 @@ function expectedInterfaceAudit(src) {
     "gs.freeWater.recv",
   ];
   return Object.fromEntries(interfaces.map((iface) => [iface, src.includes(iface)]));
+}
+
+const AUTOMATION_SCAN_EXCLUDED_DIRECTORIES = new Set([
+  "game-pkg",
+  "game-pkg-latest",
+  "node_modules",
+  "outputs",
+  "runtime",
+]);
+
+const AUTOMATION_INTERFACE_LITERAL_PATTERN = /(["'`])(gs\.[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\1/g;
+
+export function collectAutomationInterfaceReferences({ sourceDir = "work" } = {}) {
+  const interfaces = new Set();
+
+  function visit(directory) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (!AUTOMATION_SCAN_EXCLUDED_DIRECTORIES.has(entry.name)) {
+          visit(path.join(directory, entry.name));
+        }
+        continue;
+      }
+      if (!entry.isFile() || !/\.(?:mjs|js)$/i.test(entry.name)) continue;
+      if (/\.test\.(?:mjs|js)$/i.test(entry.name)) continue;
+      if (entry.name === "sync-latest-static-config.mjs") continue;
+      const source = fs.readFileSync(path.join(directory, entry.name), "utf8");
+      for (const match of source.matchAll(AUTOMATION_INTERFACE_LITERAL_PATTERN)) {
+        interfaces.add(match[2]);
+      }
+    }
+  }
+
+  visit(sourceDir);
+  return [...interfaces].sort();
+}
+
+export function compareAutomationInterfaceCompatibility({
+  interfaces = [],
+  baselineGameJsSource = "",
+  latestGameJsSource = "",
+} = {}) {
+  const result = {
+    referencedCount: interfaces.length,
+    preservedInLatest: [],
+    removedFromLatest: [],
+    addedInLatest: [],
+    unverified: [],
+  };
+  for (const iface of interfaces) {
+    const inBaseline = baselineGameJsSource.includes(iface);
+    const inLatest = latestGameJsSource.includes(iface);
+    if (inBaseline && inLatest) result.preservedInLatest.push(iface);
+    else if (inBaseline) result.removedFromLatest.push(iface);
+    else if (inLatest) result.addedInLatest.push(iface);
+    else result.unverified.push(iface);
+  }
+  return {
+    ...result,
+    compatible: result.removedFromLatest.length === 0,
+  };
+}
+
+function mapHasRows(value, key) {
+  return value?.[key] instanceof Map && value[key].size > 0;
+}
+
+function objectHasRows(value, key) {
+  return value?.[key] && typeof value[key] === "object" && Object.keys(value[key]).length > 0;
+}
+
+const DEFAULT_BUSINESS_CONFIG_LOADERS = Object.freeze([
+  {
+    name: "flowerLevel",
+    load: loadFlowerLevelConfig,
+    validate: (value) => mapHasRows(value, "flowerLvlById") && mapHasRows(value, "flowerLvlCfgByLvl")
+      ? [] : ["flower-level-tables-empty"],
+  },
+  {
+    name: "flowerSource",
+    load: loadFlowerSourceConfig,
+    validate: (value) => mapHasRows(value, "flowerById") && mapHasRows(value, "itemById")
+      ? [] : ["flower-source-tables-empty"],
+  },
+  { name: "experienceSettlement", load: loadExperienceSettlementConfig },
+  {
+    name: "freeWater",
+    load: loadFreeWaterConfig,
+    validate: (value) => Array.isArray(value?.timePeriods) && value.timePeriods.length > 0 && Number(value?.itemId) > 0
+      ? [] : ["free-water-contract-invalid"],
+  },
+  {
+    name: "waterwheel",
+    load: loadWaterwheelConfig,
+    validate: (value) => Number(value?.bucketGetMax) > 0 && Number(value?.bucketWaterMax) >= Number(value?.bucketWaterMin)
+      ? [] : ["waterwheel-contract-invalid"],
+  },
+  {
+    name: "familyLand",
+    load: loadFmlLandLevelConfig,
+    validate: (value) => mapHasRows(value, "fmlLandLvlById") ? [] : ["family-land-levels-empty"],
+  },
+  {
+    name: "pearl",
+    load: loadPearlConfig,
+    validate: (value) => Number(value?.pearlItemId) > 0 && objectHasRows(value, "places")
+      ? [] : ["pearl-contract-invalid"],
+  },
+  {
+    name: "materialShop",
+    load: loadMaterialShopConfig,
+    validate: (value) => Array.isArray(value?.rows) && value.rows.length > 0 && Number(value?.autoRefreshSeconds) > 0
+      ? [] : ["material-shop-contract-invalid"],
+  },
+  {
+    name: "mainTask",
+    load: loadMainTaskConfig,
+    validate: (value) => mapHasRows(value, "tasks") ? [] : ["main-task-table-empty"],
+  },
+  {
+    name: "cyclicNote",
+    load: loadCyclicNoteConfig,
+    validate: (value) => mapHasRows(value, "actCyclicNote") && mapHasRows(value, "taskType")
+      ? [] : ["cyclic-note-tables-empty"],
+  },
+  {
+    name: "cyclicStory",
+    load: loadCyclicStoryConfig,
+    validate: (value) => mapHasRows(value, "orders")
+      && Number(value?.globals?.expOrderMax) > 0
+      && Number(value?.globals?.expValue) >= 0
+      && mapHasRows(value, "flowers")
+      && objectHasRows(value, "itemNames")
+      ? [] : ["cyclic-story-contract-invalid"],
+  },
+  {
+    name: "flowerArt",
+    load: loadFlowerArtConfig,
+    validate: (value) => objectHasRows(value, "arts") ? [] : ["flower-art-table-empty"],
+  },
+  {
+    name: "itemNames",
+    load: loadItemNameMap,
+    validate: (value) => value && Object.keys(value).length > 0 ? [] : ["item-name-table-empty"],
+  },
+  {
+    name: "residentOrderNpc",
+    load: loadOrderCustomerNpcConfig,
+    validate: (value) => Array.isArray(value?.npcIds) && value.npcIds.length > 0
+      ? [] : ["resident-order-npc-table-empty"],
+  },
+  {
+    name: "residentOrder",
+    load: loadOrderFlowerConfig,
+    validate: (value) => Number(value?.orderMax) > 0 && Number(value?.dailyMax) > 0
+      ? [] : ["resident-order-contract-invalid"],
+  },
+  {
+    name: "teamOrder",
+    load: loadTeamOrderConfig,
+    validate: (value) => mapHasRows(value, "orders") && Number(value?.maxOrderNum) > 0 && Array.isArray(value?.rewardBase)
+      ? [] : ["team-order-contract-invalid"],
+  },
+]);
+
+export function auditBusinessConfigLoaders(configPath, loaders = DEFAULT_BUSINESS_CONFIG_LOADERS) {
+  const results = loaders.map(({ name, load, validate }) => {
+    try {
+      const loaded = load(configPath);
+      const reasons = [
+        ...(loaded?.compatible === false
+          ? (Array.isArray(loaded.reasons) && loaded.reasons.length > 0
+            ? loaded.reasons.map(String)
+            : ["loader-reported-incompatible"])
+          : []),
+        ...(typeof validate === "function" ? (validate(loaded) || []).map(String) : []),
+      ];
+      return { name, compatible: reasons.length === 0, reasons };
+    } catch (error) {
+      return {
+        name,
+        compatible: false,
+        reasons: [error?.message || String(error)],
+      };
+    }
+  });
+  return {
+    compatible: results.every((result) => result.compatible),
+    loaderCount: results.length,
+    results,
+  };
+}
+
+export function assertSyncCompatibility({ automationInterfaces, businessConfig } = {}) {
+  const problems = [];
+  if (automationInterfaces?.compatible !== true) {
+    const removed = automationInterfaces?.removedFromLatest || [];
+    problems.push(`removed interfaces: ${removed.join(", ") || "unknown"}`);
+  }
+  if (businessConfig?.compatible !== true) {
+    const failed = (businessConfig?.results || [])
+      .filter((result) => !result.compatible)
+      .map((result) => `${result.name} (${(result.reasons || []).join(", ")})`);
+    problems.push(`business config: ${failed.join("; ") || "unknown"}`);
+  }
+  if (problems.length === 0) return;
+  const error = new Error(`Game version compatibility check failed: ${problems.join(" | ")}`);
+  error.code = "SYNC_COMPATIBILITY_FAILED";
+  throw error;
 }
 
 function buildStaticConfigAudit(configPath) {
@@ -1008,14 +1266,23 @@ async function getReadOnlySessionEvidence(openData, systemInfo, latestAppVersion
 }
 
 async function main() {
+  await hydrateConfigFromProfileStore();
   validateConfig();
   fs.mkdirSync("outputs", { recursive: true });
+  const baselineGameJsPath = getGameJsPath();
+  const baselineGameJsSource = fs.readFileSync(baselineGameJsPath, "utf8");
   const previousEvidence = readJsonIfExists(SYNC_EVIDENCE_PATH);
   const previousTableCounts = previousEvidence?.configPath
     ? summarizeStaticConfigTableFile(previousEvidence.configPath)
     : null;
 
-  const gameInfo = await webgw(GAME_INFO_SERVICE, "queryPcGameInfo", WEBGW_STATION, { gameId: GAME_ID });
+  const gameInfo = await fetchOfficialGameInfo({
+    credentials: {
+      CTOKEN: cfg.ctoken,
+      PC_USER_ID: cfg.pcUserId,
+      PC_TOKEN: cfg.pcToken,
+    },
+  });
   fs.writeFileSync("work/latest-game-info.json", JSON.stringify(gameInfo), "utf8");
   const latestAppVersion = gameInfo?.data?.appVersion || DEFAULT_APP_VERSION;
   const packageUrl = gameInfo?.data?.pkgUrl?.pkgUrl || null;
@@ -1055,6 +1322,17 @@ async function main() {
   const legacyStaticConfigTableCountDiff = diffStaticConfigTableCounts(legacyStaticConfigTableCounts, staticConfigTableCounts);
   const localGameJsPath = latestPackage?.gameJsPath || getGameJsPath();
   const interfaceAudit = buildGameInterfaceAudit({ gameJsPath: localGameJsPath, staticConfigPath: outPath });
+  const automationInterfaces = compareAutomationInterfaceCompatibility({
+    interfaces: collectAutomationInterfaceReferences(),
+    baselineGameJsSource,
+    latestGameJsSource: fs.readFileSync(localGameJsPath, "utf8"),
+  });
+  const businessConfig = auditBusinessConfigLoaders(outPath);
+  const compatibility = {
+    compatible: automationInterfaces.compatible && businessConfig.compatible,
+    automationInterfaces,
+    businessConfig,
+  };
   const resourceFreshnessNote = `Latest package resource config ${packageResourceConfig.resourceConfigVersionToken} resolves g-data.${resource.version}${
     previousEvidence?.resourceVersion === resource.version ? "; g-data version unchanged from previous evidence" : ""
   }`;
@@ -1124,8 +1402,10 @@ async function main() {
       ],
     },
     interfaceAudit,
+    compatibility,
   };
   fs.writeFileSync(SYNC_EVIDENCE_PATH, `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
+  assertSyncCompatibility(compatibility);
   console.log(JSON.stringify({
     syncedStaticConfig: true,
     latestAppVersion,
@@ -1138,6 +1418,10 @@ async function main() {
     configPath: outPath,
     bytes,
     sha256: hash,
+    automationInterfaceCount: automationInterfaces.referencedCount,
+    unverifiedAutomationInterfaces: automationInterfaces.unverified,
+    businessConfigLoaderCount: businessConfig.loaderCount,
+    compatible: compatibility.compatible,
     evidencePath: SYNC_EVIDENCE_PATH,
   }));
 }

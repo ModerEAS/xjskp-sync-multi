@@ -493,22 +493,41 @@ test("system UI renders ordinary and paid-renew rounds as two cards with indepen
 });
 
 class FakeElement {
-  constructor(id = "", ownerDocument = null) {
+  constructor(id = "", ownerDocument = null, tagName = "div") {
     this.id = id;
     this.ownerDocument = ownerDocument;
+    this.tagName = tagName.toUpperCase();
+    this.parentNode = null;
+    this.children = [];
     this.dataset = {};
     this.listeners = new Map();
+    this.attributes = new Map();
+    this.classes = new Set();
     this.classList = {
-      add() {},
-      remove() {},
-      toggle() {},
+      contains: (name) => this.classes.has(name),
+      add: (...names) => names.forEach((name) => this.classes.add(name)),
+      remove: (...names) => names.forEach((name) => this.classes.delete(name)),
+      toggle: (name, enabled) => {
+        if (enabled) this.classes.add(name);
+        else this.classes.delete(name);
+      },
     };
     this.hidden = false;
     this.disabled = false;
     this.checked = false;
     this.value = "";
-    this.textContent = "";
+    this._textContent = "";
     this._innerHTML = "";
+  }
+
+  set textContent(value) {
+    this._textContent = String(value);
+  }
+
+  get textContent() {
+    return this.children.length
+      ? this.children.map((child) => child.textContent).join("")
+      : this._textContent;
   }
 
   set innerHTML(value) {
@@ -519,7 +538,50 @@ class FakeElement {
   }
 
   get innerHTML() {
+    if (this.children.length) return this.children.map(serializeFakeElement).join("");
     return this._innerHTML;
+  }
+
+  append(...nodes) {
+    for (const node of nodes) this.insertBefore(node, null);
+  }
+
+  insertBefore(node, referenceNode) {
+    if (node.parentNode) node.parentNode.removeChild(node);
+    const index = referenceNode == null ? this.children.length : this.children.indexOf(referenceNode);
+    if (index < 0) throw new Error("reference node must be a child");
+    this.children.splice(index, 0, node);
+    node.parentNode = this;
+    return node;
+  }
+
+  removeChild(node) {
+    const index = this.children.indexOf(node);
+    if (index < 0) throw new Error("removed node must be a child");
+    this.children.splice(index, 1);
+    node.parentNode = null;
+    return node;
+  }
+
+  remove() {
+    if (this.parentNode) this.parentNode.removeChild(this);
+  }
+
+  getAttribute(name) {
+    return this.attributes.has(name) ? this.attributes.get(name) : null;
+  }
+
+  setAttribute(name, value) {
+    const normalized = String(value);
+    this.attributes.set(name, normalized);
+    if (name.startsWith("data-")) {
+      const key = name.slice(5).replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase());
+      this.dataset[key] = normalized;
+    }
+  }
+
+  removeAttribute(name) {
+    this.attributes.delete(name);
   }
 
   addEventListener(event, handler) {
@@ -541,7 +603,14 @@ class FakeElement {
 class FakeDocument {
   constructor() {
     this.elements = new Map();
-    this.profileCards = [];
+  }
+
+  get profileCards() {
+    return this.getElementById("profileItems").children.filter((node) => node.classes.has("profile-card"));
+  }
+
+  createElement(tagName) {
+    return new FakeElement("", this, tagName);
   }
 
   getElementById(id) {
@@ -558,16 +627,31 @@ class FakeDocument {
 
   addEventListener() {}
 
-  updateProfileCards(html) {
-    const ids = Array.from(new Set(
-      Array.from(html.matchAll(/data-profile-id="([^"]+)"/g), (match) => match[1]),
-    ));
-    this.profileCards = ids.map((profileId) => {
-      const card = new FakeElement("", this);
-      card.dataset.profileId = profileId;
-      return card;
-    });
+  updateProfileCards() {}
+}
+
+function serializeFakeElement(node) {
+  const tagName = node.tagName.toLowerCase();
+  const attributes = [];
+  if (node.id) attributes.push(`id="${escapeFakeHtml(node.id)}"`);
+  if (node.classes.size) attributes.push(`class="${escapeFakeHtml([...node.classes].join(" "))}"`);
+  for (const [name, value] of node.attributes) {
+    if (name === "id" || name === "class") continue;
+    attributes.push(`${name}="${escapeFakeHtml(value)}"`);
   }
+  if (node.hidden) attributes.push("hidden");
+  const content = node.children.length
+    ? node.children.map(serializeFakeElement).join("")
+    : escapeFakeHtml(node.textContent || "");
+  return `<${tagName}${attributes.length ? ` ${attributes.join(" ")}` : ""}>${content}</${tagName}>`;
+}
+
+function escapeFakeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
 }
 
 function deferred() {

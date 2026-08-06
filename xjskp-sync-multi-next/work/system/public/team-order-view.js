@@ -1,3 +1,45 @@
+const DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER = 2;
+const MAX_TEAM_ORDER_GUARD_MULTIPLIER = 10;
+
+export function parseTeamOrderGuardMultiplierInput(value) {
+  const text = String(value ?? "").trim();
+  if (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(text)) return null;
+  const multiplier = Number(text);
+  return Number.isFinite(multiplier)
+    && multiplier >= 0
+    && multiplier <= MAX_TEAM_ORDER_GUARD_MULTIPLIER
+    ? multiplier
+    : null;
+}
+
+export function formatTeamOrderGuardMultiplier(value) {
+  if (value === null || value === undefined || value === "") {
+    return String(DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER);
+  }
+  const multiplier = Number(value);
+  return Number.isFinite(multiplier)
+    && multiplier >= 0
+    && multiplier <= MAX_TEAM_ORDER_GUARD_MULTIPLIER
+    ? String(multiplier)
+    : String(DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER);
+}
+
+export function computeTeamOrderGuardExp(historyMaxExp, multiplier) {
+  if (historyMaxExp === null || historyMaxExp === undefined) return null;
+  const history = Number(historyMaxExp);
+  if (!Number.isFinite(history)) return null;
+  let effectiveMultiplier = DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER;
+  if (multiplier !== null && multiplier !== undefined && multiplier !== "") {
+    const configured = Number(multiplier);
+    if (Number.isFinite(configured)
+      && configured >= 0
+      && configured <= MAX_TEAM_ORDER_GUARD_MULTIPLIER) {
+      effectiveMultiplier = configured;
+    }
+  }
+  return history * effectiveMultiplier;
+}
+
 export const TEAM_ORDER_VISIBLE_DAY_COUNT = 7;
 
 export function getRecentTeamOrderCutoffMs(

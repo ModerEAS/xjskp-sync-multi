@@ -1,4 +1,4 @@
-﻿import crypto from "node:crypto";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -6,7 +6,9 @@ import { getDefaultStaticConfigPath } from "./static-config-path.mjs";
 import {
   decodeConfigRows,
   findConfigTable,
+  loadFlowerLevelConfig,
 } from "./flower-level-config.mjs";
+import { getFlowerUpgradeCandidates } from "./flower-upgrade-state.mjs";
 import {
   getLoopIntervalConfig,
   getLoopSleepSeconds,
@@ -114,6 +116,12 @@ import {
   summarizeCyclicNoteStatus,
 } from "./cyclic-note-state.mjs";
 import {
+  CYCLIC_STORY_IFACES,
+  CYCLIC_STORY_MAX_SUBMIT_PER_CYCLE,
+  getAutoSubmitCyclicStoryActions,
+  summarizeCyclicStoryStatus,
+} from "./cyclic-story-state.mjs";
+import {
   evaluateTeamOrderCapability,
   getTeamOrderNobleExpAdd,
   loadTeamOrderConfig,
@@ -127,10 +135,14 @@ import {
 } from "./team-order-archive.mjs";
 import { readAutomationStopRequest } from "./automation-stop.mjs";
 import {
+  DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
+  DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
   calculateExperienceGuardThreshold,
   classifyExperienceInterface,
   estimateExperienceAction,
   evaluateExperienceAction,
+  isValidExperienceGuardThresholdPercent,
+  isValidTeamOrderGuardMultiplier,
   loadExperienceSettlementConfig,
 } from "./experience-settlement.mjs";
 import {
@@ -144,12 +156,15 @@ import {
 const PLANT_SELECTION_RULE_TEXT = "palace order flower shortages first, then owned flower inventory count ascending, then flowerId ascending";
 const DEFAULT_PROFILE_SETTINGS = {
   autoSubmitOrdinaryResidentOrdersForLevelUp: false,
+  experienceGuardThresholdPercent: DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
   materialShopMidnightRefreshEnabled: false,
   materialShopRefreshWindowStart: DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_START,
   materialShopRefreshMaxCostYuanbao: DEFAULT_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO,
   pearlHireItemReserveCount: 100,
   teamOrderTriggerProtectionEnabled: true,
   teamOrderPaidRenewProtectionEnabled: true,
+  teamOrderGuardMultiplier: DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
+  autoSubmitCyclicStoryOrders: false,
 };
 const WATER_DROP_AUTHORITY_FIELD = "__xjskpWaterDropAuthority";
 
@@ -195,6 +210,11 @@ function normalizeProfileSettings(settings = {}) {
     ...DEFAULT_PROFILE_SETTINGS,
     autoSubmitOrdinaryResidentOrdersForLevelUp: levelUpEnabled,
     autoSubmitOrdinaryResidentOrders: levelUpEnabled,
+    autoSubmitCyclicStoryOrders: settings?.autoSubmitCyclicStoryOrders === true,
+    experienceGuardThresholdPercent:
+      isValidExperienceGuardThresholdPercent(settings?.experienceGuardThresholdPercent)
+        ? settings.experienceGuardThresholdPercent
+        : DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
     materialShopMidnightRefreshEnabled:
       settings?.materialShopMidnightRefreshEnabled === true,
     materialShopRefreshWindowStart:
@@ -212,6 +232,11 @@ function normalizeProfileSettings(settings = {}) {
       settings?.teamOrderTriggerProtectionEnabled !== false,
     teamOrderPaidRenewProtectionEnabled:
       settings?.teamOrderPaidRenewProtectionEnabled !== false,
+    teamOrderGuardMultiplier: isValidTeamOrderGuardMultiplier(
+      settings?.teamOrderGuardMultiplier,
+    )
+      ? settings.teamOrderGuardMultiplier
+      : DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
   };
 }
 
@@ -236,6 +261,21 @@ function readProfileAutomationSettings() {
 
 function getPearlHireItemReserveCount() {
   return readProfileAutomationSettings().pearlHireItemReserveCount;
+}
+
+function getExperienceGuardThresholdPercent() {
+  return readProfileAutomationSettings().experienceGuardThresholdPercent;
+}
+
+function getTeamOrderGuardMultiplier() {
+  return readProfileAutomationSettings().teamOrderGuardMultiplier;
+}
+
+function formatExperienceGuardThresholdPercent(value) {
+  const thresholdPercent = isValidExperienceGuardThresholdPercent(value)
+    ? value
+    : DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT;
+  return thresholdPercent.toFixed(2);
 }
 
 const ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS = [
@@ -342,6 +382,21 @@ function getOrdinaryResidentAutoSubmitSetting() {
       };
 }
 
+function getCyclicStoryAutoSubmitSetting() {
+  const settings = readProfileAutomationSettings();
+  return settings.autoSubmitCyclicStoryOrders === true
+    ? {
+        enabled: true,
+        reason: null,
+        source: "profile-setting",
+      }
+    : {
+        enabled: false,
+        reason: "auto-submit-disabled-by-profile-setting",
+        source: "profile-setting",
+      };
+}
+
 let cachedAccountLevelConfigPath = null;
 let cachedAccountLevelRows = null;
 
@@ -408,15 +463,24 @@ function roundPercent(value) {
 
 function summarizeExperienceGuard(syncValue, options = {}) {
   const accountLevel = options.accountLevel || summarizeAccountLevel(syncValue, options);
+  const thresholdPercent = isValidExperienceGuardThresholdPercent(options.thresholdPercent)
+    ? options.thresholdPercent
+    : getExperienceGuardThresholdPercent();
+  const thresholdPercentText = formatExperienceGuardThresholdPercent(thresholdPercent);
+  const thresholdLabel = thresholdPercent > 0
+    ? `${thresholdPercentText}%门槛`
+    : "不设门槛";
   const currentExp = toFiniteNumber(accountLevel.currentExp, null);
   const requiredExp = toFiniteNumber(accountLevel.requiredExp, null);
   const known = currentExp != null && requiredExp != null && requiredExp > 0;
   const progressPercentRaw = known ? (currentExp / requiredExp) * 100 : null;
   const progressPercent = progressPercentRaw == null ? null : roundPercent(progressPercentRaw);
   const remainingExp = known ? Math.max(0, requiredExp - currentExp) : null;
-  const threshold = calculateExperienceGuardThreshold(requiredExp);
+  const threshold = calculateExperienceGuardThreshold(requiredExp, thresholdPercent);
   const thresholdReached =
-    known && remainingExp <= threshold.thresholdRemainingExp;
+    thresholdPercent > 0
+    && known
+    && remainingExp <= threshold.thresholdRemainingExp;
   const remainingToProtectionExp = known
     ? Math.max(0, remainingExp - threshold.thresholdRemainingExp)
     : null;
@@ -433,8 +497,12 @@ function summarizeExperienceGuard(syncValue, options = {}) {
   const remainingToProtectionText =
     remainingToProtectionExp == null ? "-" : formatWanNumber(remainingToProtectionExp);
   const blockedText = blocked
-    ? "已到0.5%保护线，有经验动作暂停，无经验动作继续"
-    : "收益动作正常，执行前按预测经验上界复核";
+    ? (thresholdPercent > 0
+        ? `已到${thresholdPercentText}%保护线，有经验动作暂停，无经验动作继续`
+        : "检测到异常经验，已停止后续收益动作")
+    : (thresholdPercent > 0
+        ? "收益动作正常，执行前按预测经验上界复核"
+        : "有经验动作正常执行");
   return {
     ...threshold,
     thresholdReached,
@@ -449,8 +517,8 @@ function summarizeExperienceGuard(syncValue, options = {}) {
     progressPercent,
     reason,
     reasonText: known
-      ? `经验保护（0.5%门槛）：当前 ${progressText}，距离升级 ${remainingText}，距保护线 ${remainingToProtectionText}，${blockedText}`
-      : "经验保护（0.5%门槛）：经验值未知，等待刷新后判定",
+      ? `经验保护（${thresholdLabel}）：当前 ${progressText}，距离升级 ${remainingText}，距保护线 ${remainingToProtectionText}，${blockedText}`
+      : `经验保护（${thresholdLabel}）：经验值未知，等待刷新后判定`,
   };
 }
 
@@ -524,6 +592,7 @@ const SESSION_EXPIRED_EXIT_CODE = 42;
 const EXPERIENCE_GUARD_EXIT_CODE = 43;
 const SESSION_EXPIRED_STOP_MESSAGE = "检测到账号在其他设备登录或会话已失效，自动化循环已自动停止。";
 const CYCLIC_NOTE_ENTER_IFACE = CYCLIC_NOTE_IFACES.enter;
+const CYCLIC_STORY_ENTER_IFACE = CYCLIC_STORY_IFACES.enter;
 const runHistory = createRunHistory();
 let lastOnlineHeartTickAttemptAtMs = 0;
 let lastFmlLandScanAttemptAtMs = 0;
@@ -1428,7 +1497,8 @@ function logExperienceGuardActionSkip({ cycle = null, action = null, iface = nul
     cycle,
     action,
     iface,
-    thresholdPercent: experienceGuard?.thresholdPercent ?? 0.5,
+    thresholdPercent:
+      experienceGuard?.thresholdPercent ?? DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
     thresholdRemainingExp: experienceGuard?.thresholdRemainingExp ?? null,
     protectionLimitExp: experienceGuard?.protectionLimitExp ?? null,
     remainingToProtectionExp: experienceGuard?.remainingToProtectionExp ?? null,
@@ -1451,11 +1521,15 @@ async function refreshExperienceGuardSync(
   cycle = null,
   options = {},
 ) {
-  const guard = summarizeExperienceGuard(syncValue);
+  const guard = summarizeExperienceGuard(syncValue, {
+    thresholdPercent: options.thresholdPercent,
+  });
   const lazy = await requestSync(ws, gsToken, "gs.usr.lazySync", {}, "Experience guard lazySync failed");
   const evidence = parseExperienceSettlementEvidence(syncValue, lazy.value);
   const next = lazy.value ? mergeExperienceSync(syncValue, lazy.value) : syncValue;
-  const refreshedGuard = summarizeExperienceGuard(next);
+  const refreshedGuard = summarizeExperienceGuard(next, {
+    thresholdPercent: options.thresholdPercent,
+  });
   const audit = buildExperienceSettlementAudit({
     cycle,
     requestId: options.requestId ?? null,
@@ -1523,6 +1597,14 @@ function writeExperienceGuardStopStatus(syncValue, { cycle = null, action = null
 
 function createExperienceGuardedWs(ws, gsToken, syncRef, options = {}) {
   const experienceConfig = options.experienceConfig || loadExperienceSettlementConfig();
+  const readThresholdPercent = () => {
+    const configured = typeof options.getExperienceGuardThresholdPercent === "function"
+      ? options.getExperienceGuardThresholdPercent()
+      : getExperienceGuardThresholdPercent();
+    return isValidExperienceGuardThresholdPercent(configured)
+      ? configured
+      : DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT;
+  };
   const authoritySyncIfaces = new Set([
     "gs.index.login",
     "gs.usr.lazySync",
@@ -1627,7 +1709,7 @@ function createExperienceGuardedWs(ws, gsToken, syncRef, options = {}) {
     return { raw, rsp, actualExpDelta, evidence, audit };
   };
 
-  const throwUnexpectedSettlement = (iface, arg = {}) => {
+  const throwUnexpectedSettlement = (iface, arg = {}, thresholdPercent = readThresholdPercent()) => {
     if (!unexpectedSettlement) return;
     const classification = classifyExperienceInterface(iface);
     const estimate = ["direct", "conditional"].includes(classification.kind)
@@ -1654,7 +1736,10 @@ function createExperienceGuardedWs(ws, gsToken, syncRef, options = {}) {
         unexpectedSettlement.conflictReason
         || unexpectedSettlement.reason,
     }));
-    const base = summarizeExperienceGuard(syncRef.current, { stopped: true });
+    const base = summarizeExperienceGuard(syncRef.current, {
+      stopped: true,
+      thresholdPercent,
+    });
     const experienceGuard = {
       ...base,
       blocked: true,
@@ -1725,7 +1810,12 @@ function createExperienceGuardedWs(ws, gsToken, syncRef, options = {}) {
       }
 
       return runExperienceExclusive(async () => {
-        throwUnexpectedSettlement(iface, arg);
+        const thresholdPercent = readThresholdPercent();
+        const thresholdPercentText = formatExperienceGuardThresholdPercent(thresholdPercent);
+        const thresholdLabel = thresholdPercent > 0
+          ? `${thresholdPercentText}%门槛`
+          : "不设门槛";
+        throwUnexpectedSettlement(iface, arg, thresholdPercent);
         let refreshResult;
         const refreshRequestId = nextRequestId();
         try {
@@ -1739,12 +1829,13 @@ function createExperienceGuardedWs(ws, gsToken, syncRef, options = {}) {
               requestId: refreshRequestId,
               onAudit: emitSettlementAudit,
               returnEvidence: true,
+              thresholdPercent,
             },
           );
           syncRef.current = refreshResult.syncValue;
         } catch (err) {
           const experienceGuard = {
-            ...summarizeExperienceGuard(syncRef.current),
+            ...summarizeExperienceGuard(syncRef.current, { thresholdPercent }),
             blocked: true,
             reason: "experience-guard-refresh-failed",
             reasonText: `经验保护：${iface} 执行前经验刷新失败，已跳过当前有经验动作，无经验动作继续`,
@@ -1812,7 +1903,7 @@ function createExperienceGuardedWs(ws, gsToken, syncRef, options = {}) {
             conflictReason: refreshResult.evidence.conflictReason,
           }));
           const experienceGuard = {
-            ...summarizeExperienceGuard(syncRef.current),
+            ...summarizeExperienceGuard(syncRef.current, { thresholdPercent }),
             blocked: true,
             reason: refreshResult.evidence.regression
               ? "experience-snapshot-regression"
@@ -1856,9 +1947,14 @@ function createExperienceGuardedWs(ws, gsToken, syncRef, options = {}) {
             requiredExp: accountLevel.requiredExp,
           },
           estimate,
+          thresholdPercent,
+        });
+        const summarizedGuard = summarizeExperienceGuard(syncRef.current, {
+          stopped: decision.blocked,
+          thresholdPercent,
         });
         const guard = {
-          ...summarizeExperienceGuard(syncRef.current, { stopped: decision.blocked }),
+          ...summarizedGuard,
           blocked: decision.blocked,
           reason: decision.reason,
           settlementKind: classification.kind,
@@ -1866,13 +1962,16 @@ function createExperienceGuardedWs(ws, gsToken, syncRef, options = {}) {
           predictedMaxExp: estimate.maxExp,
           predictionSource: estimate.source,
           projectedExp: decision.projectedExp ?? null,
-          thresholdPercent: decision.thresholdPercent ?? null,
-          thresholdRemainingExp: decision.thresholdRemainingExp ?? null,
-          protectionLimitExp: decision.protectionLimitExp ?? null,
-          remainingToProtectionExp: decision.remainingToProtectionExp ?? null,
+          thresholdPercent: decision.thresholdPercent ?? summarizedGuard.thresholdPercent,
+          thresholdRemainingExp:
+            decision.thresholdRemainingExp ?? summarizedGuard.thresholdRemainingExp,
+          protectionLimitExp:
+            decision.protectionLimitExp ?? summarizedGuard.protectionLimitExp,
+          remainingToProtectionExp:
+            decision.remainingToProtectionExp ?? summarizedGuard.remainingToProtectionExp,
           reasonText: decision.blocked
-            ? `经验保护（0.5%门槛）：${iface} 预测经验上界 ${estimate.maxExp ?? "未知"}，距保护线 ${decision.remainingToProtectionExp ?? "未知"}，已跳过当前有经验动作，无经验动作继续`
-            : `经验保护（0.5%门槛）：${iface} 预测经验上界 ${estimate.maxExp}，距保护线 ${decision.remainingToProtectionExp ?? "未知"}，经验空间充足`,
+            ? `经验保护（${thresholdLabel}）：${iface} 预测经验上界 ${estimate.maxExp ?? "未知"}，距保护线 ${decision.remainingToProtectionExp ?? summarizedGuard.remainingToProtectionExp ?? "未知"}，已跳过当前有经验动作，无经验动作继续`
+            : `经验保护（${thresholdLabel}）：${iface} 预测经验上界 ${estimate.maxExp}，距保护线 ${decision.remainingToProtectionExp ?? summarizedGuard.remainingToProtectionExp ?? "未知"}，经验空间充足`,
         };
         if (decision.blocked) {
           emitSettlementAudit(buildExperienceSettlementAudit({
@@ -4562,6 +4661,38 @@ function getMaterialShopMidnightRefreshOptions(env = process.env) {
   };
 }
 
+async function refreshCyclicStoryStatus(
+  ws,
+  gsToken,
+  syncValue,
+  batchId,
+  cycle = null,
+  step = "cyclicStoryStatusRefresh",
+) {
+  const enter = await requestSync(
+    ws,
+    gsToken,
+    CYCLIC_STORY_ENTER_IFACE,
+    { batchId },
+    "Cyclic story enter failed",
+  );
+  const next = enter.value ? mergeLandSync(syncValue, enter.value) : syncValue;
+  const status = summarizeCyclicStoryStatus(next);
+  console.log(JSON.stringify({
+    step,
+    cycle,
+    iface: CYCLIC_STORY_ENTER_IFACE,
+    batchId,
+    status: status.reason,
+    active: status.active,
+    phase: status.phase,
+    readyCount: status.pendingAutoSubmitActions?.length ?? 0,
+    dsName: enter.dsName,
+    err: null,
+  }));
+  return next;
+}
+
 async function autoHandleMaterialShop(ws, gsToken, syncValue, cycle) {
   if (process.env.AUTO_HANDLE_MATERIAL_SHOP === "0") {
     console.log(JSON.stringify({ step: "materialShopHandleSkip", reason: "disabled" }));
@@ -5180,6 +5311,22 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     loadTeamOrderExperienceHistory(teamOrderExperienceHistoryPath);
   let teamOrderReservation = null;
   let settledTeamExperienceDelta = null;
+  const readExperienceGuardThresholdPercent = () => {
+    const configured = typeof options.getExperienceGuardThresholdPercent === "function"
+      ? options.getExperienceGuardThresholdPercent()
+      : getExperienceGuardThresholdPercent();
+    return isValidExperienceGuardThresholdPercent(configured)
+      ? configured
+      : DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT;
+  };
+  const readTeamOrderGuardMultiplier = () => {
+    const configured = typeof options.getTeamOrderGuardMultiplier === "function"
+      ? options.getTeamOrderGuardMultiplier()
+      : getTeamOrderGuardMultiplier();
+    return isValidTeamOrderGuardMultiplier(configured)
+      ? configured
+      : DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER;
+  };
 
   const reservationMatchesAction = (reservation, action) => (
     reservation?.triggerIface === (action?.iface ?? null)
@@ -5249,7 +5396,11 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     return teamOrderReservation;
   };
 
-  const evaluateExperienceTrigger = (currentSync, action = {}) => {
+  const evaluateExperienceTrigger = (
+    currentSync,
+    action = {},
+    thresholdPercent = readExperienceGuardThresholdPercent(),
+  ) => {
     if (teamOrderReservation?.triggerDecision) {
       const sameAction = reservationMatchesAction(teamOrderReservation, action);
       if (!sameAction) {
@@ -5289,7 +5440,10 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       return reused;
     }
     const accountLevel = summarizeAccountLevel(currentSync);
-    const threshold = calculateExperienceGuardThreshold(accountLevel.requiredExp);
+    const threshold = calculateExperienceGuardThreshold(
+      accountLevel.requiredExp,
+      thresholdPercent,
+    );
     const estimate = estimateExperienceAction({
       iface: action?.iface,
       arg: action?.args || {},
@@ -5307,6 +5461,7 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
         estimate.known === true ? estimate.maxExp : null,
       triggerProtectionEnabled: getTeamOrderTriggerProtectionEnabled(),
       history,
+      guardMultiplier: readTeamOrderGuardMultiplier(),
     });
     const result = {
       ...decision,
@@ -5315,6 +5470,9 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       predictionSource: estimate.source,
       predictedMinExp: estimate.minExp,
       predictedMaxExp: estimate.maxExp,
+      thresholdPercent: threshold.thresholdPercent,
+      thresholdRemainingExp: threshold.thresholdRemainingExp,
+      protectionLimitExp: threshold.protectionLimitExp,
       remainingLevelExp:
         accountLevel.currentExp != null && accountLevel.requiredExp != null
           ? accountLevel.requiredExp - accountLevel.currentExp
@@ -5335,6 +5493,8 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
       reason: result.reason,
       coldStartBypass: result.coldStartBypass,
       remainingLevelExp: result.remainingLevelExp,
+      thresholdPercent: result.thresholdPercent,
+      thresholdRemainingExp: result.thresholdRemainingExp,
       minimumRemainingExp: result.minimumRemainingExp ?? null,
       triggeringResidentOrderMaxExp: result.triggeringResidentOrderMaxExp,
       accountHistoricalMaxTeamExp:
@@ -5778,23 +5938,36 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
         getTeamOrderPaidRenewProtectionEnabled();
       const accountHistory = getCurrentAccountHistory();
       const accountLevel = summarizeAccountLevel(currentSync);
-      const threshold = calculateExperienceGuardThreshold(accountLevel.requiredExp);
+      const thresholdPercent = readExperienceGuardThresholdPercent();
+      const threshold = calculateExperienceGuardThreshold(
+        accountLevel.requiredExp,
+        thresholdPercent,
+      );
       const requiresExperienceTriggerDecision =
         !teamOrderTriggerProtectionEnabled
         && accountHistory != null;
       const experienceFields = {
         teamOrderTriggerProtectionEnabled,
         teamOrderPaidRenewProtectionEnabled,
+        teamOrderGuardMultiplier: readTeamOrderGuardMultiplier(),
         requiresExperienceTriggerDecision,
+        thresholdPercent: threshold.thresholdPercent,
+        thresholdRemainingExp: threshold.thresholdRemainingExp,
+        protectionLimitExp: threshold.protectionLimitExp,
         minimumRemainingExp: threshold.thresholdRemainingExp,
         accountHistoricalMaxTeamExp:
           accountHistory?.accountHistoricalMaxFinalExp ?? null,
         teamOrderGuardExp:
           Number.isFinite(Number(accountHistory?.accountHistoricalMaxFinalExp))
-            ? Number(accountHistory.accountHistoricalMaxFinalExp) * 2
+            ? Number(accountHistory.accountHistoricalMaxFinalExp)
+              * readTeamOrderGuardMultiplier()
             : null,
         teamOrderReservationId: teamOrderReservation?.id ?? null,
-        evaluateTrigger: (action) => evaluateExperienceTrigger(currentSync, action),
+        evaluateTrigger: (action) => evaluateExperienceTrigger(
+          currentSync,
+          action,
+          threshold.thresholdPercent,
+        ),
       };
       if (process.env.AUTO_HANDLE_TEAM_ORDERS === "0") {
         return {
@@ -8388,6 +8561,36 @@ async function harvestMatureLands(ws, gsToken, syncValue) {
   return { syncValue: next, harvestedCount };
 }
 
+async function autoUpgradeFlowers(ws, gsToken, syncValue, options = {}) {
+  const cycle = options.cycle;
+  if (process.env.AUTO_HANDLE_FLOWER_UPGRADE === "0") {
+    console.log(JSON.stringify({ step: "flowerUpgradeSkip", cycle, reason: "disabled" }));
+    return { syncValue, upgradedCount: 0, actions: [] };
+  }
+  const flowerLevelConfig = options.flowerLevelConfig || loadFlowerLevelConfig();
+  let next = syncValue;
+  let upgradedCount = 0;
+  const actions = [];
+  const attemptedFlowerIds = new Set();
+  while (true) {
+    const candidates = getFlowerUpgradeCandidates(next, flowerLevelConfig);
+    const candidate = candidates.find((item) => !attemptedFlowerIds.has(item.flowerId));
+    if (!candidate) break;
+    attemptedFlowerIds.add(candidate.flowerId);
+    const rawRsp = await ws.request("gs.cultivate.upgrade", { flowerId: candidate.flowerId }, gsToken);
+    const rsp = washResponse(rawRsp);
+    if (rsp.errMsg) {
+      console.log(JSON.stringify({ step: "flowerUpgradeError", cycle, flowerId: candidate.flowerId, lvl: candidate.lvl, err: rsp.errMsg }));
+      continue;
+    }
+    upgradedCount += 1;
+    actions.push({ flowerId: candidate.flowerId, lvl: candidate.lvl });
+    next = mergeLandSync(next, rsp.value);
+  }
+  console.log(JSON.stringify({ step: "flowerUpgrade", cycle, upgradedCount }));
+  return { syncValue: next, upgradedCount, actions };
+}
+
 async function handleTimeCriticalGrowth(ws, gsToken, syncValue, label = "timeCriticalGrowth") {
   let next = syncValue;
   let speedUpFree = false;
@@ -8503,6 +8706,11 @@ function printSummary(step, cycle, syncValue, extra = {}) {
     ordinaryResidentOrderSubmittedCount: extra.ordinaryResidentOrderSubmittedCount ?? 0,
     palaceOrderSubmittedCount: extra.palaceOrderSubmittedCount ?? 0,
     mainTaskSubmittedCount: extra.mainTaskSubmittedCount ?? 0,
+    cyclicStoryActionCount: extra.cyclicStoryActionCount ?? 0,
+    cyclicStorySubmittedCount: extra.cyclicStorySubmittedCount ?? 0,
+    cyclicStoryFailedCount: extra.cyclicStoryFailedCount ?? 0,
+    cyclicStoryActions: extra.cyclicStoryActions ?? [],
+    cyclicStoryFailedActions: extra.cyclicStoryFailedActions ?? [],
     cyclicNoteActionCount: extra.cyclicNoteActionCount ?? 0,
     cyclicNoteReceivedCount: extra.cyclicNoteReceivedCount ?? 0,
     cyclicNoteFailedCount: extra.cyclicNoteFailedCount ?? 0,
@@ -8770,6 +8978,7 @@ function writeStatusDocuments(syncValue, context = {}) {
     plantWaterRefill,
   });
   const ordinaryResidentAutoSubmitSetting = getOrdinaryResidentAutoSubmitSetting();
+  const cyclicStoryAutoSubmitSetting = getCyclicStoryAutoSubmitSetting();
   const orderActions = getAutoSubmitOrderActions(orderStatus);
   const ordinaryResidentOrderActions = getAutoSubmitOrdinaryResidentOrderActions(orderStatus, mainTaskStatus, {
     allowLevelUpOrdinaryResidentOrders: ordinaryResidentAutoSubmitSetting.levelUpEnabled,
@@ -8779,6 +8988,13 @@ function writeStatusDocuments(syncValue, context = {}) {
   const customerOrderActions = getAutoSubmitCustomerOrderActions(customerStatus);
   const palaceOrderActions = getAutoSubmitPalaceOrderActions(palaceStatus);
   const mainTaskActions = getAutoSubmitMainTaskActions(mainTaskStatus);
+  const cyclicStoryStatus = summarizeCyclicStoryStatus(syncValue, {
+    autoSubmitEnabled: cyclicStoryAutoSubmitSetting.enabled,
+  });
+  const cyclicStoryActions = (cyclicStoryAutoSubmitSetting.enabled
+    ? getAutoSubmitCyclicStoryActions(cyclicStoryStatus)
+    : []
+  ).slice(0, CYCLIC_STORY_MAX_SUBMIT_PER_CYCLE);
   const cyclicNoteStatus = summarizeCyclicNoteStatus(syncValue);
   const cyclicNoteActions = getAutoReceiveCyclicNoteActions(cyclicNoteStatus).slice(0, 3);
   const decoratedCustomerOrderActions = customerOrderActions.map((action) => ({
@@ -8823,11 +9039,13 @@ function writeStatusDocuments(syncValue, context = {}) {
     status: plantingBlockerStatusText,
     rule: plantingRule.ruleText,
   };
+  const experienceGuardThresholdPercentText =
+    formatExperienceGuardThresholdPercent(experienceGuard.thresholdPercent);
   const experienceGuardAutomationRow = {
     area: "经验保护",
     pending: experienceGuard.blocked ? 1 : 0,
     status: experienceGuard.reasonText,
-    rule: "0.5%经验保护门槛：已知有经验动作逐次按“当前经验 + 预测经验上界 < 99.5%经验线”放行；到达或越过保护线仅跳过有经验动作，无经验动作继续",
+    rule: `${experienceGuardThresholdPercentText}%经验保护门槛：保护线为升级所需经验 × ${experienceGuardThresholdPercentText}% = ${experienceGuard.thresholdRemainingExp ?? "未知"}；已知有经验动作逐次按“当前经验 + 预测经验上界 < 升级所需经验 - 保护线”放行；到达或越过保护线仅跳过有经验动作，无经验动作继续`,
     state: experienceGuard.blocked ? "blocked" : "idle",
   };
   const cyclicNoteAutomationRow = cyclicNoteStatus.active
@@ -8840,6 +9058,19 @@ function writeStatusDocuments(syncValue, context = {}) {
       rule: "活动进行期仅领取当前3个槽位中已完成未领取任务；不刷新星级、不解锁、不立即完成、不买礼包、不领宝箱、不进商店兑换",
       state: cyclicNoteActions.length ? "pending" : "idle",
       cyclicNote: cyclicNoteStatus,
+    }
+    : null;
+  const cyclicStoryAutomationRow = cyclicStoryStatus.active
+    ? {
+      area: "莳花纪闻",
+      pending: cyclicStoryActions.length,
+      autoSubmitEnabled: cyclicStoryAutoSubmitSetting.enabled,
+      status: cyclicStoryAutoSubmitSetting.enabled
+        ? `可提交 ${cyclicStoryActions.length} / 当前订单 ${cyclicStoryStatus.orders.length}；经验单 ${cyclicStoryStatus.expOrderNum}/${cyclicStoryStatus.expOrderMax ?? "-"}`
+        : "已关闭：自动提交莳花纪闻订单开关关闭",
+      rule: "活动进行期仅提交倒计时结束且库存足够的当前订单；每单先过经验保护；不重随、不花元宝去冷却、不买礼包、不领进度奖励、不进商店",
+      state: cyclicStoryActions.length ? "pending" : "idle",
+      cyclicStory: cyclicStoryStatus,
     }
     : null;
   const automationRows = [
@@ -8937,6 +9168,7 @@ function writeStatusDocuments(syncValue, context = {}) {
       rule: `右下角悬浮面板 -> 商城 -> 材料；仅当前可买项全部为金币且金币足够时才全部购买；午夜刷新${materialShopRefreshOptions.enabled ? `已开启（${materialShopRefreshOptions.windowStart}-${materialShopRefreshOptions.windowEnd}，单次价格 ≤ ${materialShopRefreshOptions.maxCostYuanbao} 元宝）` : "未开启"}`,
     },
   ];
+  if (cyclicStoryAutomationRow) automationRows.push(cyclicStoryAutomationRow);
   if (cyclicNoteAutomationRow) automationRows.push(cyclicNoteAutomationRow);
 
   const cultivatedInventory = decoratedInventory.filter((item) => item.cultivated);
@@ -9727,6 +9959,18 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       failedActions: context.summary?.cyclicNoteFailedActions ?? [],
       ...cyclicNoteStatus,
     },
+    cyclicStory: {
+      autoSubmitRule: "Active phase only: submit an expired order when configured flower inventory is enough; re-enter after every success; maximum 3 per cycle; forbids reroll, paid cooldown removal, gift, progress reward, and shop actions.",
+      autoSubmitEnabled: cyclicStoryAutoSubmitSetting.enabled,
+      autoSubmitSource: cyclicStoryAutoSubmitSetting.source,
+      pendingAutoSubmitActions: cyclicStoryActions,
+      actionCount: context.summary?.cyclicStoryActionCount ?? 0,
+      submittedCount: context.summary?.cyclicStorySubmittedCount ?? 0,
+      failedCount: context.summary?.cyclicStoryFailedCount ?? 0,
+      actions: context.summary?.cyclicStoryActions ?? [],
+      failedActions: context.summary?.cyclicStoryFailedActions ?? [],
+      ...cyclicStoryStatus,
+    },
     customerOrders: {
       autoSubmitRule: "submit or make customer orders regardless of double gold; temporary out of stock follows flower activation and stock rules",
       pendingCustomerOrderActions: decoratedCustomerOrderActions,
@@ -9842,6 +10086,9 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       ordinaryResidentOrderCompletedCountSourceText: orderStatus.ordinary?.completedCountSourceText ?? null,
       palaceOrderSubmittedCount: context.summary?.palaceOrderSubmittedCount ?? 0,
       mainTaskSubmittedCount: context.summary?.mainTaskSubmittedCount ?? 0,
+      cyclicStoryActionCount: context.summary?.cyclicStoryActionCount ?? 0,
+      cyclicStorySubmittedCount: context.summary?.cyclicStorySubmittedCount ?? 0,
+      cyclicStoryFailedCount: context.summary?.cyclicStoryFailedCount ?? 0,
       cyclicNoteActionCount: context.summary?.cyclicNoteActionCount ?? 0,
       cyclicNoteReceivedCount: context.summary?.cyclicNoteReceivedCount ?? 0,
       cyclicNoteFailedCount: context.summary?.cyclicNoteFailedCount ?? 0,
@@ -10000,6 +10247,11 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
         () => refreshLand(ws, gsToken, syncValue, "cycleRefreshAfterHarvest"),
       );
     }
+    syncValue = await runCycleStep(
+      "flowerUpgradeError",
+      syncValue,
+      () => autoUpgradeFlowers(ws, gsToken, syncValue, { cycle }).then((result) => result.syncValue),
+    );
   }
 
   let specialOrders = { submittedCount: 0, submittedActions: [] };
@@ -10703,6 +10955,13 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     return mainTasks;
   });
 
+  let cyclicStory = { actionCount: 0, submittedCount: 0, failedCount: 0, actions: [], failedActions: [] };
+  cyclicStory = await runCycleStep("cyclicStorySubmitError", cyclicStory, async () => {
+    cyclicStory = await autoSubmitCyclicStoryOrders(ws, gsToken, syncValue, cycle);
+    syncValue = cyclicStory.syncValue;
+    return cyclicStory;
+  });
+
   let cyclicNote = { actionCount: 0, receivedCount: 0, failedCount: 0, actions: [], failedActions: [] };
   cyclicNote = await runCycleStep("cyclicNoteHandleError", cyclicNote, async () => {
     cyclicNote = await autoHandleCyclicNote(ws, gsToken, syncValue, cycle);
@@ -10740,6 +10999,11 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     palaceOrderSubmittedActions: palaceOrders.submittedActions,
     mainTaskSubmittedCount: mainTasks.submittedCount,
     mainTaskSubmittedActions: mainTasks.submittedActions,
+    cyclicStoryActionCount: cyclicStory.actionCount,
+    cyclicStorySubmittedCount: cyclicStory.submittedCount,
+    cyclicStoryFailedCount: cyclicStory.failedCount,
+    cyclicStoryActions: cyclicStory.actions,
+    cyclicStoryFailedActions: cyclicStory.failedActions,
     cyclicNoteActionCount: cyclicNote.actionCount,
     cyclicNoteReceivedCount: cyclicNote.receivedCount,
     cyclicNoteFailedCount: cyclicNote.failedCount,
@@ -10851,6 +11115,168 @@ function getWsReconnectDelayMs(attempt, options = {}) {
   const randomFn = options.randomFn || Math.random;
   const jitter = Math.round(baseDelayMs * jitterRatio * ((randomFn() * 2) - 1));
   return Math.max(0, baseDelayMs + jitter);
+}
+
+async function autoSubmitCyclicStoryOrders(ws, gsToken, syncValue, cycle = null) {
+  const autoSubmitSetting = getCyclicStoryAutoSubmitSetting();
+  const initialStatus = summarizeCyclicStoryStatus(syncValue, {
+    autoSubmitEnabled: autoSubmitSetting.enabled,
+  });
+  const emptyResult = (status = initialStatus) => ({
+    syncValue,
+    actionCount: 0,
+    submittedCount: 0,
+    failedCount: 0,
+    actions: [],
+    failedActions: [],
+    status,
+  });
+  if (!autoSubmitSetting.enabled) {
+    console.log(JSON.stringify({
+      step: "cyclicStorySkip",
+      cycle,
+      reason: "auto-submit-disabled",
+      reasonText: "自动提交莳花纪闻订单已关闭",
+      phase: initialStatus.phase,
+      batchId: initialStatus.batchId,
+    }));
+    return emptyResult();
+  }
+  if (!initialStatus.exists || initialStatus.reason === "unknown") {
+    console.log(JSON.stringify({
+      step: "cyclicStorySkip",
+      cycle,
+      reason: initialStatus.reason || "unknown",
+      reasonText: initialStatus.reasonText,
+      phase: initialStatus.phase,
+      batchId: initialStatus.batchId,
+    }));
+    return emptyResult();
+  }
+  if (!initialStatus.active) {
+    console.log(JSON.stringify({
+      step: "cyclicStorySkip",
+      cycle,
+      reason: "inactive",
+      reasonText: initialStatus.reasonText,
+      phase: initialStatus.phase,
+      batchId: initialStatus.batchId,
+    }));
+    return emptyResult();
+  }
+  if (!initialStatus.batchId) {
+    console.log(JSON.stringify({
+      step: "cyclicStorySkip",
+      cycle,
+      reason: "missing-batch-id",
+      phase: initialStatus.phase,
+      batchId: initialStatus.batchId,
+    }));
+    return emptyResult();
+  }
+
+  let next = await refreshCyclicStoryStatus(
+    ws,
+    gsToken,
+    syncValue,
+    initialStatus.batchId,
+    cycle,
+  );
+  let status = summarizeCyclicStoryStatus(next, {
+    autoSubmitEnabled: autoSubmitSetting.enabled,
+  });
+  const submittedActions = [];
+  const failedActions = [];
+  const attemptedOrderKeys = new Set();
+  let actionCount = 0;
+
+  for (let stepIndex = 1; stepIndex <= CYCLIC_STORY_MAX_SUBMIT_PER_CYCLE; stepIndex += 1) {
+    const action = getAutoSubmitCyclicStoryActions(status)
+      .find((candidate) => !attemptedOrderKeys.has(`${candidate.batchId}:${candidate.orderIdx}`));
+    if (!action) break;
+    actionCount += 1;
+    attemptedOrderKeys.add(`${action.batchId}:${action.orderIdx}`);
+    console.log(JSON.stringify({
+      step: "cyclicStoryActionPlan",
+      cycle,
+      storyStep: stepIndex,
+      batchId: action.batchId,
+      orderIdx: action.orderIdx,
+      flowerId: action.flowerId,
+      cost: action.cost,
+      have: action.have,
+      expectedExperience: action.expectedExperience,
+      iface: action.iface,
+    }));
+
+    try {
+      const rsp = await requestSync(
+        ws,
+        gsToken,
+        action.iface,
+        action.args,
+        "Cyclic story order submit failed",
+      );
+      next = rsp.value ? mergeLandSync(next, rsp.value) : next;
+      submittedActions.push(action);
+      console.log(JSON.stringify({
+        step: "cyclicStoryOrderSubmitted",
+        cycle,
+        storyStep: stepIndex,
+        batchId: action.batchId,
+        orderIdx: action.orderIdx,
+        orderId: action.orderId,
+        flowerId: action.flowerId,
+        cost: action.cost,
+        expectedExperience: action.expectedExperience,
+        iface: action.iface,
+        dsName: rsp.dsName,
+        err: null,
+      }));
+      next = await refreshCyclicStoryStatus(
+        ws,
+        gsToken,
+        next,
+        action.batchId,
+        cycle,
+        "cyclicStoryEnterAfterSubmit",
+      );
+      status = summarizeCyclicStoryStatus(next, {
+        autoSubmitEnabled: autoSubmitSetting.enabled,
+      });
+      if (!status.active || status.batchId !== action.batchId) break;
+    } catch (err) {
+      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
+      if (isExperienceActionBlockedError(err)) break;
+      const failedAction = {
+        ...action,
+        reason: "recv-order-rwd-failed",
+        message: err.message,
+      };
+      failedActions.push(failedAction);
+      console.log(JSON.stringify({
+        step: "cyclicStoryOrderSubmitFailed",
+        cycle,
+        batchId: action.batchId,
+        orderIdx: action.orderIdx,
+        flowerId: action.flowerId,
+        iface: action.iface,
+        reason: failedAction.reason,
+        message: failedAction.message,
+      }));
+      break;
+    }
+  }
+
+  return {
+    syncValue: next,
+    actionCount,
+    submittedCount: submittedActions.length,
+    failedCount: failedActions.length,
+    actions: submittedActions,
+    failedActions,
+    status,
+  };
 }
 
 async function reopenGameWsSessionWithRetry(options = {}) {
@@ -11448,6 +11874,7 @@ export {
   createExperienceGuardedWs,
   requestResidentOrderAction,
   runGardenCycle,
+  autoUpgradeFlowers,
   createTeamOrderSessionRuntime,
   finalizeUserStopped,
   openGameWsSession,
@@ -11458,6 +11885,7 @@ export {
   summarizeAccountLevel,
   summarizeExperienceGuard,
   normalizeProfileSettings as normalizeProfileAutomationSettings,
+  getCyclicStoryAutoSubmitSetting,
   getMaterialShopMidnightRefreshOptions,
   writeStatusArtifacts,
   GameWs,

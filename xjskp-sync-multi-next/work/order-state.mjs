@@ -293,6 +293,12 @@ export function getSpecialOrderCompletionCounts(sync, options = {}) {
     teamOrderRealValidated,
     teamOrderTriggerProtectionEnabled,
     teamOrderRequiresExperienceTriggerDecision,
+    teamOrderGuardMultiplier:
+      options.teamOrderCapability?.teamOrderGuardMultiplier ?? null,
+    teamOrderGuardExp:
+      options.teamOrderCapability?.teamOrderGuardExp ?? null,
+    accountHistoricalMaxTeamExp:
+      options.teamOrderCapability?.accountHistoricalMaxTeamExp ?? null,
     teamOrderTriggerDecisionReady,
     teamOrderEffectiveProtectionEnabled,
     teamOrderDoubleGoldReady,

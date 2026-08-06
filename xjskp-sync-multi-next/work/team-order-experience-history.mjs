@@ -1,5 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import {
+  DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
+  isValidTeamOrderGuardMultiplier,
+} from "./experience-settlement.mjs";
 
 const HISTORY_VERSION = 1;
 
@@ -103,7 +107,12 @@ export function evaluateTeamOrderTrigger({
   triggeringResidentOrderMaxExp,
   triggerProtectionEnabled,
   history,
+  guardMultiplier,
 } = {}) {
+  const effectiveGuardMultiplier = isValidTeamOrderGuardMultiplier(guardMultiplier)
+    ? guardMultiplier
+    : DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER;
+
   if (triggerProtectionEnabled !== false) {
     return {
       blocked: true,
@@ -135,7 +144,7 @@ export function evaluateTeamOrderTrigger({
       coldStartBypass: false,
       forceTriggerProtectionEnabled: true,
       accountHistoricalMaxFinalExp: historicalMax,
-      teamOrderGuardExp: historicalMax == null ? null : historicalMax * 2,
+      teamOrderGuardExp: historicalMax == null ? null : historicalMax * effectiveGuardMultiplier,
       requiredExperienceSpace: null,
       reason: "team-history-invalid",
     };
@@ -144,7 +153,7 @@ export function evaluateTeamOrderTrigger({
   const remaining = toPositiveNumber(remainingLevelExp);
   const minimumRemaining = toNonNegativeNumber(minimumRemainingExp);
   const triggerExp = toPositiveNumber(triggeringResidentOrderMaxExp);
-  const teamOrderGuardExp = historicalMax * 2;
+  const teamOrderGuardExp = historicalMax * effectiveGuardMultiplier;
   if (remaining == null || minimumRemaining == null || triggerExp == null) {
     return {
       blocked: true,

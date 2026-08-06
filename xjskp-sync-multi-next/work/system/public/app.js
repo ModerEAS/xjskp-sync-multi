@@ -5,36 +5,52 @@ import {
 } from "./profile-settings-state.js";
 import {
   TEAM_ORDER_VISIBLE_DAY_COUNT,
+  computeTeamOrderGuardExp,
+  formatTeamOrderGuardMultiplier,
   getRecentCompletedTeamOrderGroups,
   getRecentTeamOrderCutoffMs,
+  parseTeamOrderGuardMultiplierInput,
 } from "./team-order-view.js";
+import {
+  buildExperienceGuardView,
+  formatExperienceGuardThresholdPercent,
+  parseExperienceGuardThresholdPercentInput,
+} from "./experience-guard-view.js";
+import { createKeyedCollectionsRenderer } from "./keyed-collections-view.js";
+import { buildCyclicStoryView } from "./cyclic-story-view.js";
+import { createQueueDashboardRenderer } from "./queue-dashboard-view.js";
+import { createQueueCollectionsRenderer } from "./queue-collections-view.js";
+import { createTeamOrderArchiveRenderer } from "./team-order-archive-view.js";
+import { createUpperDashboardRenderer } from "./upper-dashboard-view.js";
+import {
+  formatAllowedHostsInput,
+  parseAllowedHostsInput,
+} from "./allowed-hosts-view.js";
 
 const QUEUE_MODULE_GROUPS = {
   common: [
-    { label: "水车水滴", aliases: ["水车水桶"], stats: renderWaterwheelStats },
+    { label: "水车水滴", aliases: ["水车水桶"] },
     { label: "挑水工水滴" },
-    { label: "普通居民订单", render: renderOrdinaryResidentQueueCard },
-    { label: "丝绸建材", aliases: ["丝绸/建材"], stats: renderSatinMaterialStats },
+    { label: "普通居民订单" },
+    { label: "丝绸建材", aliases: ["丝绸/建材"] },
     { label: "经验保护" },
     { label: "土地补种" },
-    { label: "主线任务", render: renderMainTaskQueueCard },
+    { label: "主线任务" },
   ],
   secondary: [
     { label: "宫廷订单" },
     { label: "顾客订单" },
     { label: "公会土地" },
     { label: "花架金币" },
-    { label: "珍珠采集", render: renderPearlQueueCard },
-    { label: "材料商城", render: renderMaterialShopQueueCard },
+    { label: "珍珠采集" },
+    { label: "材料商城" },
+  ],
+  activities: [
+    { area: "莳花纪闻" },
   ],
 };
 
-const QUEUE_TAB_KEYS = new Set(["common", "secondary", "team-orders"]);
-
-const QUEUE_MODULES = [
-  ...QUEUE_MODULE_GROUPS.common,
-  ...QUEUE_MODULE_GROUPS.secondary,
-];
+const QUEUE_TAB_KEYS = new Set(["common", "secondary", "activities", "team-orders"]);
 
 const FLOWER_RACK_TARGET_OPTIONS = [
   { artId: null, label: "不自动上架", description: "只收取到期金币" },
@@ -45,6 +61,13 @@ const FLOWER_RACK_TARGET_OPTIONS = [
 ];
 
 const MATERIAL_SHOP_REFRESH_MAX_COST_OPTIONS = [0, 1, 2, 4, 8, 12, 16];
+const GAME_VERSION_COPY = {
+  unknown: "尚未检查官方版本",
+  same: "当前运行版本已是官方最新版本",
+  newer: "发现官方新版本",
+  older: "当前运行版本高于官方返回版本",
+  different: "当前运行版本与官方版本不同",
+};
 
 function getMaterialShopRefreshMaxSpend(maxCostYuanbao) {
   return [1, 2, 4, 8, 12, 16]
@@ -73,9 +96,21 @@ const state = {
   statusLoadError: null,
   validationError: null,
   pendingAction: null,
+  gameVersion: null,
+  versionCheckPending: false,
 };
 
 const $ = (id) => document.getElementById(id);
+const upperDashboard = createUpperDashboardRenderer($);
+const keyedCollections = createKeyedCollectionsRenderer($, {
+  onProfileSelect: selectProfileFromCard,
+});
+const queueDashboard = createQueueDashboardRenderer($, {
+  flowerRackOptions: FLOWER_RACK_TARGET_OPTIONS,
+  materialShopCostOptions: MATERIAL_SHOP_REFRESH_MAX_COST_OPTIONS,
+});
+const queueCollections = createQueueCollectionsRenderer($);
+const teamOrderArchive = createTeamOrderArchiveRenderer($);
 
 const START_CONFIRM_POLL_ATTEMPTS = 8;
 const START_CONFIRM_POLL_INTERVAL_MS = 500;
@@ -83,9 +118,24 @@ const ORDINARY_RESIDENT_ORDER_SLOT_COUNT = 6;
 const TEAM_ORDER_FETCH_PAGE_SIZE = 50;
 let refreshInFlight = null;
 let refreshGeneration = 0;
+let gameVersionStateGeneration = 0;
 let localSessionToken = null;
+let experienceGuardSettingsPendingProfileId = null;
+let teamOrderGuardSettingsPendingProfileId = null;
+let lastQueueProfileId = null;
+const queueControlDrafts = new Map();
+const QUEUE_VALUE_CONTROL_IDS = new Set([
+  "experienceGuardThresholdInput",
+  "flowerRackTargetSelect",
+  "pearlHireItemReserveInput",
+  "materialShopRefreshWindowStartInput",
+  "materialShopRefreshMaxCostSelect",
+  "teamOrderGuardMultiplierInput",
+]);
 
 on("refreshButton", "click", () => guardedRefreshAll());
+on("remoteAccessButton", "click", toggleRemoteAccessPanel);
+on("saveAllowedHostsButton", "click", () => guarded(saveAllowedHosts));
 on("reloadProfilesButton", "click", () => guardedRefreshAll());
 on("openImportButton", "click", () => $("importDialog").showModal());
 on("closeImportButton", "click", () => $("importDialog").close());
@@ -97,6 +147,7 @@ on("startButton", "click", () => guarded(() => runProfileAction("start")));
 on("stopButton", "click", () => guarded(() => runProfileAction("stop")));
 on("onceButton", "click", () => guarded(() => runProfileAction("once")));
 on("ordersButton", "click", () => guarded(() => runProfileAction("orders")));
+on("checkGameVersionButton", "click", () => guarded(checkGameVersion));
 on("closeSystemButton", "click", () => guarded(closeSystem));
 on("stopLegacyButton", "click", () => guarded(stopLegacy));
 on("takeoverButton", "click", () => guarded(takeoverLegacy));
@@ -107,10 +158,109 @@ document.querySelectorAll("[data-queue-tab]").forEach((button) => {
     if (state.queueTab === nextTab) return;
     state.queueTab = nextTab;
     renderQueue();
+    if (nextTab === "team-orders") renderTeamOrders();
+  });
+});
+
+document.addEventListener("input", (event) => {
+  const controlId = event.target?.id;
+  if (!QUEUE_VALUE_CONTROL_IDS.has(controlId)) return;
+  queueControlDrafts.set(controlId, {
+    profileId: currentProfile()?.id || null,
   });
 });
 
 document.addEventListener("change", (event) => {
+  if (event.target?.id === "experienceGuardThresholdInput") {
+    queueControlDrafts.delete(event.target.id);
+    const profile = currentProfile();
+    const experienceGuardThresholdPercent = parseExperienceGuardThresholdPercentInput(
+      event.target.value,
+    );
+    if (!profile) {
+      showToast("请先选择账号。");
+      renderQueue({ forceControlIds: [event.target.id] });
+      return;
+    }
+    if (experienceGuardSettingsPendingProfileId === profile.id) {
+      renderQueue({ forceControlIds: [event.target.id] });
+      return;
+    }
+    if (experienceGuardThresholdPercent === null) {
+      event.target.value = formatExperienceGuardThresholdPercent(
+        profile.settings?.experienceGuardThresholdPercent,
+      );
+      showToast("经验保护百分比不能小于 0，且最多保留两位小数。");
+      renderQueue({ forceControlIds: [event.target.id] });
+      return;
+    }
+    const profileId = profile.id;
+    event.target.value = formatExperienceGuardThresholdPercent(
+      experienceGuardThresholdPercent,
+    );
+    experienceGuardSettingsPendingProfileId = profileId;
+    event.target.disabled = true;
+    event.target.setAttribute("aria-busy", "true");
+    guarded(async () => {
+      try {
+        await updateProfileSettings(
+          { experienceGuardThresholdPercent },
+          { successMessage: `经验保护百分比已更新为 ${formatExperienceGuardThresholdPercent(experienceGuardThresholdPercent)}%。` },
+        );
+      } finally {
+        if (experienceGuardSettingsPendingProfileId === profileId) {
+          experienceGuardSettingsPendingProfileId = null;
+        }
+        renderQueue({ forceControlIds: [event.target.id] });
+      }
+    });
+    return;
+  }
+  if (event.target?.id === "teamOrderGuardMultiplierInput") {
+    queueControlDrafts.delete(event.target.id);
+    const profile = currentProfile();
+    const teamOrderGuardMultiplier = parseTeamOrderGuardMultiplierInput(
+      event.target.value,
+    );
+    if (!profile) {
+      showToast("请先选择账号。");
+      renderQueue({ forceControlIds: [event.target.id] });
+      return;
+    }
+    if (teamOrderGuardSettingsPendingProfileId === profile.id) {
+      renderQueue({ forceControlIds: [event.target.id] });
+      return;
+    }
+    if (teamOrderGuardMultiplier === null) {
+      event.target.value = formatTeamOrderGuardMultiplier(
+        profile.settings?.teamOrderGuardMultiplier,
+      );
+      showToast("团队订单守卫倍数必须在 0～10 之间，且最多保留两位小数。");
+      renderQueue({ forceControlIds: [event.target.id] });
+      return;
+    }
+    const profileId = profile.id;
+    event.target.value = formatTeamOrderGuardMultiplier(
+      teamOrderGuardMultiplier,
+    );
+    teamOrderGuardSettingsPendingProfileId = profileId;
+    event.target.disabled = true;
+    event.target.setAttribute("aria-busy", "true");
+    guarded(async () => {
+      try {
+        await updateProfileSettings(
+          { teamOrderGuardMultiplier },
+          { successMessage: `团队订单守卫倍数已更新为 ${formatTeamOrderGuardMultiplier(teamOrderGuardMultiplier)}。` },
+        );
+      } finally {
+        if (teamOrderGuardSettingsPendingProfileId === profileId) {
+          teamOrderGuardSettingsPendingProfileId = null;
+        }
+        renderQueue({ forceControlIds: [event.target.id] });
+      }
+    });
+    return;
+  }
   if (event.target?.id === "materialShopMidnightRefreshToggle") {
     const materialShopMidnightRefreshEnabled = event.target.checked;
     const maxCostYuanbao = currentProfile()?.settings?.materialShopRefreshMaxCostYuanbao ?? 4;
@@ -133,10 +283,11 @@ document.addEventListener("change", (event) => {
     return;
   }
   if (event.target?.id === "materialShopRefreshWindowStartInput") {
+    queueControlDrafts.delete(event.target.id);
     const materialShopRefreshWindowStart = event.target.value;
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(materialShopRefreshWindowStart)) {
       showToast("材料商城刷新开始时间必须是 HH:MM。");
-      renderQueue();
+      renderQueue({ forceControlIds: [event.target.id] });
       return;
     }
     guarded(() => updateProfileSettings(
@@ -146,10 +297,11 @@ document.addEventListener("change", (event) => {
     return;
   }
   if (event.target?.id === "materialShopRefreshMaxCostSelect") {
+    queueControlDrafts.delete(event.target.id);
     const materialShopRefreshMaxCostYuanbao = Number(event.target.value);
     if (!MATERIAL_SHOP_REFRESH_MAX_COST_OPTIONS.includes(materialShopRefreshMaxCostYuanbao)) {
       showToast("元宝刷新上限不合法。");
-      renderQueue();
+      renderQueue({ forceControlIds: [event.target.id] });
       return;
     }
     const previous = currentProfile()?.settings?.materialShopRefreshMaxCostYuanbao ?? 4;
@@ -158,7 +310,7 @@ document.addEventListener("change", (event) => {
       materialShopRefreshMaxCostYuanbao > previous
       && !confirm(`提高元宝刷新上限？单次价格等于 ${materialShopRefreshMaxCostYuanbao} 元宝时也会执行；当前公式下最多累计消费 ${maxSpendYuanbao} 元宝。`)
     ) {
-      renderQueue();
+      renderQueue({ forceControlIds: [event.target.id] });
       return;
     }
     guarded(() => updateProfileSettings(
@@ -168,39 +320,41 @@ document.addEventListener("change", (event) => {
     return;
   }
   if (event.target?.id === "teamOrderProtectionToggle") {
-    const teamOrderTriggerProtectionEnabled = event.target.checked;
+    const teamOrderTriggerReleaseEnabled = event.target.checked;
+    const teamOrderTriggerProtectionEnabled = !teamOrderTriggerReleaseEnabled;
     if (
-      !teamOrderTriggerProtectionEnabled
-      && !confirm("关闭 49/99 组团触发保护？只有双倍金币剩余超过3分钟时才会跨过 49/99 并触发免费组团；否则仍强制保护。是否付费续开由右侧的元宝续次数保护独立控制。")
+      teamOrderTriggerReleaseEnabled
+      && !confirm("开启 49/99 组团触发放行？只有双倍金币剩余超过3分钟时才会跨过 49/99 并触发免费组团；否则仍强制保护。是否付费续开由右侧的元宝续次数放行独立控制。")
     ) {
-      event.target.checked = true;
+      event.target.checked = false;
       return;
     }
     guarded(() => updateProfileSettings(
       { teamOrderTriggerProtectionEnabled },
       {
-        successMessage: teamOrderTriggerProtectionEnabled
-          ? "49/99 组团触发保护已开启，下一次提交决策生效。"
-          : "49/99 组团触发保护已关闭；双倍金币超过3分钟门禁仍强制生效。",
+        successMessage: teamOrderTriggerReleaseEnabled
+          ? "49/99 组团触发放行已开启；双倍金币超过3分钟门禁仍强制生效。"
+          : "49/99 组团触发放行已关闭，下一次提交决策生效。",
       },
     ));
     return;
   }
   if (event.target?.id === "teamOrderPaidRenewProtectionToggle") {
-    const teamOrderPaidRenewProtectionEnabled = event.target.checked;
+    const teamOrderPaidRenewReleaseEnabled = event.target.checked;
+    const teamOrderPaidRenewProtectionEnabled = !teamOrderPaidRenewReleaseEnabled;
     if (
-      !teamOrderPaidRenewProtectionEnabled
-      && !confirm("关闭元宝续次数保护？这是按自然触发持续生效的付费授权；当前每次最多消费 60 元宝续开 1 次。每天可能在第 50/100 单触发两次，若都有续开机会，当日最多可能消费 120 元宝。")
+      teamOrderPaidRenewReleaseEnabled
+      && !confirm("开启元宝续次数放行？这是按自然触发持续生效的付费授权；当前每次最多消费 60 元宝续开 1 次。每天可能在第 50/100 单触发两次，若都有续开机会，当日最多可能消费 120 元宝。")
     ) {
-      event.target.checked = true;
+      event.target.checked = false;
       return;
     }
     guarded(() => updateProfileSettings(
       { teamOrderPaidRenewProtectionEnabled },
       {
-        successMessage: teamOrderPaidRenewProtectionEnabled
-          ? "元宝续次数保护已开启，不会自动消费元宝续次数。"
-          : "元宝续次数保护已关闭；下一次符合条件的自然触发将最多消费 60 元宝续开 1 次。",
+        successMessage: teamOrderPaidRenewReleaseEnabled
+          ? "元宝续次数放行已开启；下一次符合条件的自然触发将最多消费 60 元宝续开 1 次。"
+          : "元宝续次数放行已关闭，不会自动消费元宝续次数。",
       },
     ));
     return;
@@ -209,7 +363,19 @@ document.addEventListener("change", (event) => {
     guarded(() => updateProfileSettings({ autoSubmitOrdinaryResidentOrdersForLevelUp: event.target.checked }));
     return;
   }
+  if (event.target?.id === "cyclicStoryAutoSubmitToggle") {
+    guarded(() => updateProfileSettings(
+      { autoSubmitCyclicStoryOrders: event.target.checked },
+      {
+        successMessage: event.target.checked
+          ? "自动提交莳花纪闻订单已开启。"
+          : "自动提交莳花纪闻订单已关闭。",
+      },
+    ));
+    return;
+  }
   if (event.target?.id === "flowerRackTargetSelect") {
+    queueControlDrafts.delete(event.target.id);
     const flowerRackTargetArtId = event.target.value ? Number(event.target.value) : null;
     guarded(() => updateProfileSettings(
       { flowerRackTargetArtId },
@@ -218,11 +384,12 @@ document.addEventListener("change", (event) => {
     return;
   }
   if (event.target?.id === "pearlHireItemReserveInput") {
+    queueControlDrafts.delete(event.target.id);
     const reserveText = event.target.value.trim();
     const pearlHireItemReserveCount = Number(reserveText);
     if (!reserveText || !Number.isSafeInteger(pearlHireItemReserveCount) || pearlHireItemReserveCount < 0) {
       showToast("珍珠雇佣卡保留量必须是非负整数。");
-      renderQueue();
+      renderQueue({ forceControlIds: [event.target.id] });
       return;
     }
     guarded(() => updateProfileSettings(
@@ -233,7 +400,33 @@ document.addEventListener("change", (event) => {
 });
 
 await guardedRefreshAll();
-setInterval(() => guardedRefreshAll({ silent: true }), 5000);
+guarded(loadSystemSettings, { silent: true }).catch(() => {});
+setInterval(() => guardedRefreshAll({ silent: true }).catch(() => {}), 5000);
+
+function toggleRemoteAccessPanel() {
+  const panel = $("remoteAccessPanel");
+  const willOpen = panel.hidden;
+  panel.hidden = !willOpen;
+  $("remoteAccessButton").classList.toggle("active", willOpen);
+  if (willOpen) guarded(loadSystemSettings, { silent: true }).catch(() => {});
+}
+
+async function loadSystemSettings() {
+  const settings = await api("/api/system/settings");
+  $("allowedHostsInput").value = formatAllowedHostsInput(settings.allowedHosts);
+}
+
+async function saveAllowedHosts() {
+  const allowedHosts = parseAllowedHostsInput($("allowedHostsInput").value);
+  const settings = await api("/api/system/settings", {
+    method: "POST",
+    body: { allowedHosts },
+  });
+  $("allowedHostsInput").value = formatAllowedHostsInput(settings.allowedHosts);
+  showToast(allowedHosts.length > 0
+    ? `远程访问白名单已保存：${allowedHosts.join("、")}。`
+    : "已清空远程访问白名单，仅本机可访问。");
+}
 
 function guardedRefreshAll(options = {}) {
   if (refreshInFlight) return refreshInFlight;
@@ -246,11 +439,18 @@ function guardedRefreshAll(options = {}) {
 
 async function refreshAll() {
   const generation = beginRefreshGeneration();
-  const runtime = await api("/api/runtime");
-  const profilesData = await api("/api/profiles");
+  const gameVersionGeneration = gameVersionStateGeneration;
+  const [runtime, profilesData, migration, gameVersionResult] = await Promise.all([
+    api("/api/runtime"),
+    api("/api/profiles"),
+    api("/api/migration/legacy-credentials"),
+    api("/api/system/game-version").then(
+      (value) => ({ ok: true, value }),
+      () => ({ ok: false }),
+    ),
+  ]);
   const profiles = sortProfiles(profilesData.profiles || []);
   const selectedProfileId = chooseProfileId(profiles, state.selectedProfileId);
-  const migration = await api("/api/migration/legacy-credentials");
   const profileStatus = selectedProfileId
     ? await fetchProfileStatus(selectedProfileId)
     : {
@@ -263,14 +463,28 @@ async function refreshAll() {
       teamOrderLoadError: null,
       statusLoadError: null,
     };
+  const gameVersion = gameVersionResult.ok
+    ? gameVersionResult.value
+    : {
+        ...(state.gameVersion || {}),
+        checking: false,
+        lastError: {
+          code: "VERSION_STATUS_UNAVAILABLE",
+          message: "游戏版本状态暂时无法读取",
+        },
+      };
   const snapshot = {
     runtime,
     profiles,
     selectedProfileId,
     migration,
+    gameVersion,
     ...profileStatus,
   };
   if (!isCurrentRefreshGeneration(generation)) return false;
+  if (gameVersionGeneration !== gameVersionStateGeneration) {
+    snapshot.gameVersion = state.gameVersion;
+  }
   Object.assign(state, snapshot);
   renderAll();
   return true;
@@ -457,11 +671,17 @@ async function runProfileAction(action) {
     }
     showToast(refreshOk ? getActionResultMessage(action, result, actionProfileId) : "操作已提交，但状态刷新失败，请稍后刷新。");
   } catch (err) {
-    await guardedRefreshAll({ silent: true }).catch(() => {});
+    await refreshAfterFailedAction();
     showToast(getActionErrorMessage(action, err, actionProfileId));
   } finally {
     clearPendingAction(action, actionProfileId);
   }
+}
+
+async function refreshAfterFailedAction() {
+  const staleRefresh = refreshInFlight;
+  if (staleRefresh) await staleRefresh.catch(() => {});
+  await guardedRefreshAll({ silent: true }).catch(() => {});
 }
 
 async function waitForStartOutcome(profileId, result = {}) {
@@ -570,14 +790,16 @@ async function updateProfileSettings(nextSettings, options = {}) {
     return;
   }
   const profileId = profile.id;
+  const changedControlIds = getControlIdsForSettings(nextSettings);
+  beginRefreshGeneration();
   const transaction = beginProfileSettingsUpdate(profile, nextSettings);
   renderQueue();
-  renderTeamOrders();
   try {
     const data = await api(`/api/profiles/${encodeURIComponent(profileId)}/settings`, {
       method: "POST",
       body: transaction.requestSettings,
     });
+    beginRefreshGeneration();
     const nextProfile = data.profile || profile;
     state.profiles = state.profiles.map((item) => (
       item.id === nextProfile.id ? { ...item, ...nextProfile } : item
@@ -593,10 +815,10 @@ async function updateProfileSettings(nextSettings, options = {}) {
       ? "等级提升自动提交普通居民订单已开启。"
       : "等级提升自动提交普通居民订单已关闭。");
   } catch (err) {
+    beginRefreshGeneration();
     rollbackProfileSettingsUpdate(profile, transaction);
     if (state.selectedProfileId === profileId) {
-      renderQueue();
-      renderTeamOrders();
+      renderQueue({ forceControlIds: changedControlIds });
     }
     showToast(`设置保存失败：${err.message || "未知错误"}`);
   }
@@ -619,8 +841,59 @@ async function takeoverLegacy() {
   await runProfileAction("start");
 }
 
+function getControlIdsForSettings(settings) {
+  const mapping = {
+    experienceGuardThresholdPercent: "experienceGuardThresholdInput",
+    autoSubmitOrdinaryResidentOrdersForLevelUp: "ordinaryAutoSubmitToggle",
+    autoSubmitCyclicStoryOrders: "cyclicStoryAutoSubmitToggle",
+    teamOrderTriggerProtectionEnabled: "teamOrderProtectionToggle",
+    teamOrderPaidRenewProtectionEnabled: "teamOrderPaidRenewProtectionToggle",
+    flowerRackTargetArtId: "flowerRackTargetSelect",
+    pearlHireItemReserveCount: "pearlHireItemReserveInput",
+    materialShopMidnightRefreshEnabled: "materialShopMidnightRefreshToggle",
+    materialShopRefreshWindowStart: "materialShopRefreshWindowStartInput",
+    materialShopRefreshMaxCostYuanbao: "materialShopRefreshMaxCostSelect",
+    teamOrderGuardMultiplier: "teamOrderGuardMultiplierInput",
+  };
+  return Object.keys(settings)
+    .map((key) => mapping[key])
+    .filter(Boolean);
+}
+
+async function checkGameVersion() {
+  const profileId = state.selectedProfileId;
+  const checking = state.versionCheckPending || state.gameVersion?.checking === true;
+  if (!profileId || checking) return;
+  gameVersionStateGeneration += 1;
+  state.versionCheckPending = true;
+  renderGameVersion();
+  try {
+    const gameVersion = await api("/api/system/game-version/check", {
+      method: "POST",
+      body: { profileId },
+    });
+    gameVersionStateGeneration += 1;
+    state.gameVersion = gameVersion;
+    const copy = GAME_VERSION_COPY[gameVersion.comparison] || GAME_VERSION_COPY.unknown;
+    showToast(`${copy}：运行版 ${gameVersion.localVersion || "-"}，最新版 ${gameVersion.remoteVersion || "-"}。`);
+  } catch (error) {
+    try {
+      const gameVersion = await api("/api/system/game-version");
+      gameVersionStateGeneration += 1;
+      state.gameVersion = gameVersion;
+    } catch {
+      // 保留页面已有的最后成功状态，并继续显示原始安全错误。
+    }
+    throw error;
+  } finally {
+    state.versionCheckPending = false;
+    renderGameVersion();
+  }
+}
+
 function renderAll() {
   renderRuntime();
+  renderGameVersion();
   renderLegacyBanner();
   renderProfiles();
   renderWizard();
@@ -634,67 +907,93 @@ function renderAll() {
 
 function renderRuntime() {
   const runtime = state.runtime || {};
-  $("servicePort").textContent = runtime.port || runtime.server?.port || "-";
-  $("servicePid").textContent = runtime.server?.pid || "-";
-  $("refreshTime").textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-  $("lockState").textContent = runtime.server?.lock ? "运行锁 正常" : "运行锁 -";
+  upperDashboard.renderRuntime({
+    servicePort: runtime.port || runtime.server?.port || "-",
+    servicePid: runtime.server?.pid || "-",
+    refreshTime: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+    lockState: runtime.server?.lock ? "正常" : "-",
+  });
+}
+
+function renderGameVersion() {
+  const version = state.gameVersion || {};
+  const checking = state.versionCheckPending || version.checking === true;
+  const comparison = GAME_VERSION_COPY[version.comparison] ? version.comparison : "unknown";
+  const hasError = Boolean(version.lastError?.message);
+  const nextCheckText = version.schedule?.nextCheckAt
+    ? `下次自动检查：${formatDateTime(version.schedule.nextCheckAt)}`
+    : "自动检查：每天 03:00、15:00";
+  const lastSuccessText = version.lastSuccessfulCheckAt
+    ? `最近成功：${formatDateTime(version.lastSuccessfulCheckAt)}`
+    : "最近成功：-";
+  const statusText = checking
+    ? "正在检查游戏官方版本"
+    : hasError
+      ? `本次检查失败：${version.lastError.message}`
+      : GAME_VERSION_COPY[comparison];
+  upperDashboard.renderGameVersion({
+    state: checking ? "checking" : hasError ? "error" : comparison,
+    localVersion: version.localVersion || "-",
+    remoteVersion: version.remoteVersion || "-",
+    metaTitle: `${statusText}；${lastSuccessText}；${nextCheckText}`,
+    buttonDisabled: !state.selectedProfileId || checking,
+    buttonText: checking ? "检查中…" : "检查游戏官方版本",
+    buttonTitle: !state.selectedProfileId
+      ? "请先选择账号"
+      : checking
+        ? "游戏官方版本检查正在进行"
+        : `${GAME_VERSION_COPY[comparison]}；${nextCheckText}`,
+  });
 }
 
 function renderLegacyBanner() {
   const legacy = state.runtime?.legacyProcesses || [];
-  $("legacyBanner").hidden = legacy.length === 0;
-  $("legacyList").innerHTML = legacy.map((item) => `
-    <div>
-      <span>PID ${escapeHtml(item.pid)}</span>
-      <span>${escapeHtml(item.name || "进程")}</span>
-      <code>${escapeHtml(item.commandLine || "-")}</code>
-    </div>
-  `).join("");
+  upperDashboard.renderLegacyShell({ visible: legacy.length > 0 });
+  keyedCollections.renderLegacy(legacy);
 }
 
 function renderProfiles() {
-  $("profileCount").textContent = `${state.profiles.length} 个账号`;
-  if (!state.profiles.length) {
-    $("profiles").innerHTML = `<div class="empty-state">暂无绿色包账号。可迁移旧凭据，或粘贴 cURL / HAR / 请求头导入。</div>`;
-    return;
-  }
-  $("profiles").innerHTML = state.profiles.map((profile) => {
-    const selected = profile.id === state.selectedProfileId;
-    const run = getProfileRun(profile.id);
-    const runBadge = getProfileRunBadge(profile);
-    const missing = profile.missingFields?.length ? `缺 ${profile.missingFields?.length || 0} 项` : "凭据完整";
-    const missingTitle = profile.missingFields?.length ? `缺少 ${profile.missingFields.join(", ")}` : "凭据完整";
-    const validation = profile.lastValidatedAt ? `验 ${formatCompactDateTime(profile.lastValidatedAt)}` : "未验证";
-    return `
-      <div class="profile-card ${selected ? "active" : ""} ${run ? "running" : ""} ${escapeHtml(runBadge.className)}" data-profile-id="${escapeHtml(profile.id)}" title="${escapeHtml(missingTitle)}">
-        <button type="button" class="profile-main" data-profile-id="${escapeHtml(profile.id)}">
-          <span class="profile-title">${escapeHtml(profile.label || profile.id)}</span>
-          <span class="profile-id">${escapeHtml(profile.id)}</span>
-          <span class="profile-meta ${profile.hasCredentials ? "ok" : "warn"}">${escapeHtml(missing)}</span>
-          <span class="profile-meta">${escapeHtml(validation)}</span>
-        </button>
-        <div class="profile-run-badge ${escapeHtml(runBadge.className)}">
-          <strong>${escapeHtml(runBadge.label)}</strong>
-          <span>${escapeHtml(runBadge.detail)}</span>
-        </div>
-      </div>
-    `;
-  }).join("");
-  for (const card of document.querySelectorAll(".profile-card")) {
-    card.addEventListener("click", () => {
-      const profileId = card.dataset.profileId;
-      const generation = beginRefreshGeneration();
-      state.selectedProfileId = profileId;
-      state.validationError = null;
-      clearSelectedProfileView();
-      renderAll();
-      guarded(async () => {
-        const loaded = await loadProfileStatus(profileId, generation);
-        if (!loaded) return;
-        renderAll();
-      });
-    });
-  }
+  upperDashboard.renderProfileCount({ value: String(state.profiles.length) });
+  keyedCollections.renderProfiles({
+    empty: state.profiles.length === 0,
+    items: state.profiles.map((profile) => {
+      const missingCount = profile.missingFields?.length || 0;
+      const hasValidation = Boolean(profile.lastValidatedAt);
+      const runBadge = getProfileRunBadge(profile);
+      return {
+        id: profile.id,
+        label: profile.label || profile.id,
+        missingTitle: missingCount ? `缺少 ${profile.missingFields.join(", ")}` : "凭据完整",
+        hasCredentials: Boolean(profile.hasCredentials),
+        hasMissingFields: missingCount > 0,
+        missingCount: String(missingCount),
+        hasValidation,
+        validationTime: hasValidation ? formatCompactDateTime(profile.lastValidatedAt) : "",
+        selected: profile.id === state.selectedProfileId,
+        runState: runBadge.state,
+        runLabel: runBadge.label,
+        runPid: runBadge.pid,
+        runMode: runBadge.mode,
+        runStartedAt: runBadge.startedAt,
+        runHasMissingFields: runBadge.hasMissingFields,
+        runMissingCount: runBadge.missingCount,
+        runError: runBadge.error,
+      };
+    }),
+  });
+}
+
+function selectProfileFromCard(profileId) {
+  const generation = beginRefreshGeneration();
+  state.selectedProfileId = profileId;
+  state.validationError = null;
+  clearSelectedProfileView();
+  renderAll();
+  guarded(async () => {
+    const loaded = await loadProfileStatus(profileId, generation);
+    if (!loaded) return;
+    renderAll();
+  });
 }
 
 function renderWizard() {
@@ -705,51 +1004,56 @@ function renderWizard() {
   const actionPending = Boolean(state.pendingAction);
   let mode = "missing";
   let title = "需要导入账号凭据";
-  let text = "粘贴 cURL / HAR / 请求头，或手动补齐 CTOKEN、PC_USER_ID、PC_TOKEN、BABI_TOKEN、OPEN_ID。";
   let badge = "缺凭据";
+  let copyState = "missing";
+  let validationError = "";
+  let validatedAt = "";
   let missing = profile?.missingFields || migration.missingFields || [];
 
   if (state.validationError) {
     mode = "invalid";
     title = "账号验证失败";
-    text = state.validationError;
     badge = "需重导";
+    copyState = "invalid";
+    validationError = state.validationError;
   } else if (profile?.hasCredentials) {
     mode = "ready";
     title = "账号可用";
-    text = profile.lastValidatedAt
-      ? `凭据完整，已验证 ${formatCompactDateTime(profile.lastValidatedAt)}。建议先查订单，再启动循环。`
-      : "凭据完整。建议先点击“验证账号”执行一次只读订单查询。";
     badge = "可运行";
+    copyState = profile.lastValidatedAt ? "ready-validated" : "ready-unvalidated";
+    validatedAt = profile.lastValidatedAt ? formatCompactDateTime(profile.lastValidatedAt) : "";
     missing = [];
   } else if (legacyCanMigrate) {
     mode = "legacy-found";
     title = "发现旧账号凭据";
-    text = `已在旧 work/game-secrets.json 中发现完整凭据，可迁移为绿色包账号：${migration.profileId || "旧账号"}。`;
     badge = "可迁移";
+    copyState = "legacy-found";
     missing = [];
   } else if (profile && !profile.hasCredentials) {
     title = "当前账号缺少字段";
-    text = "账号档案存在，但凭据不完整。可重新导入，或先迁移旧凭据。";
+    copyState = "profile-missing";
     missing = profile.missingFields || [];
   } else if (migration.exists && !migration.complete) {
     title = "旧凭据不完整";
-    text = "检测到旧 game-secrets.json，但字段不完整，请重新粘贴请求凭据。";
+    copyState = "legacy-incomplete";
     missing = migration.missingFields || [];
   }
 
-  $("wizardPanel").dataset.state = mode;
-  $("wizardBadge").textContent = badge;
-  $("wizardBadge").className = `status-badge ${mode}`;
-  $("wizardTitle").textContent = title;
-  $("wizardText").textContent = text;
-  $("wizardMissing").hidden = missing.length === 0;
-  $("wizardMissing").innerHTML = missing.length
-    ? `<strong>缺少字段</strong><span>${missing.map(escapeHtml).join("</span><span>")}</span>`
-    : "";
-  $("migrateLegacyButton").disabled = !legacyCanMigrate;
-  $("validateProfileButton").disabled = actionPending || !profile?.hasCredentials || Boolean(currentProfileRun());
-  $("openImportButton").classList.toggle("primary", !profile?.hasCredentials && !legacyCanMigrate);
+  upperDashboard.renderWizard({
+    state: mode,
+    badgeText: badge,
+    badgeState: mode,
+    title,
+    copyState,
+    validationError,
+    validatedAt,
+    migrationProfileId: migration.profileId || "旧账号",
+    missingVisible: missing.length > 0,
+    migrateDisabled: !legacyCanMigrate,
+    validateDisabled: actionPending || !profile?.hasCredentials || Boolean(currentProfileRun()),
+    importPrimary: !profile?.hasCredentials && !legacyCanMigrate,
+  });
+  keyedCollections.renderMissingFields(missing);
 }
 
 function renderTask() {
@@ -761,142 +1065,390 @@ function renderTask() {
   const canRunOnceNow = canOperate && !currentRun && Boolean(profile?.serverIdx);
   const canRunOrdersNow = canOperate && !currentRun && Boolean(profile?.serverIdx);
 
-  $("selectedProfileLabel").textContent = profile
-    ? `${profile.label || profile.id} (${profile.id})`
-    : "未选择账号";
-  $("taskMode").textContent = currentRun ? modeText(currentRun.mode) : "待命";
-  $("taskPid").textContent = currentRun?.pid || "-";
-  $("taskStartedAt").textContent = currentRun?.startedAt ? formatDateTime(currentRun.startedAt) : "-";
-  $("nextRunText").textContent = state.status?.resources?.doubleGoldRemainingText
-    || state.gardenData?.summary?.doubleGoldRemainingText
-    || "-";
-
-  $("startButton").disabled = actionPending || !canRunNow;
-  $("onceButton").disabled = actionPending || !canRunOnceNow;
-  $("ordersButton").disabled = actionPending || !canRunOrdersNow;
-  $("stopButton").disabled = actionPending || !currentRun;
-  $("resetCredentialsButton").disabled = !profile;
+  upperDashboard.renderTask({
+    profileName: profile ? profile.label || profile.id : "未选择账号",
+    profileId: profile?.id || "",
+    hasProfile: Boolean(profile),
+    mode: currentRun ? modeText(currentRun.mode) : "待命",
+    pid: currentRun?.pid || "-",
+    startedAt: currentRun?.startedAt ? formatDateTime(currentRun.startedAt) : "-",
+    doubleGoldRemaining: state.status?.resources?.doubleGoldRemainingText
+      || state.gardenData?.summary?.doubleGoldRemainingText
+      || "-",
+    startDisabled: actionPending || !canRunNow,
+    onceDisabled: actionPending || !canRunOnceNow,
+    ordersDisabled: actionPending || !canRunOrdersNow,
+    stopDisabled: actionPending || !currentRun,
+    resetDisabled: !profile,
+  });
 }
 
 function renderSummary() {
   const summary = state.status;
   const staleStatus = getCurrentStatusStaleInfo();
-  $("statusAge").textContent = staleStatus
-    ? "最近状态早于本次启动/退出，查看日志"
-    : summary?.updatedAt ? `已刷新 ${formatDateTime(summary.updatedAt)}` : "暂无状态";
-  $("landTotal").textContent = valueOrDash(summary?.land?.total);
-  $("landEmpty").textContent = valueOrDash(summary?.land?.empty);
-  $("landGrowing").textContent = valueOrDash(summary?.land?.growing);
-  $("landMature").textContent = valueOrDash(summary?.land?.mature);
-  $("nextMatureText").textContent = summary?.land?.nextMatureText || "-";
-  $("waterDropText").textContent = summary?.resources?.waterDropText || "-";
-  $("waterNextText").textContent = summary?.resources?.waterDropNextRestoreText || "-";
-  $("waterNeedText").textContent = state.gardenData?.summary?.waterDropNeedText || "";
-
-  const resources = [
-    ["金币", formatWanNumber(summary?.resources?.goldText)],
-    ["珍珠", formatWanNumber(summary?.resources?.pearlText)],
-    ["花坊币", formatWanNumber(summary?.resources?.flowerShopCoinText)],
-    ["丝绸", formatWanNumber(summary?.resources?.satinSilkText)],
-    ["建材", formatWanNumber(summary?.resources?.buildingMaterialText)],
-    ["元宝", formatWanNumber(summary?.resources?.yuanbaoText)],
-    ["雇佣卡", formatWanNumber(summary?.resources?.hireItemCountText)],
-  ];
-  $("resourceGrid").innerHTML = resources.map(([label, value]) => metric(label, value)).join("");
-
-  const risk = [
-    ["错误数", summary?.risk?.cycleErrorCount ?? 0, Number(summary?.risk?.cycleErrorCount || 0) > 0 ? "danger" : "ok"],
-    ["状态", staleStatus ? "状态过期" : summary?.updatedAt ? "已刷新" : "暂无状态", staleStatus ? "warn" : summary?.updatedAt ? "ok" : "warn"],
-    ["0.5%经验保护门槛", currentExperienceGuard()?.blocked ? "有经验动作暂停，无经验动作继续" : currentExperienceGuard()?.known ? "正常" : "待刷新", currentExperienceGuard()?.blocked ? "danger" : currentExperienceGuard()?.known ? "ok" : "warn"],
-    ["登录态", getLoginStopInfo() ? "已失效" : (summary?.risk?.loginStateText || "待验证"), getLoginStopInfo() ? "danger" : summary?.risk?.loginState === "normal" ? "ok" : "warn"],
-    ["凭据", currentProfile()?.hasCredentials ? "完整" : "不完整", currentProfile()?.hasCredentials ? "ok" : "danger"],
-  ];
-  $("riskGrid").innerHTML = risk.map(([label, value, cls]) => metric(label, value, cls)).join("");
-}
-
-function renderQueue() {
-  const rows = state.status?.queue || [];
-  renderAutomationStopBanner();
-  const activeTab = QUEUE_TAB_KEYS.has(state.queueTab) ? state.queueTab : "common";
-  const teamOrdersActive = activeTab === "team-orders";
-  updateQueueTabs(activeTab);
-  $("cycleLine").textContent = `周期 ${valueOrDash(state.status?.cycle)} / 步骤 ${state.status?.step || "-"}`;
-  $("queueMatrix").hidden = teamOrdersActive;
-  $("teamOrderPanel").hidden = !teamOrdersActive;
-  if (teamOrdersActive) {
-    renderTeamOrders();
-    return;
-  }
-  $("queueMatrix").className = `queue-matrix queue-matrix-${activeTab}`;
-  if (!state.status?.ok) {
-    $("queueMatrix").innerHTML = `
-      <div class="queue-empty">
-        暂无自动化监控数据。可先执行“只查订单”或等待当前循环写入状态。
-      </div>
-    `;
-    return;
-  }
-  const byArea = new Map(rows.map((row) => [row.area, row]));
-  const modules = getQueueModulesForTab(activeTab, byArea);
-  $("queueMatrix").innerHTML = modules.map((module, index) => {
-    const row = findQueueRow(byArea, module);
-    const layoutClass = `queue-layout-${activeTab}-${index + 1}`;
-    if (isFlowerRackModule(module, row)) return renderFlowerRackQueueCard(row, layoutClass);
-    if (typeof module.render === "function") return module.render(row, layoutClass);
-    const name = module.label;
-    const stateClass = row?.state === "pending" ? "pending" : "idle";
-    const ruleText = row?.rule ? `<em>${escapeHtml(row.rule)}</em>` : "";
-    const statsText = typeof module.stats === "function" ? module.stats(row) : "";
-    return `
-      <div class="queue-card ${stateClass} ${layoutClass}">
-        <strong>${escapeHtml(name)}</strong>
-        <span>${row ? `${row.pending} 项待处理` : "暂无数据"}</span>
-        ${statsText}
-        <small>${escapeHtml(row?.status || "-")}</small>
-        ${ruleText}
-      </div>
-    `;
-  }).join("");
-}
-
-function updateQueueTabs(activeTab) {
-  document.querySelectorAll("[data-queue-tab]").forEach((button) => {
-    const isActive = button.dataset.queueTab === activeTab;
-    button.classList.toggle("active", isActive);
-    button.setAttribute("aria-selected", isActive ? "true" : "false");
+  const loginStopInfo = getLoginStopInfo();
+  const hasCredentials = Boolean(currentProfile()?.hasCredentials);
+  upperDashboard.renderSummary({
+    statusLabel: staleStatus
+      ? "最近状态早于本次启动/退出，查看日志"
+      : summary?.updatedAt ? "已刷新" : "暂无状态",
+    statusValue: !staleStatus && summary?.updatedAt ? formatDateTime(summary.updatedAt) : "",
+    landTotal: valueOrDash(summary?.land?.total),
+    landEmpty: valueOrDash(summary?.land?.empty),
+    landGrowing: valueOrDash(summary?.land?.growing),
+    landMature: valueOrDash(summary?.land?.mature),
+    nextMature: summary?.land?.nextMatureText || "-",
+    waterDrop: summary?.resources?.waterDropText || "-",
+    waterNext: summary?.resources?.waterDropNextRestoreText || "-",
+    waterNeed: state.gardenData?.summary?.waterDropNeedText || "",
+    resources: {
+      gold: formatWanNumber(summary?.resources?.goldText),
+      pearl: formatWanNumber(summary?.resources?.pearlText),
+      flowerShopCoin: formatWanNumber(summary?.resources?.flowerShopCoinText),
+      satinSilk: formatWanNumber(summary?.resources?.satinSilkText),
+      buildingMaterial: formatWanNumber(summary?.resources?.buildingMaterialText),
+      yuanbao: formatWanNumber(summary?.resources?.yuanbaoText),
+      hireItemCount: formatWanNumber(summary?.resources?.hireItemCountText),
+    },
+    risks: {
+      errors: {
+        value: summary?.risk?.cycleErrorCount ?? 0,
+        state: Number(summary?.risk?.cycleErrorCount || 0) > 0 ? "danger" : "ok",
+      },
+      status: {
+        value: staleStatus ? "状态过期" : summary?.updatedAt ? "已刷新" : "暂无状态",
+        state: staleStatus ? "warn" : summary?.updatedAt ? "ok" : "warn",
+      },
+      login: {
+        value: loginStopInfo ? "已失效" : (summary?.risk?.loginStateText || "待验证"),
+        state: loginStopInfo ? "danger" : summary?.risk?.loginState === "normal" ? "ok" : "warn",
+      },
+      credentials: {
+        value: hasCredentials ? "完整" : "不完整",
+        state: hasCredentials ? "ok" : "danger",
+      },
+    },
   });
 }
 
-function getQueueModulesForTab(activeTab, byArea) {
-  const modules = QUEUE_MODULE_GROUPS[activeTab] || QUEUE_MODULE_GROUPS.common;
-  if (activeTab !== "secondary" || !shouldShowCyclicNoteQueueCard(byArea)) {
-    return modules;
+function renderQueue({ forceControlIds = [] } = {}) {
+  const rows = state.status?.queue || [];
+  const byArea = new Map(rows.map((row) => [row.area, row]));
+  const activeTab = QUEUE_TAB_KEYS.has(state.queueTab) ? state.queueTab : "common";
+  const profileId = currentProfile()?.id || null;
+  const forced = new Set(forceControlIds);
+  if (profileId !== lastQueueProfileId) {
+    queueControlDrafts.clear();
+    for (const controlId of QUEUE_VALUE_CONTROL_IDS) forced.add(controlId);
+    lastQueueProfileId = profileId;
   }
-  return [
-    ...modules,
-    { area: "花笺集芳", render: renderCyclicNoteQueueCard },
-  ];
+  const dirtyControlIds = new Set(
+    [...queueControlDrafts]
+      .filter(([, draft]) => draft.profileId === profileId)
+      .map(([controlId]) => controlId),
+  );
+  const view = buildQueueDashboardView(activeTab, byArea);
+  queueDashboard.render(view, {
+    dirtyControlIds,
+    forceControlIds: forced,
+  });
+
+  queueCollections.renderOrdinary(buildOrdinaryResidentSlotsView(
+    state.gardenData?.ordinaryResidentOrders?.orders,
+  ));
+  queueCollections.renderCyclicNote(
+    view.secondary.cyclicNoteVisible
+      ? buildCyclicNoteQueueView(findQueueRow(byArea, { area: "花笺集芳" }))
+      : null,
+  );
+}
+
+function buildQueueDashboardView(activeTab, byArea) {
+  const module = (group, index) => findQueueRow(byArea, QUEUE_MODULE_GROUPS[group][index]);
+  const waterwheelRow = module("common", 0);
+  const freeWaterRow = module("common", 1);
+  const ordinaryRow = module("common", 2);
+  const satinRow = module("common", 3);
+  const experienceRow = module("common", 4);
+  const landRow = module("common", 5);
+  const mainTaskRow = module("common", 6);
+  const cyclicStoryRow = findQueueRow(byArea, QUEUE_MODULE_GROUPS.activities[0]);
+  const experienceStop = getExperienceGuardStopInfo();
+  const loginStop = experienceStop ? null : getLoginStopInfo();
+  return {
+    activeTab,
+    cycle: valueOrDash(state.status?.cycle),
+    step: state.status?.step || "-",
+    stopInfo: experienceStop
+      ? { ...experienceStop, kind: "experience-guard" }
+      : loginStop ? { ...loginStop, kind: "session-expired" } : null,
+    statusOk: Boolean(state.status?.ok),
+    common: {
+      waterwheel: buildWaterwheelQueueView(waterwheelRow),
+      freeWater: buildGenericQueueView(freeWaterRow),
+      ordinary: buildOrdinaryResidentQueueView(ordinaryRow),
+      satin: buildSatinMaterialQueueView(satinRow),
+      experienceGuard: buildExperienceGuardQueueView(experienceRow),
+      land: buildGenericQueueView(landRow),
+      mainTask: buildMainTaskQueueView(mainTaskRow),
+    },
+    secondary: {
+      palace: buildGenericQueueView(module("secondary", 0)),
+      customer: buildGenericQueueView(module("secondary", 1)),
+      guild: buildGenericQueueView(module("secondary", 2)),
+      flowerRack: buildFlowerRackQueueView(module("secondary", 3)),
+      pearl: buildPearlQueueView(module("secondary", 4)),
+      materialShop: buildMaterialShopQueueView(module("secondary", 5)),
+      cyclicNoteVisible: shouldShowCyclicNoteQueueCard(byArea),
+    },
+    cyclicStory: buildCyclicStoryView(cyclicStoryRow, state.gardenData?.cyclicStory, {
+      autoSubmitEnabled: currentProfile()?.settings?.autoSubmitCyclicStoryOrders,
+      hasProfile: Boolean(currentProfile()),
+    }),
+    teamOrderSettings: buildTeamOrderSettingsView(),
+  };
+}
+
+function buildGenericQueueView(row) {
+  return {
+    state: normalizeQueueState(row),
+    hasData: Boolean(row),
+    pending: valueOrDash(row?.pending ?? 0),
+    status: row?.status || "-",
+    rule: row?.rule || "",
+  };
+}
+
+function buildWaterwheelQueueView(row) {
+  const resources = state.status?.resources || {};
+  const summary = state.gardenData?.summary || {};
+  const waterwheel = state.gardenData?.waterwheel || {};
+  return {
+    ...buildGenericQueueView(row),
+    waterDrop: valueOrDash(
+      resources.waterDropText || summary.waterDropText || waterwheel.waterDropText,
+    ),
+    nextDrop: valueOrDash(
+      resources.waterDropNextRestoreText || summary.waterDropNextRestoreText,
+    ),
+    bucketCurrent: valueOrDash(
+      summary.waterwheelRemainingBucketCount ?? waterwheel.remainingBucketCount,
+    ),
+    bucketMax: valueOrDash(
+      summary.waterwheelMaxBucketCount ?? waterwheel.maxBucketCount,
+    ),
+    nextBucket: valueOrDash(
+      summary.waterwheelNextBucketNo ?? waterwheel.nextBucketNo,
+    ),
+    nextBucketVideo: Boolean(
+      summary.waterwheelNextBucketIsVideo ?? waterwheel.nextBucketIsVideo,
+    ),
+  };
+}
+
+function buildSatinMaterialQueueView(row) {
+  const resources = state.status?.resources || {};
+  const summary = state.gardenData?.summary || {};
+  const specialOrders = state.gardenData?.specialOrders || {};
+  const satin = specialOrders?.satin || {};
+  const decorate = specialOrders?.decorate || {};
+  const satinCompletion = getOrderCompletionParts(satin);
+  const materialCompletion = getOrderCompletionParts(decorate);
+  return {
+    ...buildGenericQueueView(row),
+    satin: formatWanNumber(resources.satinSilkText || summary.satinSilkText),
+    material: formatWanNumber(
+      resources.buildingMaterialText || summary.buildingMaterialText,
+    ),
+    satinCompleted: satinCompletion.current,
+    satinLimit: satinCompletion.limit,
+    materialCompleted: materialCompletion.current,
+    materialLimit: materialCompletion.limit,
+    satinCooldown: valueOrDash(formatOrderCooldown(satin)),
+    materialCooldown: valueOrDash(formatOrderCooldown(decorate)),
+  };
+}
+
+function getOrderCompletionParts(order) {
+  const completed = order?.completedCount
+    ?? order?.homePopupCompletedCount
+    ?? order?.businessStatsCompletedCount;
+  return {
+    current: valueOrDash(completed),
+    limit: valueOrDash(order?.dailyLimit),
+  };
+}
+
+function buildOrdinaryResidentQueueView(row) {
+  const ordinaryResidentOrders = state.gardenData?.ordinaryResidentOrders || {};
+  const profile = currentProfile();
+  const profileAutoSubmitEnabled =
+    profile?.settings?.autoSubmitOrdinaryResidentOrdersForLevelUp === true;
+  const enabled = ordinaryResidentOrders.levelUpAutoSubmitEnabled
+    ?? profileAutoSubmitEnabled;
+  const mainTaskStatusAfter = ordinaryResidentOrders.mainTaskStatusAfter
+    || getMainTaskStatus();
+  const pendingAutoSubmitActions = ordinaryResidentOrders.pendingAutoSubmitActions || [];
+  const total = ordinaryResidentOrders.total
+    ?? state.status?.orders?.ordinaryTotalCount;
+  const ready = ordinaryResidentOrders.readyCount
+    ?? state.status?.orders?.ordinaryReadyCount;
+  const completed = ordinaryResidentOrders.completedCount
+    ?? state.status?.orders?.ordinaryCompletedCount;
+  const pending = pendingAutoSubmitActions.length || Number(row?.pending || 0);
+  const gateReason = mainTaskStatusAfter?.ordinaryResidentOrderGateReason
+    || row?.gateReason
+    || "";
+  const blocked = !enabled || (Number(ready || 0) > 0 && pending === 0);
+  return {
+    state: pending > 0 ? "pending" : blocked ? "blocked" : "idle",
+    enabled: Boolean(enabled),
+    disabled: !profile,
+    enabledText: enabled ? "开启" : "关闭",
+    completed: valueOrDash(completed),
+    ready: valueOrDash(ready),
+    total: valueOrDash(total),
+    gateReason: valueOrDash(formatOrdinaryResidentGateReason(gateReason)),
+  };
+}
+
+function buildExperienceGuardQueueView(row) {
+  const profile = currentProfile();
+  const accountLevel = state.status?.accountLevel
+    || state.gardenData?.summary?.accountLevel
+    || state.gardenData?.accountLevel
+    || null;
+  const guardView = buildExperienceGuardView({
+    accountLevel,
+    thresholdPercent: profile?.settings?.experienceGuardThresholdPercent,
+    experienceGuard: currentExperienceGuard(),
+  });
+  const pending = profile?.id === experienceGuardSettingsPendingProfileId;
+  return {
+    state: guardView.blocked
+      ? "blocked"
+      : row?.state === "pending" ? "pending" : "idle",
+    hasData: Boolean(row),
+    pending: valueOrDash(row?.pending ?? 0),
+    inputValue: guardView.thresholdPercentText,
+    inputDisabled: !profile || pending,
+    inputBusy: pending,
+    panelBlocked: guardView.blocked,
+    panelPending: pending,
+    status: guardView.statusText,
+    threshold: formatWanNumber(guardView.thresholdRemainingExp),
+    remaining: formatWanNumber(guardView.remainingToProtectionExp),
+    rule: row?.rule || "",
+  };
+}
+
+function buildMainTaskQueueView(row) {
+  const mainTaskStatus = getMainTaskStatus();
+  const taskId = mainTaskStatus?.taskId;
+  const taskType = mainTaskStatus?.taskType;
+  const canReceive = Boolean(mainTaskStatus?.canReceive);
+  return {
+    state: canReceive ? "pending" : "idle",
+    taskId: valueOrDash(taskId),
+    taskType: valueOrDash(taskType),
+    progress: valueOrDash(mainTaskStatus?.progressText),
+    remaining: valueOrDash(mainTaskStatus?.remainingValue),
+    status: formatMainTaskStatus(mainTaskStatus, row),
+    hasTask: Boolean(taskId),
+    detailTaskId: valueOrDash(taskId),
+    description: stripTaskIndex(mainTaskStatus?.desc || "") || "配置中没有任务说明",
+    receiveState: canReceive ? "可领取" : "进行中/未达标",
+    rule: row?.rule ? shortenRule(row.rule) : "",
+  };
+}
+
+function buildFlowerRackQueueView(row) {
+  const profile = currentProfile();
+  const selectedArtId = profile?.settings?.flowerRackTargetArtId ?? null;
+  const selectedOption = FLOWER_RACK_TARGET_OPTIONS.find((option) => (
+    option.artId === selectedArtId
+  )) || FLOWER_RACK_TARGET_OPTIONS[0];
+  return {
+    state: normalizeQueueState(row),
+    hasData: Boolean(row),
+    selectedArtId: selectedOption.artId == null ? "" : String(selectedOption.artId),
+    disabled: !profile,
+    description: selectedOption.description,
+    pending: valueOrDash(row?.pending ?? 0),
+    selectedLabel: selectedOption.label,
+    status: row?.status || "-",
+    rule: row?.rule || selectedOption.description,
+  };
+}
+
+function buildPearlQueueView(row) {
+  const profile = currentProfile();
+  return {
+    state: normalizeQueueState(row),
+    hasData: Boolean(row),
+    reserve: String(profile?.settings?.pearlHireItemReserveCount ?? 100),
+    disabled: !profile,
+    pending: valueOrDash(row?.pending ?? 0),
+    status: row?.status || "-",
+    rule: row?.rule || "",
+  };
+}
+
+function buildMaterialShopQueueView(row) {
+  const profile = currentProfile();
+  const enabled = profile?.settings?.materialShopMidnightRefreshEnabled === true;
+  const maxCost = profile?.settings?.materialShopRefreshMaxCostYuanbao ?? 4;
+  return {
+    state: normalizeQueueState(row),
+    hasData: Boolean(row),
+    enabled,
+    disabled: !profile,
+    enabledText: enabled ? "已启用" : "默认关闭",
+    windowStart: profile?.settings?.materialShopRefreshWindowStart || "23:50",
+    maxCost: String(maxCost),
+    maxSpend: String(getMaterialShopRefreshMaxSpend(maxCost)),
+    pending: valueOrDash(row?.pending ?? 0),
+    status: row?.status || "-",
+    rule: "",
+  };
+}
+
+function buildTeamOrderSettingsView() {
+  const profile = currentProfile();
+  const residentBoard = state.orderData?.residentBoard || {};
+  const guardMultiplier = profile?.settings?.teamOrderGuardMultiplier ?? 2;
+  const guardHistoryMaxExp = residentBoard.accountHistoricalMaxTeamExp ?? null;
+  // 守卫经验本地实时计算（历史最高 × 倍数），与运行时触发决策算法一致；
+  // 避免展示依赖 order-status.json 状态刷新（dryrun 30~58s/轮）造成倍数变更后显示滞后。
+  const guardExp = computeTeamOrderGuardExp(guardHistoryMaxExp, guardMultiplier);
+  const trigger = getTeamOrderProtectionView(profile?.settings, residentBoard);
+  const triggerMode = !trigger.releaseEnabled
+    ? "protected"
+    : residentBoard.teamOrderDoubleGoldReady === false ? "forced" : "released";
+  return {
+    hasProfile: Boolean(profile),
+    triggerReleaseEnabled: trigger.releaseEnabled,
+    triggerMode,
+    doubleGoldRemaining: residentBoard.teamOrderDoubleGoldRemainingText || "-",
+    paidRenewReleaseEnabled:
+      profile?.settings?.teamOrderPaidRenewProtectionEnabled === false,
+    guardMultiplier: String(guardMultiplier),
+    guardMultiplierBusy: teamOrderGuardSettingsPendingProfileId === profile?.id,
+    guardFormulaText: guardHistoryMaxExp === null || guardExp === null
+      ? "暂无组团经验历史"
+      : `历史最高 ${guardHistoryMaxExp} × ${guardMultiplier} = ${guardExp}`,
+  };
+}
+
+function normalizeQueueState(row) {
+  if (row?.state === "blocked") return "blocked";
+  if (row?.state === "pending") return "pending";
+  return "idle";
 }
 
 function shouldShowCyclicNoteQueueCard(byArea) {
   const cyclicNote = state.gardenData?.cyclicNote;
   return cyclicNote?.active === true || byArea.has("花笺集芳");
-}
-
-function renderAutomationStopBanner() {
-  const banner = $("automationStopBanner");
-  if (!banner) return;
-  const stopInfo = getExperienceGuardStopInfo() || getLoginStopInfo();
-  banner.hidden = !stopInfo;
-  banner.classList.toggle("visible", Boolean(stopInfo));
-  if (!stopInfo) {
-    banner.innerHTML = "";
-    return;
-  }
-  banner.innerHTML = `
-    <strong>${escapeHtml(stopInfo.title || "已自动停止")}</strong>
-    <span>${escapeHtml(stopInfo.message || "自动化任务已停止。")}</span>
-  `;
 }
 
 function getExperienceGuardStopInfo() {
@@ -1007,88 +1559,35 @@ function findQueueRow(byArea, module) {
   return null;
 }
 
-function isFlowerRackModule(module, row) {
-  return module?.label === "花架金币" || row?.area === "花架金币";
-}
-
-function renderCyclicNoteQueueCard(row, layoutClass = "") {
+function buildCyclicNoteQueueView(row) {
   const cyclicNote = row?.cyclicNote || state.gardenData?.cyclicNote || {};
   const taskSlots = Array.isArray(cyclicNote.taskSlots) ? cyclicNote.taskSlots : [];
   const visibleTasks = taskSlots.slice(0, 3);
   const pendingCount = row?.pending ?? cyclicNote.pendingReceiveActions?.length ?? 0;
-  const stateClass = pendingCount > 0 ? "pending" : "idle";
   const phaseText = cyclicNote.phaseText || (cyclicNote.active ? "活动进行中" : "活动未开启");
   const statusText = row?.status || cyclicNote.reasonText || phaseText;
-  const taskLines = visibleTasks.length
-    ? visibleTasks.map((task) => renderCyclicNoteTaskLine(task)).join("")
-    : `<div class="cyclic-note-task-line"><span>暂无当前任务</span></div>`;
-
-  return `
-    <div class="queue-card ${stateClass} ${layoutClass}">
-      <strong>花笺集芳</strong>
-      <span>${pendingCount} 项可领取</span>
-      ${renderQueueStats([
-        ["阶段", phaseText],
-        ["当前任务", visibleTasks.length],
-        ["集芳笺", cyclicNote.score],
-      ])}
-      <small>${escapeHtml(statusText)}</small>
-      <div class="cyclic-note-task-list">
-        ${taskLines}
-      </div>
-      ${renderQueueNote(row?.rule || cyclicNote.autoReceiveRule)}
-    </div>
-  `;
+  return {
+    state: pendingCount > 0 ? "pending" : "idle",
+    pending: valueOrDash(pendingCount),
+    phase: phaseText,
+    taskCount: String(visibleTasks.length),
+    score: valueOrDash(cyclicNote.score),
+    status: statusText,
+    rule: row?.rule || cyclicNote.autoReceiveRule || "",
+    tasks: visibleTasks.map((task, index) => ({
+      slotIndex: task?.slotIndex ?? index + 1,
+      taskId: task?.taskId,
+      qualityText: task?.qualityText
+        || (task?.quality ? `${task.quality}星` : `任务 ${valueOrDash(task?.taskId)}`),
+      desc: task?.desc || "暂无任务描述",
+      progressText: task?.progressText || formatPair(task?.current, task?.target) || "-",
+      rewardText: task?.rewardText || "-",
+      statusText: task?.statusText || task?.status || "-",
+    })),
+  };
 }
 
-function renderCyclicNoteTaskLine(task) {
-  const qualityText = task.qualityText || (task.quality ? `${task.quality}星` : `任务 ${valueOrDash(task.taskId)}`);
-  const desc = task.desc || "暂无任务描述";
-  const progressText = task.progressText || formatPair(task.current, task.target) || "-";
-  const rewardText = task.rewardText || "-";
-  const statusText = task.statusText || task.status || "-";
-  return `
-    <div class="cyclic-note-task-line">
-      <strong>${escapeHtml(qualityText)}</strong>
-      <span>${escapeHtml(desc)}</span>
-      <em>${escapeHtml(progressText)}</em>
-      <small>${escapeHtml(`${rewardText} / ${statusText}`)}</small>
-    </div>
-  `;
-}
-
-function renderFlowerRackQueueCard(row, layoutClass = "") {
-  const profile = currentProfile();
-  const selectedArtId = profile?.settings?.flowerRackTargetArtId ?? null;
-  const selectedOption = FLOWER_RACK_TARGET_OPTIONS.find((option) => (
-    option.artId === selectedArtId
-  )) || FLOWER_RACK_TARGET_OPTIONS[0];
-  const selectOptions = FLOWER_RACK_TARGET_OPTIONS.map((option) => {
-    const value = option.artId == null ? "" : String(option.artId);
-    const selected = option.artId === selectedOption.artId ? "selected" : "";
-    return `<option value="${escapeHtml(value)}" ${selected}>${escapeHtml(option.label)}</option>`;
-  }).join("");
-  const stateClass = row?.state === "pending" ? "pending" : "idle";
-
-  return `
-    <div class="queue-card ${stateClass} ${layoutClass}">
-      <strong>花架金币</strong>
-      <label class="queue-switch" for="flowerRackTargetSelect">
-        <span>上架花艺</span>
-        <select id="flowerRackTargetSelect" ${profile ? "" : "disabled"}>${selectOptions}</select>
-        <b>${escapeHtml(selectedOption.description)}</b>
-      </label>
-      ${renderQueueStats([
-        ["待处理", row ? row.pending : 0],
-        ["当前选择", selectedOption.label],
-      ])}
-      <small>${escapeHtml(row?.status || "-")}</small>
-      ${renderQueueNote(row?.rule || selectedOption.description)}
-    </div>
-  `;
-}
-
-function renderOrdinaryResidentOrderSlots(orders = []) {
+function buildOrdinaryResidentSlotsView(orders = [], nowMs = Date.now()) {
   const orderByBoxId = new Map(
     (Array.isArray(orders) ? orders : [])
       .map((order) => [Number(order?.boxId), order])
@@ -1098,97 +1597,40 @@ function renderOrdinaryResidentOrderSlots(orders = []) {
     const boxId = index + 1;
     const order = orderByBoxId.get(boxId);
     if (!order) {
-      return `<div class="ordinary-resident-order-slot empty" aria-label="普通居民订单槽位 ${boxId}">空槽位</div>`;
+      return { boxId, mode: "empty", state: "empty", remainingSeconds: "0", requirements: [] };
     }
     if (order.refillPending) {
       const refillAtMs = Date.parse(order.cdTime);
       const remainingSeconds = Number.isFinite(refillAtMs)
-        ? Math.max(0, Math.ceil((refillAtMs - Date.now()) / 1000))
+        ? Math.max(0, Math.ceil((refillAtMs - nowMs) / 1000))
         : Math.max(0, Math.ceil(Number(order.remainingMs || 0) / 1000));
-      const refillText = remainingSeconds > 0
-        ? `等待补位 ${remainingSeconds}秒`
-        : "等待服务端补位";
-      return `<div class="ordinary-resident-order-slot refill" aria-label="普通居民订单槽位 ${boxId}">${refillText}</div>`;
+      return {
+        boxId,
+        mode: "refill",
+        state: "refill",
+        statusText: remainingSeconds > 0 ? "等待补位" : "等待服务端补位",
+        remainingSeconds: String(remainingSeconds),
+        serviceWaiting: remainingSeconds <= 0,
+        requirements: [],
+      };
     }
     if (order.isVideo) {
-      return `<div class="ordinary-resident-order-slot video" aria-label="普通居民订单槽位 ${boxId}">视频订单</div>`;
+      return { boxId, mode: "video", state: "video", remainingSeconds: "0", requirements: [] };
     }
-    const flowers = (Array.isArray(order.requirements) ? order.requirements : [])
-      .map((requirement) => {
-        const name = escapeHtml(requirement.name || requirement.flowerName || `花朵${requirement.itemId ?? ""}`);
-        const need = escapeHtml(requirement.need ?? "-");
-        return `<span>${name}*${need}</span>`;
-      })
-      .join("");
-    const stateClass = order.canFinish ? "ready" : "blocked";
-    return `
-      <div class="ordinary-resident-order-slot ${stateClass}" aria-label="普通居民订单槽位 ${boxId}">
-        ${flowers || "<span>等待刷新</span>"}
-      </div>
-    `;
+    return {
+      boxId,
+      mode: "order",
+      state: order.canFinish ? "ready" : "blocked",
+      statusText: order.canFinish ? "可完成" : "未满足",
+      remainingSeconds: "0",
+      requirements: (Array.isArray(order.requirements) ? order.requirements : []).map((requirement) => ({
+        itemId: requirement?.itemId,
+        name: requirement?.name || requirement?.flowerName || `花朵${requirement?.itemId ?? ""}`,
+        need: requirement?.need ?? "-",
+      })),
+    };
   });
-  return `<div class="ordinary-resident-order-slots">${slots.join("")}</div>`;
-}
-
-function renderOrdinaryResidentQueueCard(row, layoutClass = "") {
-  const ordinaryResidentOrders = state.gardenData?.ordinaryResidentOrders || {};
-  const profile = currentProfile();
-  const profileAutoSubmitEnabled = profile?.settings?.autoSubmitOrdinaryResidentOrdersForLevelUp === true;
-  const autoSubmitEnabled = ordinaryResidentOrders.levelUpAutoSubmitEnabled ?? profileAutoSubmitEnabled;
-  const mainTaskStatusAfter = ordinaryResidentOrders.mainTaskStatusAfter || getMainTaskStatus();
-  const pendingAutoSubmitActions = ordinaryResidentOrders.pendingAutoSubmitActions || [];
-  const total = ordinaryResidentOrders.total ?? state.status?.orders?.ordinaryTotalCount;
-  const readyCount = ordinaryResidentOrders.readyCount ?? state.status?.orders?.ordinaryReadyCount;
-  const completedCount = ordinaryResidentOrders.completedCount ?? state.status?.orders?.ordinaryCompletedCount;
-  const autoSubmitCount = pendingAutoSubmitActions.length || Number(row?.pending || 0);
-  const gateReason = mainTaskStatusAfter?.ordinaryResidentOrderGateReason || row?.gateReason || "";
-  const hasReadyOrders = Number(readyCount || 0) > 0;
-  const isBlocked = !autoSubmitEnabled || (hasReadyOrders && autoSubmitCount === 0);
-
-  return `
-    <div class="queue-card ${autoSubmitCount > 0 ? "pending" : isBlocked ? "blocked" : "idle"} ${layoutClass}">
-      <strong>普通居民订单</strong>
-      <label class="queue-switch" for="ordinaryAutoSubmitToggle">
-        <input id="ordinaryAutoSubmitToggle" type="checkbox" ${autoSubmitEnabled ? "checked" : ""} ${profile ? "" : "disabled"}>
-        <span>等级提升自动提交普通居民订单</span>
-        <b>${autoSubmitEnabled ? "开启" : "关闭"}</b>
-      </label>
-      ${renderQueueStats([
-        ["今日完成", valueOrDash(completedCount)],
-        ["可完成", formatPair(readyCount, total)],
-        ["放行原因", formatOrdinaryResidentGateReason(gateReason)],
-      ])}
-      ${renderOrdinaryResidentOrderSlots(ordinaryResidentOrders.orders)}
-    </div>
-  `;
-}
-
-function renderMainTaskQueueCard(row, layoutClass = "") {
-  const mainTaskStatus = getMainTaskStatus();
-  const taskId = mainTaskStatus?.taskId;
-  const taskType = mainTaskStatus?.taskType;
-  const desc = stripTaskIndex(mainTaskStatus?.desc || "");
-  const progressText = mainTaskStatus?.progressText;
-  const canReceive = Boolean(mainTaskStatus?.canReceive);
-  const statusText = formatMainTaskStatus(mainTaskStatus, row);
-  const ruleText = row?.rule
-    ? `<em>${escapeHtml(shortenRule(row?.rule))}</em>`
-    : "";
-
-  return `
-    <div class="queue-card ${canReceive ? "pending" : "idle"} ${layoutClass}">
-      <strong>主线任务</strong>
-      ${renderQueueStats([
-        ["任务", taskId],
-        ["类型", taskType ? `type=${taskType}` : ""],
-        ["进度", progressText],
-        ["剩余", formatRemaining(mainTaskStatus?.remainingValue)],
-      ])}
-      <small>${escapeHtml(statusText)}</small>
-      ${renderQueueNote(`任务详情：${taskId ? `任务 ${taskId}` : "暂无任务"}；${desc || "配置中没有任务说明"}；${canReceive ? "可领取" : "进行中/未达标"}`)}
-      ${ruleText}
-    </div>
-  `;
+  return { slots };
 }
 
 function getMainTaskStatus() {
@@ -1214,75 +1656,10 @@ function formatMainTaskStatus(mainTaskStatus, row) {
   return mainTaskStatus.statusText || row?.status || "-";
 }
 
-function renderQueueNote(text) {
-  if (!text) return "";
-  return `<p class="queue-note">${escapeHtml(text)}</p>`;
-}
-
-function renderWaterwheelStats() {
-  const resources = state.status?.resources || {};
-  const summary = state.gardenData?.summary || {};
-  const waterwheel = state.gardenData?.waterwheel || {};
-  const waterwheelRemainingBucketCount = summary.waterwheelRemainingBucketCount ?? waterwheel.remainingBucketCount;
-  const waterwheelMaxBucketCount = summary.waterwheelMaxBucketCount ?? waterwheel.maxBucketCount;
-  const waterwheelNextBucketNo = summary.waterwheelNextBucketNo ?? waterwheel.nextBucketNo;
-  const waterwheelNextBucketIsVideo = summary.waterwheelNextBucketIsVideo ?? waterwheel.nextBucketIsVideo;
-  return renderQueueStats([
-    ["水滴", resources.waterDropText || summary.waterDropText || waterwheel.waterDropText],
-    ["下一滴", resources.waterDropNextRestoreText || summary.waterDropNextRestoreText],
-    ["水桶", formatPair(waterwheelRemainingBucketCount, waterwheelMaxBucketCount)],
-    ["下一桶", formatBucket(waterwheelNextBucketNo, waterwheelNextBucketIsVideo)],
-  ]);
-}
-
-function renderSatinMaterialStats() {
-  const resources = state.status?.resources || {};
-  const specialOrders = state.gardenData?.specialOrders || {};
-  const satin = specialOrders?.satin || {};
-  const decorate = specialOrders?.decorate || {};
-  return renderQueueStats([
-    ["丝绸", formatWanNumber(resources.satinSilkText || state.gardenData?.summary?.satinSilkText)],
-    ["建材", formatWanNumber(resources.buildingMaterialText || state.gardenData?.summary?.buildingMaterialText)],
-    ["丝绸完成", formatOrderCompletion(satin)],
-    ["建材完成", formatOrderCompletion(decorate)],
-    ["丝绸冷却", formatOrderCooldown(satin)],
-    ["建材冷却", formatOrderCooldown(decorate)],
-  ]);
-}
-
-function renderQueueStats(items) {
-  const visible = items.filter(([, value]) => value !== null && value !== undefined && value !== "");
-  if (!visible.length) return "";
-  return `
-    <div class="queue-stats">
-      ${visible.map(([label, value]) => `
-        <span class="queue-stat">
-          <span>${escapeHtml(label)}</span>
-          <strong>${escapeHtml(valueOrDash(value))}</strong>
-        </span>
-      `).join("")}
-    </div>
-  `;
-}
-
 function formatPair(current, total) {
   if (current === null || current === undefined) return "";
   if (total === null || total === undefined) return String(current);
   return `${current}/${total}`;
-}
-
-function formatBucket(bucketNo, isVideo) {
-  if (bucketNo === null || bucketNo === undefined || bucketNo === "") return "";
-  return `${bucketNo}${isVideo ? " 视频" : ""}`;
-}
-
-function formatOrderCompletion(order) {
-  const completed = order?.completedCount ?? order?.homePopupCompletedCount ?? order?.businessStatsCompletedCount;
-  const limit = order?.dailyLimit;
-  if (completed === null || completed === undefined) {
-    return limit === null || limit === undefined ? "" : `-/${limit}`;
-  }
-  return limit === null || limit === undefined ? String(completed) : `${completed}/${limit}`;
 }
 
 function formatOrderCooldown(order) {
@@ -1291,11 +1668,6 @@ function formatOrderCooldown(order) {
   if (order?.remainingText && order.remainingText !== "-") return order.remainingText;
   if (order?.canFinish) return "可完成";
   return order?.statusText || "";
-}
-
-function formatRemaining(value) {
-  if (value === null || value === undefined || value === "") return "";
-  return `还差${value}次`;
 }
 
 function stripTaskIndex(desc) {
@@ -1307,165 +1679,65 @@ function shortenRule(rule) {
 }
 
 function renderAccountLevelSummary() {
-  const el = $("accountLevelSummary");
-  if (!el) return;
   const accountLevel = state.status?.accountLevel
     || state.gardenData?.summary?.accountLevel
     || state.gardenData?.accountLevel
     || null;
-  const experienceGuard = currentExperienceGuard();
-  const guardClass = experienceGuard?.blocked ? "experience-guard blocked" : "experience-guard";
-  const guardText = experienceGuard?.reasonText
-    || (experienceGuard?.known ? "0.5%经验保护门槛：正常" : "0.5%经验保护门槛：待刷新");
-  if (!accountLevel || accountLevel.level == null) {
-    el.innerHTML = `<span>区服 -</span><span>等级 -</span><span>经验 -</span><span class="${guardClass}">${escapeHtml(guardText)}</span>`;
-    return;
-  }
-  const serverText = accountLevel.serverText || (accountLevel.serverIdx ? `区服 ${accountLevel.serverIdx}` : "区服 -");
-  const levelText = `等级 ${valueOrDash(accountLevel.level)}`;
-  const experienceText = `经验 ${formatAccountLevelProgress(accountLevel)}`;
-  el.innerHTML = `
-    <span>${escapeHtml(serverText)}</span>
-    <span>${escapeHtml(levelText)}</span>
-    <span>${escapeHtml(experienceText)}</span>
-    <span class="${guardClass}">${escapeHtml(guardText)}</span>
-  `;
+  upperDashboard.renderAccountLevel({
+    server: formatAccountServerValue(accountLevel),
+    level: valueOrDash(accountLevel?.level),
+    experience: formatAccountLevelProgress(accountLevel || {}),
+  });
 }
 
 function renderArtifactLinks() {
   const profile = currentProfile();
-  if (!profile) {
-    $("artifactLinks").innerHTML = "";
-    return;
-  }
-  $("artifactLinks").innerHTML = `
-    <a href="${artifactUrl("garden-status.html")}" target="_blank" rel="noreferrer">状态页</a>
-    <a href="${artifactUrl("garden-status.json")}" target="_blank" rel="noreferrer">状态 JSON</a>
-    <a href="${artifactUrl("order-status.json")}" target="_blank" rel="noreferrer">订单 JSON</a>
-  `;
+  upperDashboard.renderArtifacts({
+    visible: Boolean(profile),
+    statusPageHref: profile ? artifactUrl("garden-status.html") : null,
+    statusJsonHref: profile ? artifactUrl("garden-status.json") : null,
+    orderJsonHref: profile ? artifactUrl("order-status.json") : null,
+  });
 }
 
 function renderTeamOrders() {
   const profile = currentProfile();
-  const protection = getTeamOrderProtectionView(
-    profile?.settings,
-    state.orderData?.residentBoard,
-  );
-  const paidRenewProtectionEnabled =
-    profile?.settings?.teamOrderPaidRenewProtectionEnabled !== false;
-  const paidRenewProtectionDescription = paidRenewProtectionEnabled
-    ? "已保护，不会自动消费元宝续次数。"
-    : "保护已关闭；当前每个自然触发的组团最多消费 60 元宝续开 1 次，并自动继续组团。";
-  $("teamOrderProtectionControl").innerHTML = profile
-    ? `
-      <label class="queue-switch team-order-protection-switch" for="teamOrderProtectionToggle">
-        <input
-          id="teamOrderProtectionToggle"
-          type="checkbox"
-          ${protection.enabled ? "checked" : ""}
-        />
-        <span>
-          <strong>49/99 组团触发保护</strong>
-          <small>${escapeHtml(protection.description)}</small>
-        </span>
-      </label>
-      <label
-        class="queue-switch team-order-protection-switch team-order-paid-renew-switch ${paidRenewProtectionEnabled ? "protected" : "unprotected"}"
-        for="teamOrderPaidRenewProtectionToggle"
-      >
-        <input
-          id="teamOrderPaidRenewProtectionToggle"
-          type="checkbox"
-          ${paidRenewProtectionEnabled ? "checked" : ""}
-        />
-        <span>
-          <strong>元宝续次数保护</strong>
-          <small>${escapeHtml(paidRenewProtectionDescription)}</small>
-        </span>
-      </label>
-    `
-    : `<span class="muted">选择账号后可查看和修改组团触发保护与元宝续次数保护。</span>`;
   const page = state.teamOrders || emptyTeamOrderPage();
   const items = Array.isArray(page.items)
     ? page.items.filter((item) => item?.profileId === state.selectedProfileId)
     : [];
   const groups = getRecentCompletedTeamOrderGroups(items);
   const visibleCount = groups.reduce((count, group) => count + group.items.length, 0);
-  if (state.teamOrderLoading) {
-    $("teamOrderArchiveList").innerHTML = `<div class="empty-state">正在加载当前账号归档…</div>`;
-  } else if (state.teamOrderLoadError) {
-    $("teamOrderArchiveList").innerHTML = `
-      <div class="empty-state">组团归档加载失败：${escapeHtml(state.teamOrderLoadError)}</div>
-    `;
-  } else {
-    $("teamOrderArchiveList").innerHTML = groups.length
-      ? groups.map((group) => renderTeamOrderDayGroup(profile, group)).join("")
-      : `<div class="empty-state">最近 ${TEAM_ORDER_VISIBLE_DAY_COUNT} 天暂无已完成的组团订单。</div>`;
-  }
-
-  $("teamOrderPageText").textContent = `最近 ${TEAM_ORDER_VISIBLE_DAY_COUNT} 天 · ${visibleCount} 条`;
+  teamOrderArchive.render({
+    loading: state.teamOrderLoading,
+    error: state.teamOrderLoadError || "",
+    profileId: profile?.id || null,
+    dayCount: String(TEAM_ORDER_VISIBLE_DAY_COUNT),
+    visibleCount: String(visibleCount),
+    groups: groups.map((group) => ({
+      dateLabel: group.dateLabel,
+      count: String(group.items.length),
+      items: group.items.map(buildTeamOrderArchiveItemView),
+    })),
+  });
 }
 
-function renderTeamOrderDayGroup(profile, group) {
-  return `
-    <section class="team-order-day-group">
-      <header>
-        <strong>${escapeHtml(group.dateLabel)}</strong>
-        <span>${group.items.length} 条</span>
-      </header>
-      <div class="team-order-day-grid">
-        ${group.items.map((item) => renderTeamOrderArchiveItem(profile, item)).join("")}
-      </div>
-    </section>
-  `;
-}
-
-function renderTeamOrderArchiveItem(profile, item) {
-  const reward = item.reward?.calculated || item.reward || {};
+function buildTeamOrderArchiveItemView(item) {
+  const reward = item?.reward?.calculated || item?.reward || {};
   const displayedReward = reward.displayed || {};
-  const rewardExp = reward.exp ?? displayedReward[2] ?? null;
-  const rewardGold = reward.gold ?? displayedReward[11] ?? null;
-  return `
-    <article class="team-order-archive-item" data-team-order-id="${escapeHtml(item.runId || "")}">
-      <div class="team-order-card-heading">
-        <div class="team-order-card-heading-main">
-          <time datetime="${escapeHtml(item.finishedAt)}">${escapeHtml(formatTime(item.finishedAt))}</time>
-          <span class="team-order-renew-badge ${item.paidRenew === true ? "paid" : "ordinary"}">
-            ${item.paidRenew === true ? "元宝续开" : "普通轮"}
-          </span>
-        </div>
-        ${renderTeamOrderDetailLink(profile, item)}
-      </div>
-      <div class="team-order-card-metrics">
-        <div class="team-order-card-metric-row actions">
-          ${renderTeamOrderCardMetric("提交", item.submittedCount ?? 0)}
-          ${renderTeamOrderCardMetric("刷新", item.refreshedCount ?? 0)}
-          ${renderTeamOrderCardMetric("跳过", item.skippedCount ?? 0)}
-        </div>
-        <div class="team-order-card-metric-row rewards">
-          ${renderTeamOrderCardMetric("经验", formatWanNumber(rewardExp))}
-          ${renderTeamOrderCardMetric("金币", formatWanNumber(rewardGold))}
-        </div>
-      </div>
-    </article>
-  `;
-}
-
-function renderTeamOrderCardMetric(label, value) {
-  return `
-    <span>
-      <small>${escapeHtml(label)}</small>
-      <b>${escapeHtml(valueOrDash(value))}</b>
-    </span>
-  `;
-}
-
-function renderTeamOrderDetailLink(profile, item) {
-  if (!profile || !item?.htmlName) {
-    return `<span class="team-order-detail-link disabled">详情不可用</span>`;
-  }
-  const href = `/artifacts/${encodeURIComponent(profile.id)}/team-orders/${encodeURIComponent(item.htmlName)}`;
-  return `<a class="team-order-detail-link" href="${href}" target="_blank" rel="noreferrer">详情</a>`;
+  return {
+    runId: item?.runId || null,
+    finishedAt: item?.finishedAt || null,
+    timeText: formatTime(item?.finishedAt),
+    paidRenew: item?.paidRenew === true,
+    renewalText: item?.paidRenew === true ? "元宝续开" : "普通轮",
+    htmlName: item?.htmlName || null,
+    submitted: valueOrDash(item?.submittedCount ?? 0),
+    refreshed: valueOrDash(item?.refreshedCount ?? 0),
+    skipped: valueOrDash(item?.skippedCount ?? 0),
+    experience: formatWanNumber(reward.exp ?? displayedReward[2] ?? null),
+    gold: formatWanNumber(reward.gold ?? displayedReward[11] ?? null),
+  };
 }
 
 function formatTime(value) {
@@ -1556,35 +1828,58 @@ function getProfileAutomationStopped(profileId) {
 }
 
 function getProfileRunBadge(profile) {
+  const base = {
+    pid: "-",
+    mode: "-",
+    startedAt: "-",
+    hasMissingFields: false,
+    missingCount: "0",
+    error: "",
+  };
   const run = getProfileRun(profile.id);
   if (run) {
     return {
-      className: "running",
+      ...base,
+      state: "running",
       label: "运行中",
-      detail: `PID ${run.pid || "-"} / ${modeText(run.mode)} / ${run.startedAt ? formatCompactDateTime(run.startedAt) : "-"}`,
+      pid: String(run.pid || "-"),
+      mode: modeText(run.mode),
+      startedAt: run.startedAt ? formatCompactDateTime(run.startedAt) : "-",
     };
   }
   if (!profile.hasCredentials) {
     return {
-      className: "missing",
+      ...base,
+      state: "missing",
       label: "凭据缺失",
-      detail: profile.missingFields?.length ? `缺 ${profile.missingFields.length} 项` : "需要导入",
+      hasMissingFields: Boolean(profile.missingFields?.length),
+      missingCount: String(profile.missingFields?.length || 0),
     };
   }
   if (!profile.serverIdx) {
-    return { className: "unverified", label: "未验证区服", detail: "先验证账号" };
+    return { ...base, state: "unverified", label: "未验证区服" };
   }
   const lastExit = getProfileLastExit(profile.id);
   if (lastExit?.reason === "session-expired") {
-    return { className: "expired", label: "会话失效", detail: "需重导凭据" };
+    return { ...base, state: "expired", label: "会话失效" };
   }
   if (lastExit?.reason === "experience-guard") {
-    return { className: "error", label: "经验保护异常", detail: lastExit.message || "检测到未预期经验" };
+    return {
+      ...base,
+      state: "error",
+      label: "经验保护异常",
+      error: lastExit.message || "检测到未预期经验",
+    };
   }
   if (lastExit && lastExit.reason && !["completed", "stopped"].includes(lastExit.reason)) {
-    return { className: "error", label: "异常退出", detail: lastExit.message || lastExit.reason };
+    return {
+      ...base,
+      state: "error",
+      label: "异常退出",
+      error: lastExit.message || lastExit.reason,
+    };
   }
-  return { className: "stopped", label: "未运行", detail: "可手动启动" };
+  return { ...base, state: "stopped", label: "未运行" };
 }
 
 function sortProfiles(profiles) {
@@ -1601,74 +1896,6 @@ async function getLocalSessionToken(force = false) {
   if (!rsp.ok || !data.token) throw new Error(data.message || "无法建立本地控制台会话");
   localSessionToken = data.token;
   return localSessionToken;
-}
-
-function renderPearlQueueCard(row, layoutClass = "") {
-  const profile = currentProfile();
-  const reserveCount = profile?.settings?.pearlHireItemReserveCount ?? 100;
-  const stateClass = row?.state === "pending" ? "pending" : "idle";
-  return `
-    <div class="queue-card ${stateClass} ${layoutClass}">
-      <strong>珍珠采集</strong>
-      <label class="queue-switch" for="pearlHireItemReserveInput">
-        <span>珍珠雇佣卡保留量</span>
-        <input id="pearlHireItemReserveInput" type="number" min="0" step="1" value="${escapeHtml(reserveCount)}" ${profile ? "" : "disabled"}>
-        <b>默认保留 100 张，按账号独立保存</b>
-      </label>
-      <span>${row ? `${row.pending} 项待处理` : "暂无数据"}</span>
-      <small>${escapeHtml(row?.status || "-")}</small>
-      ${renderQueueNote(row?.rule || `始终保留 ${reserveCount} 张珍珠雇佣卡`)}
-    </div>
-  `;
-}
-
-function renderMaterialShopQueueCard(row, layoutClass = "") {
-  const profile = currentProfile();
-  const enabled = profile?.settings?.materialShopMidnightRefreshEnabled === true;
-  const windowStart = profile?.settings?.materialShopRefreshWindowStart || "23:50";
-  const maxCostYuanbao = profile?.settings?.materialShopRefreshMaxCostYuanbao ?? 4;
-  const maxSpendYuanbao = getMaterialShopRefreshMaxSpend(maxCostYuanbao);
-  const stateClass = row?.state === "pending" ? "pending" : "idle";
-  return `
-    <div class="queue-card ${stateClass} ${layoutClass}">
-      <strong>材料商城</strong>
-      <label class="queue-switch" for="materialShopMidnightRefreshToggle">
-        <input
-          id="materialShopMidnightRefreshToggle"
-          type="checkbox"
-          ${enabled ? "checked" : ""}
-          ${profile ? "" : "disabled"}
-        >
-        <span>午夜前主动刷新</span>
-        <b>${enabled ? "已启用" : "默认关闭"}</b>
-      </label>
-      <label class="queue-switch" for="materialShopRefreshWindowStartInput">
-        <span>开始时间</span>
-        <input
-          id="materialShopRefreshWindowStartInput"
-          type="time"
-          step="60"
-          value="${escapeHtml(windowStart)}"
-          ${profile ? "" : "disabled"}
-        >
-          <b>至 24:00</b>
-      </label>
-      <label class="queue-switch" for="materialShopRefreshMaxCostSelect">
-        <span>单次元宝价格上限</span>
-        <select id="materialShopRefreshMaxCostSelect" ${profile ? "" : "disabled"}>
-          ${MATERIAL_SHOP_REFRESH_MAX_COST_OPTIONS.map((cost) => `
-            <option value="${cost}" ${cost === maxCostYuanbao ? "selected" : ""}>
-              ${cost === 0 ? "仅免费（0）" : `≤ ${cost} 元宝`}
-            </option>
-          `).join("")}
-        </select>
-        <b>包含所选值</b>
-      </label>
-      <span>${row ? `${row.pending} 项待处理` : "暂无数据"}</span>
-      <small>${escapeHtml(row?.status || "-")}</small>
-      ${renderQueueNote(`先用基础免费次数；付费单次价格 ≤ ${maxCostYuanbao} 元宝（包含所选值），当前公式下最多累计 ${maxSpendYuanbao} 元宝`)}
-    </div>
-  `;
 }
 
 async function api(path, options = {}, attempt = 0) {
@@ -1711,15 +1938,6 @@ function wait(ms) {
 function on(id, event, handler) {
   const node = $(id);
   if (node) node.addEventListener(event, handler);
-}
-
-function metric(label, value, cls = "") {
-  return `
-    <div class="metric ${cls}">
-      <span>${escapeHtml(label)}</span>
-      <strong>${escapeHtml(valueOrDash(value))}</strong>
-    </div>
-  `;
 }
 
 function renderJsonBlock(value, emptyText) {
@@ -1796,6 +2014,15 @@ function formatAccountLevelProgress(accountLevel = {}, emptyText = "-") {
     ? `（${((currentNumber / requiredNumber) * 100).toFixed(1)}%）`
     : "";
   return `${currentText}/${requiredText}${percentText}`;
+}
+
+function formatAccountServerValue(accountLevel = {}) {
+  if (accountLevel?.serverIdx !== null && accountLevel?.serverIdx !== undefined) {
+    return valueOrDash(accountLevel.serverIdx);
+  }
+  const serverText = String(accountLevel?.serverText || "").trim();
+  if (!serverText) return "-";
+  return serverText.replace(/^区服\s*/, "") || "-";
 }
 
 function formatDateTime(value) {

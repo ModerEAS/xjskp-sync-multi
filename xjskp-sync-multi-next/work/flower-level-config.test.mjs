@@ -5,6 +5,7 @@ import {
   createFlowerLevelConfig,
   getFlowerLevelInfo,
   getFlowerMaturitySeconds,
+  getFlowerUpgradeRequirement,
   loadFlowerLevelConfig,
 } from "./flower-level-config.mjs";
 
@@ -103,4 +104,74 @@ test("getFlowerLevelInfo returns null seconds when config is missing", () => {
 
   assert.equal(info.seconds, null);
   assert.equal(info.source, "missing");
+});
+
+test("getFlowerUpgradeRequirement reads eliteId and level costs from decoded config", () => {
+  const config = createFlowerLevelConfig({
+    flowerLvlRows: [{ id: -1, $lvlMax: 20 }],
+    flowerLvlCfgRows: [
+      { id: 1, gldCost: 100, lvlUpCost: 1 },
+      { id: 2, gldCost: 200, lvlUpCost: 2 },
+    ],
+    flowerRows: [{ id: 23001, seedId: 21001, eliteId: 22001 }],
+  });
+
+  const requirement = getFlowerUpgradeRequirement(23001, 1, config);
+
+  assert.equal(requirement.upgradable, true);
+  assert.equal(requirement.eliteId, 22001);
+  assert.equal(requirement.eliteCost, 1);
+  assert.equal(requirement.gldCost, 100);
+  assert.equal(requirement.maxLvl, 20);
+  assert.equal(requirement.lvl, 1);
+
+  const next = getFlowerUpgradeRequirement(23001, 2, config);
+  assert.equal(next.upgradable, true);
+  assert.equal(next.gldCost, 200);
+  assert.equal(next.eliteCost, 2);
+});
+
+test("getFlowerUpgradeRequirement marks max level flowers as not upgradable", () => {
+  const config = createFlowerLevelConfig({
+    flowerLvlRows: [{ id: -1, $lvlMax: 20 }],
+    flowerLvlCfgRows: [{ id: 19, gldCost: 75000, lvlUpCost: 15000 }],
+    flowerRows: [{ id: 23001, seedId: 21001, eliteId: 22001 }],
+  });
+
+  const requirement = getFlowerUpgradeRequirement(23001, 20, config);
+
+  assert.equal(requirement.upgradable, false);
+  assert.equal(requirement.maxLvl, 20);
+  assert.equal(requirement.lvl, 20);
+  assert.equal(requirement.gldCost, null);
+});
+
+test("getFlowerUpgradeRequirement decodes real runtime config costs", () => {
+  const config = loadFlowerLevelConfig();
+
+  const lv19 = getFlowerUpgradeRequirement(23001, 19, config);
+
+  assert.equal(lv19.upgradable, true);
+  assert.equal(lv19.eliteId, 22001);
+  assert.equal(lv19.gldCost, 75000);
+  assert.equal(lv19.eliteCost, 15000);
+  assert.equal(lv19.maxLvl, 20);
+
+  const maxed = getFlowerUpgradeRequirement(23001, 20, config);
+  assert.equal(maxed.upgradable, false);
+});
+
+test("getFlowerUpgradeRequirement returns safe empty values when config or flower is missing", () => {
+  const empty = createFlowerLevelConfig();
+  const missing = getFlowerUpgradeRequirement(23001, 1, empty);
+
+  assert.equal(missing.upgradable, false);
+  assert.equal(missing.eliteId, null);
+  assert.equal(missing.eliteCost, null);
+  assert.equal(missing.gldCost, null);
+  assert.equal(missing.maxLvl, 20);
+
+  const noFlower = getFlowerUpgradeRequirement(99999, 1, loadFlowerLevelConfig());
+  assert.equal(noFlower.upgradable, false);
+  assert.equal(noFlower.eliteId, null);
 });

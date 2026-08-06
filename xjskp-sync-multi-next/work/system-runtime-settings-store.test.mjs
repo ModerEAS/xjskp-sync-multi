@@ -34,6 +34,7 @@ test("runtime settings store serializes one profile and drains the newest queued
     const first = store.write("main", { pearlHireItemReserveCount: 6 });
     await firstWriteStartedPromise;
     const second = store.write("main", {
+      experienceGuardThresholdPercent: 0.37,
       pearlHireItemReserveCount: 20,
       teamOrderTriggerProtectionEnabled: false,
     });
@@ -43,6 +44,7 @@ test("runtime settings store serializes one profile and drains the newest queued
     await second;
 
     const settings = JSON.parse(await fsPromises.readFile(store.settingsPath("main"), "utf8"));
+    assert.equal(settings.experienceGuardThresholdPercent, 0.37);
     assert.equal(settings.pearlHireItemReserveCount, 20);
     assert.equal(settings.teamOrderTriggerProtectionEnabled, false);
   } finally {
