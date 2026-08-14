@@ -1,8 +1,16 @@
 # 进度记录
 
-Status: Frozen / Planning Complete
+Status: Plan Revision Branch Created
 
 > 用户已于 2026-08-14 确认基于现有代码和生产运行产物重新制定的方案。本阶段只冻结需求与实施文档，不修改业务代码，不操作服务或账号。
+
+### 独立分支与修订门禁
+
+- 已在 `master` 创建实施前基线提交 `6a1b0cd72665c5c709f762cd805108427e52921e`；
+- 已从该基线创建 `codex/runtime-artifact-optimization` 分支；
+- 用户明确要求方案修改和后续实现必须在新分支进行，并先写入文档；
+- 当前只更新文档中的分支、基线和 Pre-Task 0 门禁，未修改业务代码；
+- 客观审计发现的方案缺口尚未关闭，Task 1 状态由 Ready 改为 Blocked。
 
 ## 2026-08-14
 
@@ -49,4 +57,4 @@ Status: Frozen / Planning Complete
 
 ### 下一步
 
-等待用户明确授权“执行 Task 1”后，只开展业务护栏测试和外围基线固化；Task 1 验收完成并汇报前，不进入 Task 2。
+先在当前独立分支完成 Pre-Task 0 的方案修订并提交用户复核。只有方案重新确认且用户明确授权“执行 Task 1”后，才开展业务护栏测试和外围基线固化；Task 1 验收完成前不进入后续 Task。

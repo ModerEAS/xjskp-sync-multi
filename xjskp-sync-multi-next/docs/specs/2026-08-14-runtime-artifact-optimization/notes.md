@@ -1,8 +1,16 @@
 # 决策、证据与风险备注
 
-Status: Frozen / Evidence Record
+Status: Needs Revision / Evidence Record
 
 > 本文记录方案冻结时的证据边界。代码位置和生产快照用于证明现状，不替代后续 Task 的失败测试与验收。
+
+## 0. 分支与提交基线
+
+- 上一实施前基线：`master` / `6a1b0cd72665c5c709f762cd805108427e52921e`；
+- 当前方案修订分支：`codex/runtime-artifact-optimization`；
+- 该基线提交只包含 `xjskp-sync-multi-next` 的源码、测试和规格文档，排除了兄弟目录删除、`.codebuddy`、`.qoder` 和 `client-analysis` 本地产物；
+- 基线提交前 `npm run check` 通过；`npm test` 在 182.7 秒工具上限内未完成并因终止产生 EPIPE，不得记录为全量测试通过；
+- 当前方案审计结论为 Needs Revision；Pre-Task 0 完成并重新确认前不修改业务代码。
 
 ## 1. 代码证据
 

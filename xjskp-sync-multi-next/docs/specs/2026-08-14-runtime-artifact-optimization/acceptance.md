@@ -1,6 +1,6 @@
 # 验收记录
 
-Status: Frozen / Not Executed
+Status: Needs Revision / Not Executed
 
 > 本文定义验收方法，不代表已经通过。自动验收、浏览器验收和另行授权的真实运行验收必须分开记录。
 
@@ -33,6 +33,8 @@ Status: Frozen / Not Executed
 | A23 | 语法检查 | `npm run check` | 未执行 |
 | A24 | 全量回归 | `npm test` | 未执行 |
 | A25 | 差异检查 | `git diff --check`，并核对既有脏文件哈希 | 未执行 |
+| A26 | 分支隔离 | 当前分支必须为 `codex/runtime-artifact-optimization`，共同祖先包含基线 `6a1b0cd`，提交中不得包含本需求范围外路径 | 未执行 |
+| A27 | 方案修订门禁 | Pre-Task 0 的全部审计缺口均有规则、Task、验收和用户重新确认记录 | 未执行 |
 
 ## 浏览器人工验收
 
@@ -71,4 +73,4 @@ Status: Frozen / Not Executed
 
 ## 当前结论
 
-需求和方案已冻结，但尚未执行任何实现Task或自动验收，不得声称性能目标、功能验收或真实运行验收已经通过。
+需求基线及分支约束已确认，但实现方案处于 Needs Revision。Pre-Task 0 和 A26～A27 完成前不得执行 Task 1，也不得声称性能目标、功能验收或真实运行验收已经通过。
