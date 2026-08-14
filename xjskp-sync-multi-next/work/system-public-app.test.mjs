@@ -1,6 +1,155 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import vm from "node:vm";
+
+const canonicalSettingsControls = {
+  autoReceiveWaterwheelBuckets: "waterwheelBucketReceiveToggle",
+  skipWaterwheelVideoBuckets: "waterwheelVideoBucketSkipToggle",
+  experienceGuardThresholdPercent: "experienceGuardThresholdInput",
+  autoSubmitOrdinaryResidentOrdersForLevelUp: "ordinaryAutoSubmitToggle",
+  autoSubmitCyclicStoryOrders: "cyclicStoryAutoSubmitToggle",
+  cyclicStoryOnlyHighestExperienceOrder: "cyclicStoryOnlyHighestExperienceToggle",
+  teamOrderTriggerProtectionEnabled: "teamOrderProtectionToggle",
+  teamOrderPaidRenewProtectionEnabled: "teamOrderPaidRenewProtectionToggle",
+  flowerRackTargetArtId: "flowerRackTargetSelect",
+  pearlHireItemReserveCount: "pearlHireItemReserveInput",
+  materialShopMidnightRefreshEnabled: "materialShopMidnightRefreshToggle",
+  materialShopRefreshWindowStart: "materialShopRefreshWindowStartInput",
+  materialShopRefreshMaxCostYuanbao: "materialShopRefreshMaxCostSelect",
+  teamOrderGuardMultiplier: "teamOrderGuardMultiplierInput",
+};
+
+test("special order UI projects category states and exact missing item details", async () => {
+  const { buildSpecialOrderCategoryView } = await import(
+    "./system/public/special-order-view.js"
+  );
+  const stateCases = [
+    [{ exists: false, status: "missing-order", statusText: "未生成" }, "未生成/未开启"],
+    [{ exists: true, status: "ready", statusText: "可完成" }, "可完成"],
+    [{ exists: true, status: "cooldown", statusText: "冷却中", remainingText: "3分20秒" }, "冷却中（3分20秒）"],
+    [{ exists: true, status: "daily-limit", statusText: "已达上限" }, "已达上限"],
+    [{ exists: true, status: "video", statusText: "视频订单" }, "视频订单"],
+    [{ exists: true, status: "error", statusText: "读取失败" }, "读取失败"],
+  ];
+  for (const [order, expectedStatus] of stateCases) {
+    assert.equal(buildSpecialOrderCategoryView(order).status, expectedStatus);
+    assert.equal(buildSpecialOrderCategoryView(order).missing, "无");
+  }
+
+  const missing = buildSpecialOrderCategoryView({
+    exists: true,
+    status: "missing-items",
+    statusText: "缺少材料",
+    requirements: [
+      { itemId: 23001, name: "红玫瑰", need: 3, have: 1, missing: 2 },
+      { itemId: 23015, name: "黄玫瑰", need: 1, have: 0, missing: 1 },
+      { itemId: 23020, name: "蓝玫瑰", need: 2, have: 2, missing: 0 },
+    ],
+  });
+  assert.deepEqual(missing, {
+    state: "missing-items",
+    status: "缺少材料",
+    missing: "红玫瑰(3/1)、黄玫瑰(1/0)",
+  });
+
+  const rejected = buildSpecialOrderCategoryView({
+    exists: true,
+    status: "server-confirmed-out-of-stock",
+    statusText: "服务端确认缺货",
+    requirements: [
+      { itemId: 23015, name: "黄玫瑰", need: 1, have: 80, missing: 0 },
+    ],
+    stockRejection: { itemId: 23015, need: 1, observedHave: 80, exactHaveKnown: false },
+  });
+  assert.deepEqual(rejected, {
+    state: "server-confirmed-out-of-stock",
+    status: "服务端确认缺货",
+    missing: "黄玫瑰(需1/本地可见80，非精确)",
+  });
+
+  const app = await readFile("work/system/public/app.js", "utf8");
+  assert.match(app, /import \{ buildSpecialOrderCategoryView \} from "\.\/special-order-view\.js"/);
+  assert.match(app, /const satinView = buildSpecialOrderCategoryView\(satin\)/);
+  assert.match(app, /const materialView = buildSpecialOrderCategoryView\(decorate\)/);
+  assert.match(app, /satinMissing:\s*satinView\.missing/);
+  assert.match(app, /materialMissing:\s*materialView\.missing/);
+});
+
+test("system UI v2 settings boundary covers all 14 controls without the legacy snapshot path", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+  for (const [key, controlId] of Object.entries(canonicalSettingsControls)) {
+    assert.match(app, new RegExp(`${key}: \\\"${controlId}\\\"`));
+  }
+  assert.match(app, /body: JSON\.stringify\(effect\.patch\)/);
+  assert.match(app, /"if-match": effect\.ifMatch/);
+  assert.match(app, /"x-xjskp-settings-transaction-id": effect\.transactionId/);
+  assert.match(app, /profileSettingsClient\.applyProfilesResponse\(profilesData\)/);
+  assert.match(app, /profileSettingsClient\.getEffectiveSettings\(profileId\)/);
+  assert.doesNotMatch(app, /beginProfileSettingsUpdate|rollbackProfileSettingsUpdate|requestSettings/);
+});
+
+test("settings transaction actions stay above scrollable queue cards", async () => {
+  const styles = await readFile("work/system/public/styles.css", "utf8");
+  const transactionPanelRule = styles.match(/\.settings-transaction-panel\s*\{([^}]*)\}/)?.[1] || "";
+  assert.match(transactionPanelRule, /position:\s*relative/);
+  assert.match(transactionPanelRule, /z-index:\s*1/);
+});
+
+test("system UI wires waterwheel parent and child switches to saved profile settings", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+  const builder = app.slice(
+    app.indexOf("function buildWaterwheelQueueView"),
+    app.indexOf("function buildSatinMaterialQueueView"),
+  );
+  const changeHandler = app.slice(
+    app.indexOf('document.addEventListener("change"'),
+    app.indexOf("await guardedRefreshAll"),
+  );
+  const controlMapping = app.slice(
+    app.indexOf("const PROFILE_SETTINGS_CONTROL_IDS"),
+    app.indexOf("const profileSettingsClient"),
+  );
+
+  assert.match(
+    builder,
+    /const bucketReceiveEnabled\s*=\s*profile\?\.settings\?\.autoReceiveWaterwheelBuckets\s*!==\s*false/,
+  );
+  assert.match(
+    builder,
+    /const videoBucketSkipEnabled\s*=\s*profile\?\.settings\?\.skipWaterwheelVideoBuckets\s*===\s*true/,
+  );
+  assert.match(builder, /bucketReceiveEnabled,/);
+  assert.match(builder, /bucketReceiveDisabled:\s*!profile/);
+  assert.match(builder, /bucketReceiveEnabledText:\s*bucketReceiveEnabled\s*\?\s*"开启"\s*:\s*"关闭"/);
+  assert.match(builder, /videoBucketSkipEnabled,/);
+  assert.match(builder, /videoBucketSkipDisabled:\s*!profile\s*\|\|\s*!bucketReceiveEnabled/);
+  assert.doesNotMatch(
+    builder,
+    /(?:bucketReceiveEnabled|videoBucketSkipEnabled)\s*=.*(?:configured|effective)(?:AutoReceive|SkipVideoBuckets)/s,
+  );
+
+  assert.match(changeHandler, /event\.target\?\.id === "waterwheelBucketReceiveToggle"/);
+  assert.match(
+    changeHandler,
+    /updateProfileSettings\(\s*\{\s*autoReceiveWaterwheelBuckets:\s*event\.target\.checked\s*\}/s,
+  );
+  assert.match(changeHandler, /event\.target\?\.id === "waterwheelVideoBucketSkipToggle"/);
+  assert.match(
+    changeHandler,
+    /updateProfileSettings\(\s*\{\s*skipWaterwheelVideoBuckets:\s*event\.target\.checked\s*\}/s,
+  );
+  assert.match(
+    controlMapping,
+    /autoReceiveWaterwheelBuckets:\s*"waterwheelBucketReceiveToggle"/,
+  );
+  assert.match(
+    controlMapping,
+    /skipWaterwheelVideoBuckets:\s*"waterwheelVideoBucketSkipToggle"/,
+  );
+  assert.match(app, /profileSettingsClient\.enqueue\(profileId, nextSettings/);
+  assert.doesNotMatch(app, /beginProfileSettingsUpdate|rollbackProfileSettingsUpdate/);
+});
 
 test("system UI renders flower rack target from the current profile and ignores stale save responses", async () => {
   const [app, queueView, index] = await Promise.all([
@@ -18,6 +167,39 @@ test("system UI renders flower rack target from the current profile and ignores 
   assert.match(app, /updateProfileSettings\(\s*\{\s*flowerRackTargetArtId/s);
   assert.match(app, /const profileId = profile\.id/);
   assert.match(app, /state\.selectedProfileId !== profileId/);
+});
+
+test("flower rack dropdown is built from current account recommendations without fixed business options", async () => {
+  const [app, queueView] = await Promise.all([
+    readFile("work/system/public/app.js", "utf8"),
+    readFile("work/system/public/queue-dashboard-view.js", "utf8"),
+  ]);
+  const flowerRackBuilder = app.slice(
+    app.indexOf("function buildFlowerRackQueueView"),
+    app.indexOf("function buildPearlQueueView"),
+  );
+
+  assert.doesNotMatch(app, /FLOWER_RACK_TARGET_OPTIONS/);
+  assert.doesNotMatch(app, /藤韵花篮 \(305101\)|丹青瓷瓶 \(301722\)/);
+  assert.match(flowerRackBuilder, /state\.gardenData\?\.flowerRack/);
+  assert.match(flowerRackBuilder, /recommendedArts/);
+  assert.match(flowerRackBuilder, /targetArt/);
+  assert.match(flowerRackBuilder, /flowerRackTargetArtId/);
+  assert.match(queueView, /patchFlowerRackOptions/);
+  assert.match(queueView, /view\.options/);
+});
+
+test("flower rack frontend formats Chinese four-digit units without duplicated zeroes", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+  const source = app.slice(
+    app.indexOf("function formatChineseInteger"),
+    app.indexOf("function buildPearlQueueView"),
+  ).trim();
+  const formatChineseInteger = vm.runInNewContext(`(${source})`);
+
+  assert.equal(formatChineseInteger(100000001), "1亿零1");
+  assert.equal(formatChineseInteger(100001000), "1亿零1000");
+  assert.equal(formatChineseInteger(100010001), "1亿零1万零1");
 });
 
 test("system UI renders and validates per-profile pearl hire item reserve", async () => {
@@ -39,7 +221,7 @@ test("system UI renders and validates per-profile pearl hire item reserve", asyn
   assert.match(styles, /\.queue-switch input\[type="number"\]/);
 });
 
-test("system UI renders an account-scoped 49/99 release switch with inverted persistence, confirmation, and rollback", async () => {
+test("system UI renders an account-scoped 49/99 release switch with inverted persistence and repeatable confirmation", async () => {
   const [app, queueView, index] = await Promise.all([
     readFile("work/system/public/app.js", "utf8"),
     readFile("work/system/public/queue-dashboard-view.js", "utf8"),
@@ -52,15 +234,16 @@ test("system UI renders an account-scoped 49/99 release switch with inverted per
   assert.match(queueView, /49\/99 组团触发放行/);
   assert.match(app, /const teamOrderTriggerReleaseEnabled = event\.target\.checked/);
   assert.match(app, /const teamOrderTriggerProtectionEnabled = !teamOrderTriggerReleaseEnabled/);
-  assert.match(app, /confirm\("开启 49\/99 组团触发放行/);
+  assert.match(app, /const confirmationMessage = "开启 49\/99 组团触发放行/);
+  assert.match(app, /reconfirm: teamOrderTriggerReleaseEnabled/);
   assert.match(
     app,
     /updateProfileSettings\(\s*\{\s*teamOrderTriggerProtectionEnabled/s,
   );
-  assert.match(app, /rollbackProfileSettingsUpdate/);
+  assert.doesNotMatch(app, /rollbackProfileSettingsUpdate/);
 });
 
-test("system UI renders account-scoped yuanbao renewal release with inverted persistence, paid authorization confirmation, and rollback", async () => {
+test("system UI renders account-scoped yuanbao renewal release with inverted persistence and repeatable paid confirmation", async () => {
   const [app, queueView, styles] = await Promise.all([
     readFile("work/system/public/app.js", "utf8"),
     readFile("work/system/public/queue-dashboard-view.js", "utf8"),
@@ -80,13 +263,14 @@ test("system UI renders account-scoped yuanbao renewal release with inverted per
   assert.match(queueView, /已放行；当前每个自然触发的组团最多消费 60 元宝续开 1 次/);
   assert.match(
     app,
-    /confirm\("开启元宝续次数放行？这是按自然触发持续生效的付费授权；当前每次最多消费 60 元宝续开 1 次。每天可能在第 50\/100 单触发两次，若都有续开机会，当日最多可能消费 120 元宝。"\)/,
+    /const confirmationMessage = "开启元宝续次数放行？这是按自然触发持续生效的付费授权；当前每次最多消费 60 元宝续开 1 次。每天可能在第 50\/100 单触发两次，若都有续开机会，当日最多可能消费 120 元宝。"/,
   );
   assert.match(
     app,
     /updateProfileSettings\(\s*\{\s*teamOrderPaidRenewProtectionEnabled/s,
   );
-  assert.match(app, /rollbackProfileSettingsUpdate/);
+  assert.match(app, /reconfirm: teamOrderPaidRenewReleaseEnabled/);
+  assert.doesNotMatch(app, /rollbackProfileSettingsUpdate/);
   assert.match(
     styles,
     /\.team-order-protection-control\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s,
@@ -234,7 +418,7 @@ test("system UI keeps all common automation monitor cards in the desktop grid", 
   assert.doesNotMatch(styles, /\.queue-matrix-secondary \.queue-layout-secondary-5\s*\{[\s\S]*?grid-column:\s*span (?:6|8);/);
 });
 
-test("system UI renders and saves the account experience guard percentage with rollback", async () => {
+test("system UI renders and queues the account experience guard percentage through the v2 transaction client", async () => {
   const [app, queueView, guardView, styles] = await Promise.all([
     readFile("work/system/public/app.js", "utf8"),
     readFile("work/system/public/queue-dashboard-view.js", "utf8"),
@@ -242,7 +426,7 @@ test("system UI renders and saves the account experience guard percentage with r
     readFile("work/system/public/styles.css", "utf8"),
   ]);
 
-  assert.match(app, /setInterval\(\(\) => guardedRefreshAll\(\{\s*silent:\s*true\s*\}\)\.catch\(\(\) => \{\}\),\s*5000\)/);
+  assert.match(app, /setInterval\(\(\) => guardedRefreshLive\(\{\s*silent:\s*true\s*\}\)\.catch\(\(\) => \{\}\),\s*5000\)/);
   assert.match(app, /let refreshInFlight = null/);
   assert.match(app, /if \(refreshInFlight\) return refreshInFlight/);
   assert.match(app, /function currentExperienceGuard\(/);
@@ -268,19 +452,21 @@ test("system UI renders and saves the account experience guard percentage with r
     app,
     /updateProfileSettings\(\s*\{\s*experienceGuardThresholdPercent/s,
   );
-  assert.match(app, /renderQueue\(\{ forceControlIds: \[event\.target\.id\] \}\);[\s\S]*?try/s);
-  assert.match(app, /rollbackProfileSettingsUpdate[\s\S]*?renderQueue\(\{ forceControlIds: changedControlIds \}\)/s);
-  assert.match(app, /experienceGuardSettingsPendingProfileId/);
-  assert.match(app, /event\.target\.disabled = true/);
+  assert.match(app, /getProfileSettingsControlState\([\s\S]*?"experienceGuardThresholdPercent"/s);
+  assert.doesNotMatch(app, /rollbackProfileSettingsUpdate/);
+  assert.doesNotMatch(app, /experienceGuardSettingsPendingProfileId/);
+  assert.match(app, /control\.dataset\.settingsTransactionState = transactionView\.status/);
   assert.match(app, /queueControlDrafts/);
   assert.match(queueView, /dirty && document\.activeElement === control && !force/);
+  assert.match(app, /function handleProfileSettingsChange\(\{ profileId, changedKeys = \[\] \}\)/);
+  assert.match(app, /forceControlIds: getControlIdsForSettingKeys\(changedKeys\)/);
+  assert.doesNotMatch(app, /forceControlIds: getControlIdsForSettings\(effectiveSettings \|\| \{\}\)/);
   const updateSettings = app.slice(
     app.indexOf("async function updateProfileSettings"),
     app.indexOf("async function closeSystem"),
   );
-  assert.match(updateSettings, /beginRefreshGeneration\(\)[\s\S]*?beginProfileSettingsUpdate/s);
-  assert.match(updateSettings, /const data = await api[\s\S]*?beginRefreshGeneration\(\)[\s\S]*?state\.profiles =/s);
-  assert.match(updateSettings, /catch \(err\) \{\s*beginRefreshGeneration\(\);\s*rollbackProfileSettingsUpdate/s);
+  assert.match(updateSettings, /profileSettingsClient\.enqueue\(profileId, nextSettings/);
+  assert.doesNotMatch(updateSettings, /beginProfileSettingsUpdate|rollbackProfileSettingsUpdate|requestSettings/);
   assert.doesNotMatch(app, /\["0\.5%经验保护门槛"/);
   assert.match(guardView, /有经验动作暂停，无经验动作继续/);
   assert.doesNotMatch(app, /固定\s*2000/);
@@ -291,10 +477,13 @@ test("system UI renders and saves the account experience guard percentage with r
   assert.match(styles, /\.queue-matrix\s*>\s*\.queue-empty\s*{[^}]*grid-column:\s*1\s*\/\s*-1/s);
 });
 
-test("system UI default polling uses status payload logs and does not fetch logs separately", async () => {
+test("system UI default polling uses the compact projection and does not fetch logs separately", async () => {
   const app = await readFile("work/system/public/app.js", "utf8");
 
-  assert.match(app, /logs: status\.logs \|\| status\.summary\?\.logs \|\| \[\]/);
+  assert.match(app, /gardenData: status\.projection\?\.garden \|\| null/);
+  assert.match(app, /orderData: status\.projection\?\.order \|\| null/);
+  assert.match(app, /logs: \[\]/);
+  assert.doesNotMatch(app, /status\.gardenStatus|status\.orderStatus|status\.logs/);
   assert.doesNotMatch(app, /api\(`\/api\/profiles\/\$\{encodeURIComponent\(profileId\)\}\/logs`\)/);
 });
 
@@ -375,7 +564,7 @@ test("system UI does not rebuild team archives during unrelated queue tab update
 
   assert.doesNotMatch(renderQueue, /renderTeamOrders\(/);
   assert.equal((renderAll.match(/renderTeamOrders\(/g) || []).length, 1);
-  assert.match(app, /if \(nextTab === "team-orders"\) renderTeamOrders\(\)/);
+  assert.match(app, /if \(nextTab === "team-orders"\) \{[\s\S]*renderTeamOrders\(\);[\s\S]*loadCurrentProfileTeamOrders/s);
 });
 
 test("system UI includes cyclic note queue renderer hook", async () => {
@@ -399,7 +588,7 @@ test("system UI keeps cyclic story in its named tab with three concise submissio
 
   assert.match(app, /activities:\s*\[[\s\S]*area:\s*"莳花纪闻"[\s\S]*\]/s);
   assert.doesNotMatch(app, /function shouldShowCyclicStoryQueueCard\(/);
-  assert.match(app, /cyclicStory:\s*buildCyclicStoryView\(cyclicStoryRow, state\.gardenData\?\.cyclicStory,\s*\{[\s\S]*autoSubmitEnabled[\s\S]*hasProfile[\s\S]*\}\)/);
+  assert.match(app, /cyclicStory:\s*buildCyclicStoryView\(cyclicStoryRow, state\.gardenData\?\.cyclicStory,\s*\{[\s\S]*autoSubmitEnabled[\s\S]*onlyHighestExperienceEnabled[\s\S]*hasProfile[\s\S]*\}\)/);
   assert.match(queueView, /createCyclicStoryRenderer\(document, "queue-layout-activities-1"\)/);
   assert.match(cyclicView, /const SLOT_COUNT = 3/);
   assert.match(cyclicView, /const ACTIVE_PHASE = 2/);
@@ -411,7 +600,7 @@ test("system UI keeps cyclic story in its named tab with three concise submissio
   assert.match(cyclicView, /function formatRemaining\(/);
   assert.match(cyclicView, /Math\.ceil\(Number\(value\) \/ 1_000\)/);
   assert.match(cyclicView, /padStart\(2, "0"\)/);
-  for (const copy of ["冷却", "规则：仅阶段2；冷却结束且库存充足时提交；每轮最多3单，不刷新/付费", "花朵 ID", "本单只消耗这一种花", "需求/库存", "残页", "经验", "金币"]) {
+  for (const copy of ["冷却", "规则：仅阶段2；冷却结束且库存充足时提交；每轮最多3单，不刷新/付费", "只做最高经验订单", "任一单冷却时整轮等待", "花朵 ID", "本单只消耗这一种花", "需求/库存", "残页", "经验", "金币"]) {
     assert.match(cyclicView, new RegExp(copy.replace("/", "\\/")));
   }
   assert.doesNotMatch(cyclicView, /innerHTML|outerHTML|replaceChildren/);
@@ -423,6 +612,33 @@ test("system UI wires cyclic story auto submit toggle to profile settings", asyn
   assert.match(app, /event\.target\?\.id === "cyclicStoryAutoSubmitToggle"/);
   assert.match(app, /updateProfileSettings\(\s*\{\s*autoSubmitCyclicStoryOrders:\s*event\.target\.checked\s*\},\s*\{\s*successMessage/);
   assert.match(app, /autoSubmitCyclicStoryOrders:\s*"cyclicStoryAutoSubmitToggle"/);
+  const changeHandler = app.match(/document\.addEventListener\("change", \(event\) => \{([\s\S]*?)\n\}\);/u)?.[1] || "";
+  assert.match(changeHandler, /event\.target\?\.id === "cyclicStoryAutoSubmitToggle"/);
+});
+
+test("system UI wires cyclic story highest experience toggle to profile settings", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+
+  assert.match(app, /event\.target\?\.id === "cyclicStoryOnlyHighestExperienceToggle"/);
+  assert.match(app, /updateProfileSettings\(\s*\{\s*cyclicStoryOnlyHighestExperienceOrder:\s*event\.target\.checked\s*\},\s*\{\s*successMessage/);
+  assert.match(app, /cyclicStoryOnlyHighestExperienceOrder:\s*"cyclicStoryOnlyHighestExperienceToggle"/);
+  const changeHandler = app.match(/document\.addEventListener\("change", \(event\) => \{([\s\S]*?)\n\}\);/u)?.[1] || "";
+  assert.match(changeHandler, /event\.target\?\.id === "cyclicStoryOnlyHighestExperienceToggle"/);
+});
+
+test("system UI keeps cyclic story highest experience as a child of auto submit", async () => {
+  const [app, cyclicView, styles] = await Promise.all([
+    readFile("work/system/public/app.js", "utf8"),
+    readFile("work/system/public/cyclic-story-view.js", "utf8"),
+    readFile("work/system/public/styles.css", "utf8"),
+  ]);
+
+  assert.match(app, /key === "cyclicStoryOnlyHighestExperienceOrder"/);
+  assert.match(app, /profile\?\.settings\?\.autoSubmitCyclicStoryOrders === false/);
+  assert.match(cyclicView, /onlyHighestExperienceDisabled: !options\?\.hasProfile \|\| !autoSubmitEnabled/);
+  assert.match(cyclicView, /任一当前订单冷却时整轮等待；最高经验单缺库存不降级/);
+  assert.match(styles, /\.cyclic-story-highest-experience-switch\s*\{(?=[^}]*margin-left:\s*16px)(?=[^}]*min-width:\s*0)[^}]*\}/s);
+  assert.match(styles, /\.cyclic-story-highest-experience-switch\s*>\s*span\s*\{(?=[^}]*display:\s*grid)(?=[^}]*gap:\s*2px)[^}]*\}/s);
 });
 
 test("system UI gates cyclic-note queue entry by known activity state or area", async () => {
@@ -512,6 +728,131 @@ test("system UI reports validation session expiry as credential refresh instead 
   assert.doesNotMatch(app, /state\.validationError = err\.message \|\| "验证失败，请重新导入凭据。"/);
 });
 
+test("system UI explicitly rearms the selected account with fresh revision and never auto-retries conflicts", async () => {
+  const [app, queueView] = await Promise.all([
+    readFile("work/system/public/app.js", "utf8"),
+    readFile("work/system/public/queue-dashboard-view.js", "utf8"),
+  ]);
+
+  assert.match(queueView, /experienceGuardRearmButton/);
+  assert.match(queueView, /onExperienceGuardRearm/);
+  assert.match(app, /async function rearmCurrentExperienceGuard\(/);
+  assert.match(app, /const actionProfileId = profile\.id/);
+  assert.match(app, /api\(`\/api\/profiles\/\$\{encodedProfileId\}\/experience-guard`\)/);
+  assert.match(app, /expectedStateRevision:\s*guardState\.stateRevision/);
+  assert.match(app, /confirm:\s*true/);
+  assert.match(app, /state\.selectedProfileId !== actionProfileId/);
+  assert.match(app, /状态已更新，请查看最新状态后重新确认/);
+  assert.doesNotMatch(app, /currentStateRevision[\s\S]{0,240}method:\s*"POST"/);
+  assert.match(app, /已提交，等待(?:下一次)?实时等级确认/);
+  assert.doesNotMatch(app, /重新布防已解除/);
+});
+
+test("experience guard rearm click posts the freshly fetched account revision", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    guardControls: [
+      refreshRaceExperienceGuard(6),
+      refreshRaceExperienceGuard(7),
+      refreshRaceExperienceGuard(7, { pending: true }),
+    ],
+  });
+  const button = findRefreshRaceById(
+    harness.document.getElementById("queueMatrix"),
+    "experienceGuardRearmButton",
+  );
+  assert.ok(button);
+  assert.equal(button.hidden, false);
+  assert.equal(button.disabled, false);
+
+  button.click();
+  await flushRefreshRaceTasks();
+  await flushRefreshRaceTasks();
+
+  const posts = harness.requests.filter((request) => (
+    request.method === "POST"
+    && request.pathname === "/api/profiles/p1/experience-guard"
+  ));
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].body, {
+    confirm: true,
+    expectedStateRevision: 7,
+  });
+  assert.match(harness.confirmMessages[0], /账号 p1/);
+  assert.match(harness.confirmMessages[0], /当前记录：20/);
+  assert.equal(button.disabled, true);
+  assert.equal(button.textContent, "等待权威确认");
+});
+
+test("experience guard rearm cancellation sends no mutation", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    guardControls: [refreshRaceExperienceGuard(6), refreshRaceExperienceGuard(7)],
+    confirmAnswers: [false],
+  });
+  const button = findRefreshRaceById(
+    harness.document.getElementById("queueMatrix"),
+    "experienceGuardRearmButton",
+  );
+
+  button.click();
+  await flushRefreshRaceTasks();
+
+  assert.equal(harness.confirmMessages.length, 1);
+  assert.equal(harness.requests.filter((request) => request.method === "POST").length, 0);
+});
+
+test("experience guard rearm stays hidden for a non-recoverable invalid state even when breached", async (t) => {
+  const guardControl = refreshRaceExperienceGuard(7);
+  guardControl.state.invalid = true;
+  guardControl.state.invalidReason = "experience-guard-account-identity-mismatch";
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    guardControls: [guardControl],
+  });
+  const button = findRefreshRaceById(
+    harness.document.getElementById("queueMatrix"),
+    "experienceGuardRearmButton",
+  );
+
+  assert.ok(button);
+  assert.equal(button.hidden, true);
+  assert.equal(harness.requests.filter((request) => request.method === "POST").length, 0);
+});
+
+test("experience guard rearm conflict refreshes state and never retries the mutation", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    guardControls: [
+      refreshRaceExperienceGuard(6),
+      refreshRaceExperienceGuard(7),
+      refreshRaceExperienceGuard(8),
+    ],
+    guardPostStatus: 409,
+  });
+  const button = findRefreshRaceById(
+    harness.document.getElementById("queueMatrix"),
+    "experienceGuardRearmButton",
+  );
+
+  button.click();
+  await flushRefreshRaceTasks();
+  await flushRefreshRaceTasks();
+
+  const posts = harness.requests.filter((request) => (
+    request.method === "POST"
+    && request.pathname === "/api/profiles/p1/experience-guard"
+  ));
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].body, { confirm: true, expectedStateRevision: 7 });
+  assert.equal(harness.guardGetCallCount(), 3);
+  assert.match(
+    harness.document.getElementById("toast").textContent,
+    /状态已更新，请查看最新状态后重新确认；系统没有自动重试/,
+  );
+  assert.equal(button.disabled, false);
+});
+
 test("5000ms silent polling callback absorbs refresh promise rejection", async (t) => {
   const harness = await createRefreshRaceHarness(t, {
     profiles: [],
@@ -523,6 +864,87 @@ test("5000ms silent polling callback absorbs refresh promise rejection", async (
   const polling = harness.intervals[0].callback();
   assert.equal(typeof polling?.then, "function", "the interval callback must expose its handled refresh promise");
   await assert.doesNotReject(() => polling);
+});
+
+test("5000ms polling refreshes only runtime and selected compact status", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+  });
+  const baselineCount = harness.requests.length;
+
+  await harness.intervals[0].callback();
+  const polled = harness.requests.slice(baselineCount).map((request) => request.pathname);
+
+  assert.deepEqual(polled, ["/api/runtime", "/api/profiles/p1/status"]);
+  assert.equal(harness.requests.at(-1).headers["if-none-match"], '"boot-etag"');
+});
+
+test("full refresh clears the previous account flower rack when the replacement account status fails", async (t) => {
+  const profileA = refreshRaceProfile("p1");
+  profileA.settings.flowerRackTargetArtId = 305101;
+  const harness = await createRefreshRaceHarness(t, {
+    profilesResponses: [[profileA], [refreshRaceProfile("p2")]],
+    p1FlowerRack: {
+      recommendedArts: [
+        { artId: 300307, label: "300307(云纹瓶+红玫瑰)", salePrice: 900, rackGold: 21600 },
+      ],
+      targetArt: {
+        artId: 305101,
+        salePrice: 200,
+        rackGold: 4800,
+        recipe: {
+          materials: [
+            { kind: "vase", itemName: "青瓷瓶", needPerArt: 1 },
+            { kind: "flower", itemName: "红玫瑰", needPerArt: 1 },
+          ],
+        },
+      },
+    },
+    failP2Status: true,
+  });
+  const select = findRefreshRaceById(
+    harness.document.getElementById("queueMatrix"),
+    "flowerRackTargetSelect",
+  );
+  assert.equal(select.value, "305101");
+  assert.deepEqual(
+    select.children.map((option) => option.textContent),
+    [
+      "不自动上架",
+      "300307【双倍每架2万1600金币】(云纹瓶+红玫瑰)",
+      "305101【双倍每架4800金币】(青瓷瓶+红玫瑰)",
+    ],
+  );
+
+  harness.document.getElementById("refreshButton").click();
+  await flushRefreshRaceTasks();
+  await flushRefreshRaceTasks();
+
+  assert.equal(select.value, "");
+  assert.deepEqual(
+    select.children.map((option) => option.textContent),
+    ["不自动上架"],
+  );
+  assert.equal(
+    harness.requests.some((request) => request.method === "POST" && request.pathname.endsWith("/settings")),
+    false,
+  );
+});
+
+test("team-order archive loads only after its tab is selected", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    exposeQueueTabs: true,
+  });
+  assert.equal(harness.requests.some((request) => request.pathname.includes("/team-orders?")), false);
+
+  harness.document.queueTab("team-orders").click();
+  await flushRefreshRaceTasks();
+
+  assert.equal(
+    harness.requests.filter((request) => request.pathname.includes("/team-orders?")).length,
+    1,
+  );
 });
 
 test("failed profile action schedules a fresh recovery after an invalidated poll is already in flight", async (t) => {
@@ -560,9 +982,15 @@ async function createRefreshRaceHarness(t, options = {}) {
   const originalConfirm = globalThis.confirm;
   const document = new RefreshRaceDocument();
   const intervals = [];
+  const requests = [];
+  const confirmMessages = [];
+  const confirmAnswers = [...(options.confirmAnswers || [true])];
   const heldRuntime = refreshRaceDeferred();
   let runtimeCalls = 0;
+  let profilesCalls = 0;
+  let guardGetCalls = 0;
 
+  if (options.exposeQueueTabs) document.exposeQueueTabs();
   globalThis.document = document;
   globalThis.setInterval = (callback, delay) => {
     intervals.push({ callback, delay });
@@ -570,10 +998,19 @@ async function createRefreshRaceHarness(t, options = {}) {
   };
   globalThis.setTimeout = () => 0;
   globalThis.clearTimeout = () => {};
-  globalThis.confirm = () => true;
+  globalThis.confirm = (message) => {
+    confirmMessages.push(String(message));
+    return confirmAnswers.length ? confirmAnswers.shift() : true;
+  };
   globalThis.fetch = async (url, init = {}) => {
     const pathname = String(url);
     const method = init.method || "GET";
+    requests.push({
+      pathname,
+      method,
+      body: init.body ? JSON.parse(init.body) : null,
+      headers: { ...(init.headers || {}) },
+    });
     if (pathname === "/api/session") {
       return refreshRaceJsonResponse({ token: "test-session" });
     }
@@ -586,7 +1023,10 @@ async function createRefreshRaceHarness(t, options = {}) {
       return refreshRaceJsonResponse(refreshRaceRuntime());
     }
     if (pathname === "/api/profiles") {
-      return refreshRaceJsonResponse({ profiles: options.profiles || [] });
+      const responses = options.profilesResponses || [options.profiles || []];
+      const profiles = responses[Math.min(profilesCalls, responses.length - 1)];
+      profilesCalls += 1;
+      return refreshRaceJsonResponse({ settingsProtocolVersion: 2, profiles });
     }
     if (pathname === "/api/migration/legacy-credentials") {
       return refreshRaceJsonResponse({ exists: false, complete: false, missingFields: [] });
@@ -596,14 +1036,45 @@ async function createRefreshRaceHarness(t, options = {}) {
     }
     if (pathname === "/api/profiles/p1/status") {
       return refreshRaceJsonResponse({
-        summary: { profileId: "p1" },
-        gardenStatus: { data: null },
-        orderStatus: { data: null },
-        logs: [],
-      });
+        summary: {
+          profileId: "p1",
+          risk: {
+            experienceGuardBlocked: Boolean(options.guardControls || options.guardControl),
+          },
+        },
+        projection: {
+          garden: options.p1FlowerRack ? { flowerRack: options.p1FlowerRack } : null,
+          order: null,
+        },
+        revision: "boot-etag",
+      }, 200, { etag: '"boot-etag"' });
+    }
+    if (pathname === "/api/profiles/p2/status") {
+      return options.failP2Status
+        ? refreshRaceJsonResponse({ message: "p2 status unavailable" }, 503)
+        : refreshRaceJsonResponse({
+            summary: { profileId: "p2" },
+            projection: { garden: null, order: null },
+            revision: "p2-etag",
+          }, 200, { etag: '"p2-etag"' });
     }
     if (pathname === "/api/profiles/p1/team-orders?page=1&pageSize=50") {
       return refreshRaceJsonResponse({ page: 1, pageSize: 50, total: 0, items: [] });
+    }
+    if (pathname === "/api/profiles/p1/experience-guard" && method === "GET") {
+      const controls = options.guardControls || [
+        options.guardControl || refreshRaceExperienceGuard(),
+      ];
+      const control = controls[Math.min(guardGetCalls, controls.length - 1)];
+      guardGetCalls += 1;
+      return refreshRaceJsonResponse(control);
+    }
+    if (pathname === "/api/profiles/p1/experience-guard" && method === "POST") {
+      return refreshRaceJsonResponse({
+        profileId: "p1",
+        rearmState: "pending-authoritative-confirmation",
+        request: { requestId: "rearm-p1" },
+      }, options.guardPostStatus || 202);
     }
     if (pathname === "/api/profiles/p1/once" && method === "POST") {
       if (options.failOnceAction) throw new Error("once request failed");
@@ -625,7 +1096,10 @@ async function createRefreshRaceHarness(t, options = {}) {
   return {
     document,
     intervals,
+    requests,
+    confirmMessages,
     runtimeCallCount: () => runtimeCalls,
+    guardGetCallCount: () => guardGetCalls,
     releaseHeldRuntime() {
       heldRuntime.resolve(refreshRaceJsonResponse(refreshRaceRuntime()));
     },
@@ -636,6 +1110,7 @@ class RefreshRaceDocument {
   constructor() {
     this.elements = new Map();
     this.activeElement = null;
+    this.queueTabs = [];
   }
 
   createElement(tagName) {
@@ -649,11 +1124,23 @@ class RefreshRaceDocument {
     return this.elements.get(id);
   }
 
-  querySelectorAll() {
-    return [];
+  querySelectorAll(selector) {
+    return selector === "[data-queue-tab]" ? this.queueTabs : [];
   }
 
   addEventListener() {}
+
+  exposeQueueTabs() {
+    this.queueTabs = ["common", "secondary", "activities", "team-orders"].map((key) => {
+      const element = new RefreshRaceElement(`queue-tab-${key}`, this, "button");
+      element.dataset.queueTab = key;
+      return element;
+    });
+  }
+
+  queueTab(key) {
+    return this.queueTabs.find((element) => element.dataset.queueTab === key);
+  }
 }
 
 class RefreshRaceElement {
@@ -754,12 +1241,32 @@ class RefreshRaceElement {
 }
 
 function refreshRaceProfile(id) {
+  const settings = {
+    autoReceiveWaterwheelBuckets: true,
+    skipWaterwheelVideoBuckets: false,
+    autoSubmitOrdinaryResidentOrdersForLevelUp: false,
+    autoSubmitCyclicStoryOrders: false,
+    cyclicStoryOnlyHighestExperienceOrder: false,
+    experienceGuardThresholdPercent: 0.5,
+    flowerRackTargetArtId: null,
+    materialShopMidnightRefreshEnabled: false,
+    materialShopRefreshWindowStart: "23:50",
+    materialShopRefreshMaxCostYuanbao: 4,
+    pearlHireItemReserveCount: 100,
+    teamOrderTriggerProtectionEnabled: false,
+    teamOrderPaidRenewProtectionEnabled: false,
+    teamOrderGuardMultiplier: 2,
+  };
   return {
     id,
     label: `账号 ${id}`,
     hasCredentials: true,
     missingFields: [],
-    settings: {},
+    settings,
+    settingsEpoch: "00000000-0000-4000-8000-0000000000a1",
+    settingsRevision: 0,
+    settingsKeyRevisions: Object.fromEntries(Object.keys(settings).map((key) => [key, 0])),
+    runtimeSyncStatus: "synced",
     serverIdx: 1,
   };
 }
@@ -775,10 +1282,42 @@ function refreshRaceRuntime() {
   };
 }
 
-function refreshRaceJsonResponse(data, status = 200) {
+function refreshRaceExperienceGuard(stateRevision = 7, options = {}) {
+  return {
+    profileId: "p1",
+    state: {
+      stateRevision,
+      armedLevel: 19,
+      ceilingLevel: 19,
+      lastAuthoritativeLevel: 20,
+      breached: true,
+      invalid: false,
+    },
+    pendingRearm: options.pending ? { requestId: "rearm-p1" } : null,
+  };
+}
+
+function findRefreshRaceById(root, id) {
+  if (root?.id === id) return root;
+  for (const child of root?.children || []) {
+    const match = findRefreshRaceById(child, id);
+    if (match) return match;
+  }
+  return null;
+}
+
+function refreshRaceJsonResponse(data, status = 200, headers = {}) {
   return {
     ok: status >= 200 && status < 300,
     status,
+    headers: {
+      get(name) {
+        return headers[String(name).toLowerCase()] || null;
+      },
+    },
+    async json() {
+      return data;
+    },
     async text() {
       return JSON.stringify(data);
     },

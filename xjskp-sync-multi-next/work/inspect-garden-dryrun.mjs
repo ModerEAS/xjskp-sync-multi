@@ -1,14 +1,20 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { assertGameDataSyncStartAllowed } from "./system/game-data-sync-lock.mjs";
 import { getDefaultStaticConfigPath } from "./static-config-path.mjs";
+import { loadAccountLevelConfig } from "./account-level-config.mjs";
+import { writeStatusArtifacts } from "./status-artifact-writer.mjs";
 import {
-  decodeConfigRows,
-  findConfigTable,
   loadFlowerLevelConfig,
 } from "./flower-level-config.mjs";
 import { getFlowerUpgradeCandidates } from "./flower-upgrade-state.mjs";
+import {
+  createAutomationModuleHealthRegistry,
+  resolvePersistentCycleErrors,
+} from "./automation-module-health.mjs";
+import { createAccountScheduler } from "./account-scheduler.mjs";
 import {
   getLoopIntervalConfig,
   getLoopSleepSeconds,
@@ -22,6 +28,17 @@ import {
   formatWanNumber,
   loadFlowerNameMap,
 } from "./status-format.mjs";
+import {
+  escHtml,
+  formatMaturitySeconds,
+  formatPlainSeconds,
+  mdCell,
+} from "./status-format-html.mjs";
+import {
+  buildLoopRefreshWaterDropFlow,
+  buildWaterDropFlow,
+  decorateWaterDropStatus,
+} from "./water-drop-status.mjs";
 import {
   clampWaterDropCount,
   getCultivatedFlowerInventory,
@@ -52,6 +69,7 @@ import {
   loadOrderFlowerConfig,
   loadOrderCustomerNpcConfig,
   markOrdinaryResidentOrderRefill,
+  markSpecialOrderStockRejection,
   summarizeFlowerArtInventory,
   summarizeOrderCustomerStatus,
   summarizeOrderFlowerStatus,
@@ -63,12 +81,14 @@ import {
   recordCustomerOrderCheck,
   recordCustomerOrderSubmission,
 } from "./run-history.mjs";
+import { writeOrderStatusDocument } from "./order-status-document.mjs";
 import {
   PEARL_IFACES,
   getAutoPearlActions,
   summarizePearlStatus,
 } from "./pearl-state.mjs";
 import {
+  attachFlowerRackRecommendations,
   summarizeFlowerRackStatus,
 } from "./flower-rack-state.mjs";
 import {
@@ -121,6 +141,7 @@ import {
   getAutoSubmitCyclicStoryActions,
   summarizeCyclicStoryStatus,
 } from "./cyclic-story-state.mjs";
+import { readActiveGameRelease } from "./game-release-version.mjs";
 import {
   evaluateTeamOrderCapability,
   getTeamOrderNobleExpAdd,
@@ -134,6 +155,15 @@ import {
   createTeamOrderRunId,
 } from "./team-order-archive.mjs";
 import { readAutomationStopRequest } from "./automation-stop.mjs";
+import {
+  createAccountCommandGateway,
+  createExperienceCommandClient,
+  isAccountCommandGateway,
+} from "./account-command-gateway.mjs";
+import {
+  createPersistentExperienceLevelGuard,
+  resolveExperienceGuardStatePath,
+} from "./experience-guard-state.mjs";
 import {
   DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
   DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
@@ -155,6 +185,8 @@ import {
 
 const PLANT_SELECTION_RULE_TEXT = "palace order flower shortages first, then owned flower inventory count ascending, then flowerId ascending";
 const DEFAULT_PROFILE_SETTINGS = {
+  autoReceiveWaterwheelBuckets: true,
+  skipWaterwheelVideoBuckets: false,
   autoSubmitOrdinaryResidentOrdersForLevelUp: false,
   experienceGuardThresholdPercent: DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
   materialShopMidnightRefreshEnabled: false,
@@ -165,8 +197,19 @@ const DEFAULT_PROFILE_SETTINGS = {
   teamOrderPaidRenewProtectionEnabled: true,
   teamOrderGuardMultiplier: DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
   autoSubmitCyclicStoryOrders: false,
+  cyclicStoryOnlyHighestExperienceOrder: false,
 };
 const WATER_DROP_AUTHORITY_FIELD = "__xjskpWaterDropAuthority";
+const ACCOUNT_MODULE_INTERVAL_MS = Object.freeze({
+  flowerUpgrade: 5 * 60 * 1000,
+  fmlLand: 2 * 60 * 1000,
+  flowerRack: 2 * 60 * 1000,
+  pearl: 5 * 60 * 1000,
+  materialShop: 5 * 60 * 1000,
+  cyclicStory: 2 * 60 * 1000,
+  cyclicNote: 2 * 60 * 1000,
+});
+let activeAutomationModuleHealth = null;
 
 function formatConsoleArgForLog(arg) {
   if (typeof arg === "string") return arg;
@@ -208,9 +251,19 @@ function normalizeProfileSettings(settings = {}) {
     : settings?.autoSubmitOrdinaryResidentOrders === true;
   return {
     ...DEFAULT_PROFILE_SETTINGS,
+    autoReceiveWaterwheelBuckets:
+      typeof settings?.autoReceiveWaterwheelBuckets === "boolean"
+        ? settings.autoReceiveWaterwheelBuckets
+        : DEFAULT_PROFILE_SETTINGS.autoReceiveWaterwheelBuckets,
+    skipWaterwheelVideoBuckets:
+      typeof settings?.skipWaterwheelVideoBuckets === "boolean"
+        ? settings.skipWaterwheelVideoBuckets
+        : DEFAULT_PROFILE_SETTINGS.skipWaterwheelVideoBuckets,
     autoSubmitOrdinaryResidentOrdersForLevelUp: levelUpEnabled,
     autoSubmitOrdinaryResidentOrders: levelUpEnabled,
     autoSubmitCyclicStoryOrders: settings?.autoSubmitCyclicStoryOrders === true,
+    cyclicStoryOnlyHighestExperienceOrder:
+      settings?.cyclicStoryOnlyHighestExperienceOrder === true,
     experienceGuardThresholdPercent:
       isValidExperienceGuardThresholdPercent(settings?.experienceGuardThresholdPercent)
         ? settings.experienceGuardThresholdPercent
@@ -261,6 +314,38 @@ function readProfileAutomationSettings() {
 
 function getPearlHireItemReserveCount() {
   return readProfileAutomationSettings().pearlHireItemReserveCount;
+}
+
+function getWaterwheelAutomationSetting() {
+  const settings = readProfileAutomationSettings();
+  const configuredAutoReceiveEnabled = settings.autoReceiveWaterwheelBuckets === true;
+  const configuredSkipVideoBucketsEnabled = settings.skipWaterwheelVideoBuckets === true;
+  const runtimeEnabled = process.env.AUTO_HANDLE_WATERWHEEL !== "0";
+  const effectiveAutoReceiveEnabled = runtimeEnabled && configuredAutoReceiveEnabled;
+  const effectiveSkipVideoBucketsEnabled = (
+    effectiveAutoReceiveEnabled && configuredSkipVideoBucketsEnabled
+  );
+  const source = process.env.PROFILE_SETTINGS_PATH ? "profile-setting" : "profile-default";
+  const reason = !runtimeEnabled
+    ? "runtime-disabled"
+    : configuredAutoReceiveEnabled
+      ? null
+      : "profile-setting-disabled";
+  const reasonText = reason === "runtime-disabled"
+    ? "AUTO_HANDLE_WATERWHEEL 已关闭水车自动处理"
+    : reason === "profile-setting-disabled"
+      ? "账号已关闭领取水车水桶"
+      : null;
+
+  return {
+    configuredAutoReceiveEnabled,
+    effectiveAutoReceiveEnabled,
+    configuredSkipVideoBucketsEnabled,
+    effectiveSkipVideoBucketsEnabled,
+    source,
+    reason,
+    reasonText,
+  };
 }
 
 function getExperienceGuardThresholdPercent() {
@@ -397,6 +482,21 @@ function getCyclicStoryAutoSubmitSetting() {
       };
 }
 
+function getCyclicStoryOnlyHighestExperienceSetting() {
+  const settings = readProfileAutomationSettings();
+  return settings.cyclicStoryOnlyHighestExperienceOrder === true
+    ? {
+        enabled: true,
+        reason: null,
+        source: "profile-setting",
+      }
+    : {
+        enabled: false,
+        reason: "highest-experience-only-disabled-by-profile-setting",
+        source: "profile-setting",
+      };
+}
+
 let cachedAccountLevelConfigPath = null;
 let cachedAccountLevelRows = null;
 
@@ -423,11 +523,7 @@ function loadAccountLevelRows(configPath = process.env.STATIC_CONFIG_PATH || get
   cachedAccountLevelRows = new Map();
   try {
     if (!fs.existsSync(configPath)) return cachedAccountLevelRows;
-    const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-    for (const row of decodeConfigRows(findConfigTable(config, "c_lvl"), "c_lvl")) {
-      const level = toFiniteNumber(row.id ?? row.lvl ?? row.level, null);
-      if (level != null) cachedAccountLevelRows.set(level, row);
-    }
+    cachedAccountLevelRows = loadAccountLevelConfig(configPath).levels;
   } catch {
     cachedAccountLevelRows = new Map();
   }
@@ -481,11 +577,20 @@ function summarizeExperienceGuard(syncValue, options = {}) {
     thresholdPercent > 0
     && known
     && remainingExp <= threshold.thresholdRemainingExp;
+  const persistentState = syncValue?.$experienceGuardState || null;
+  const persistentBlocked = thresholdPercent > 0 && (
+    persistentState?.breached === true
+    || persistentState?.invalid === true
+  );
   const remainingToProtectionExp = known
     ? Math.max(0, remainingExp - threshold.thresholdRemainingExp)
     : null;
-  const blocked = options.stopped === true || thresholdReached;
-  const reason = !known
+  const blocked = options.stopped === true || thresholdReached || persistentBlocked;
+  const reason = persistentState?.invalid && thresholdPercent > 0
+    ? persistentState.invalidReason || "experience-guard-state-invalid"
+    : persistentState?.breached && thresholdPercent > 0
+      ? "experience-level-ceiling-breached"
+      : !known
     ? "unknown"
     : thresholdReached
       ? "experience-protection-boundary"
@@ -505,6 +610,11 @@ function summarizeExperienceGuard(syncValue, options = {}) {
         : "有经验动作正常执行");
   return {
     ...threshold,
+    armedLevel: persistentState?.armedLevel ?? null,
+    ceilingLevel: persistentState?.ceilingLevel ?? null,
+    breached: persistentState?.breached === true,
+    breachEvidence: persistentState?.breachEvidence ?? null,
+    stateRevision: persistentState?.stateRevision ?? null,
     thresholdReached,
     legacyThresholdReached: thresholdReached,
     remainingToProtectionExp,
@@ -516,7 +626,11 @@ function summarizeExperienceGuard(syncValue, options = {}) {
     remainingExp,
     progressPercent,
     reason,
-    reasonText: known
+    reasonText: persistentBlocked
+      ? (persistentState.invalid
+          ? `经验等级保护状态不可用（${persistentState.invalidReason || "状态损坏"}），有经验动作暂停，无经验动作继续`
+          : `经验等级上限已越过：布防等级 ${persistentState.armedLevel ?? "未知"}，上限等级 ${persistentState.ceilingLevel ?? "未知"}，当前权威等级 ${persistentState.lastAuthoritativeLevel ?? "未知"}；需明确重新布防后恢复收益动作`)
+      : known
       ? `经验保护（${thresholdLabel}）：当前 ${progressText}，距离升级 ${remainingText}，距保护线 ${remainingToProtectionText}，${blockedText}`
       : `经验保护（${thresholdLabel}）：经验值未知，等待刷新后判定`,
   };
@@ -624,7 +738,8 @@ function findExistingPackageFile(candidates) {
 }
 
 function readPackageAppVersionFromManifest(manifestPath = null, fallback = DEFAULT_APP_VERSION) {
-  const candidates = manifestPath ? [manifestPath] : PACKAGE_MANIFEST_CANDIDATES;
+  const activeRelease = manifestPath ? null : readActiveGameRelease({ rootDir: process.cwd() });
+  const candidates = manifestPath ? [manifestPath] : [activeRelease?.code?.packageManifestPath, ...PACKAGE_MANIFEST_CANDIDATES].filter(Boolean);
   for (const candidate of candidates) {
     try {
       const xml = fs.readFileSync(candidate, "utf8");
@@ -669,6 +784,8 @@ function gameParam(iface, arg, token = null) {
 let schemaGameJsPath = null;
 
 function getRuntimeGameJsPath() {
+  const activeRelease = readActiveGameRelease({ rootDir: process.cwd() });
+  if (activeRelease?.code?.gameJsPath) return activeRelease.code.gameJsPath;
   const gameJsPath = findExistingPackageFile(GAME_JS_CANDIDATES);
   if (!gameJsPath) throw new Error("Cannot find game.js under work/game-pkg-latest or work/game-pkg");
   return gameJsPath;
@@ -1131,66 +1248,6 @@ function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function sleepSync(ms) {
-  if (!Number.isFinite(ms) || ms <= 0) return;
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-function isRetryableRenameError(err) {
-  return err?.code === "EPERM" || err?.code === "EBUSY" || err?.code === "EACCES";
-}
-
-function writeStatusArtifacts(files, options = {}) {
-  const fsModule = options.fsModule || fs;
-  const maxRetries = Math.max(1, Math.floor(options.maxRetries ?? 5));
-  const retryDelayMs = Math.max(0, Math.floor(options.retryDelayMs ?? 50));
-  const results = [];
-
-  for (const file of files) {
-    const tmpPath = `${file.path}.tmp`;
-    let attempts = 0;
-    let lastError = null;
-    try {
-      fsModule.writeFileSync(tmpPath, file.content, "utf8");
-      while (attempts < maxRetries) {
-        attempts++;
-        try {
-          fsModule.renameSync(tmpPath, file.path);
-          lastError = null;
-          break;
-        } catch (err) {
-          lastError = err;
-          if (!isRetryableRenameError(err) || attempts >= maxRetries) {
-            break;
-          }
-          sleepSync(retryDelayMs);
-        }
-      }
-    } catch (err) {
-      lastError = err;
-    }
-
-    if (lastError) {
-      results.push({
-        path: file.path,
-        ok: false,
-        attempts: Math.max(attempts, 1),
-        errorCode: lastError.code || null,
-        errorMessage: lastError.message,
-      });
-      continue;
-    }
-
-    results.push({
-      path: file.path,
-      ok: true,
-      attempts: Math.max(attempts, 1),
-    });
-  }
-
-  return results;
-}
-
 function getOnlineHeartTickIntervalMs(env = process.env) {
   const seconds = Number(env.ONLINE_HEART_TICK_INTERVAL_SECONDS);
   if (Number.isFinite(seconds) && seconds > 0) {
@@ -1208,13 +1265,22 @@ function getStatusRefreshIntervalMs(env = process.env) {
   return 5000;
 }
 
+function getAccountSnapshotIntervalMs(env = process.env) {
+  const seconds = Number(env.ACCOUNT_SNAPSHOT_INTERVAL_SECONDS);
+  if (Number.isFinite(seconds)) {
+    if (seconds <= 0) return 0;
+    return Math.max(10, Math.floor(seconds)) * 1000;
+  }
+  return 30 * 1000;
+}
+
 function getAssetSyncIntervalMs(env = process.env) {
   const seconds = Number(env.ASSET_SYNC_INTERVAL_SECONDS);
   if (Number.isFinite(seconds)) {
     if (seconds <= 0) return 0;
     return Math.max(10, Math.floor(seconds)) * 1000;
   }
-  return 30 * 1000;
+  return 0;
 }
 
 function getWsRequestTimeoutMs(env = process.env) {
@@ -1395,8 +1461,18 @@ async function requestResidentOrderAction(
   );
 }
 
+function classifyAutomationExperienceInterface(iface) {
+  if (iface === WATERWHEEL_IFACES.skip) {
+    return {
+      kind: "none",
+      source: "official-waterwheel-skip-no-reward",
+    };
+  }
+  return classifyExperienceInterface(iface);
+}
+
 function isExperienceRewardIface(iface) {
-  return classifyExperienceInterface(iface).kind !== "none";
+  return classifyAutomationExperienceInterface(iface).kind !== "none";
 }
 
 function extractResponseItemDelta(value, itemId) {
@@ -1596,416 +1672,28 @@ function writeExperienceGuardStopStatus(syncValue, { cycle = null, action = null
 }
 
 function createExperienceGuardedWs(ws, gsToken, syncRef, options = {}) {
-  const experienceConfig = options.experienceConfig || loadExperienceSettlementConfig();
-  const readThresholdPercent = () => {
-    const configured = typeof options.getExperienceGuardThresholdPercent === "function"
-      ? options.getExperienceGuardThresholdPercent()
-      : getExperienceGuardThresholdPercent();
-    return isValidExperienceGuardThresholdPercent(configured)
-      ? configured
-      : DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT;
-  };
-  const authoritySyncIfaces = new Set([
-    "gs.index.login",
-    "gs.usr.lazySync",
-    "gs.usr.heartTick",
-  ]);
-  let experienceQueue = Promise.resolve();
-  let unexpectedSettlement = null;
-  let requestSequence = 0;
-
-  const nextRequestId = () => (
-    `exp-${options.cycle ?? "na"}-${++requestSequence}`
-  );
-
-  const emitSettlementAudit = (entry) => {
-    options.onExperienceSettlementAudit?.(entry);
-    if (entry.step === "experienceSnapshotRegression") return;
-    console.log(JSON.stringify(entry));
-  };
-
-  const runExperienceExclusive = (operation) => {
-    const run = experienceQueue.then(operation, operation);
-    experienceQueue = run.catch(() => {});
-    return run;
-  };
-
-  const mergeSuccessfulResponse = (
-    iface,
-    raw,
-    classification,
-    estimate = null,
-    requestId = null,
-  ) => {
-    const rsp = washResponse(raw);
-    if (rsp.errMsg || !rsp.value) return { raw, rsp, actualExpDelta: 0 };
-    const evidence = parseExperienceSettlementEvidence(
-      syncRef.current,
-      rsp.value,
-    );
-    syncRef.current = mergeLandSync(syncRef.current, rsp.value);
-    const audit = buildExperienceSettlementAudit({
-      cycle: options.cycle ?? null,
-      requestId,
-      iface,
-      settlementKind: classification.kind,
-      estimate,
-      evidence,
-    });
-    emitSettlementAudit(audit);
-    if (evidence.regression) {
-      emitSettlementAudit({
-        ...audit,
-        step: "experienceSnapshotRegression",
-      });
-      console.warn(JSON.stringify({
-        ...audit,
-        step: "experienceSnapshotRegression",
-      }));
-    }
-    const actualExpDelta = Number.isFinite(Number(evidence.actualExpDelta))
-      ? Number(evidence.actualExpDelta)
-      : 0;
-    const exceedsPrediction = estimate?.known === true
-      && Number.isFinite(Number(estimate.maxExp))
-      && actualExpDelta > Number(estimate.maxExp);
-    const evidenceConflict = audit.conflict;
-    const unexpected = !authoritySyncIfaces.has(iface)
-      && (
-        evidenceConflict
-        || (
-          actualExpDelta > 0
-          && (
-            classification.kind === "none"
-            || classification.kind === "pending"
-            || exceedsPrediction
-          )
-        )
-      );
-    if (unexpected) {
-      unexpectedSettlement = {
-        requestId,
-        iface,
-        settlementKind: classification.kind,
-        actualExpDelta,
-        predictedMaxExp: estimate?.maxExp ?? null,
-        reason: evidence.regression
-          ? "experience-snapshot-regression"
-          : evidenceConflict
-            ? "experience-evidence-conflict"
-            : exceedsPrediction
-              ? "experience-exceeded-prediction"
-              : "experience-unexpected-settlement",
-        conflict: audit.conflict,
-        conflictReason: audit.conflictReason,
-      };
-      options.onUnexpectedExperienceSettlement?.(unexpectedSettlement);
-      console.warn(JSON.stringify({
-        step: "experienceUnexpectedSettlement",
-        cycle: options.cycle ?? null,
-        ...unexpectedSettlement,
-      }));
-    }
-    return { raw, rsp, actualExpDelta, evidence, audit };
-  };
-
-  const throwUnexpectedSettlement = (iface, arg = {}, thresholdPercent = readThresholdPercent()) => {
-    if (!unexpectedSettlement) return;
-    const classification = classifyExperienceInterface(iface);
-    const estimate = ["direct", "conditional"].includes(classification.kind)
-      ? estimateExperienceAction({
-          iface,
-          arg,
-          syncValue: syncRef.current,
-          config: experienceConfig,
-        })
-      : null;
-    emitSettlementAudit(buildExperienceSettlementAudit({
-      cycle: options.cycle ?? null,
-      requestId: nextRequestId(),
-      iface,
-      settlementKind: classification.kind,
-      estimate,
-      evidence: parseExperienceSettlementEvidence(
-        syncRef.current,
-        null,
-      ),
-      experienceSource: "blocked-existing-conflict",
-      conflict: true,
-      conflictReason:
-        unexpectedSettlement.conflictReason
-        || unexpectedSettlement.reason,
-    }));
-    const base = summarizeExperienceGuard(syncRef.current, {
-      stopped: true,
-      thresholdPercent,
-    });
-    const experienceGuard = {
-      ...base,
-      blocked: true,
-      reason: unexpectedSettlement.reason,
-      reasonText: `经验保护：接口 ${unexpectedSettlement.iface} 出现未预期经验 ${unexpectedSettlement.actualExpDelta}，已停止后续收益动作`,
-      unexpectedSettlement,
-      blockedIface: iface,
-    };
-    logExperienceGuardActionSkip({
-      cycle: options.cycle ?? null,
-      action: options.action || "reward-action",
-      iface,
-      experienceGuard,
-    });
-    throw new ExperienceGuardStopError(experienceGuard);
-  };
-
-  const requestAndMerge = async (iface, arg, token, classification, estimate = null) => {
-    const requestId = nextRequestId();
-    try {
-      const raw = await ws.request(iface, arg, token);
-      mergeSuccessfulResponse(
-        iface,
-        raw,
-        classification,
-        estimate,
-        requestId,
-      );
-      return raw;
-    } catch (error) {
-      if (["direct", "conditional"].includes(classification.kind)) {
-        emitSettlementAudit(buildExperienceSettlementAudit({
-          cycle: options.cycle ?? null,
-          requestId,
-          iface,
-          settlementKind: classification.kind,
-          estimate,
-          evidence: parseExperienceSettlementEvidence(
-            syncRef.current,
-            null,
-          ),
-          experienceSource: "request-failed",
-          conflict: false,
-          conflictReason: null,
-        }));
-      }
-      throw error;
-    }
-  };
-
-  return {
-    ...ws,
-    async request(iface, arg, token = gsToken, requestContext = {}) {
-      const classification = classifyExperienceInterface(iface);
-      const activeTeamOrderReward =
-        iface === "gs.orderTeam.recvRwd"
-        && Number(syncRef.current?.orderTeamTot?.orderTeam?.status) === 3;
-      if (activeTeamOrderReward) {
-        return runExperienceExclusive(() => requestAndMerge(
-          iface,
-          arg,
-          token,
-          classification,
-        ));
-      }
-      if (["none", "pending"].includes(classification.kind)) {
-        return requestAndMerge(iface, arg, token, classification);
-      }
-
-      return runExperienceExclusive(async () => {
-        const thresholdPercent = readThresholdPercent();
-        const thresholdPercentText = formatExperienceGuardThresholdPercent(thresholdPercent);
-        const thresholdLabel = thresholdPercent > 0
-          ? `${thresholdPercentText}%门槛`
-          : "不设门槛";
-        throwUnexpectedSettlement(iface, arg, thresholdPercent);
-        let refreshResult;
-        const refreshRequestId = nextRequestId();
-        try {
-          refreshResult = await refreshExperienceGuardSync(
-            ws,
-            token,
-            syncRef.current,
-            "experienceGuardRefreshBeforeAction",
-            options.cycle ?? null,
-            {
-              requestId: refreshRequestId,
-              onAudit: emitSettlementAudit,
-              returnEvidence: true,
-              thresholdPercent,
-            },
-          );
-          syncRef.current = refreshResult.syncValue;
-        } catch (err) {
-          const experienceGuard = {
-            ...summarizeExperienceGuard(syncRef.current, { thresholdPercent }),
-            blocked: true,
-            reason: "experience-guard-refresh-failed",
-            reasonText: `经验保护：${iface} 执行前经验刷新失败，已跳过当前有经验动作，无经验动作继续`,
-          };
-          const blockedEstimate = estimateExperienceAction({
-            iface,
-            arg,
-            syncValue: syncRef.current,
-            config: experienceConfig,
-          });
-          emitSettlementAudit(buildExperienceSettlementAudit({
-            cycle: options.cycle ?? null,
-            requestId: nextRequestId(),
-            iface,
-            settlementKind: classification.kind,
-            estimate: blockedEstimate,
-            evidence: parseExperienceSettlementEvidence(
-              syncRef.current,
-              null,
-            ),
-            experienceSource: "blocked-refresh-failed",
-            conflict: false,
-            conflictReason: null,
-          }));
-          logExperienceGuardActionSkip({
-            cycle: options.cycle ?? null,
-            action: options.action || "reward-action",
-            iface,
-            experienceGuard,
-            error: err?.message || String(err),
-          });
-          const skip = new ExperienceActionBlockedError(experienceGuard);
-          skip.iface = iface;
-          skip.cause = err;
-          throw skip;
-        }
-        if (refreshResult.evidence.conflict) {
-          const blockedEstimate = estimateExperienceAction({
-            iface,
-            arg,
-            syncValue: syncRef.current,
-            config: experienceConfig,
-          });
-          unexpectedSettlement = {
-            requestId: refreshRequestId,
-            iface: "gs.usr.lazySync",
-            settlementKind: "authority-refresh",
-            actualExpDelta: refreshResult.evidence.actualExpDelta,
-            predictedMaxExp: null,
-            reason: refreshResult.evidence.regression
-              ? "experience-snapshot-regression"
-              : "experience-evidence-conflict",
-            conflict: true,
-            conflictReason: refreshResult.evidence.conflictReason,
-          };
-          emitSettlementAudit(buildExperienceSettlementAudit({
-            cycle: options.cycle ?? null,
-            requestId: nextRequestId(),
-            iface,
-            settlementKind: classification.kind,
-            estimate: blockedEstimate,
-            evidence: refreshResult.evidence,
-            experienceSource: "blocked-evidence-conflict",
-            conflict: true,
-            conflictReason: refreshResult.evidence.conflictReason,
-          }));
-          const experienceGuard = {
-            ...summarizeExperienceGuard(syncRef.current, { thresholdPercent }),
-            blocked: true,
-            reason: refreshResult.evidence.regression
-              ? "experience-snapshot-regression"
-              : "experience-evidence-conflict",
-            reasonText: refreshResult.evidence.regression
-              ? `${iface} 执行前权威刷新出现同等级经验回退，已保留保护上界并跳过当前有经验动作`
-              : `${iface} 执行前权威刷新出现经验响应冲突，已保留保护上界并跳过当前有经验动作`,
-          };
-          throw new ExperienceActionBlockedError(experienceGuard);
-        }
-
-        const estimate = estimateExperienceAction({
-          iface,
-          arg,
-          syncValue: syncRef.current,
-          config: experienceConfig,
-        });
-        if (isAuthorizedTeamColdStartRequest(iface, requestContext)) {
-          console.log(JSON.stringify({
-            step: "teamOrderColdStartExperienceBypass",
-            cycle: options.cycle ?? null,
-            iface,
-            reason: requestContext.teamTriggerDecision.reason,
-            teamOrderReservationId:
-              requestContext.teamTriggerDecision.teamOrderReservationId,
-            predictedMaxExp: estimate.maxExp ?? null,
-          }));
-          return requestAndMerge(
-            iface,
-            arg,
-            token,
-            classification,
-            estimate,
-          );
-        }
-        const accountLevel = summarizeAccountLevel(syncRef.current);
-        const decision = evaluateExperienceAction({
-          account: {
-            known: accountLevel.currentExp != null && accountLevel.requiredExp != null,
-            currentExp: accountLevel.currentExp,
-            requiredExp: accountLevel.requiredExp,
-          },
-          estimate,
-          thresholdPercent,
-        });
-        const summarizedGuard = summarizeExperienceGuard(syncRef.current, {
-          stopped: decision.blocked,
-          thresholdPercent,
-        });
-        const guard = {
-          ...summarizedGuard,
-          blocked: decision.blocked,
-          reason: decision.reason,
-          settlementKind: classification.kind,
-          predictedMinExp: estimate.minExp,
-          predictedMaxExp: estimate.maxExp,
-          predictionSource: estimate.source,
-          projectedExp: decision.projectedExp ?? null,
-          thresholdPercent: decision.thresholdPercent ?? summarizedGuard.thresholdPercent,
-          thresholdRemainingExp:
-            decision.thresholdRemainingExp ?? summarizedGuard.thresholdRemainingExp,
-          protectionLimitExp:
-            decision.protectionLimitExp ?? summarizedGuard.protectionLimitExp,
-          remainingToProtectionExp:
-            decision.remainingToProtectionExp ?? summarizedGuard.remainingToProtectionExp,
-          reasonText: decision.blocked
-            ? `经验保护（${thresholdLabel}）：${iface} 预测经验上界 ${estimate.maxExp ?? "未知"}，距保护线 ${decision.remainingToProtectionExp ?? summarizedGuard.remainingToProtectionExp ?? "未知"}，已跳过当前有经验动作，无经验动作继续`
-            : `经验保护（${thresholdLabel}）：${iface} 预测经验上界 ${estimate.maxExp}，距保护线 ${decision.remainingToProtectionExp ?? summarizedGuard.remainingToProtectionExp ?? "未知"}，经验空间充足`,
-        };
-        if (decision.blocked) {
-          emitSettlementAudit(buildExperienceSettlementAudit({
-            cycle: options.cycle ?? null,
-            requestId: nextRequestId(),
-            iface,
-            settlementKind: classification.kind,
-            estimate,
-            evidence: parseExperienceSettlementEvidence(
-              syncRef.current,
-              null,
-            ),
-            experienceSource: "blocked-before-request",
-            conflict: false,
-            conflictReason: null,
-          }));
-          logExperienceGuardActionSkip({
-            cycle: options.cycle ?? null,
-            action: options.action || "reward-action",
-            iface,
-            experienceGuard: guard,
-          });
-          throw new ExperienceActionBlockedError(guard);
-        }
-
-        return requestAndMerge(iface, arg, token, classification, estimate);
-      });
-    },
-    close() {
-      return ws.close?.();
-    },
-  };
+  return createExperienceCommandClient(ws, gsToken, syncRef, options, {
+    DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
+    ExperienceActionBlockedError,
+    ExperienceGuardStopError,
+    buildExperienceSettlementAudit,
+    classifyAutomationExperienceInterface,
+    estimateExperienceAction,
+    evaluateExperienceAction,
+    formatExperienceGuardThresholdPercent,
+    getExperienceGuardThresholdPercent,
+    isAuthorizedTeamColdStartRequest,
+    isValidExperienceGuardThresholdPercent,
+    loadExperienceSettlementConfig,
+    logExperienceGuardActionSkip,
+    mergeLandSync,
+    parseExperienceSettlementEvidence,
+    refreshExperienceGuardSync,
+    summarizeAccountLevel,
+    summarizeExperienceGuard,
+    washResponse,
+  });
 }
-
 function getStructuredRequestError(err) {
   if (err?.errMsg && typeof err.errMsg === "object") return err.errMsg;
   const message = err?.message || String(err || "");
@@ -2019,8 +1707,16 @@ function getStructuredRequestError(err) {
 }
 
 function isItemShortageError(err, itemId) {
+  const shortage = getItemShortageError(err);
+  return shortage?.itemId === Number(itemId);
+}
+
+function getItemShortageError(err) {
   const payload = getStructuredRequestError(err);
-  return Number(payload?.code) === 301 && Number(payload?.param?.iid) === Number(itemId);
+  const code = Number(payload?.code);
+  const itemId = Number(payload?.param?.iid);
+  if (code !== 301 || !Number.isFinite(itemId) || itemId <= 0) return null;
+  return { code, itemId };
 }
 
 function setLocalBagItemCount(syncValue, itemId, count) {
@@ -2550,18 +2246,6 @@ function sortUncultivatedFlowerInventory(rows) {
   });
 }
 
-function formatMaturitySeconds(seconds) {
-  if (seconds == null || !Number.isFinite(Number(seconds))) return "-";
-  return formatDuration(Number(seconds) * 1000);
-}
-
-function formatPlainSeconds(seconds) {
-  if (seconds == null || !Number.isFinite(Number(seconds))) return "-";
-  const value = Number(seconds);
-  if (value <= 0) return "0秒";
-  return formatDuration(value * 1000);
-}
-
 function isSummaryOnlyLog() {
   return process.env.SUMMARY_ONLY === "1";
 }
@@ -2592,21 +2276,8 @@ function compactFlowerOrderStatus(order) {
       missing: item.missing,
       enough: item.enough,
     })),
-  };
-}
-
-function decorateWaterDropStatus(status) {
-  const nextRestoreText = status.nextRestoreInSeconds == null
-    ? status.count >= status.displayLimit ? "已达自然恢复上限" : "无恢复倒计时"
-    : formatPlainSeconds(status.nextRestoreInSeconds);
-  return {
-    ...status,
-    restoreIntervalText: formatPlainSeconds(status.restoreIntervalSeconds),
-    restoreStartText: formatDateTime(status.restoreStartMs),
-    nextRestoreAtText: formatDateTime(status.nextRestoreAtMs),
-    nextRestoreText,
-    formulaText: `基数 ${status.baseCount} + 自然恢复 ${status.restoredCount} / 上限 ${status.displayLimit}`,
-    displayText: `${status.count}/${status.displayLimit}`,
+    serverConfirmedOutOfStock: order.serverConfirmedOutOfStock === true,
+    stockRejection: order.stockRejection || null,
   };
 }
 
@@ -2683,49 +2354,6 @@ function logPlantSelectionParsed(syncValue, context = {}) {
   });
 }
 
-function writeOrderStatusDocument(orderStatus) {
-  const outDir = process.env.STATUS_DOC_DIR || "outputs";
-  fs.mkdirSync(outDir, { recursive: true });
-  const jsonPath = process.env.ORDER_STATUS_JSON_PATH || `${outDir}/order-status.json`;
-  const specialOrderActions = getAutoSubmitOrderActions(orderStatus);
-  const customerOrderActions = getAutoSubmitCustomerOrderActions(orderStatus.customer);
-  const decoratedCustomerOrderActions = customerOrderActions.map((action) => ({
-    ...action,
-    ...describeCustomerOrderAction(action),
-  }));
-  const palaceOrderActions = getAutoSubmitPalaceOrderActions(orderStatus.palace);
-  const payload = {
-    updatedAt: formatDateTime(new Date()),
-    runHistory,
-    mapping: {
-      satin: "orderFlowerTot.orderFlower.orderSatin",
-      decorate: "orderFlowerTot.orderFlower.orderDecorate",
-      customer: "orderCustomerTot.orderCustomer.orderMap",
-      palace: "orderPalaceTot.orderPalace",
-    },
-    autoSubmitRule: "satin/decorate completion count uses home-popup cntMap first and business-statistics fallback; submit only when canFinish=true, isVideo=false, and this cycle will not advance resident board total to 50/100",
-    customerOrderRule: "submit stocked customer orders regardless of double gold; make missing flower art first and wait for the next refreshed cycle before submitting; temporary out of stock keeps the existing flower activation and stock rules",
-    palaceOrderRule: "submit palace order only while double gold has at least one minute left and the required flower stock is enough",
-    pendingAutoSubmitActions: specialOrderActions,
-    pendingCustomerOrderActions: decoratedCustomerOrderActions,
-    pendingPalaceOrderActions: palaceOrderActions,
-    ...orderStatus,
-  };
-  const [writeResult] = writeStatusArtifacts([
-    { path: jsonPath, content: `${JSON.stringify(payload, null, 2)}\n` },
-  ]);
-  if (!writeResult.ok) {
-    console.warn(JSON.stringify({
-      step: "orderStatusDocumentWriteError",
-      path: writeResult.path,
-      attempts: writeResult.attempts,
-      errorCode: writeResult.errorCode,
-      message: writeResult.errorMessage,
-    }));
-  }
-  console.log(JSON.stringify({ step: "orderStatusDocumentUpdated", jsonPath }));
-}
-
 function logOrderStatusParsed(syncValue, context = {}) {
   const flowerNames = loadFlowerNameMap();
   const flowerOrderStatus = summarizeOrderFlowerStatus(syncValue, {
@@ -2782,7 +2410,11 @@ function logOrderStatusParsed(syncValue, context = {}) {
       doubleGoldReason: palaceStatus.doubleGoldGate?.reasonText ?? null,
     },
   });
-  writeOrderStatusDocument(orderStatus);
+  writeOrderStatusDocument(orderStatus, {
+    fsModule: fs,
+    runHistory,
+    writeStatusArtifacts,
+  });
   return orderStatus;
 }
 
@@ -2793,6 +2425,56 @@ async function refreshSpecialOrders(ws, gsToken, syncValue, label = "orderFlower
   const next = orderRsp.value ? mergeLandSync(syncValue, orderRsp.value) : syncValue;
   console.log(JSON.stringify({ step: label, iface: "gs.orderFlower.enter", dsName: orderRsp.dsName, err: null }));
   return next;
+}
+
+async function refreshSpecialOrderStockTruth(
+  ws,
+  gsToken,
+  syncValue,
+  recordCycleError = null,
+) {
+  let next = syncValue;
+  const refreshErrors = [];
+  const steps = [
+    {
+      errorStep: "specialOrderStockLazySyncError",
+      run: () => refreshLazySync(
+        ws,
+        gsToken,
+        next,
+        "specialOrderStockLazySyncAfterRejected",
+      ),
+    },
+    {
+      errorStep: "specialOrderStockOrderRefreshError",
+      run: () => refreshSpecialOrders(
+        ws,
+        gsToken,
+        next,
+        "specialOrderStockRefreshAfterRejected",
+      ),
+    },
+  ];
+  for (const step of steps) {
+    try {
+      next = await step.run();
+    } catch (error) {
+      if (
+        isSessionExpiredError(error)
+        || isWsRequestTimeoutError(error)
+        || isExperienceGuardError(error)
+        || isUserStoppedError(error)
+      ) {
+        throw error;
+      }
+      refreshErrors.push(error?.message || String(error));
+      recordCycleError?.(step.errorStep, error);
+    }
+  }
+  return {
+    syncValue: next,
+    refreshError: refreshErrors.length ? refreshErrors.join("; ") : null,
+  };
 }
 
 async function refreshLazySync(ws, gsToken, syncValue, label = "lazySyncRefresh", options = {}) {
@@ -2940,12 +2622,85 @@ function getWaterwheelInventorySyncPollConfig() {
   };
 }
 
-function summarizeCurrentWaterwheel(syncValue, plantWaterRefill = getPlantWaterRefillContext(syncValue)) {
+function summarizeCurrentWaterwheel(
+  syncValue,
+  plantWaterRefill = getPlantWaterRefillContext(syncValue),
+  automationSetting = getWaterwheelAutomationSetting(),
+) {
   return summarizeWaterwheelStatus(syncValue, {
     nowMs: Date.now(),
     waterDropThreshold: plantWaterRefill?.threshold ?? getPlantWaterRefillThreshold(),
     plantWaterRefill,
+    autoReceiveEnabled: automationSetting.effectiveAutoReceiveEnabled,
+    autoReceiveDisabledReason: automationSetting.reason,
+    autoReceiveDisabledReasonText: automationSetting.reasonText,
+    skipVideoBuckets: automationSetting.configuredSkipVideoBucketsEnabled,
   });
+}
+
+function createAutomationAccountCommandGateway(
+  transport,
+  gsToken,
+  syncValue,
+  options = {},
+) {
+  const syncRef = { current: syncValue };
+  const experienceLevelGuard = createAutomationExperienceLevelGuard(options);
+  const profileId = String(options.profileId || process.env.PROFILE_ID || "default");
+  const contextRef = {
+    ...options,
+    profileId,
+    experienceLevelGuard,
+  };
+  return createAccountCommandGateway({
+    transport,
+    token: gsToken,
+    syncRef,
+    contextRef,
+    createExperienceClient: (
+      safeTransport,
+      defaultToken,
+      sharedSyncRef,
+      sharedContextRef,
+    ) => createExperienceGuardedWs(
+      safeTransport,
+      defaultToken,
+      sharedSyncRef,
+      sharedContextRef,
+    ),
+    runAtRequestBoundary: runAtAutomationRequestBoundary,
+  });
+}
+
+function createAutomationExperienceLevelGuard(options = {}) {
+  const profileId = String(options.profileId || process.env.PROFILE_ID || "default");
+  const experienceGuardStatePath = resolveExperienceGuardStatePath({
+    statePath: options.experienceGuardStatePath || process.env.EXPERIENCE_GUARD_STATE_PATH,
+    settingsPath: options.profileSettingsPath || process.env.PROFILE_SETTINGS_PATH,
+    profileId,
+  });
+  const experienceLevelGuard = options.experienceLevelGuard
+    || (experienceGuardStatePath
+      ? createPersistentExperienceLevelGuard({
+          profileId,
+          statePath: experienceGuardStatePath,
+          requireIdentity: true,
+          rearmPath:
+            options.experienceGuardRearmPath
+            || process.env.EXPERIENCE_GUARD_REARM_PATH,
+        })
+      : null);
+  return experienceLevelGuard;
+}
+
+function mergeAccountGatewaySync(syncValue, gatewaySyncValue) {
+  const next = mergeExperienceSync(syncValue, gatewaySyncValue);
+  return gatewaySyncValue?.$experienceGuardState
+    ? {
+        ...next,
+        $experienceGuardState: gatewaySyncValue.$experienceGuardState,
+      }
+    : next;
 }
 
 async function refreshWaterwheelState(ws, gsToken, syncValue, label = "waterwheelEnter", options = {}) {
@@ -3214,14 +2969,28 @@ function getFreeWaterReceiveSyncState(beforeStatus, afterStatus, planned) {
 }
 
 async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
-  if (process.env.AUTO_HANDLE_WATERWHEEL === "0") {
-    console.log(JSON.stringify({ step: "waterwheelReceiveSkip", cycle, reason: "disabled" }));
+  let automationSetting = getWaterwheelAutomationSetting();
+  if (!automationSetting.effectiveAutoReceiveEnabled) {
+    console.log(JSON.stringify({
+      step: "waterwheelReceiveSkip",
+      cycle,
+      configuredAutoReceiveEnabled: automationSetting.configuredAutoReceiveEnabled,
+      effectiveAutoReceiveEnabled: automationSetting.effectiveAutoReceiveEnabled,
+      configuredSkipVideoBucketsEnabled: automationSetting.configuredSkipVideoBucketsEnabled,
+      effectiveSkipVideoBucketsEnabled: automationSetting.effectiveSkipVideoBucketsEnabled,
+      source: automationSetting.source,
+      reason: automationSetting.reason,
+      reasonText: automationSetting.reasonText,
+    }));
     return {
       syncValue,
       actionCount: 0,
       receivedCount: 0,
+      normalReceivedCount: 0,
+      videoBaseReceivedCount: 0,
       actions: [],
-      status: summarizeCurrentWaterwheel(syncValue),
+      status: summarizeCurrentWaterwheel(syncValue, undefined, automationSetting),
+      automationSetting,
       waterDecision: buildWaterDecision(getPlantWaterRefillContext(syncValue)),
     };
   }
@@ -3229,7 +2998,7 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
   let next = syncValue;
   let plantWaterRefill = getPlantWaterRefillContext(next);
   if (!plantWaterRefill.needsPlanting) {
-    const status = summarizeCurrentWaterwheel(next, plantWaterRefill);
+    const status = summarizeCurrentWaterwheel(next, plantWaterRefill, automationSetting);
     logWaterEnoughNoReceive("waterwheel", cycle, status, plantWaterRefill);
     console.log(JSON.stringify({
       step: "waterwheelReceiveSkip",
@@ -3248,6 +3017,8 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
       syncValue: next,
       actionCount: 0,
       receivedCount: 0,
+      normalReceivedCount: 0,
+      videoBaseReceivedCount: 0,
       actions: [],
       status,
       waterDecision: buildWaterDecision(plantWaterRefill),
@@ -3268,7 +3039,7 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
     plantWaterRefill = refreshed.plantWaterRefill;
   }
   if (plantWaterRefill.waterDropTrust !== "authoritative") {
-    const status = summarizeCurrentWaterwheel(next, plantWaterRefill);
+    const status = summarizeCurrentWaterwheel(next, plantWaterRefill, automationSetting);
     const reason = "waiting-authoritative-water-drop-before-refill";
     const reasonText = "waiting authoritative water drop before waterwheel refill";
     logWaterRefillSkip("waterwheel", cycle, reason, reasonText, plantWaterRefill, status);
@@ -3276,6 +3047,8 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
       syncValue: next,
       actionCount: 0,
       receivedCount: 0,
+      normalReceivedCount: 0,
+      videoBaseReceivedCount: 0,
       actions: [],
       status,
       blockedReason: reason,
@@ -3285,7 +3058,7 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
   }
 
   if (isPlantWaterEnoughForRefill(plantWaterRefill)) {
-    const status = summarizeCurrentWaterwheel(next, plantWaterRefill);
+    const status = summarizeCurrentWaterwheel(next, plantWaterRefill, automationSetting);
     logWaterEnoughNoReceive("waterwheel", cycle, status, plantWaterRefill);
     console.log(JSON.stringify({
       step: "waterwheelReceiveSkip",
@@ -3304,6 +3077,8 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
       syncValue: next,
       actionCount: 0,
       receivedCount: 0,
+      normalReceivedCount: 0,
+      videoBaseReceivedCount: 0,
       actions: [],
       status,
       waterDecision: buildWaterDecision(plantWaterRefill),
@@ -3313,7 +3088,7 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
   const maxReceives = getWaterwheelMaxReceivesPerCycle();
   next = await refreshWaterwheelState(ws, gsToken, next, "waterwheelEnterBeforeReceive", { plantWaterRefill });
   plantWaterRefill = getPlantWaterRefillContext(next);
-  let status = summarizeCurrentWaterwheel(next, plantWaterRefill);
+  let status = summarizeCurrentWaterwheel(next, plantWaterRefill, automationSetting);
   const actions = [];
   const localItemDeltaPatches = [];
   if (isPlantWaterEnoughForRefill(plantWaterRefill)) {
@@ -3331,6 +3106,8 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
       syncValue: next,
       actionCount: 0,
       receivedCount: 0,
+      normalReceivedCount: 0,
+      videoBaseReceivedCount: 0,
       actions,
       status,
       waterDecision: buildWaterDecision(plantWaterRefill),
@@ -3338,8 +3115,9 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
   }
 
   while (actions.filter((action) => !action.failed).length < maxReceives) {
+    automationSetting = getWaterwheelAutomationSetting();
     plantWaterRefill = getPlantWaterRefillContext(next);
-    status = summarizeCurrentWaterwheel(next, plantWaterRefill);
+    status = summarizeCurrentWaterwheel(next, plantWaterRefill, automationSetting);
     if (isPlantWaterEnoughForRefill(plantWaterRefill)) {
       logWaterEnoughNoReceive("waterwheel", cycle, status, plantWaterRefill);
       console.log(JSON.stringify({
@@ -3362,9 +3140,53 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
       beforeRemainingBucketCount: status.remainingBucketCount,
       nextBucketWasVideo: status.nextBucketIsVideo,
     };
+    let failureStage = planned.type === "receiveWaterwheelVideoBucketBase"
+      ? "skip-video-requirement"
+      : "receive-bucket";
 
     try {
-      const beforeStatus = status;
+      let beforeStatus = status;
+      if (planned.type === "receiveWaterwheelVideoBucketBase") {
+        const skip = await requestSync(
+          ws,
+          gsToken,
+          WATERWHEEL_IFACES.skip,
+          {},
+          "Waterwheel video bucket skip failed",
+        );
+        next = skip.value ? mergeLandSync(next, skip.value) : next;
+        plantWaterRefill = getPlantWaterRefillContext(next);
+        automationSetting = getWaterwheelAutomationSetting();
+        beforeStatus = summarizeCurrentWaterwheel(next, plantWaterRefill, automationSetting);
+        action.skipApplied = true;
+        action.skipDsName = skip.dsName;
+        console.log(JSON.stringify({
+          step: "waterwheelVideoBucketSkip",
+          cycle,
+          bucketNo: planned.nextBucketNo,
+          iface: WATERWHEEL_IFACES.skip,
+          dsName: skip.dsName,
+          err: null,
+        }));
+        failureStage = "receive-base-reward";
+        if (!automationSetting.effectiveAutoReceiveEnabled) {
+          action.stoppedReason = automationSetting.reason;
+          action.stoppedReasonText = automationSetting.reasonText;
+          action.stoppedStage = "receive-base-reward";
+          actions.push(action);
+          status = beforeStatus;
+          console.log(JSON.stringify({
+            step: "waterwheelReceiveStop",
+            cycle,
+            bucketNo: planned.nextBucketNo,
+            reason: action.stoppedReason,
+            reasonText: action.stoppedReasonText,
+            stoppedStage: action.stoppedStage,
+            skipApplied: true,
+          }));
+          break;
+        }
+      }
       const recv = await requestSync(ws, gsToken, WATERWHEEL_IFACES.recv, {}, "Waterwheel receive failed");
       next = recv.value ? mergeLandSync(next, recv.value) : next;
       next = invalidateWaterDropAuthorityAfterWaterSourceDelta(
@@ -3373,7 +3195,7 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
         "waterwheelReceive",
       );
       plantWaterRefill = getPlantWaterRefillContext(next);
-      let afterStatus = summarizeCurrentWaterwheel(next, plantWaterRefill);
+      let afterStatus = summarizeCurrentWaterwheel(next, plantWaterRefill, automationSetting);
       let syncState = getWaterwheelReceiveSyncState(beforeStatus, afterStatus);
       if (syncState === "pending-water-sync") {
         const waited = await waitForWaterwheelReceiveSync(
@@ -3423,7 +3245,7 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
         plantWaterRefill = getPlantWaterRefillContext(next);
         postReceiveAuthority = getWaterDropAuthority(next);
       }
-      afterStatus = summarizeCurrentWaterwheel(next, plantWaterRefill);
+      afterStatus = summarizeCurrentWaterwheel(next, plantWaterRefill, automationSetting);
       syncState = getWaterwheelReceiveSyncState(beforeStatus, afterStatus);
       if (!isUsablePostRefillWaterDropAuthority(postReceiveAuthority)) {
         const reason = "waiting-authoritative-water-drop-after-refill";
@@ -3523,12 +3345,14 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
     } catch (err) {
       if (isSessionExpiredError(err) || isWsRequestTimeoutError(err)) throw err;
       action.failed = true;
+      action.failureStage = failureStage;
       action.message = err.message;
       actions.push(action);
       console.log(JSON.stringify({
         step: "waterwheelReceiveError",
         cycle,
         bucketNo: planned.nextBucketNo,
+        failureStage,
         message: err.message,
       }));
       break;
@@ -3560,6 +3384,12 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle) {
     syncValue: next,
     actionCount: actions.length,
     receivedCount: receivedActions.length,
+    normalReceivedCount: receivedActions.filter(
+      (action) => action.type === "recvWaterwheelBucket",
+    ).length,
+    videoBaseReceivedCount: receivedActions.filter(
+      (action) => action.type === "receiveWaterwheelVideoBucketBase",
+    ).length,
     actions,
     localItemDeltaPatches,
     status,
@@ -5105,7 +4935,13 @@ async function autoHarvestFmlLand(ws, gsToken, syncValue, cycle) {
 
 async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options = {}) {
   await throwIfAutomationStopped(options);
-  ws = createStopGuardedWs(ws, options);
+  if (!isAccountCommandGateway(ws)) {
+    ws = createAutomationAccountCommandGateway(ws, gsToken, syncValue, options);
+  }
+  ws.observeSync(syncValue, {
+    ...options,
+    cycle: options.cycle ?? null,
+  });
   let next = syncValue;
   const nowFn = options.nowFn || Date.now;
   const waitFn = options.waitFn || wait;
@@ -5115,24 +4951,70 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
   const growthHandler = options.growthHandler || handleTimeCriticalGrowth;
   const customerOrderRefresher = options.customerOrderRefresher || refreshCustomerOrders;
   const statusRefreshIntervalMs = options.statusRefreshIntervalMs ?? getStatusRefreshIntervalMs();
+  const authoritativeSnapshotIntervalMs = options.authoritativeSnapshotIntervalMs
+    ?? (options.statusRefreshIntervalMs != null
+      ? options.statusRefreshIntervalMs
+      : getAccountSnapshotIntervalMs());
   const assetSyncIntervalMs = options.assetSyncIntervalMs ?? getAssetSyncIntervalMs();
   const customerOrderRetryIntervalMs = getCustomerOrderGenerationDuringWaitRetryIntervalMs();
-  const endMs = nowFn() + Math.max(0, totalMs);
-  let nextStatusRefreshAtMs = statusRefreshIntervalMs > 0 ? nowFn() + statusRefreshIntervalMs : Infinity;
-  let nextAssetSyncAtMs = assetSyncIntervalMs > 0 ? nowFn() + assetSyncIntervalMs : Infinity;
+  const scheduler = options.accountScheduler || createAccountScheduler({
+    accountId: process.env.PROFILE_ID || null,
+    nowFn,
+  });
+  const startMs = nowFn();
+  const endMs = startMs + Math.max(0, totalMs);
+  if (statusRefreshIntervalMs > 0 && !scheduler.hasModule("statusArtifact")) {
+    scheduler.defer("statusArtifact", statusRefreshIntervalMs, {
+      nowMs: startMs,
+      intervalMs: statusRefreshIntervalMs,
+    });
+  }
+  if (authoritativeSnapshotIntervalMs > 0 && !scheduler.hasModule("authoritativeSnapshot")) {
+    scheduler.defer("authoritativeSnapshot", authoritativeSnapshotIntervalMs, {
+      nowMs: startMs,
+      intervalMs: authoritativeSnapshotIntervalMs,
+    });
+  }
+  if (assetSyncIntervalMs > 0 && !scheduler.hasModule("assetSync")) {
+    scheduler.defer("assetSync", assetSyncIntervalMs, {
+      nowMs: startMs,
+      intervalMs: assetSyncIntervalMs,
+    });
+  }
+  const onlineHeartTickIntervalMs = getOnlineHeartTickIntervalMs();
+  if (!scheduler.hasModule("onlineHeartbeat")) {
+    scheduler.defer("onlineHeartbeat", 0, {
+      nowMs: startMs,
+      intervalMs: onlineHeartTickIntervalMs,
+    });
+  }
   let lastCustomerOrderGenerationAttemptAtMs = 0;
   while (nowFn() < endMs) {
     await throwIfAutomationStopped(options);
     const nowMs = nowFn();
-    const intervalMs = getOnlineHeartTickIntervalMs();
-    const dueInMs = lastOnlineHeartTickAttemptAtMs
-      ? Math.max(0, intervalMs - (nowMs - lastOnlineHeartTickAttemptAtMs))
-      : 0;
     const remainingMs = Math.max(0, endMs - nowMs);
-    const statusDueInMs = statusRefreshIntervalMs > 0 ? Math.max(0, nextStatusRefreshAtMs - nowMs) : Infinity;
-    const assetSyncDueInMs = assetSyncIntervalMs > 0 ? Math.max(0, nextAssetSyncAtMs - nowMs) : Infinity;
+    const heartDueInMs = scheduler.dueInMs("onlineHeartbeat", {
+      intervalMs: onlineHeartTickIntervalMs,
+      nowMs,
+    });
+    const statusDueInMs = statusRefreshIntervalMs > 0
+      ? scheduler.dueInMs("statusArtifact", { intervalMs: statusRefreshIntervalMs, nowMs })
+      : Infinity;
+    const authorityDueInMs = authoritativeSnapshotIntervalMs > 0
+      ? scheduler.dueInMs("authoritativeSnapshot", { intervalMs: authoritativeSnapshotIntervalMs, nowMs })
+      : Infinity;
+    const assetSyncDueInMs = assetSyncIntervalMs > 0
+      ? scheduler.dueInMs("assetSync", { intervalMs: assetSyncIntervalMs, nowMs })
+      : Infinity;
     const customerOrderDueInMs = getCustomerOrderGenerationDuringWaitDueInMs(next, nowMs, lastCustomerOrderGenerationAttemptAtMs, customerOrderRetryIntervalMs);
-    const waitMs = Math.min(remainingMs, dueInMs, statusDueInMs, assetSyncDueInMs, customerOrderDueInMs);
+    const waitMs = Math.min(
+      remainingMs,
+      heartDueInMs,
+      statusDueInMs,
+      authorityDueInMs,
+      assetSyncDueInMs,
+      customerOrderDueInMs,
+    );
     if (waitMs > 0 || remainingMs <= 0) {
       await waitForAutomationDelay(waitMs, {
         ...options,
@@ -5144,12 +5026,19 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
     const afterWaitMs = nowFn();
     if (afterWaitMs >= endMs) break;
 
-    const heartIntervalMs = getOnlineHeartTickIntervalMs();
-    const heartDueInMs = lastOnlineHeartTickAttemptAtMs
-      ? Math.max(0, heartIntervalMs - (afterWaitMs - lastOnlineHeartTickAttemptAtMs))
-      : 0;
-    if (heartDueInMs <= 0) {
-      next = await refreshOnlineState(ws, gsToken, next, "loopHeartTick", { nowMs: afterWaitMs });
+    if (scheduler.isDue("onlineHeartbeat", {
+      intervalMs: onlineHeartTickIntervalMs,
+      nowMs: afterWaitMs,
+    })) {
+      const heart = await scheduler.runDue("onlineHeartbeat", {
+        intervalMs: onlineHeartTickIntervalMs,
+        nowMs: afterWaitMs,
+        task: () => refreshOnlineState(ws, gsToken, next, "loopHeartTick", {
+          nowMs: afterWaitMs,
+          force: true,
+        }),
+      });
+      if (heart.ran) next = heart.value;
     }
 
     if (shouldGenerateCustomerOrdersDuringWait(next, afterWaitMs, lastCustomerOrderGenerationAttemptAtMs, customerOrderRetryIntervalMs)) {
@@ -5166,35 +5055,106 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
       }
     }
 
-    if (assetSyncIntervalMs > 0 && afterWaitMs >= nextAssetSyncAtMs) {
+    let authoritativeSnapshotRan = false;
+    if (
+      authoritativeSnapshotIntervalMs > 0
+      && scheduler.isDue("authoritativeSnapshot", {
+        intervalMs: authoritativeSnapshotIntervalMs,
+        nowMs: afterWaitMs,
+      })
+    ) {
       try {
-        next = await assetSyncRefresher(ws, gsToken, next, "assetSync");
+        next = await scheduler.getAuthoritativeSnapshot({
+          currentValue: next,
+          intervalMs: authoritativeSnapshotIntervalMs,
+          nowMs: afterWaitMs,
+          refresher: (current) => statusRefresher(
+            ws,
+            gsToken,
+            current,
+            "loopAuthoritativeSnapshot",
+          ),
+        });
+        authoritativeSnapshotRan = true;
+        ws.observeSync(next, { cycle: options.cycle ?? null });
+        const growth = await growthHandler(
+          ws,
+          gsToken,
+          next,
+          "loopTimeCriticalGrowth",
+        );
+        next = mergeAccountGatewaySync(growth.syncValue, ws.getSyncValue());
       } catch (err) {
-        if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isUserStoppedError(err)) throw err;
+        rethrowGlobalAutomationError(err);
+        const summary = {
+          ...(options.summary || {}),
+          accountScheduler: scheduler.snapshot(),
+          loopError: err.message,
+          loopErrorAt: formatDateTime(new Date(afterWaitMs)),
+        };
         console.log(JSON.stringify({
-          step: "assetSyncError",
+          step: "loopStatusRefreshError",
           cycle: options.cycle ?? null,
           message: err.message,
         }));
-      } finally {
-        while (nextAssetSyncAtMs <= afterWaitMs) {
-          nextAssetSyncAtMs += assetSyncIntervalMs;
+        statusWriter(next, {
+          step: "loopStatusRefreshError",
+          cycle: options.cycle ?? null,
+          summary,
+          log: false,
+        });
+      }
+    }
+
+    if (
+      assetSyncIntervalMs > 0
+      && scheduler.isDue("assetSync", { intervalMs: assetSyncIntervalMs, nowMs: afterWaitMs })
+    ) {
+      if (authoritativeSnapshotRan) {
+        scheduler.markRun("assetSync", {
+          atMs: afterWaitMs,
+          intervalMs: assetSyncIntervalMs,
+        });
+      } else {
+        try {
+          const assetSync = await scheduler.runDue("assetSync", {
+            intervalMs: assetSyncIntervalMs,
+            nowMs: afterWaitMs,
+            task: () => assetSyncRefresher(ws, gsToken, next, "assetSync"),
+          });
+          if (assetSync.ran) next = assetSync.value;
+        } catch (err) {
+          if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isUserStoppedError(err)) throw err;
+          console.log(JSON.stringify({
+            step: "assetSyncError",
+            cycle: options.cycle ?? null,
+            message: err.message,
+          }));
         }
       }
     }
 
-    if (statusRefreshIntervalMs > 0 && afterWaitMs >= nextStatusRefreshAtMs) {
+    if (
+      statusRefreshIntervalMs > 0
+      && scheduler.isDue("statusArtifact", {
+        intervalMs: statusRefreshIntervalMs,
+        nowMs: afterWaitMs,
+      })
+    ) {
       try {
-        next = await statusRefresher(ws, gsToken, next, "loopStatusRefresh");
-        next = await refreshExperienceGuardSync(ws, gsToken, next, "experienceGuardRefreshDuringWait", options.cycle ?? null);
-        const growth = await growthHandler(ws, gsToken, next, "loopTimeCriticalGrowth");
-        next = growth.syncValue;
-        statusWriter(next, {
-          step: "loopStatusRefresh",
-          cycle: options.cycle ?? null,
-          statusMode: "loop-refresh",
-          summary: options.summary || {},
-          log: false,
+        await scheduler.runDue("statusArtifact", {
+          intervalMs: statusRefreshIntervalMs,
+          nowMs: afterWaitMs,
+          task: async () => statusWriter(next, {
+            step: authoritativeSnapshotRan ? "loopStatusRefresh" : "loopStatusProjection",
+            cycle: options.cycle ?? null,
+            statusMode: authoritativeSnapshotRan ? "loop-refresh" : "loop-cached",
+            summary: {
+              ...(options.summary || {}),
+              accountScheduler: scheduler.snapshot(),
+            },
+            log: false,
+          }),
         });
       } catch (err) {
         rethrowGlobalAutomationError(err);
@@ -5214,13 +5174,10 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
           summary,
           log: false,
         });
-      } finally {
-        while (nextStatusRefreshAtMs <= afterWaitMs) {
-          nextStatusRefreshAtMs += statusRefreshIntervalMs;
-        }
       }
     }
   }
+  ws.observeSync(next, { cycle: options.cycle ?? null });
   return next;
 }
 
@@ -6282,7 +6239,56 @@ async function autoSubmitSpecialOrders(
       }
       if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
       if (isExperienceActionBlockedError(err)) break;
-      const failedAction = { ...action, error: err.message };
+      let failedAction = { ...action, error: err.message };
+      const shortage = getItemShortageError(err);
+      if (shortage) {
+        const marked = markSpecialOrderStockRejection(
+          next,
+          action.kind,
+          shortage.itemId,
+          { code: shortage.code },
+        );
+        if (marked !== next) {
+          next = marked;
+          const refreshed = await refreshSpecialOrderStockTruth(
+            ws,
+            gsToken,
+            next,
+            recordCycleError,
+          );
+          next = refreshed.syncValue;
+          const rejectedStatus = summarizeOrderFlowerStatus(next, {
+            nameMap: loadFlowerNameMap(),
+            teamOrderCapability: teamOrderRuntime?.capability(next) || teamOrderCapability,
+          })[action.kind];
+          failedAction = {
+            ...failedAction,
+            stockRejection: rejectedStatus?.stockRejection || {
+              code: shortage.code,
+              itemId: shortage.itemId,
+            },
+          };
+          console.log(JSON.stringify({
+            step: "specialOrderStockRejected",
+            cycle,
+            kind: action.kind,
+            iface: action.iface,
+            code: shortage.code,
+            itemId: shortage.itemId,
+            status: rejectedStatus?.status || null,
+            statusText: rejectedStatus?.statusText || null,
+            canFinish: rejectedStatus?.canFinish === true,
+            stockRejection: rejectedStatus?.stockRejection || null,
+            refreshError: refreshed.refreshError,
+          }));
+          orderStatus = logOrderStatusParsed(next, {
+            cycle,
+            mode: process.env.ACTION || "once",
+            phase: "afterStockRejection",
+            teamOrderCapability: teamOrderRuntime?.capability(next) || teamOrderCapability,
+          });
+        }
+      }
       failedActions.push(failedAction);
       console.log(JSON.stringify({
         step: "specialOrderSubmitFailed",
@@ -8547,8 +8553,16 @@ async function harvestMatureLands(ws, gsToken, syncValue) {
 
   let next = syncValue;
   let harvestedCount = 0;
+  let experienceBlocked = false;
   for (const landId of matureLandIds) {
-    const raw = await ws.request("gs.usrLand.harvest", { landId }, gsToken);
+    let raw;
+    try {
+      raw = await ws.request("gs.usrLand.harvest", { landId }, gsToken);
+    } catch (err) {
+      if (!isExperienceActionBlockedError(err)) throw err;
+      experienceBlocked = true;
+      break;
+    }
     const rsp = washResponse(raw);
     if (rsp.errMsg) {
       console.log(JSON.stringify({ step: "harvestMatureLandError", landId, err: rsp.errMsg }));
@@ -8557,38 +8571,111 @@ async function harvestMatureLands(ws, gsToken, syncValue) {
     harvestedCount++;
     next = mergeLandSync(next, rsp.value);
   }
-  console.log(JSON.stringify({ step: "harvestMature", requestedCount: matureLandIds.length, harvestedCount }));
+  console.log(JSON.stringify({
+    step: "harvestMature",
+    requestedCount: matureLandIds.length,
+    harvestedCount,
+    experienceBlocked,
+  }));
   return { syncValue: next, harvestedCount };
 }
 
 async function autoUpgradeFlowers(ws, gsToken, syncValue, options = {}) {
   const cycle = options.cycle;
+  const moduleHealth = options.moduleHealth || activeAutomationModuleHealth;
+  const rejectionBackoffMs = Math.max(
+    0,
+    Number(options.rejectionBackoffMs ?? process.env.FLOWER_UPGRADE_REJECTION_BACKOFF_MS ?? 5 * 60 * 1000) || 0,
+  );
   if (process.env.AUTO_HANDLE_FLOWER_UPGRADE === "0") {
     console.log(JSON.stringify({ step: "flowerUpgradeSkip", cycle, reason: "disabled" }));
-    return { syncValue, upgradedCount: 0, actions: [] };
+    return { syncValue, upgradedCount: 0, failedCount: 0, skippedBackoffCount: 0, actions: [], failedActions: [] };
   }
   const flowerLevelConfig = options.flowerLevelConfig || loadFlowerLevelConfig();
   let next = syncValue;
   let upgradedCount = 0;
   const actions = [];
+  const failedActions = [];
+  let skippedBackoffCount = 0;
   const attemptedFlowerIds = new Set();
   while (true) {
     const candidates = getFlowerUpgradeCandidates(next, flowerLevelConfig);
     const candidate = candidates.find((item) => !attemptedFlowerIds.has(item.flowerId));
     if (!candidate) break;
     attemptedFlowerIds.add(candidate.flowerId);
+    const fingerprint = getFlowerUpgradeFingerprint(next, candidate);
+    const gate = moduleHealth?.canAttempt?.("flowerUpgrade", fingerprint);
+    if (gate && !gate.allowed) {
+      skippedBackoffCount += 1;
+      console.log(JSON.stringify({
+        step: "flowerUpgradeBackoffSkip",
+        cycle,
+        flowerId: candidate.flowerId,
+        lvl: candidate.lvl,
+        nextRetryAt: gate.nextRetryAt,
+      }));
+      continue;
+    }
+    moduleHealth?.begin?.("flowerUpgrade", { cycle });
     const rawRsp = await ws.request("gs.cultivate.upgrade", { flowerId: candidate.flowerId }, gsToken);
     const rsp = washResponse(rawRsp);
     if (rsp.errMsg) {
+      const deterministic = isDeterministicStructuredRejection(rsp.errMsg);
+      const failedAction = {
+        flowerId: candidate.flowerId,
+        lvl: candidate.lvl,
+        fingerprint,
+        error: rsp.errMsg,
+        message: formatAutomationModuleError(rsp.errMsg),
+      };
+      failedActions.push(failedAction);
+      moduleHealth?.failure?.("flowerUpgrade", rsp.errMsg, {
+        cycle,
+        fingerprint,
+        backoffMs: deterministic ? rejectionBackoffMs : 0,
+      });
       console.log(JSON.stringify({ step: "flowerUpgradeError", cycle, flowerId: candidate.flowerId, lvl: candidate.lvl, err: rsp.errMsg }));
       continue;
     }
+    moduleHealth?.success?.("flowerUpgrade", { cycle, fingerprint });
     upgradedCount += 1;
     actions.push({ flowerId: candidate.flowerId, lvl: candidate.lvl });
     next = mergeLandSync(next, rsp.value);
   }
-  console.log(JSON.stringify({ step: "flowerUpgrade", cycle, upgradedCount }));
-  return { syncValue: next, upgradedCount, actions };
+  console.log(JSON.stringify({ step: "flowerUpgrade", cycle, upgradedCount, failedCount: failedActions.length, skippedBackoffCount }));
+  return {
+    syncValue: next,
+    upgradedCount,
+    failedCount: failedActions.length,
+    skippedBackoffCount,
+    actions,
+    failedActions,
+  };
+}
+
+function getFlowerUpgradeFingerprint(syncValue, candidate) {
+  const goldCount = getGardenResourceStatus(syncValue).gold?.count ?? 0;
+  const eliteCount = getItemCount(syncValue, candidate.eliteId) ?? 0;
+  return [
+    candidate.flowerId,
+    candidate.lvl,
+    candidate.gldCost,
+    goldCount,
+    candidate.eliteId,
+    candidate.eliteCost,
+    eliteCount,
+  ].join(":");
+}
+
+function isDeterministicStructuredRejection(error) {
+  return Boolean(error && typeof error === "object" && error.code != null);
+}
+
+function formatAutomationModuleError(error) {
+  if (error && typeof error === "object") {
+    return error.message || (error.code != null ? `server-rejected:${error.code}` : "server-rejected");
+  }
+  return String(error?.message || error || "unknown-error");
 }
 
 async function handleTimeCriticalGrowth(ws, gsToken, syncValue, label = "timeCriticalGrowth") {
@@ -8695,6 +8782,8 @@ function printSummary(step, cycle, syncValue, extra = {}) {
     waterRefillBlockedReason: extra.waterRefillBlockedReason || null,
     waterwheelActionCount: extra.waterwheelActionCount ?? 0,
     waterwheelReceivedCount: extra.waterwheelReceivedCount ?? 0,
+    waterwheelNormalReceivedCount: extra.waterwheelNormalReceivedCount ?? 0,
+    waterwheelVideoBaseReceivedCount: extra.waterwheelVideoBaseReceivedCount ?? 0,
     freeWaterActionCount: extra.freeWaterActionCount ?? 0,
     freeWaterReceivedCount: extra.freeWaterReceivedCount ?? 0,
     doubleGoldRemainingText: doubleGold.remainingText,
@@ -8747,53 +8836,6 @@ function printSummary(step, cycle, syncValue, extra = {}) {
   writeStatusDocuments(syncValue, { step, cycle, summary });
 }
 
-function compactWaterDropSnapshot(status) {
-  if (!status) return null;
-  return {
-    baseCount: status.baseCount,
-    count: status.count,
-    restoredCount: status.restoredCount,
-    displayText: status.displayText,
-    restoreStartText: status.restoreStartText,
-    nextRestoreText: status.nextRestoreText,
-  };
-}
-
-function buildWaterDropFlow(beforeWater, afterCycle, wateredCount = 0) {
-  const before = beforeWater || afterCycle || null;
-  const after = afterCycle || beforeWater || null;
-  const restoredBeforeWater = before?.restoredCount ?? 0;
-  const consumedByWatering = Number(wateredCount) || 0;
-  const beforeText = before?.displayText ?? "-";
-  const afterText = after?.displayText ?? "-";
-  const flowText = `浇水前 ${beforeText}，自然恢复 ${restoredBeforeWater}；本轮自动浇水消耗 ${consumedByWatering}；结束 ${afterText}`;
-  return {
-    beforeWater: compactWaterDropSnapshot(before),
-    afterCycle: compactWaterDropSnapshot(after),
-    beforeWaterText: beforeText,
-    afterCycleText: afterText,
-    restoredBeforeWater,
-    wateredCount: consumedByWatering,
-    netChange: after && before ? after.count - before.count : null,
-    flowText,
-  };
-}
-
-function buildLoopRefreshWaterDropFlow(waterDrop) {
-  const snapshot = compactWaterDropSnapshot(waterDrop);
-  return {
-    mode: "loop-refresh-snapshot",
-    beforeWater: snapshot,
-    afterCycle: snapshot,
-    beforeWaterText: waterDrop?.displayText ?? "-",
-    afterCycleText: waterDrop?.displayText ?? "-",
-    restoredBeforeWater: waterDrop?.restoredCount ?? 0,
-    wateredCount: 0,
-    netChange: 0,
-    flowText: `休眠刷新快照：当前水滴 ${waterDrop?.displayText ?? "-"}；本次刷新未执行种植、浇水或领水`,
-  };
-}
-
 function getStatusMode(context = {}) {
   if (context.statusMode) return context.statusMode;
   if (context.step === "loopStatusRefresh") return "loop-refresh";
@@ -8801,10 +8843,17 @@ function getStatusMode(context = {}) {
   return "cycle-action";
 }
 
-function readLastActionWaterDropFlow(jsonPath) {
+function readStatusDocument(jsonPath) {
   try {
     if (!fs.existsSync(jsonPath)) return null;
-    const previous = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+    return JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+  } catch {}
+  return null;
+}
+
+function readLastActionWaterDropFlow(jsonPath, previousStatus = null) {
+  try {
+    const previous = previousStatus || readStatusDocument(jsonPath);
     if (previous?.lastActionWaterDropFlow) return previous.lastActionWaterDropFlow;
     const previousFlow = previous?.resources?.waterDropFlow || null;
     if (previous?.statusMode === "cycle-action" && previousFlow?.mode !== "loop-refresh-snapshot") {
@@ -8858,19 +8907,6 @@ function remainingMs(row) {
   return Date.parse(row.nextTime) - Date.now();
 }
 
-function escHtml(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function mdCell(value) {
-  return String(value ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
-}
-
 function formatOrderRequirements(requirements = []) {
   if (!requirements.length) return "-";
   return requirements
@@ -8921,6 +8957,7 @@ function writeStatusDocuments(syncValue, context = {}) {
   const mdPath = process.env.STATUS_MD_PATH || `${outDir}/garden-status.md`;
   const jsonPath = process.env.STATUS_JSON_PATH || `${outDir}/garden-status.json`;
   const statusMode = getStatusMode(context);
+  const previousStatus = statusMode === "loop-refresh" ? readStatusDocument(jsonPath) : null;
   const state = getState(syncValue);
   const plantInventory = getCultivatedFlowerInventory(syncValue);
   const inventory = getFlowerInventory(syncValue);
@@ -8932,7 +8969,7 @@ function writeStatusDocuments(syncValue, context = {}) {
       ? buildLoopRefreshWaterDropFlow(waterDrop)
       : buildWaterDropFlow(context.summary?.waterDropBeforeWater, waterDrop, context.summary?.wateredCount));
   const lastActionWaterDropFlow = statusMode === "loop-refresh"
-    ? (context.summary?.lastActionWaterDropFlow || readLastActionWaterDropFlow(jsonPath))
+    ? (context.summary?.lastActionWaterDropFlow || readLastActionWaterDropFlow(jsonPath, previousStatus))
     : waterDropFlow;
   const plantingRule = context.summary?.plantingRule || getPlantingRuleStatus();
   const plantingBlockers = Array.isArray(context.summary?.plantingBlockers)
@@ -8972,13 +9009,30 @@ function writeStatusDocuments(syncValue, context = {}) {
     waterDropThreshold: plantWaterRefill.threshold,
     plantWaterRefill,
   });
-  const waterwheelStatus = summarizeWaterwheelStatus(syncValue, {
-    nowMs: now.getTime(),
-    waterDropThreshold: plantWaterRefill.threshold,
-    plantWaterRefill,
-  });
+  const waterwheelAutomationSetting = getWaterwheelAutomationSetting();
+  const waterwheelStatus = {
+    ...summarizeWaterwheelStatus(syncValue, {
+      nowMs: now.getTime(),
+      waterDropThreshold: plantWaterRefill.threshold,
+      plantWaterRefill,
+      autoReceiveEnabled: waterwheelAutomationSetting.effectiveAutoReceiveEnabled,
+      autoReceiveDisabledReason: waterwheelAutomationSetting.reason,
+      autoReceiveDisabledReasonText: waterwheelAutomationSetting.reasonText,
+      skipVideoBuckets: waterwheelAutomationSetting.configuredSkipVideoBucketsEnabled,
+    }),
+    configuredAutoReceiveEnabled: waterwheelAutomationSetting.configuredAutoReceiveEnabled,
+    effectiveAutoReceiveEnabled: waterwheelAutomationSetting.effectiveAutoReceiveEnabled,
+    configuredSkipVideoBucketsEnabled: waterwheelAutomationSetting.configuredSkipVideoBucketsEnabled,
+    effectiveSkipVideoBucketsEnabled: waterwheelAutomationSetting.effectiveSkipVideoBucketsEnabled,
+    autoReceiveEnabled: waterwheelAutomationSetting.effectiveAutoReceiveEnabled,
+    skipVideoBucketsEnabled: waterwheelAutomationSetting.effectiveSkipVideoBucketsEnabled,
+    autoReceiveSettingSource: waterwheelAutomationSetting.source,
+    autoReceiveDisabledReason: waterwheelAutomationSetting.reason,
+    autoReceiveDisabledReasonText: waterwheelAutomationSetting.reasonText,
+  };
   const ordinaryResidentAutoSubmitSetting = getOrdinaryResidentAutoSubmitSetting();
   const cyclicStoryAutoSubmitSetting = getCyclicStoryAutoSubmitSetting();
+  const cyclicStoryOnlyHighestExperienceSetting = getCyclicStoryOnlyHighestExperienceSetting();
   const orderActions = getAutoSubmitOrderActions(orderStatus);
   const ordinaryResidentOrderActions = getAutoSubmitOrdinaryResidentOrderActions(orderStatus, mainTaskStatus, {
     allowLevelUpOrdinaryResidentOrders: ordinaryResidentAutoSubmitSetting.levelUpEnabled,
@@ -8990,9 +9044,12 @@ function writeStatusDocuments(syncValue, context = {}) {
   const mainTaskActions = getAutoSubmitMainTaskActions(mainTaskStatus);
   const cyclicStoryStatus = summarizeCyclicStoryStatus(syncValue, {
     autoSubmitEnabled: cyclicStoryAutoSubmitSetting.enabled,
+    onlyHighestExperienceOrder: cyclicStoryOnlyHighestExperienceSetting.enabled,
   });
   const cyclicStoryActions = (cyclicStoryAutoSubmitSetting.enabled
-    ? getAutoSubmitCyclicStoryActions(cyclicStoryStatus)
+    ? getAutoSubmitCyclicStoryActions(cyclicStoryStatus, {
+      onlyHighestExperienceOrder: cyclicStoryOnlyHighestExperienceSetting.enabled,
+    })
     : []
   ).slice(0, CYCLIC_STORY_MAX_SUBMIT_PER_CYCLE);
   const cyclicNoteStatus = summarizeCyclicNoteStatus(syncValue);
@@ -9027,11 +9084,24 @@ function writeStatusDocuments(syncValue, context = {}) {
   const nextFmlLandScanAtMs = lastFmlLandScanAttemptAtMs ? lastFmlLandScanAttemptAtMs + fmlLandScanIntervalMs : 0;
   const nextFmlLandScanText = nextFmlLandScanAtMs ? formatDateTime(nextFmlLandScanAtMs) : "下一轮";
   const pearlHireItemText = `雇佣卡 ${pearlStatus.hireItemCount ?? "-"}`;
+  const waterwheelSwitchStatusText = waterwheelStatus.effectiveAutoReceiveEnabled
+    ? "领取水车水桶：开启"
+    : `领取水车水桶：关闭（${waterwheelStatus.autoReceiveDisabledReasonText || "未生效"}）`;
+  const waterwheelRuleText = !waterwheelStatus.effectiveAutoReceiveEnabled
+    ? "领取开关未生效；仅同步水车状态，不调用 skip/recv"
+    : waterwheelStatus.effectiveSkipVideoBucketsEnabled
+      ? `需要种植土地组且种植前水滴少于 ${waterwheelStatus.threshold} 时，普通桶直接领取；视频桶跳过视频并领取基础水滴`
+      : `需要种植土地组且种植前水滴少于 ${waterwheelStatus.threshold} 时，普通桶直接领取；保留视频桶不领取`;
+  const waterwheelAutoReceiveRule = !waterwheelStatus.effectiveAutoReceiveEnabled
+    ? "status sync only while bucket receive is disabled; do not call gs.waterwheel.skip or gs.waterwheel.recv"
+    : waterwheelStatus.effectiveSkipVideoBucketsEnabled
+      ? "only when a plantable land group exists and pre-plant water drops are below the plant refill threshold; receive normal buckets directly; for a video bucket, skip the video requirement then receive its base water drops"
+      : "only when a plantable land group exists and pre-plant water drops are below the plant refill threshold; receive normal buckets directly; retain video buckets without receiving them";
   const waterwheelAutomationRow = {
     area: "水车水桶",
     pending: waterwheelActions.length,
-    status: `剩余水桶 ${waterwheelStatus.remainingBucketCount}/${waterwheelStatus.maxBucketCount}；下一桶 ${waterwheelStatus.nextBucketNo ?? "-"}；视频桶：${waterwheelStatus.nextBucketVideoText}；${waterwheelStatus.reasonText}`,
-    rule: `需要种植土地组且种植前水滴少于 ${waterwheelStatus.threshold} 时只领取非视频桶；遇到视频桶不调用 skip/recv，保留不领取`,
+    status: `${waterwheelSwitchStatusText}；剩余水桶 ${waterwheelStatus.remainingBucketCount}/${waterwheelStatus.maxBucketCount}；下一桶 ${waterwheelStatus.nextBucketNo ?? "-"}；视频桶：${waterwheelStatus.nextBucketVideoText}；${waterwheelStatus.reasonText}`,
+    rule: waterwheelRuleText,
   };
   const plantingAutomationRow = {
     area: "土地补种",
@@ -9065,10 +9135,15 @@ function writeStatusDocuments(syncValue, context = {}) {
       area: "莳花纪闻",
       pending: cyclicStoryActions.length,
       autoSubmitEnabled: cyclicStoryAutoSubmitSetting.enabled,
+      onlyHighestExperienceOrder: cyclicStoryOnlyHighestExperienceSetting.enabled,
       status: cyclicStoryAutoSubmitSetting.enabled
-        ? `可提交 ${cyclicStoryActions.length} / 当前订单 ${cyclicStoryStatus.orders.length}；经验单 ${cyclicStoryStatus.expOrderNum}/${cyclicStoryStatus.expOrderMax ?? "-"}`
+        ? cyclicStoryOnlyHighestExperienceSetting.enabled
+          ? `最高经验模式：可提交 ${cyclicStoryActions.length} / 当前订单 ${cyclicStoryStatus.orders.length}；经验单 ${cyclicStoryStatus.expOrderNum}/${cyclicStoryStatus.expOrderMax ?? "-"}`
+          : `可提交 ${cyclicStoryActions.length} / 当前订单 ${cyclicStoryStatus.orders.length}；经验单 ${cyclicStoryStatus.expOrderNum}/${cyclicStoryStatus.expOrderMax ?? "-"}`
         : "已关闭：自动提交莳花纪闻订单开关关闭",
-      rule: "活动进行期仅提交倒计时结束且库存足够的当前订单；每单先过经验保护；不重随、不花元宝去冷却、不买礼包、不领进度奖励、不进商店",
+      rule: cyclicStoryOnlyHighestExperienceSetting.enabled
+        ? "活动进行期锁定最新 enter 返回的当前3单；任一订单冷却时整轮等待，三单均结束后只提交 expectedExperience 最高的一单；最高经验单缺库存不降级；每轮最多1单；每单先过经验保护；不重随、不花元宝去冷却、不买礼包、不领进度奖励、不进商店"
+        : "活动进行期仅提交倒计时结束且库存足够的当前订单；每单先过经验保护；不重随、不花元宝去冷却、不买礼包、不领进度奖励、不进商店",
       state: cyclicStoryActions.length ? "pending" : "idle",
       cyclicStory: cyclicStoryStatus,
     }
@@ -9389,7 +9464,19 @@ function writeStatusDocuments(syncValue, context = {}) {
   const runtimeErrorMd = runtimeError
     ? `\n> 自动任务异常：${mdCell(runtimeErrorAt ? `${runtimeErrorAt}：${runtimeError}` : runtimeError)}\n`
     : "";
-  const cycleErrors = Array.isArray(context.summary?.cycleErrors) ? context.summary.cycleErrors : [];
+  const cycleErrors = resolvePersistentCycleErrors({
+    statusMode,
+    currentErrors: context.summary?.cycleErrors,
+    previousErrors: previousStatus?.summary?.cycleErrors,
+  });
+  const moduleHealth = context.summary?.moduleHealth
+    || activeAutomationModuleHealth?.snapshot?.()
+    || previousStatus?.moduleHealth
+    || { status: "healthy", unhealthyCount: 0, modules: {} };
+  const accountScheduler = context.summary?.accountScheduler
+    || previousStatus?.accountScheduler
+    || previousStatus?.summary?.accountScheduler
+    || null;
   const cycleErrorsHtml = cycleErrors.length
     ? `<div class="panel warning"><h2>本轮非致命异常</h2><ul>${cycleErrors.map((item) => `<li>${escHtml(item.step)}：${escHtml(item.message)}</li>`).join("")}</ul></div>`
     : "";
@@ -9836,6 +9923,8 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
   const statusJson = {
     updatedAt: formatDateTime(now),
     statusMode,
+    moduleHealth,
+    accountScheduler,
     cycle: context.cycle ?? null,
     step: context.step ?? null,
     selectionRule: PLANT_SELECTION_RULE_TEXT,
@@ -9878,9 +9967,12 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       ...freeWaterStatus,
     },
     waterwheel: {
-      autoReceiveRule: "only when a plantable land group exists and pre-plant water drops are below the plant refill threshold, call gs.waterwheel.recv only for non-video buckets; when the next bucket is a video bucket, do not call skip or recv",
-      pendingWaterwheelActions: waterwheelActions,
+      autoReceiveRule: waterwheelAutoReceiveRule,
       ...waterwheelStatus,
+      pendingWaterwheelActions: waterwheelActions,
+      receivedCount: context.summary?.waterwheelReceivedCount ?? 0,
+      normalReceivedCount: context.summary?.waterwheelNormalReceivedCount ?? 0,
+      videoBaseReceivedCount: context.summary?.waterwheelVideoBaseReceivedCount ?? 0,
     },
     runHistory,
     flowerRack: {
@@ -9960,9 +10052,13 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       ...cyclicNoteStatus,
     },
     cyclicStory: {
-      autoSubmitRule: "Active phase only: submit an expired order when configured flower inventory is enough; re-enter after every success; maximum 3 per cycle; forbids reroll, paid cooldown removal, gift, progress reward, and shop actions.",
+      autoSubmitRule: cyclicStoryOnlyHighestExperienceSetting.enabled
+        ? "Active phase only: lock the latest enter three orders; if any is cooling, wait for all three; then submit only the highest expectedExperience order; do not downgrade for shortage; maximum 1 per cycle; forbids reroll, paid cooldown removal, gift, progress reward, and shop actions."
+        : "Active phase only: submit an expired order when configured flower inventory is enough; re-enter after every success; maximum 3 per cycle; forbids reroll, paid cooldown removal, gift, progress reward, and shop actions.",
       autoSubmitEnabled: cyclicStoryAutoSubmitSetting.enabled,
       autoSubmitSource: cyclicStoryAutoSubmitSetting.source,
+      onlyHighestExperienceOrder: cyclicStoryOnlyHighestExperienceSetting.enabled,
+      onlyHighestExperienceSource: cyclicStoryOnlyHighestExperienceSetting.source,
       pendingAutoSubmitActions: cyclicStoryActions,
       actionCount: context.summary?.cyclicStoryActionCount ?? 0,
       submittedCount: context.summary?.cyclicStorySubmittedCount ?? 0,
@@ -10029,6 +10125,9 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       accountLevel,
       experienceGuard,
       statusMode,
+      moduleHealth,
+      accountScheduler,
+      moduleHealthUnhealthyCount: moduleHealth.unhealthyCount ?? 0,
       cycleErrors,
       cycleErrorCount: cycleErrors.length,
       totalLand: state.land.total,
@@ -10069,6 +10168,8 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       freeWaterDailyMaxCount: freeWaterStatus.maxDailyCount,
       waterwheelActionCount: context.summary?.waterwheelActionCount ?? 0,
       waterwheelReceivedCount: context.summary?.waterwheelReceivedCount ?? 0,
+      waterwheelNormalReceivedCount: context.summary?.waterwheelNormalReceivedCount ?? 0,
+      waterwheelVideoBaseReceivedCount: context.summary?.waterwheelVideoBaseReceivedCount ?? 0,
       waterwheelThreshold: waterwheelStatus.threshold,
       waterwheelRemainingBucketCount: waterwheelStatus.remainingBucketCount,
       waterwheelMaxBucketCount: waterwheelStatus.maxBucketCount,
@@ -10144,8 +10245,14 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     signal: options.signal || options.teamOrderRuntime?.signal || null,
   };
   await throwIfAutomationStopped(options);
-  ws = createStopGuardedWs(ws, options);
+  if (!isAccountCommandGateway(ws)) {
+    ws = createAutomationAccountCommandGateway(ws, gsToken, syncValue, options);
+  }
+  ws.observeSync(syncValue, { ...options, cycle });
+  const accountScheduler = options.accountScheduler || null;
+  accountScheduler?.observeAuthoritativeSnapshot?.(syncValue);
   const cycleErrors = [];
+  const moduleHealth = options.moduleHealth || activeAutomationModuleHealth;
   const recordCycleError = (step, err) => {
     if (isExperienceActionBlockedError(err)) {
       return {
@@ -10161,16 +10268,37 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       message: err?.message || String(err),
     };
     cycleErrors.push(entry);
+    moduleHealth?.failure?.(step, err, { cycle });
     console.log(JSON.stringify({ step, cycle, message: entry.message }));
     return entry;
   };
-  const runCycleStep = async (errorStep, fallback, fn) => {
+  const runCycleStep = async (errorStep, fallback, fn, stepOptions = {}) => {
+    const manageHealth = stepOptions.manageHealth !== false;
+    if (manageHealth) moduleHealth?.begin?.(errorStep, { cycle });
     try {
-      return await fn();
+      const result = await fn();
+      if (manageHealth) moduleHealth?.success?.(errorStep, { cycle });
+      return result;
     } catch (err) {
       recordCycleError(errorStep, err);
       return fallback;
     }
+  };
+  const runScheduledCycleStep = async (
+    moduleName,
+    intervalMs,
+    errorStep,
+    fallback,
+    fn,
+    stepOptions = {},
+  ) => {
+    if (!accountScheduler) return runCycleStep(errorStep, fallback, fn, stepOptions);
+    const scheduled = await accountScheduler.runDue(moduleName, {
+      intervalMs,
+      task: () => runCycleStep(errorStep, fallback, fn, stepOptions),
+    });
+    if (scheduled.ran) return scheduled.value;
+    return fallback;
   };
   const refreshCycleState = async (errorStep, currentSyncValue, fn) => runCycleStep(
     errorStep,
@@ -10187,13 +10315,19 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     syncValue,
     () => refreshLand(ws, gsToken, syncValue, "cycleRefreshStart"),
   );
-  syncValue = await refreshCycleState(
+  syncValue = await runScheduledCycleStep(
+    "onlineHeartbeat",
+    getOnlineHeartTickIntervalMs(),
     "cycleHeartTickStartError",
     syncValue,
-    () => refreshOnlineState(ws, gsToken, syncValue, "cycleHeartTickStart"),
+    () => refreshOnlineState(
+      ws,
+      gsToken,
+      syncValue,
+      "cycleHeartTickStart",
+      accountScheduler ? { force: true } : {},
+    ),
   );
-  const syncRef = { current: syncValue };
-  ws = createExperienceGuardedWs(ws, gsToken, syncRef, { cycle });
   const startupTeamOrder = await handleTeamOrderCheckpoint(ws, gsToken, syncValue, {
     cycle,
     trigger: "startup",
@@ -10206,9 +10340,15 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     delayNowFn: options.delayNowFn,
   });
   syncValue = startupTeamOrder.syncValue;
-  syncRef.current = syncValue;
+  ws.observeSync(syncValue, { cycle });
 
-  let waterwheel = { actionCount: 0, receivedCount: 0, actions: [] };
+  let waterwheel = {
+    actionCount: 0,
+    receivedCount: 0,
+    normalReceivedCount: 0,
+    videoBaseReceivedCount: 0,
+    actions: [],
+  };
   let freeWater = { actionCount: 0, receivedCount: 0, actions: [] };
 
   let speed = { syncValue, speedUp: false };
@@ -10247,11 +10387,18 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
         () => refreshLand(ws, gsToken, syncValue, "cycleRefreshAfterHarvest"),
       );
     }
-    syncValue = await runCycleStep(
+    const flowerUpgrade = await runScheduledCycleStep(
+      "flowerUpgrade",
+      ACCOUNT_MODULE_INTERVAL_MS.flowerUpgrade,
       "flowerUpgradeError",
-      syncValue,
-      () => autoUpgradeFlowers(ws, gsToken, syncValue, { cycle }).then((result) => result.syncValue),
+      { syncValue, failedActions: [] },
+      () => autoUpgradeFlowers(ws, gsToken, syncValue, { cycle, moduleHealth }),
+      { manageHealth: false },
     );
+    syncValue = flowerUpgrade.syncValue;
+    for (const failure of flowerUpgrade.failedActions || []) {
+      cycleErrors.push({ step: "flowerUpgradeError", message: failure.message });
+    }
   }
 
   let specialOrders = { submittedCount: 0, submittedActions: [] };
@@ -10341,26 +10488,47 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     return customerOrders;
   });
 
-  let fmlLand = { scanned: false, actionCount: 0, actions: [], harvestedCount: 0, failedCount: 0 };
-  fmlLand = await runCycleStep("fmlLandHandleError", fmlLand, async () => {
+  let fmlLand = { syncValue, scanned: false, actionCount: 0, actions: [], harvestedCount: 0, failedCount: 0 };
+  fmlLand = await runScheduledCycleStep(
+    "fmlLand",
+    ACCOUNT_MODULE_INTERVAL_MS.fmlLand,
+    "fmlLandHandleError",
+    fmlLand,
+    async () => {
     fmlLand = await autoHarvestFmlLand(ws, gsToken, syncValue, cycle);
     syncValue = fmlLand.syncValue;
     return fmlLand;
-  });
+    },
+  );
+  syncValue = fmlLand.syncValue || syncValue;
 
-  let flowerRack = { actionCount: 0, actions: [], receivedCount: 0, makeActionCount: 0, madeCount: 0, shelvedCount: 0, failedCount: 0 };
-  flowerRack = await runCycleStep("flowerRackHandleError", flowerRack, async () => {
+  let flowerRack = { syncValue, actionCount: 0, actions: [], receivedCount: 0, makeActionCount: 0, madeCount: 0, shelvedCount: 0, failedCount: 0 };
+  flowerRack = await runScheduledCycleStep(
+    "flowerRack",
+    ACCOUNT_MODULE_INTERVAL_MS.flowerRack,
+    "flowerRackHandleError",
+    flowerRack,
+    async () => {
     flowerRack = await autoHandleFlowerRack(ws, gsToken, syncValue, cycle);
     syncValue = flowerRack.syncValue;
     return flowerRack;
-  });
+    },
+  );
+  syncValue = flowerRack.syncValue || syncValue;
 
-  let pearl = { actionCount: 0, actions: [], receivedCount: 0, hireCount: 0, dailyFreeCount: 0 };
-  pearl = await runCycleStep("pearlHandleError", pearl, async () => {
+  let pearl = { syncValue, actionCount: 0, actions: [], receivedCount: 0, hireCount: 0, dailyFreeCount: 0 };
+  pearl = await runScheduledCycleStep(
+    "pearl",
+    ACCOUNT_MODULE_INTERVAL_MS.pearl,
+    "pearlHandleError",
+    pearl,
+    async () => {
     pearl = await autoHandlePearl(ws, gsToken, syncValue, cycle);
     syncValue = pearl.syncValue;
     return pearl;
-  });
+    },
+  );
+  syncValue = pearl.syncValue || syncValue;
 
   let materialShop = {
     actionCount: 0,
@@ -10376,11 +10544,19 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     refreshFailedCount: 0,
     refreshStopReason: null,
   };
-  materialShop = await runCycleStep("materialShopHandleError", materialShop, async () => {
+  materialShop.syncValue = syncValue;
+  materialShop = await runScheduledCycleStep(
+    "materialShop",
+    ACCOUNT_MODULE_INTERVAL_MS.materialShop,
+    "materialShopHandleError",
+    materialShop,
+    async () => {
     materialShop = await autoHandleMaterialShop(ws, gsToken, syncValue, cycle);
     syncValue = materialShop.syncValue;
     return materialShop;
-  });
+    },
+  );
+  syncValue = materialShop.syncValue || syncValue;
 
   waterwheel = await runCycleStep("waterwheelHandleError", waterwheel, async () => {
     waterwheel = await autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle);
@@ -10955,21 +11131,35 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     return mainTasks;
   });
 
-  let cyclicStory = { actionCount: 0, submittedCount: 0, failedCount: 0, actions: [], failedActions: [] };
-  cyclicStory = await runCycleStep("cyclicStorySubmitError", cyclicStory, async () => {
+  let cyclicStory = { syncValue, actionCount: 0, submittedCount: 0, failedCount: 0, actions: [], failedActions: [] };
+  cyclicStory = await runScheduledCycleStep(
+    "cyclicStory",
+    ACCOUNT_MODULE_INTERVAL_MS.cyclicStory,
+    "cyclicStorySubmitError",
+    cyclicStory,
+    async () => {
     cyclicStory = await autoSubmitCyclicStoryOrders(ws, gsToken, syncValue, cycle);
     syncValue = cyclicStory.syncValue;
     return cyclicStory;
-  });
+    },
+  );
+  syncValue = cyclicStory.syncValue || syncValue;
 
-  let cyclicNote = { actionCount: 0, receivedCount: 0, failedCount: 0, actions: [], failedActions: [] };
-  cyclicNote = await runCycleStep("cyclicNoteHandleError", cyclicNote, async () => {
+  let cyclicNote = { syncValue, actionCount: 0, receivedCount: 0, failedCount: 0, actions: [], failedActions: [] };
+  cyclicNote = await runScheduledCycleStep(
+    "cyclicNote",
+    ACCOUNT_MODULE_INTERVAL_MS.cyclicNote,
+    "cyclicNoteHandleError",
+    cyclicNote,
+    async () => {
     cyclicNote = await autoHandleCyclicNote(ws, gsToken, syncValue, cycle);
     syncValue = cyclicNote.syncValue;
     return cyclicNote;
-  });
+    },
+  );
+  syncValue = cyclicNote.syncValue || syncValue;
 
-  if (syncRef.current) syncValue = mergeExperienceSync(syncValue, syncRef.current);
+  if (ws.getSyncValue()) syncValue = mergeAccountGatewaySync(syncValue, ws.getSyncValue());
   if (getState(syncValue).land.rows.some((row) => row.state === 1)) {
     cycleWaterDecision = buildWaterDecision(getPlantWaterRefillContext(syncValue), {
       blockedReason: waterRefillBlockedReason,
@@ -10978,6 +11168,8 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   }
   printSummary("cycleSummary", cycle, syncValue, {
     cycleErrors,
+    moduleHealth: moduleHealth?.snapshot?.() || null,
+    accountScheduler: accountScheduler?.snapshot?.() || null,
     speedUpFree: speed.speedUp || postWaterSpeed.speedUp,
     harvestedCount: harvested.harvestedCount + postWaterHarvested.harvestedCount,
     postWaterSpeedUpFree: postWaterSpeed.speedUp,
@@ -10985,6 +11177,8 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     waterwheelActionCount: waterwheel.actionCount,
     waterwheelActions: waterwheel.actions,
     waterwheelReceivedCount: waterwheel.receivedCount,
+    waterwheelNormalReceivedCount: waterwheel.normalReceivedCount,
+    waterwheelVideoBaseReceivedCount: waterwheel.videoBaseReceivedCount,
     freeWaterActionCount: freeWater.actionCount,
     freeWaterActions: freeWater.actions,
     freeWaterReceivedCount: freeWater.receivedCount,
@@ -11051,6 +11245,8 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     blockedPlantGroups,
     waterBlockedPlantGroups,
   });
+  ws.observeSync(syncValue, { cycle });
+  accountScheduler?.observeAuthoritativeSnapshot?.(syncValue);
   return syncValue;
 }
 
@@ -11119,8 +11315,11 @@ function getWsReconnectDelayMs(attempt, options = {}) {
 
 async function autoSubmitCyclicStoryOrders(ws, gsToken, syncValue, cycle = null) {
   const autoSubmitSetting = getCyclicStoryAutoSubmitSetting();
+  const onlyHighestExperienceSetting = getCyclicStoryOnlyHighestExperienceSetting();
+  const onlyHighestExperienceOrder = onlyHighestExperienceSetting.enabled;
   const initialStatus = summarizeCyclicStoryStatus(syncValue, {
     autoSubmitEnabled: autoSubmitSetting.enabled,
+    onlyHighestExperienceOrder,
   });
   const emptyResult = (status = initialStatus) => ({
     syncValue,
@@ -11184,14 +11383,18 @@ async function autoSubmitCyclicStoryOrders(ws, gsToken, syncValue, cycle = null)
   );
   let status = summarizeCyclicStoryStatus(next, {
     autoSubmitEnabled: autoSubmitSetting.enabled,
+    onlyHighestExperienceOrder,
   });
   const submittedActions = [];
   const failedActions = [];
   const attemptedOrderKeys = new Set();
   let actionCount = 0;
 
-  for (let stepIndex = 1; stepIndex <= CYCLIC_STORY_MAX_SUBMIT_PER_CYCLE; stepIndex += 1) {
-    const action = getAutoSubmitCyclicStoryActions(status)
+  const maxSubmitPerCycle = onlyHighestExperienceOrder ? 1 : CYCLIC_STORY_MAX_SUBMIT_PER_CYCLE;
+  for (let stepIndex = 1; stepIndex <= maxSubmitPerCycle; stepIndex += 1) {
+    const action = getAutoSubmitCyclicStoryActions(status, {
+      onlyHighestExperienceOrder,
+    })
       .find((candidate) => !attemptedOrderKeys.has(`${candidate.batchId}:${candidate.orderIdx}`));
     if (!action) break;
     actionCount += 1;
@@ -11243,6 +11446,7 @@ async function autoSubmitCyclicStoryOrders(ws, gsToken, syncValue, cycle = null)
       );
       status = summarizeCyclicStoryStatus(next, {
         autoSubmitEnabled: autoSubmitSetting.enabled,
+        onlyHighestExperienceOrder,
       });
       if (!status.active || status.batchId !== action.batchId) break;
     } catch (err) {
@@ -11367,6 +11571,8 @@ async function reopenGameWsSessionWithRetry(options = {}) {
 
 async function main(options = {}) {
   await throwIfAutomationStopped(options);
+  const moduleHealth = options.moduleHealth || createAutomationModuleHealthRegistry();
+  activeAutomationModuleHealth = moduleHealth;
   validateConfig();
   console.log(JSON.stringify({
     step: "schemas",
@@ -11569,8 +11775,32 @@ async function main(options = {}) {
     console.log(JSON.stringify({ step: "usrLandRefresh", warn: err.message }));
   }
 
+  const startupExperienceLevelGuard = createAutomationExperienceLevelGuard(options);
+  let initialAuthorityEligibleRearmRequestId = null;
   if (process.env.ACTION !== "orders-status") {
-    syncValue = await refreshExperienceGuardSync(ws, gsToken, syncValue, "experienceGuardRefreshBeforeAction", process.env.ACTION || null);
+    const startupPendingRearmRequestId = startupExperienceLevelGuard
+      ?.getPendingRearm?.()?.requestId ?? null;
+    const startupRefresh = await refreshExperienceGuardSync(
+      ws,
+      gsToken,
+      syncValue,
+      "experienceGuardRefreshBeforeAction",
+      process.env.ACTION || null,
+      { returnEvidence: true },
+    );
+    syncValue = startupRefresh.syncValue;
+    initialAuthorityEligibleRearmRequestId = startupPendingRearmRequestId;
+  }
+
+  syncValue = attachFlowerRackRecommendations(syncValue);
+  ws = createAutomationAccountCommandGateway(ws, gsToken, syncValue, {
+    ...options,
+    experienceLevelGuard: startupExperienceLevelGuard,
+    initialAuthorityEligibleRearmRequestId,
+  });
+  syncValue = ws.getSyncValue() || syncValue;
+
+  if (process.env.ACTION !== "orders-status") {
     const readyContext = { step: "startupReady", cycle: "startup" };
     writeStatusDocuments(syncValue, readyContext);
     emitAutomationReady(syncValue, readyContext);
@@ -11593,6 +11823,11 @@ async function main(options = {}) {
     const intervalConfig = getLoopIntervalConfig(process.env);
     const maxCycles = Math.max(0, Number(process.env.MAX_CYCLES || 0));
     const teamOrderRuntime = createTeamOrderSessionRuntime(syncValue, options);
+    const accountData = syncValue?.$usrTot?.data || syncValue?.$usrTot?.usr || {};
+    const accountScheduler = options.accountScheduler || createAccountScheduler({
+      accountId: process.env.PROFILE_ID || accountData.id || accountData.uid || null,
+      nowFn: options.schedulerNowFn || Date.now,
+    });
     let cycle = 0;
     console.log(JSON.stringify({ step: "loopIntervalConfig", ...intervalConfig }));
     try {
@@ -11600,12 +11835,11 @@ async function main(options = {}) {
         cycle++;
         let retryAfterReconnect = false;
         try {
-          syncValue = await runGardenCycle(ws, gsToken, syncValue, cycle, { teamOrderRuntime });
+          syncValue = await runGardenCycle(ws, gsToken, syncValue, cycle, { teamOrderRuntime, accountScheduler });
         } catch (err) {
           console.log(JSON.stringify({ step: "cycleError", cycle, message: err.message }));
           if (isUserStoppedError(err)) {
             await finalizeUserStopped(syncValue, teamOrderRuntime, { cycle });
-            ws.close();
             return;
           }
           const summary = isSessionExpiredError(err) || isExperienceGuardError(err)
@@ -11631,9 +11865,17 @@ async function main(options = {}) {
               cycle,
               reason: err.message,
             });
-            ws = reopened.ws;
+            const reopenedSyncValue = {
+              ...reopened.syncValue,
+              $flowerRackRecommendations: syncValue.$flowerRackRecommendations,
+            };
+            await ws.replaceTransport(reopened.ws, {
+              token: reopened.gsToken,
+              syncValue: reopenedSyncValue,
+              context: { cycle },
+            });
             gsToken = reopened.gsToken;
-            syncValue = reopened.syncValue;
+            syncValue = reopenedSyncValue;
           }
         }
         if (maxCycles && cycle >= maxCycles) break;
@@ -11647,12 +11889,12 @@ async function main(options = {}) {
           syncValue = await waitWithOnlineHeartTick(ws, gsToken, syncValue, sleepSeconds * 1000, {
             ...options,
             cycle,
+            accountScheduler,
           });
         } catch (err) {
           console.log(JSON.stringify({ step: "loopWaitError", cycle, message: err.message }));
           if (isUserStoppedError(err)) {
             await finalizeUserStopped(syncValue, teamOrderRuntime, { cycle });
-            ws.close();
             return;
           }
           const summary = isSessionExpiredError(err) || isExperienceGuardError(err)
@@ -11677,21 +11919,28 @@ async function main(options = {}) {
             cycle,
             reason: err.message,
           });
-          ws = reopened.ws;
+          const reopenedSyncValue = {
+            ...reopened.syncValue,
+            $flowerRackRecommendations: syncValue.$flowerRackRecommendations,
+          };
+          await ws.replaceTransport(reopened.ws, {
+            token: reopened.gsToken,
+            syncValue: reopenedSyncValue,
+            context: { cycle },
+          });
           gsToken = reopened.gsToken;
-          syncValue = reopened.syncValue;
+          syncValue = reopenedSyncValue;
           console.log(JSON.stringify({ step: "loopReconnectRetry", cycle, seconds: 0 }));
         }
       }
+      await teamOrderRuntime.flush();
+      await waitForAutomationDelay(100, options);
     } catch (err) {
       if (!isUserStoppedError(err)) throw err;
       await finalizeUserStopped(syncValue, teamOrderRuntime, { cycle });
+    } finally {
       ws.close();
-      return;
     }
-    await teamOrderRuntime.flush();
-  await waitForAutomationDelay(100, options);
-    ws.close();
     return;
   }
 
@@ -11871,6 +12120,7 @@ export {
   getOrdinaryResidentPreflightActions,
   resolveOrdinaryResidentSingleSampleValidation,
   isExperienceRewardIface,
+  createAutomationAccountCommandGateway,
   createExperienceGuardedWs,
   requestResidentOrderAction,
   runGardenCycle,
@@ -11885,14 +12135,21 @@ export {
   summarizeAccountLevel,
   summarizeExperienceGuard,
   normalizeProfileSettings as normalizeProfileAutomationSettings,
+  getWaterwheelAutomationSetting,
   getCyclicStoryAutoSubmitSetting,
+  getCyclicStoryOnlyHighestExperienceSetting,
   getMaterialShopMidnightRefreshOptions,
   writeStatusArtifacts,
   GameWs,
 };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch((err) => {
+  (async () => {
+    assertGameDataSyncStartAllowed({
+      runtimeDir: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "runtime"),
+    });
+    await main();
+  })().catch((err) => {
     const classified = classifyAutomationError(err);
     console.error(JSON.stringify({
       step: "error",

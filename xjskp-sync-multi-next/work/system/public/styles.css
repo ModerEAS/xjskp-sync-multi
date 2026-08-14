@@ -179,7 +179,10 @@ pre {
 .game-version-meta {
   gap: 5px;
   border-color: rgba(148, 163, 184, 0.32);
-  white-space: nowrap;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
 }
 
 .game-version-meta strong {
@@ -200,7 +203,7 @@ pre {
   background: rgba(234, 179, 8, 0.12);
 }
 
-.game-version-meta[data-state="newer"] strong:last-child {
+.game-version-meta[data-state="newer"] #remoteGameVersion {
   color: #fde68a;
 }
 
@@ -212,6 +215,59 @@ pre {
 .game-version-meta[data-state="checking"] {
   border-color: rgba(45, 212, 191, 0.55);
   background: rgba(20, 184, 166, 0.1);
+}
+
+.game-version-meta[data-state="current"],
+.game-version-meta[data-state="compatible"] {
+  border-color: rgba(74, 222, 128, 0.55);
+  background: rgba(34, 197, 94, 0.1);
+}
+
+.game-version-meta[data-state="manual-review"],
+.game-version-meta[data-state="candidate"],
+.game-version-meta[data-state="blocked"] {
+  border-color: rgba(250, 204, 21, 0.65);
+  background: rgba(234, 179, 8, 0.12);
+}
+
+.game-version-meta[data-state="incompatible"] {
+  border-color: rgba(248, 113, 113, 0.65);
+  background: rgba(127, 29, 29, 0.26);
+}
+
+.version-source,
+.version-status {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.game-data-sync-feedback {
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 10px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.game-data-sync-feedback[data-state="progress"] {
+  border-color: rgba(45, 212, 191, 0.45);
+  color: #99f6e4;
+}
+
+.game-data-sync-feedback[data-state="success"] {
+  border-color: rgba(74, 222, 128, 0.5);
+  color: #bbf7d0;
+}
+
+.game-data-sync-feedback[data-state="warning"] {
+  border-color: rgba(250, 204, 21, 0.5);
+  color: #fde68a;
+}
+
+.game-data-sync-feedback[data-state="error"] {
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fecaca;
 }
 
 .profile-chip {
@@ -783,6 +839,18 @@ button.active {
   text-align: left;
 }
 
+.experience-guard-rearm {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+
+.experience-guard-rearm small {
+  color: inherit;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
 .experience-guard-queue-card .experience-guard-panel {
   grid-template-columns: 1fr;
   flex: none;
@@ -1002,6 +1070,10 @@ button.active {
   grid-column: span 3;
 }
 
+.queue-matrix-secondary .queue-layout-secondary-1 {
+  grid-column: span 6;
+}
+
 #queueMatrix.queue-matrix-activities .queue-card {
   grid-column: 1 / -1;
 }
@@ -1086,9 +1158,45 @@ button.active {
   font-size: 12px;
 }
 
+.waterwheel-video-bucket-skip-switch {
+  min-width: 0;
+  margin-left: 16px;
+}
+
+.waterwheel-video-bucket-skip-switch > span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.waterwheel-video-bucket-skip-switch small {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.cyclic-story-highest-experience-switch {
+  min-width: 0;
+  margin-left: 16px;
+}
+
+.cyclic-story-highest-experience-switch > span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.cyclic-story-highest-experience-switch small {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .flower-rack-target-switch {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 168px);
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 2fr);
 }
 
 .flower-rack-target-switch select {
@@ -1402,6 +1510,42 @@ button.active {
 .automation-stop-banner span {
   color: #f2c4cd;
   line-height: 1.45;
+}
+
+.settings-transaction-panel {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 10px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 9px 12px;
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--muted);
+}
+
+.settings-transaction-panel[data-state="conflict"],
+.settings-transaction-panel[data-state="protocol-incompatible"],
+.settings-transaction-panel[data-state="blocked-settings-state-invalid"] {
+  border-color: rgba(255, 92, 122, 0.55);
+  color: #ffb3c1;
+}
+
+.settings-transaction-panel[data-state="confirming"],
+.settings-transaction-panel[data-state="blocked-runtime-degraded"],
+.settings-transaction-panel[data-state="profile-committed-runtime-degraded"] {
+  border-color: rgba(255, 205, 112, 0.55);
+  color: #ffd98f;
+}
+
+.settings-transaction-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .queue-empty {
@@ -2065,6 +2209,7 @@ textarea:focus {
 
   .game-version-meta {
     flex: 1 1 100%;
+    width: 100%;
     white-space: normal;
   }
 

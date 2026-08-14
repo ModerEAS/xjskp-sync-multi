@@ -14,6 +14,7 @@ import {
   writeActiveTask,
 } from "./runtime-lock.mjs";
 import { createRotatingLogWriter } from "./status-store.mjs";
+import { createStaleWhileRevalidateSnapshot } from "./process-snapshot-cache.mjs";
 import { createStartAdmission } from "./start-admission.mjs";
 import { createRuntimeSettingsStore } from "./runtime-settings-store.mjs";
 import {
@@ -49,6 +50,7 @@ export function buildAutomationEnv({
   profileEnv,
   profileId,
   settingsPath,
+  runtimeDir = null,
   mode,
   statusDir,
   logPath,
@@ -71,11 +73,26 @@ export function buildAutomationEnv({
     TEAM_ORDER_STOP_PATH: path.join(statusDir, "team-order-stop.json"),
     ...(profileId ? { PROFILE_ID: profileId } : {}),
     ...(settingsPath ? { PROFILE_SETTINGS_PATH: settingsPath, FLOWER_RACK_SETTINGS_PATH: settingsPath } : {}),
+    ...(profileId && runtimeDir ? {
+      EXPERIENCE_GUARD_STATE_PATH: path.join(
+        runtimeDir,
+        "system",
+        "experience-guards",
+        `${profileId}.json`,
+      ),
+      EXPERIENCE_GUARD_REARM_PATH: path.join(
+        runtimeDir,
+        "system",
+        "experience-guards",
+        `${profileId}.rearm.json`,
+      ),
+    } : {}),
     LOOP_INTERVAL_MIN_SECONDS: String(loopMinIntervalSeconds),
     LOOP_INTERVAL_MAX_SECONDS: String(loopMaxIntervalSeconds),
     ...(mode === "once" ? { MAX_CYCLES: "1" } : {}),
   };
   delete env.AUTO_PLANT_LOG_PATH;
+  delete env.STATIC_CONFIG_PATH;
   return env;
 }
 
@@ -109,21 +126,32 @@ export function detectLegacyAutomationProcesses({
     }));
 }
 
-export async function getWindowsProcessSnapshot() {
-  const result = spawnSync("powershell", [
+export async function getWindowsProcessSnapshot(options = {}) {
+  const spawnProcess = options.spawnFn || spawn;
+  const child = spawnProcess("powershell", [
     "-NoProfile",
     "-ExecutionPolicy",
     "Bypass",
     "-Command",
     "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Depth 3",
   ], {
-    encoding: "utf8",
     windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
   });
-  if (result.status !== 0) {
-    throw new Error((result.stderr || result.stdout || "Unable to inspect Windows processes").trim());
+  child.stdout?.setEncoding?.("utf8");
+  child.stderr?.setEncoding?.("utf8");
+  let stdout = "";
+  let stderr = "";
+  child.stdout?.on?.("data", (chunk) => { stdout += chunk; });
+  child.stderr?.on?.("data", (chunk) => { stderr += chunk; });
+  const status = await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
+  if (status !== 0) {
+    throw new Error((stderr || stdout || "Unable to inspect Windows processes").trim());
   }
-  const text = String(result.stdout || "").trim();
+  const text = String(stdout || "").trim();
   if (!text) return [];
   const json = JSON.parse(text);
   return Array.isArray(json) ? json : [json];
@@ -150,17 +178,34 @@ export function createAutomationRunner(options = {}) {
   const warnFn = options.warnFn || defaultWarn;
   const startupConfirmMs = normalizeNonNegativeInteger(options.startupConfirmMs ?? process.env.XJSKP_STARTUP_CONFIRM_MS, DEFAULT_STARTUP_CONFIRM_MS);
   const now = options.now || (() => new Date());
+  const processSnapshotCacheMs = normalizeNonNegativeInteger(
+    options.processSnapshotCacheMs ?? process.env.XJSKP_PROCESS_SNAPSHOT_CACHE_MS,
+    5_000,
+  );
+  const processSnapshot = createStaleWhileRevalidateSnapshot({
+    load: processProvider,
+    maxAgeMs: processSnapshotCacheMs,
+    now: () => now().getTime(),
+    onError: (err) => warnFn(`[runtime-warning] process snapshot refresh failed: ${err?.message || err}`),
+  });
+  const loadProcessesFresh = () => processSnapshot.refresh();
+  if (!options.processProvider) processSnapshot.prime();
   const maxParallelTasks = normalizeMaxParallelTasks(options.maxParallelTasks ?? process.env.XJSKP_MAX_PARALLEL_TASKS);
   const startAdmission = createStartAdmission({ maxParallelTasks });
+  const systemOperationCoordinator = options.systemOperationCoordinator || null;
   const activeRuns = new Map();
   const recentExits = new Map();
   const pendingExits = new Map();
   const recoveryJobs = new Map();
   const runningRecoveryJobs = new Map();
+  const recoveryScheduleFlights = new Map();
   let recoveryPaused = false;
   const runtimeSettingsStore = options.runtimeSettingsStore || createRuntimeSettingsStore({ runtimeDir });
   const desiredRunStore = options.desiredRunStore || createDesiredRunStore({ runtimeDir, now });
   const profileLoader = options.profileLoader || null;
+  const recoveryCoordinator = typeof options.recoveryCoordinator === "function"
+    ? options.recoveryCoordinator
+    : null;
   const setRecoveryTimerFn = options.setRecoveryTimerFn || setTimeout;
   const clearRecoveryTimerFn = options.clearRecoveryTimerFn || clearTimeout;
   const recoveryHealthyResetMs = normalizeNonNegativeInteger(
@@ -188,7 +233,7 @@ export function createAutomationRunner(options = {}) {
   async function runtime() {
     await settlePendingExits();
     await settleProgressWrites();
-    const processes = await processProvider();
+    const processes = await loadProcessesFresh();
     await reconcileSessionExpiredActiveRuns();
     const statuses = await getPersistedActiveStatuses(processes);
     const reconciledStatuses = [];
@@ -244,8 +289,8 @@ export function createAutomationRunner(options = {}) {
   }
 
   async function startLoopInternal(profile, startOptions = {}) {
-    const processes = await processProvider();
-    const reservation = await reserveStart(profile.id, processes);
+    const processes = await loadProcessesFresh();
+    const reservation = await reserveStart(profile.id, processes, startOptions.recovery ? "recovery" : "start");
     let desiredWritten = false;
     try {
       const stoppedLegacyProcesses = await stopLegacyProcesses(processes);
@@ -294,7 +339,7 @@ export function createAutomationRunner(options = {}) {
 
   async function snapshot() {
     await settleProgressWrites();
-    const processes = await processProvider();
+    const processes = await processSnapshot.get();
     const statuses = await getPersistedActiveStatuses(processes);
     const observedStatuses = [];
     for (const status of statuses) observedStatuses.push(await observePersistedTask(status));
@@ -340,8 +385,8 @@ export function createAutomationRunner(options = {}) {
   }
 
   async function beginRunOnce(profile, mode) {
-    const processes = await processProvider();
-    const reservation = await reserveStart(profile.id, processes);
+    const processes = await loadProcessesFresh();
+    const reservation = await reserveStart(profile.id, processes, "start");
     try {
       await stopLegacyProcesses(processes);
       const run = await spawnAutomation(profile, mode);
@@ -351,9 +396,45 @@ export function createAutomationRunner(options = {}) {
     }
   }
 
+  async function beginAutomationAlreadyCoordinated(profile, mode, startOptions = {}) {
+    getActionForMode(mode);
+    const processes = await loadProcessesFresh();
+    const reservation = await reserveStart(
+      profile.id,
+      processes,
+      startOptions.startupOrigin === "recovery" ? "recovery" : "start",
+    );
+    try {
+      await stopLegacyProcesses(processes);
+      const run = await spawnAutomation(profile, mode, {
+        skipRuntimeSettingsWrite: true,
+        coordinationToken: startOptions.coordinationToken,
+        startupOrigin: startOptions.startupOrigin || "manual",
+      });
+      return {
+        profileId: run.profileId,
+        mode: run.mode,
+        active: summarizeActive(run),
+        confirmStartup: () => confirmStartup(run),
+        waitForExit: () => waitForExit(run),
+        updateCoordinationToken: (coordinationToken) => updateRunCoordinationToken(run, coordinationToken),
+        flushDeferredRecovery: () => handleDeferredRunExitRecovery(run),
+      };
+    } finally {
+      reservation.release();
+    }
+  }
+
+  function beginRecoveryAlreadyCoordinated(profile, mode, startOptions = {}) {
+    return beginAutomationAlreadyCoordinated(profile, mode, {
+      ...startOptions,
+      startupOrigin: "recovery",
+    });
+  }
+
   async function stop(profileId = null, stopOptions = {}) {
     if (profileId == null) {
-      const statuses = await getPersistedActiveStatuses(await processProvider());
+      const statuses = await getPersistedActiveStatuses(await loadProcessesFresh());
       const desiredRecords = await desiredRunStore.list();
       const ids = new Set([
         ...Array.from(activeRuns.keys()),
@@ -375,30 +456,37 @@ export function createAutomationRunner(options = {}) {
   }
 
   async function stopProfile(profileId, stopOptions = {}) {
-    cancelRecovery(profileId);
-    let result = null;
-    let stopError = null;
+    const systemReservation = systemOperationCoordinator?.reserveRuntimeTransition
+      ? await systemOperationCoordinator.reserveRuntimeTransition(profileId, "stop")
+      : null;
     try {
-      result = await stopOne(profileId, stopOptions);
-    } catch (err) {
-      stopError = err;
-    }
-    const desiredOutcome = await stopDesiredRunSafely(profileId, stopOptions);
-    if (stopError) throw stopError;
-    const summary = desiredOutcome.stopped && !result.stopped
-      ? {
-        stopped: true,
-        profileId,
-        reason: stopOptions.preserveDesiredState ? "system-shutdown" : "desired-state-stopped",
+      cancelRecovery(profileId);
+      let result = null;
+      let stopError = null;
+      try {
+        result = await stopOne(profileId, stopOptions);
+      } catch (err) {
+        stopError = err;
       }
-      : result;
-    return desiredOutcome.error
-      ? { ...summary, persistenceWarning: summarizePersistenceWarning(desiredOutcome.error) }
-      : summary;
+      const desiredOutcome = await stopDesiredRunSafely(profileId, stopOptions);
+      if (stopError) throw stopError;
+      const summary = desiredOutcome.stopped && !result.stopped
+        ? {
+          stopped: true,
+          profileId,
+          reason: stopOptions.preserveDesiredState ? "system-shutdown" : "desired-state-stopped",
+        }
+        : result;
+      return desiredOutcome.error
+        ? { ...summary, persistenceWarning: summarizePersistenceWarning(desiredOutcome.error) }
+        : summary;
+    } finally {
+      systemReservation?.release();
+    }
   }
 
   async function stopLegacy() {
-    const processes = await processProvider();
+    const processes = await loadProcessesFresh();
     const stoppedProcesses = await stopLegacyProcesses(processes);
     return {
       stopped: stoppedProcesses.length > 0,
@@ -419,7 +507,10 @@ export function createAutomationRunner(options = {}) {
   }
 
   async function confirmStartup(run) {
-    if (!startupConfirmMs) return summarizeActive(run);
+    if (!startupConfirmMs) {
+      await markStartupConfirmed(run);
+      return summarizeActive(run);
+    }
     let onExit = null;
     const exitPromise = new Promise((resolve) => {
       if (run.finalized || run.exitCode != null || run.signal) {
@@ -435,13 +526,16 @@ export function createAutomationRunner(options = {}) {
     if (result !== "exit" && onExit && run.handle.off) run.handle.off("exit", onExit);
 
     await settlePendingExits();
-    if (result === "ready" || run.readyAt) return summarizeActive(run);
+    if (result === "ready" || run.readyAt) {
+      await markStartupConfirmed(run);
+      return summarizeActive(run);
+    }
     if (result === "exit" || run.finalized || run.exitCode != null || run.signal) {
       const exit = run.exitRecord || recentExits.get(run.profileId) || await readLastTaskExit(runtimeDir, run.profileId);
       throw buildAutomationStartError(run.profileId, exit || buildLastTaskExit(run));
     }
 
-    const status = await getPersistedActive(await processProvider(), run.profileId);
+    const status = await getPersistedActive(await loadProcessesFresh(), run.profileId);
     if (!status.healthy) {
       const exit = recentExits.get(run.profileId) || await readLastTaskExit(runtimeDir, run.profileId);
       if (exit?.startedAt === run.startedAt) throw buildAutomationStartError(run.profileId, exit);
@@ -497,7 +591,7 @@ export function createAutomationRunner(options = {}) {
       return { stopped: true, ...result };
     }
 
-    const persisted = await getPersistedActive(await processProvider(), profileId);
+    const persisted = await getPersistedActive(await loadProcessesFresh(), profileId);
     if (!persisted.exists) return { stopped: false, reason: "not-running", profileId };
     const stopped = stopOptions.preserveDesiredState
       ? buildShutdownStop(now())
@@ -514,7 +608,7 @@ export function createAutomationRunner(options = {}) {
         await reportRuntimePersistenceWarning("write automation stop request", profileId, err, persisted.task);
       }
       await delay(gracefulStopMs);
-      const afterGrace = await getPersistedActive(await processProvider(), profileId);
+      const afterGrace = await getPersistedActive(await loadProcessesFresh(), profileId);
       if (afterGrace.healthy) {
         await killProcessFn(Number(persisted.task.pid));
       }
@@ -530,7 +624,7 @@ export function createAutomationRunner(options = {}) {
     return { stopped: true, ...summarizePersistedTask(persisted), ...stopped };
   }
 
-  async function spawnAutomation(profile, mode) {
+  async function spawnAutomation(profile, mode, spawnOptions = {}) {
     const profileId = profile.id;
     const statusDir = path.join(runtimeDir, "status", profileId);
     const logDir = path.join(runtimeDir, "logs", profileId);
@@ -539,12 +633,15 @@ export function createAutomationRunner(options = {}) {
     const timestamp = formatTimestamp(now());
     const logPath = path.join(logDir, `auto-plant-${timestamp}.log`);
     const settingsPath = runtimeSettingsStore.settingsPath(profileId);
-    await runtimeSettingsStore.write(profileId, profile.settings);
-    await runtimeSettingsStore.drain(profileId);
+    if (!spawnOptions.skipRuntimeSettingsWrite) {
+      await runtimeSettingsStore.write(profileId, profile.settings);
+      await runtimeSettingsStore.drain(profileId);
+    }
     const env = buildAutomationEnv({
       profileEnv: profile.env,
       profileId,
       settingsPath,
+      runtimeDir,
       mode,
       statusDir,
       logPath,
@@ -558,6 +655,9 @@ export function createAutomationRunner(options = {}) {
     const run = runtimeMode === "process"
       ? startProcessAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter })
       : startWorkerAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter });
+    run.coordinationToken = spawnOptions.coordinationToken;
+    run.startupOrigin = spawnOptions.startupOrigin || "legacy";
+    run.startupConfirmed = false;
     activeRuns.set(profileId, run);
     try {
       await writeActiveTaskFn(runtimeDir, buildActiveTaskRecord(run));
@@ -697,8 +797,8 @@ export function createAutomationRunner(options = {}) {
     run.signal = signal;
     run.exitedAt = now().toISOString();
     await run.progressWritePromise?.catch(() => {});
+    await run.coordinationWritePromise?.catch(() => {});
     await run.logWriter?.settle();
-    activeRuns.delete(run.profileId);
     const statusStopped = stopped
       || await readAutomationStopped(run.statusDir)
       || run.exitClassification;
@@ -707,13 +807,35 @@ export function createAutomationRunner(options = {}) {
     recentExits.set(run.profileId, exit);
     await safeWriteLastTaskExit(exit, run);
     await safeClearActiveTask(run.profileId, run);
+    if (activeRuns.get(run.profileId) === run) activeRuns.delete(run.profileId);
     await handleRunExitRecovery(run, exit);
     return exit;
   }
 
-  async function handleRunExitRecovery(run, exit) {
-    const desired = await desiredRunStore.read(run.profileId);
+  async function handleRunExitRecovery(run, exit, recoveryOptions = {}) {
     if (exit.category === "shutdown") return;
+    if (run.mode !== "loop") return;
+    if (recoveryCoordinator) {
+      if (!recoveryOptions.startupOwnershipOverride && !run.startupRecoveryOwnedByProcessManager) {
+        run.deferredRecoveryExit = exit;
+        return;
+      }
+      if (shouldAutoRecover(exit, { desiredState: "running" })) {
+        await scheduleRecovery(run.profileId, exit, {
+          resetAttempt: didRunStayHealthy(run),
+          coordinationToken: run.coordinationToken,
+        });
+      } else {
+        await coordinateRecoveryPhase({
+          phase: "terminal",
+          profileId: run.profileId,
+          cause: exit,
+          coordinationToken: run.coordinationToken,
+        });
+      }
+      return;
+    }
+    const desired = await desiredRunStore.read(run.profileId);
     if (shouldAutoRecover(exit, desired || {})) {
       await scheduleRecovery(run.profileId, exit, {
         resetAttempt: didRunStayHealthy(run),
@@ -736,21 +858,62 @@ export function createAutomationRunner(options = {}) {
   }
 
   async function scheduleRecovery(profileId, cause = {}, scheduleOptions = {}) {
+    if (recoveryScheduleFlights.has(profileId)) return await recoveryScheduleFlights.get(profileId);
+    const flight = scheduleRecoveryOnce(profileId, cause, scheduleOptions)
+      .finally(() => {
+        if (recoveryScheduleFlights.get(profileId) === flight) {
+          recoveryScheduleFlights.delete(profileId);
+        }
+      });
+    recoveryScheduleFlights.set(profileId, flight);
+    return await flight;
+  }
+
+  async function scheduleRecoveryOnce(profileId, cause = {}, scheduleOptions = {}) {
     if (recoveryPaused || recoveryJobs.has(profileId) || activeRuns.has(profileId)) return null;
-    const desired = await desiredRunStore.read(profileId);
-    if (desired?.desiredState !== "running") return null;
-    const previousAttempt = scheduleOptions.resetAttempt ? 0 : desired.restartAttempt;
-    const attempt = Math.max(1, previousAttempt + 1);
-    const delayMs = scheduleOptions.delayMs ?? getRecoveryDelayMs(attempt);
-    const scheduledAt = now();
-    const nextRetryAt = new Date(scheduledAt.getTime() + delayMs).toISOString();
-    await desiredRunStore.write(profileId, {
-      desiredState: "running",
-      restartAttempt: attempt,
-      recoveryStatus: "scheduled",
-      nextRetryAt,
-      lastReason: cause.reason || cause.category || "recovery",
-    });
+    let attempt;
+    let delayMs;
+    let nextRetryAt;
+    if (recoveryCoordinator) {
+      const result = await coordinateRecoveryPhase({
+        phase: "schedule",
+        profileId,
+        cause,
+        coordinationToken: scheduleOptions.coordinationToken,
+        resetAttempt: Boolean(scheduleOptions.resetAttempt),
+        ...(scheduleOptions.delayMs == null ? {} : { delayMs: scheduleOptions.delayMs }),
+      });
+      if (result?.status !== "scheduled") return result;
+      if (!isScheduledRecoveryResult(result)) {
+        const failed = buildRecoveryCoordinationFailure({
+          phase: "schedule",
+          profileId,
+          reason: "invalid-schedule-result",
+        });
+        warnRecoveryCoordinationFailure(failed);
+        return failed;
+      }
+      ({ attempt, delayMs, nextRetryAt } = result);
+      scheduleOptions = {
+        ...scheduleOptions,
+        coordinationToken: result.coordinationToken ?? scheduleOptions.coordinationToken,
+      };
+    } else {
+      const desired = await desiredRunStore.read(profileId);
+      if (desired?.desiredState !== "running") return null;
+      const previousAttempt = scheduleOptions.resetAttempt ? 0 : desired.restartAttempt;
+      attempt = Math.max(1, previousAttempt + 1);
+      delayMs = scheduleOptions.delayMs ?? getRecoveryDelayMs(attempt);
+      const scheduledAt = now();
+      nextRetryAt = new Date(scheduledAt.getTime() + delayMs).toISOString();
+      await desiredRunStore.write(profileId, {
+        desiredState: "running",
+        restartAttempt: attempt,
+        recoveryStatus: "scheduled",
+        nextRetryAt,
+        lastReason: cause.reason || cause.category || "recovery",
+      });
+    }
 
     const job = {
       profileId,
@@ -760,6 +923,7 @@ export function createAutomationRunner(options = {}) {
       timer: null,
       promise: null,
       cancelled: false,
+      coordinationToken: scheduleOptions.coordinationToken,
     };
     const runRecovery = () => {
       if (job.cancelled) return Promise.resolve(null);
@@ -772,18 +936,53 @@ export function createAutomationRunner(options = {}) {
       });
       return job.promise;
     };
-    job.timer = setRecoveryTimerFn(runRecovery, delayMs);
+    const timerTrampoline = () => Promise.resolve().then(runRecovery).catch((error) => {
+      const failed = buildRecoveryCoordinationFailure({
+        phase: "attempt",
+        profileId,
+        attempt,
+        error,
+      });
+      warnRecoveryCoordinationFailure(failed);
+      return failed;
+    });
+    job.timer = setRecoveryTimerFn(timerTrampoline, delayMs);
     job.timer?.unref?.();
     recoveryJobs.set(profileId, job);
-    return {
+    const scheduled = {
       profileId,
       attempt,
       delayMs,
       nextRetryAt,
+      ...(job.coordinationToken !== undefined
+        ? { coordinationToken: job.coordinationToken }
+        : {}),
     };
+    return recoveryCoordinator ? { status: "scheduled", ...scheduled } : scheduled;
   }
 
   async function performRecovery(job) {
+    if (recoveryCoordinator) {
+      if (recoveryPaused || job.cancelled) return null;
+      if (activeRuns.has(job.profileId)) return summarizeActive(activeRuns.get(job.profileId));
+      const result = await coordinateRecoveryPhase({
+        phase: "attempt",
+        profileId: job.profileId,
+        mode: "loop",
+        attempt: job.attempt,
+        cause: job.cause,
+        coordinationToken: job.coordinationToken,
+        beginAutomationAlreadyCoordinated: beginRecoveryAlreadyCoordinated,
+      });
+      if (result?.status !== "retry") return result;
+      return await scheduleRecovery(job.profileId, {
+        reason: result.reason || "coordinated-retry",
+        category: result.category || "runtime",
+      }, {
+        ...(result.delayMs == null ? {} : { delayMs: result.delayMs }),
+        coordinationToken: result.coordinationToken ?? job.coordinationToken,
+      });
+    }
     const desired = await desiredRunStore.read(job.profileId);
     if (recoveryPaused || job.cancelled || desired?.desiredState !== "running") return null;
     if (activeRuns.has(job.profileId)) return summarizeActive(activeRuns.get(job.profileId));
@@ -842,6 +1041,29 @@ export function createAutomationRunner(options = {}) {
     }
   }
 
+  async function coordinateRecoveryPhase(request) {
+    try {
+      return await recoveryCoordinator(request);
+    } catch (error) {
+      const failed = buildRecoveryCoordinationFailure({
+        phase: request.phase,
+        profileId: request.profileId,
+        attempt: request.attempt,
+        error,
+      });
+      warnRecoveryCoordinationFailure(failed);
+      return failed;
+    }
+  }
+
+  function warnRecoveryCoordinationFailure(failed) {
+    try {
+      warnFn(
+        `[runtime-warning] coordinated recovery ${failed.phase} failed for profile ${failed.profileId || "-"}: ${failed.code || ""} ${failed.message || failed.reason}`,
+      );
+    } catch {}
+  }
+
   async function blockDesiredRecovery(profileId, reason) {
     cancelRecovery(profileId);
     await desiredRunStore.write(profileId, {
@@ -874,6 +1096,14 @@ export function createAutomationRunner(options = {}) {
     if (stopOptions.preserveDesiredState) {
       return false;
     }
+    if (recoveryCoordinator) {
+      const result = await coordinateRecoveryPhase({
+        phase: "stop",
+        profileId,
+        cause: { reason: "user-stopped", category: "operator" },
+      });
+      return result?.status === "stopped" && result.stopped !== false;
+    }
     const previous = await desiredRunStore.read(profileId);
     if (!previous) return false;
     await desiredRunStore.write(profileId, {
@@ -901,35 +1131,60 @@ export function createAutomationRunner(options = {}) {
 
   async function restoreDesiredLoops() {
     recoveryPaused = false;
-    const desiredRuns = (await desiredRunStore.list())
+    const inspection = recoveryCoordinator
+      ? await coordinateRecoveryPhase({ phase: "restore-inspect" })
+      : null;
+    const records = recoveryCoordinator
+      ? (inspection?.status === "inspected" && Array.isArray(inspection.records)
+        ? inspection.records
+        : [])
+      : await desiredRunStore.list();
+    const desiredRuns = records
       .filter((record) => record.desiredState === "running" && record.mode === "loop");
     let scheduled = 0;
     for (const desired of desiredRuns) {
-      if (activeRuns.has(desired.profileId) || recoveryJobs.has(desired.profileId)) continue;
-      const statusStopped = await readAutomationStopped(
-        path.join(runtimeDir, "status", desired.profileId),
-      );
-      const lastExit = await readLastTaskExit(runtimeDir, desired.profileId);
-      const terminalExit = lastExit?.reason
-        ? lastExit
-        : (statusStopped?.reason ? { mode: "loop", ...statusStopped } : null);
-      if (
-        terminalExit
-        && !shouldAutoRecover({ mode: "loop", ...terminalExit }, desired)
-        && !["completed", "system-shutdown"].includes(terminalExit.reason)
-      ) {
-        await blockDesiredRecovery(
-          desired.profileId,
-          terminalExit.reason || terminalExit.category || "not-recoverable",
+      try {
+        if (activeRuns.has(desired.profileId) || recoveryJobs.has(desired.profileId)) continue;
+        const statusStopped = await readAutomationStopped(
+          path.join(runtimeDir, "status", desired.profileId),
         );
-        continue;
+        const lastExit = await readLastTaskExit(runtimeDir, desired.profileId);
+        const terminalExit = lastExit?.reason
+          ? lastExit
+          : (statusStopped?.reason ? { mode: "loop", ...statusStopped } : null);
+        if (
+          terminalExit
+          && !shouldAutoRecover({ mode: "loop", ...terminalExit }, desired)
+          && !["completed", "system-shutdown"].includes(terminalExit.reason)
+        ) {
+          if (recoveryCoordinator) {
+            await coordinateRecoveryPhase({
+              phase: "terminal",
+              profileId: desired.profileId,
+              cause: terminalExit,
+              coordinationToken: desired.coordinationToken,
+            });
+          } else {
+            await blockDesiredRecovery(
+              desired.profileId,
+              terminalExit.reason || terminalExit.category || "not-recoverable",
+            );
+          }
+          continue;
+        }
+        const recovery = await scheduleRecovery(
+          desired.profileId,
+          { reason: "server-restart", category: "worker" },
+          { delayMs: 0, coordinationToken: desired.coordinationToken },
+        );
+        if (recovery && (!recoveryCoordinator || recovery.status === "scheduled")) scheduled += 1;
+      } catch (error) {
+        warnRecoveryCoordinationFailure(buildRecoveryCoordinationFailure({
+          phase: "restore-profile",
+          profileId: desired.profileId,
+          error,
+        }));
       }
-      const recovery = await scheduleRecovery(
-        desired.profileId,
-        { reason: "server-restart", category: "worker" },
-        { delayMs: 0 },
-      );
-      if (recovery) scheduled += 1;
     }
     return {
       desired: desiredRuns.length,
@@ -980,19 +1235,36 @@ export function createAutomationRunner(options = {}) {
     });
   }
 
-  async function reserveStart(profileId, processes) {
-    return await startAdmission.reserve(profileId, async () => {
-      const statuses = await getPersistedActiveStatuses(processes);
-      const sameProfile = statuses.find((status) => status.task?.profileId === profileId);
-      if (sameProfile?.exists && !sameProfile.healthy) {
-        await safeClearActiveTask(profileId, sameProfile.task);
-      }
-      const runningProfiles = new Set(
-        statuses.filter((status) => status.healthy).map((status) => status.task.profileId),
-      );
-      for (const id of activeRuns.keys()) runningProfiles.add(id);
-      return runningProfiles;
-    });
+  async function reserveStart(profileId, processes, kind = "start") {
+    const systemReservation = systemOperationCoordinator?.reserveRuntimeTransition
+      ? await systemOperationCoordinator.reserveRuntimeTransition(profileId, kind)
+      : null;
+    try {
+      const profileReservation = await startAdmission.reserve(profileId, async () => {
+        const statuses = await getPersistedActiveStatuses(processes);
+        const sameProfile = statuses.find((status) => status.task?.profileId === profileId);
+        if (sameProfile?.exists && !sameProfile.healthy) {
+          await safeClearActiveTask(profileId, sameProfile.task);
+        }
+        const runningProfiles = new Set(
+          statuses.filter((status) => status.healthy).map((status) => status.task.profileId),
+        );
+        for (const id of activeRuns.keys()) runningProfiles.add(id);
+        return runningProfiles;
+      });
+      let released = false;
+      return {
+        release() {
+          if (released) return;
+          released = true;
+          profileReservation.release();
+          systemReservation?.release();
+        },
+      };
+    } catch (error) {
+      systemReservation?.release();
+      throw error;
+    }
   }
 
   async function getPersistedActive(processes, profileId) {
@@ -1047,7 +1319,18 @@ export function createAutomationRunner(options = {}) {
     recentExits.set(activeTask.task.profileId, exit);
     await safeWriteLastTaskExit(exit, activeTask.task);
     await safeClearActiveTask(activeTask.task.profileId, activeTask.task);
-    await blockDesiredRecovery(activeTask.task.profileId, "session-expired");
+    if (activeTask.task.mode === "loop") {
+      if (recoveryCoordinator) {
+        await coordinateRecoveryPhase({
+          phase: "terminal",
+          profileId: activeTask.task.profileId,
+          cause: exit,
+          coordinationToken: exit.coordinationToken,
+        });
+      } else {
+        await blockDesiredRecovery(activeTask.task.profileId, "session-expired");
+      }
+    }
     return { exists: false, healthy: false, reason: "session-expired", task: activeTask.task };
   }
 
@@ -1087,6 +1370,22 @@ export function createAutomationRunner(options = {}) {
   }
 
   async function handlePersistedExitRecovery(exit) {
+    if (exit.mode !== "loop") return;
+    if (recoveryCoordinator) {
+      if (shouldAutoRecover(exit, { desiredState: "running" })) {
+        await scheduleRecovery(exit.profileId, exit, {
+          coordinationToken: exit.coordinationToken,
+        });
+      } else {
+        await coordinateRecoveryPhase({
+          phase: "terminal",
+          profileId: exit.profileId,
+          cause: exit,
+          coordinationToken: exit.coordinationToken,
+        });
+      }
+      return;
+    }
     const desired = await desiredRunStore.read(exit.profileId);
     if (shouldAutoRecover(exit, desired || {})) {
       await scheduleRecovery(exit.profileId, exit);
@@ -1224,6 +1523,25 @@ export function createAutomationRunner(options = {}) {
     ) {
       return;
     }
+    if (recoveryCoordinator) {
+      const result = await coordinateRecoveryPhase({
+        phase: "healthy-reset",
+        profileId: run.profileId,
+        coordinationToken: run.coordinationToken,
+        cause: {
+          startedAt: run.startedAt,
+          lastProgressAt: run.lastProgressAt,
+          lastProgressStep: run.lastProgressStep,
+        },
+      });
+      if (result?.status !== "failed") {
+        run.recoveryAttemptReset = true;
+        if (result?.coordinationToken !== undefined) {
+          await updateRunCoordinationToken(run, result.coordinationToken);
+        }
+      }
+      return;
+    }
     const desired = await desiredRunStore.read(run.profileId);
     if (desired?.desiredState !== "running" || desired.restartAttempt === 0) {
       run.recoveryAttemptReset = true;
@@ -1310,12 +1628,68 @@ export function createAutomationRunner(options = {}) {
       logPath: run.logPath,
       startedAt: run.startedAt,
       startupState: run.startupState || "starting",
+      startupOrigin: run.startupOrigin || "legacy",
+      startupConfirmed: Boolean(run.startupConfirmed),
+      startupRecoveryOwner: run.startupRecoveryOwnedByProcessManager
+        ? "process-manager"
+        : "confirmation",
       readyAt: run.readyAt || undefined,
       readyStep: run.readyStep || undefined,
       lastProgressAt: run.lastProgressAt || undefined,
       lastProgressStep: run.lastProgressStep || undefined,
       ...(run.lastProgressCycle != null ? { lastProgressCycle: run.lastProgressCycle } : {}),
+      ...(run.coordinationToken !== undefined ? { coordinationToken: run.coordinationToken } : {}),
     };
+  }
+
+  function updateRunCoordinationToken(run, coordinationToken) {
+    run.coordinationToken = coordinationToken;
+    run.startupRecoveryOwnershipRequested = true;
+    if (run.startupConfirmed) run.startupRecoveryOwnedByProcessManager = true;
+    if (run.finalized) return Promise.resolve(false);
+    return queueRunStateWrite(run, "write active task coordination token");
+  }
+
+  async function markStartupConfirmed(run) {
+    if (run.startupConfirmed) return true;
+    run.startupConfirmed = true;
+    if (run.startupRecoveryOwnershipRequested) {
+      run.startupRecoveryOwnedByProcessManager = true;
+    }
+    if (run.finalized) {
+      await handleDeferredRunExitRecovery(run);
+      return false;
+    }
+    await queueRunStateWrite(run, "write active task startup confirmation");
+    return true;
+  }
+
+  async function handleDeferredRunExitRecovery(run) {
+    if (
+      !run.startupRecoveryOwnedByProcessManager
+      || !run.deferredRecoveryExit
+      || run.deferredRecoveryHandled
+    ) {
+      return false;
+    }
+    run.deferredRecoveryHandled = true;
+    await handleRunExitRecovery(run, run.deferredRecoveryExit, {
+      startupOwnershipOverride: true,
+    });
+    return true;
+  }
+
+  function queueRunStateWrite(run, operation) {
+    run.coordinationWritePromise = Promise.resolve(run.coordinationWritePromise)
+      .catch(() => {})
+      .then(() => writeActiveTaskFn(runtimeDir, buildActiveTaskRecord(run)))
+      .catch((err) => reportRuntimePersistenceWarning(
+        operation,
+        run.profileId,
+        err,
+        run,
+      ));
+    return run.coordinationWritePromise;
   }
 
   async function stopActiveRun(run, stopped = null) {
@@ -1350,6 +1724,7 @@ export function createAutomationRunner(options = {}) {
     runtime,
     snapshot,
     startLoop,
+    beginAutomationAlreadyCoordinated,
     beginRunOnce,
     runOnce,
     stop,
@@ -1365,6 +1740,30 @@ function normalizeNonNegativeInteger(value, fallback) {
   const number = Number(value);
   if (!Number.isFinite(number)) return fallback;
   return Math.max(0, Math.floor(number));
+}
+
+function isScheduledRecoveryResult(result) {
+  return Boolean(
+    result
+    && Number.isSafeInteger(result.attempt)
+    && result.attempt > 0
+    && Number.isSafeInteger(result.delayMs)
+    && result.delayMs >= 0
+    && typeof result.nextRetryAt === "string"
+    && Number.isFinite(Date.parse(result.nextRetryAt)),
+  );
+}
+
+function buildRecoveryCoordinationFailure({ phase, profileId, attempt, error, reason }) {
+  return {
+    status: "failed",
+    phase,
+    profileId,
+    ...(attempt == null ? {} : { attempt }),
+    reason: reason || error?.reason || error?.code || "recovery-coordination-failed",
+    code: error?.code || null,
+    message: error?.message || (error ? String(error) : null),
+  };
 }
 
 function delay(ms) {
@@ -1424,6 +1823,7 @@ function summarizeActive(run) {
     ...(exit?.category ? { category: exit.category } : {}),
     ...(exit?.message ? { message: exit.message } : {}),
     ...(exit?.stoppedAt ? { stoppedAt: exit.stoppedAt } : {}),
+    ...(run.coordinationToken !== undefined ? { coordinationToken: run.coordinationToken } : {}),
   };
 }
 
@@ -1449,6 +1849,7 @@ function summarizePersistedTask(status) {
     exitCode: null,
     signal: null,
     lockStatus: status.reason,
+    ...(task.coordinationToken !== undefined ? { coordinationToken: task.coordinationToken } : {}),
   };
 }
 
@@ -1505,6 +1906,7 @@ function buildLastTaskExit(run, stopped = null) {
     ...(stopped?.cycle != null ? { cycle: stopped.cycle } : {}),
     ...(stopped?.step ? { step: stopped.step } : {}),
     ...(stopped?.experienceGuard ? { experienceGuard: stopped.experienceGuard } : {}),
+    ...(run.coordinationToken !== undefined ? { coordinationToken: run.coordinationToken } : {}),
   };
 }
 

@@ -304,11 +304,11 @@ test("cyclic-story renderer has no HTML replacement or independent clock", async
   }
 });
 
-test("auto submit toggle fields follow status-first priority and profile availability", () => {
+test("auto submit toggle fields follow the current profile setting over stale runtime status", () => {
   const options = { autoSubmitEnabled: true, hasProfile: true };
   const statusFirst = buildCyclicStoryView(null, story({ autoSubmitEnabled: false }), options);
-  assert.equal(statusFirst.autoSubmitEnabled, false);
-  assert.equal(statusFirst.enabledText, "关闭");
+  assert.equal(statusFirst.autoSubmitEnabled, true);
+  assert.equal(statusFirst.enabledText, "开启");
   assert.equal(statusFirst.disabled, false);
 
   const optionFallback = buildCyclicStoryView(null, story({}), options);
@@ -323,6 +323,42 @@ test("auto submit toggle fields follow status-first priority and profile availab
   const defaults = buildCyclicStoryView(null, story({}));
   assert.equal(defaults.autoSubmitEnabled, false);
   assert.equal(defaults.enabledText, "关闭");
+  assert.equal(defaults.disabled, true);
+});
+
+test("highest experience toggle fields follow the current profile setting over stale runtime status", () => {
+  const options = {
+    autoSubmitEnabled: true,
+    onlyHighestExperienceEnabled: true,
+    hasProfile: true,
+  };
+  const statusFirst = buildCyclicStoryView(
+    null,
+    story({ onlyHighestExperienceEnabled: false }),
+    options,
+  );
+  assert.equal(statusFirst.onlyHighestExperienceEnabled, true);
+  assert.equal(statusFirst.onlyHighestExperienceEnabledText, "开启");
+  assert.equal(statusFirst.onlyHighestExperienceDisabled, false);
+  assert.equal(statusFirst.disabled, false);
+
+  const optionFallback = buildCyclicStoryView(null, story({}), options);
+  assert.equal(optionFallback.onlyHighestExperienceEnabled, true);
+  assert.equal(optionFallback.onlyHighestExperienceEnabledText, "开启");
+  assert.equal(optionFallback.onlyHighestExperienceDisabled, false);
+
+  const parentOff = buildCyclicStoryView(null, story({}), {
+    autoSubmitEnabled: false,
+    onlyHighestExperienceEnabled: true,
+    hasProfile: true,
+  });
+  assert.equal(parentOff.onlyHighestExperienceEnabled, true);
+  assert.equal(parentOff.onlyHighestExperienceDisabled, true);
+
+  const defaults = buildCyclicStoryView(null, story({}));
+  assert.equal(defaults.onlyHighestExperienceEnabled, false);
+  assert.equal(defaults.onlyHighestExperienceEnabledText, "关闭");
+  assert.equal(defaults.onlyHighestExperienceDisabled, true);
   assert.equal(defaults.disabled, true);
 });
 

@@ -2,6 +2,11 @@ export const OFFICIAL_GAME_ID = "xjskp";
 export const OFFICIAL_GAME_APP_ID = "2021004163668677";
 export const OFFICIAL_GAME_INFO_SERVICE = "com.alipay.gamecenterhome.common.facade.service.GameCenterPcGameFacade";
 export const OFFICIAL_WEBGW_STATION = "uprodhatchstation66500008";
+export const OFFICIAL_QUERY_CREDENTIAL_FIELDS = Object.freeze([
+  "CTOKEN",
+  "PC_USER_ID",
+  "PC_TOKEN",
+]);
 
 const OFFICIAL_WEBGW_APP_ID = "180020010001270314";
 const OFFICIAL_ORIGIN = "https://www.wanyiwan.top";
@@ -69,6 +74,11 @@ export async function fetchOfficialGameInfo({
   } catch {
     throw new Error("Official game info response is not valid JSON");
   }
+}
+
+export async function queryOfficialGameMetadata(options = {}) {
+  const response = await fetchOfficialGameInfo(options);
+  return normalizeOfficialGameInfo(response, { queriedAt: options.queriedAt });
 }
 
 export function normalizeOfficialGameInfo(response, {

@@ -92,6 +92,56 @@ function itemDeltaMaps(itemAddChg) {
   return maps;
 }
 
+function collapseItemAddChg(itemAddChg) {
+  const itemMap = {};
+  const directItemIds = itemIdsInMaps(itemAddChg?.itemMap);
+  let mapIndex = 0;
+  for (const deltaMap of itemDeltaMaps(itemAddChg)) {
+    for (const [itemId, delta] of Object.entries(deltaMap)) {
+      if (mapIndex > 0 && directItemIds.has(String(itemId))) continue;
+      itemMap[itemId] = toNumber(itemMap[itemId]) + toNumber(delta);
+    }
+    mapIndex += 1;
+  }
+  return itemMap;
+}
+
+function mergeItemAddChgContainers(rootValue, nestedValue) {
+  if (!rootValue || typeof rootValue !== "object") return nestedValue;
+  if (!nestedValue || typeof nestedValue !== "object") return rootValue;
+  return {
+    ...rootValue,
+    ...nestedValue,
+    itemMap: {
+      ...collapseItemAddChg(rootValue),
+      ...collapseItemAddChg(nestedValue),
+    },
+    itemAddRcdList: [],
+  };
+}
+
+function mergeOiContainers(rootValue, nestedValue) {
+  if (!rootValue || typeof rootValue !== "object") return nestedValue;
+  if (!nestedValue || typeof nestedValue !== "object") return rootValue;
+  const merged = { ...rootValue, ...nestedValue };
+  for (const key of ["bd", "bi", "bo"]) {
+    const map = { ...(rootValue[key] || {}), ...(nestedValue[key] || {}) };
+    if (Object.keys(map).length) merged[key] = map;
+  }
+  return merged;
+}
+
+function getUsrMergeUpdate(update) {
+  const nested = update?.$usrTot || {};
+  const itemAddChg = mergeItemAddChgContainers(update?.itemAddChg, nested.itemAddChg);
+  const oi = mergeOiContainers(update?.oi, nested.oi);
+  return {
+    ...nested,
+    ...(itemAddChg ? { itemAddChg } : {}),
+    ...(oi ? { oi } : {}),
+  };
+}
+
 function itemIdsInMaps(...maps) {
   const itemIds = new Set();
   for (const map of maps) {
@@ -1276,8 +1326,8 @@ export function mergeGameSync(base, update) {
   let out = { ...base, ...update };
   const experienceEvidence = parseExperienceSettlementEvidence(base, update);
 
-  if (base?.$usrTot || update?.$usrTot) {
-    out.$usrTot = mergeUsrTot(base?.$usrTot || {}, update?.$usrTot || {});
+  if (base?.$usrTot || update?.$usrTot || update?.itemAddChg || update?.oi) {
+    out.$usrTot = mergeUsrTot(base?.$usrTot || {}, getUsrMergeUpdate(update));
     out = applyResolvedExperience(out, experienceEvidence);
   }
 

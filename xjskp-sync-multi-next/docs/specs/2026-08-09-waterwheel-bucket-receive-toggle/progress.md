@@ -1,0 +1,102 @@
+# 进度记录
+
+Status: Frozen
+
+## 2026-08-09
+
+- 用户已明确确认 Draft；需求状态已冻结，本轮进入 T1，不扩大到 T2–T6。
+- 当前 Task：T6 回归、文档与运行边界确认，已完成；本需求离线实施收尾。
+- 目标目录：仅 `xjskp-sync-multi-next`。
+- 已修改文件：本需求文档目录；T1 修改 `work/waterwheel-state.mjs`、`work/waterwheel-state.test.mjs`，并同步更新 `work/inspect-garden-cycle.test.mjs` 中 3 个直接依赖旧 reason 的断言。
+- 已运行命令：
+  - TDD Fail：`node --test work/waterwheel-state.test.mjs`，新增用例按预期 3 项失败。
+  - TDD Pass：`node --test work/waterwheel-state.test.mjs`，10/10 通过。
+  - 受影响水车循环回归：`node --test --test-name-pattern waterwheel work/inspect-garden-cycle.test.mjs`，12/12 通过。
+  - `npm run check` 通过；相关 `node --check` 与 `git diff --check` 通过。
+  - 未启动服务，未操作真实账号，未发送 `gs.waterwheel.skip/recv` 请求。
+- 侦察结论：
+  - 当前领取入口为 `work/inspect-garden-dryrun.mjs` 的 `autoReceiveWaterwheelBuckets`；现有进程级 `AUTO_HANDLE_WATERWHEEL=0` 同时影响状态刷新与领取，不适合作为账号级细分开关。
+  - 账号设置已有完整链路：`work/system/public/app.js` → profile settings API → `work/system/profile-store.mjs` → runtime settings → `PROFILE_SETTINGS_PATH` → 自动化 `readProfileAutomationSettings()`。
+  - 水车卡片由 `work/system/public/queue-dashboard-view.js` 创建，view 由 `buildWaterwheelQueueView` 构造；现阶段只有状态指标，没有控制入口。
+  - 状态汇总当前无条件调用 `getAutoWaterwheelActions(waterwheelStatus)` 计算待领取动作；新开关必须同时作用于执行和状态汇总，不能只在 UI 层隐藏。
+  - 默认值建议为 `true`，以保持已有账号与直接运行场景的当前领取行为。
+  - 用户补充要求：父开关下新增账号级“跳过视频桶”子开关，逻辑必须以官方客户端源代码为准。
+  - 已审计官方包 `391.0.25`：`advList.includes(count + 1)` 识别视频桶；官方普通领取路径为 `skip` 成功后 `recv`；关闭视频弹窗未领取时只 `skip`；视频奖励走 `UT.share(9, { opType: 1 })`。
+  - 当前配置证明普通桶为 3–7 水滴，视频奖励为 30 水滴、每日上限 6；本需求不模拟视频/分享奖励。
+  - 初次分析曾错误把 skip 推导成“推进到下一桶”；用户指出官方实际行为后重新核对 `_normalRwdStr=3~7`、`_adRewardNum=30` 与 `_tap_btn_get=skip→recv`，确认 skip 是跳过当前桶的视频要求，recv 随后领取当前桶基础水滴。
+  - 子开关建议默认 `false`；开启后仅在现有权威缺水门禁通过时对当前视频桶执行 `skip → recv`，成功后按普通桶 3–7 水滴规则校验。
+  - skip 不单独计领取、不要求 count 推进；skip 失败不 recv，recv 失败则停止且不重复 skip。
+- 二次交叉审查修正：
+  - 原“非目标”仍写成只领取非视频桶，与子开关开启分支矛盾，已改为“不改变补水门禁，桶类型由子开关分流”。
+  - UI 勾选值必须来自 profile 保存值，运行状态只说明实际生效与覆盖原因，避免 `AUTO_HANDLE_WATERWHEEL=0` 或旧状态把勾选值错误改回。
+  - `configuredAutoReceiveEnabled` 与 `effectiveAutoReceiveEnabled` 已拆分；旧环境变量只覆盖实际生效值，不改账号配置。
+  - 部分失败后只禁止本轮重试；下一轮必须先 enter，不能预设 skip 一定修改或不修改 `advList`。
+  - 子开关增加明确说明：免看视频领取当前桶基础 3–7 水滴，不是丢弃当前桶。
+  - `351.0.2` 与 `391.0.25` 的水车视频弹窗模块哈希一致，核心成功调用链跨版本稳定。
+- T1 完成结果：
+  - `WATERWHEEL_IFACES.skip` 固定为 `gs.waterwheel.skip`。
+  - 子开关关闭时视频桶 reason 为 `next-bucket-video-retained`，无动作。
+  - 子开关开启且补水门禁通过时生成 `receiveWaterwheelVideoBucketBase` 复合动作，步骤严格为 `skip-video-requirement → receive-base-reward`，接口为 `skip → recv`。
+  - 父开关关闭时不生成普通桶或视频桶动作，但仍保留水滴、水桶余量、下一桶和视频桶信息；子开关配置值保留、实际生效值为 false。
+- 当前结论：T1 已完成并验证，状态层只负责规划，不会自行发送网络请求。
+- T2 完成结果：
+  - `DEFAULT_PROFILE_SETTINGS` 加入父开关 `autoReceiveWaterwheelBuckets=true` 和子开关 `skipWaterwheelVideoBuckets=false`。
+  - 两个键加入 `PROFILE_SETTING_INPUT_KEYS`；settings API 自动复用该白名单，无需修改 server 业务代码。
+  - `normalizeProfileSettings` 只保留布尔值，缺失或非法旧值分别回退 `true/false`，显式父 `false` 与子 `true` 均可保留。
+  - `mergeProfileSettings` 仅接受布尔值；字符串、数字和 null 均返回 `INVALID_PROFILE_SETTINGS`。
+  - profile store 和 runtime settings store 均已验证双账号隔离；API 保存后 runtime 文件同时保留父子两个键。
+  - 子代理独立审查确认 server、runtime-settings-store、process-manager 现有业务链路可通用透传新键，无需生产代码改动；T2 只补相应回归断言。
+- T2 测试：
+  - 子代理 TDD Fail：新增 profile-store 定向测试 0/3；实现后 3/3。
+  - `node --test work/system-profile-store.test.mjs`：29/29 通过。
+  - `node --test work/system-profile-store.test.mjs work/system-runtime-settings-store.test.mjs work/system-process-manager.test.mjs work/system-server.test.mjs`：117/117 通过。
+  - `npm run check`、相关 `node --check`、`git diff --check` 通过。
+  - 未启动服务、未操作真实账号、未进入自动化执行层。
+- T3 完成结果：
+  - 自动化侧默认值和严格布尔 normalize 已与 T2 对齐；统一 `getWaterwheelAutomationSetting()` 每次读取当前 runtime settings，并返回父子开关的 configured/effective 值、来源和关闭原因。
+  - 父开关关闭时在水车写路径入口短路，`actionCount=0`、`receivedCount=0`，不调用 `gs.waterwheel.skip/recv`；profile 关闭与进程级关闭分别记录 `profile-setting-disabled`、`runtime-disabled`。
+  - 子开关关闭时继续保留视频桶；开启时按官方顺序对当前桶执行 `skip({}) → recv({})`，skip 响应先合并但不计领取，recv 后完整复用原有同步轮询、权威水滴刷新和 3–7 差值诊断。
+  - skip 失败阶段为 `skip-video-requirement`，不调用 recv；skip 成功但 recv 失败阶段为 `receive-base-reward`，本轮停止且不重复 skip。
+  - 最终独立审查发现并修复热关闭 blocker：每个循环写动作规划前重新读取设置；视频桶 skip 成功后、recv 前再次读取。若父开关或运行时总开关已关闭，则停止在 `receive-base-reward`，不发送 recv、不计领取、不重复 skip。
+  - 成功复合动作仍只计一个 action，recv 同步确认后计入 `receivedCount`，执行结果内部另计 `videoBaseReceivedCount`。
+  - `gs.waterwheel.skip` 按官方源码语义归类为无经验奖励接口，避免被未知收益接口保护误拦；若响应意外包含经验，仍保留既有 unexpected-settlement 审计。
+- T3 测试：
+  - 子代理 TDD Fail：核心 6 项为 1/6，resolver 为 0/1；实现后分别 6/6、1/1。
+  - 热关闭 blocker TDD Fail：新增 0/2，旧实现分别错误发送 `skip, recv` 与 `skip, recv, recv`；修复后 2/2。
+  - `node --test work/inspect-garden-cycle.test.mjs`：184/184 通过。
+  - 水车循环定向 17/17、经验保护定向 7/7、`work/waterwheel-state.test.mjs` 10/10 通过。
+  - 主代理独立复跑 T3 定向 7/7、状态层 10/10；`npm run check`、相关 `node --check`、`git diff --check` 通过。
+  - 未启动服务、未操作真实账号、未发送真实 `gs.waterwheel.skip/recv` 请求。
+- T4 完成结果：
+  - 每次写状态时实时解析父子账号开关与 `AUTO_HANDLE_WATERWHEEL`，状态 JSON 同时暴露父子开关的 configured/effective 四字段；`autoReceiveEnabled`、`skipVideoBucketsEnabled` 两个短名固定表示实际生效值。
+  - 父账号开关关闭或进程级总开关关闭时，`pendingWaterwheelActions=[]`、水车队列 `pending=0`，规则明确仅同步状态、不调用 `skip/recv`；水滴、水桶余量、下一桶和视频桶标记继续保留。
+  - 子开关关闭时视频桶状态和队列说明保留不领取；子开关开启时显示一个 `skip → recv` 复合待处理动作，pending 按一个业务动作计数。
+  - 状态汇总新增普通桶与视频桶基础领取分类计数；普通桶成功为 total/normal/videoBase=`1/1/0`，视频桶基础领取成功为 `1/0/1`，skip 本身不计领取。
+  - loop refresh 实时重算当前开关、pending 与资源；其动作/领取计数表示本次只读刷新，因此保持 0，既有 `lastActionWaterDropFlow` 保留语义不变。
+- T4 测试：
+  - 子代理 TDD Fail：新增六类定向用例 0/6；实现后 T4 定向 7/7、水车相关 18/18。
+  - 主代理独立复跑 T4 定向 8/8、`work/waterwheel-state.test.mjs` 10/10。
+  - `node --test work/inspect-garden-cycle.test.mjs`：185/185 通过；`npm run check`、`git diff --check` 通过。
+  - 独立只读差异审查无 blocker；未修改公共 UI，未启动服务、未操作真实账号。
+- T5 完成结果：
+  - “水车水滴”卡片新增父控件 `waterwheelBucketReceiveToggle` 和下级子控件 `waterwheelVideoBucketSkipToggle`；子控件固定说明“跳过视频观看，领取当前桶基础 3–7 水滴；不是丢弃该桶”。
+  - 两个控件的 checked 只取当前 profile 保存值；旧 runtime configured/effective 状态仅继续通过水车 status/rule 提示，不覆盖勾选值。
+  - 父开关关闭或无账号时子开关 disabled，但不清除子开关 checked；父开关重新开启后恢复已保存子值并重新可用。
+  - 两个 change 事件分别保存 `autoReceiveWaterwheelBuckets`、`skipWaterwheelVideoBuckets`，并加入设置失败回滚的控件映射。
+  - 水车卡片只在初始化时创建一次；相同快照零 DOM 写入，单字段变化只写对应属性/文本节点，无结构重建。
+  - 最终审查发现并修复视觉层级 blocker：子控件使用专用样式真实缩进 16px，说明文字分行且允许窄卡片换行。
+- T5 测试：
+  - renderer 首轮 TDD 为 10/14（4 项失败），实现后完整 16/16；app 接线首轮 0/1，实现后完整 31/31。
+  - 视觉缩进补测首轮 1/2，补最小 CSS 后 2/2。
+  - 主代理独立运行 renderer、app、profile settings rollback 三个测试文件：49/49 通过。
+  - `npm run check`、四个相关 JS 文件 `node --check`、`git diff --check` 通过；独立只读差异审查无 blocker。
+  - 未启动服务、未操作真实账号、未执行浏览器人工验收；并发设置保存的全局事务语义不在本 T5 扩展。
+- T6 完成结果：
+  - 已确认 `npm test` 实际执行 `node --test work/*.test.mjs`；全量回归 955/955 通过，fail/skipped/cancelled/todo 均为 0，exit code 0，耗时约 68 秒。
+  - `npm run check` 通过；对 check 未覆盖的 `queue-dashboard-view.js` 和 8 个变更测试文件补充 `node --check`，9/9 通过。
+  - `git diff --check` 和 6 份需求文档尾随空白检查通过；Git 仅输出 LF→CRLF 工作区提示，不是校验失败。
+  - 本需求共涉及 20 个文件：6 个生产文件、8 个测试文件、6 个需求文档；14 个 tracked 差异全部位于 `xjskp-sync-multi-next`，目标项目外 tracked 差异为 0。
+  - 自动验收全部完成；页面人工验收与真实账号 `skip/recv` 验收仍未执行并保持未勾选。
+  - 未启动服务、浏览器或账号，未修改真实设置，未产生账号日志、PID、ZIP 等运行产物。
+- 剩余风险：既有账号设置链按整份 settings 乐观更新；同账号多个设置快速并发保存时理论上存在失败整份回滚或成功响应乱序覆盖风险。单次保存失败回滚已验收，该全局并发事务问题不阻塞本需求，后续如需处理应单独立项。
+- 收尾结论：T1–T6 离线实施与自动验收完成；后续只有用户另行授权后才进入可见控制台页面验收或真实账号运行验证。

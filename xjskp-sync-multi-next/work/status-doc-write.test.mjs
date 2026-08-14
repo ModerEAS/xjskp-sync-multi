@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { writeStatusArtifacts } from "./inspect-garden-dryrun.mjs";
+import { writeStatusArtifacts } from "./status-artifact-writer.mjs";
 
 test("writeStatusArtifacts retries transient EPERM rename failures and succeeds", () => {
   const files = new Map();
@@ -78,4 +78,35 @@ test("writeStatusArtifacts keeps later status files updating when one target sta
   assert.equal(results[2].ok, true);
   assert.equal(files.get("outputs/garden-status.md"), "# ok");
   assert.equal(files.get("outputs/garden-status.json"), "{}\n");
+});
+
+test("writeStatusArtifacts does not retry non-transient rename failures", () => {
+  let renameAttempts = 0;
+  const fsModule = {
+    mkdirSync() {},
+    writeFileSync() {},
+    renameSync() {
+      renameAttempts++;
+      const err = new Error("EINVAL: invalid argument");
+      err.code = "EINVAL";
+      throw err;
+    },
+  };
+
+  const results = writeStatusArtifacts([
+    { path: "outputs/garden-status.json", content: "{}\n" },
+  ], {
+    fsModule,
+    maxRetries: 5,
+    retryDelayMs: 0,
+  });
+
+  assert.equal(renameAttempts, 1);
+  assert.deepEqual(results, [{
+    path: "outputs/garden-status.json",
+    ok: false,
+    attempts: 1,
+    errorCode: "EINVAL",
+    errorMessage: "EINVAL: invalid argument",
+  }]);
 });

@@ -12,6 +12,7 @@ import { createProfileStore } from "./system/profile-store.mjs";
 import { createProfileOperationCoordinator } from "./system/profile-operation-coordinator.mjs";
 import { writeActiveTask } from "./system/runtime-lock.mjs";
 import { createSystemServer } from "./system/server.mjs";
+import { createPersistentExperienceLevelGuard } from "./experience-guard-state.mjs";
 
 test("fixed runtime settings tmp fails when controlled writes overlap", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-fixed-runtime-settings-"));
@@ -65,6 +66,11 @@ test("fixed runtime settings tmp fails when controlled writes overlap", async ()
 
 test("system API rolls profile settings back when the runtime settings write fails", async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-settings-rollback-"));
+  let server = null;
+  t.after(async () => {
+    await server?.close().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  });
   const profileStore = createProfileStore({
     accountsDir: path.join(dir, "runtime", "accounts"),
     protect: (value) => `p:${value}`,
@@ -81,7 +87,24 @@ test("system API rolls profile settings back when the runtime settings write fai
     },
   });
   const runtimeSettingsStore = {
-    async write() {
+    runtimeDir: path.join(dir, "runtime"),
+    settingsPath(profileId) {
+      return path.join(dir, "runtime", "settings", `${profileId}.json`);
+    },
+    async runCanonicalMigrationExclusive(profileId, operation) {
+      return operation({
+        kind: "runtime",
+        directory: path.join(dir, "runtime", "settings"),
+        targetPath: this.settingsPath(profileId),
+      });
+    },
+    async compareVersionedForProtocol() {
+      return { classification: "legacy" };
+    },
+    async publishVersionedForProtocol() {
+      throw new Error("controlled runtime settings failure");
+    },
+    async reconcileVersionedForProtocol() {
       throw new Error("controlled runtime settings failure");
     },
     async drain() {},
@@ -94,25 +117,26 @@ test("system API rolls profile settings back when the runtime settings write fai
       return { stopped: false };
     },
   };
-  const server = createSystemServer({
+  server = createSystemServer({
     profileStore,
     runtimeSettingsStore,
     runner,
+    coordinatedRunner: createTestCoordinatedRunner(runner),
     rootDir: dir,
     localRequestToken: "test-local-token",
   });
-  t.after(async () => {
-    await server.close().catch(() => {});
-    await rm(dir, { recursive: true, force: true });
-  });
   await server.listen(0);
 
+  const loaded = await profileStore.readSettingsStateForProtocol("main");
   const response = await postJsonResponse(
     `http://127.0.0.1:${server.port}/api/profiles/main/settings`,
     { teamOrderTriggerProtectionEnabled: false },
+    "test-local-token",
+    loaded.snapshot,
   );
 
-  assert.equal(response.status, 500);
+  assert.equal(response.status, 503);
+  assert.equal(response.json.commitState, "not-applied");
   assert.equal(
     (await profileStore.getProfileSettings("main"))
       .teamOrderTriggerProtectionEnabled,
@@ -244,7 +268,7 @@ test("system server rejects invalid Host before API, artifact, and static dispat
   await mkdir(publicDir, { recursive: true });
   await writeFile(path.join(publicDir, "index.html"), "public-safe", "utf8");
   await writeFile(path.join(runtimeDir, "status", "main", "garden-status.json"), "artifact-secret", "utf8");
-  const server = createSystemServer({ rootDir: dir, runtimeDir, publicDir, runner, localRequestToken: "test-local-token" });
+  const server = createSystemServer({ rootDir: dir, runtimeDir, publicDir, runner, coordinatedRunner: createTestCoordinatedRunner(runner), localRequestToken: "test-local-token" });
   await server.listen(0);
   try {
     const base = `http://127.0.0.1:${server.port}`;
@@ -284,6 +308,7 @@ test("system server allows a whitelisted CGN host and rejects others", async () 
     runtimeDir,
     publicDir,
     runner,
+    coordinatedRunner: createTestCoordinatedRunner(runner),
     localRequestToken: "test-local-token",
     allowedHosts: ["100.110.1.2"],
   });
@@ -370,6 +395,7 @@ test("system server loads persisted allowed hosts at startup", async () => {
     runtimeDir,
     publicDir,
     runner,
+    coordinatedRunner: createTestCoordinatedRunner(runner),
     localRequestToken: "test-local-token",
   });
   await server.listen(0);
@@ -387,14 +413,27 @@ test("system server loads persisted allowed hosts at startup", async () => {
 test("system API profile listing does not trigger legacy migration", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-legacy-list-"));
   let migrationCalls = 0;
-  const profileStore = {
-    listProfiles: async () => [],
-  };
+  const profileStore = createProfileStore({
+    accountsDir: path.join(dir, "runtime", "accounts"),
+    protect: (value) => `p:${value}`,
+    unprotect: (value) => value.slice(2),
+  });
   const legacyMigrator = {
     inspect: async () => ({ exists: true, complete: true, profileId: "legacy-main" }),
     migrate: async () => {
       migrationCalls += 1;
-      return { profile: { id: "legacy-main", hasCredentials: true } };
+      return {
+        profile: await profileStore.importProfile({
+          id: "legacy-main",
+          credentials: {
+            CTOKEN: "ct",
+            PC_USER_ID: "legacy-main",
+            PC_TOKEN: "pc",
+            BABI_TOKEN: "babi",
+            OPEN_ID: "open",
+          },
+        }),
+      };
     },
   };
   const runner = {
@@ -406,6 +445,7 @@ test("system API profile listing does not trigger legacy migration", async () =>
     runtimeDir: path.join(dir, "runtime"),
     profileStore,
     runner,
+    coordinatedRunner: createTestCoordinatedRunner(runner),
     legacyMigrator,
     localRequestToken: "test-local-token",
   });
@@ -490,7 +530,7 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
       },
     };
 
-    const server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
+    const server = createSystemServer({ profileStore, runner, coordinatedRunner: createTestCoordinatedRunner(runner), rootDir: dir, localRequestToken: "test-local-token" });
     await server.listen(0);
     try {
       const base = `http://127.0.0.1:${server.port}`;
@@ -516,9 +556,11 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
 
       const defaultSettings = await (await fetch(`${base}/api/profiles/2088/settings`)).json();
       assert.deepEqual(defaultSettings.settings, {
+        autoReceiveWaterwheelBuckets: true,
+        skipWaterwheelVideoBuckets: false,
         autoSubmitOrdinaryResidentOrdersForLevelUp: false,
-        autoSubmitOrdinaryResidentOrders: false,
         autoSubmitCyclicStoryOrders: false,
+        cyclicStoryOnlyHighestExperienceOrder: false,
         experienceGuardThresholdPercent: 0.5,
         flowerRackTargetArtId: null,
         materialShopMidnightRefreshEnabled: false,
@@ -531,6 +573,8 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
       });
 
       const savedSettings = await postJson(`${base}/api/profiles/2088/settings/`, {
+        autoReceiveWaterwheelBuckets: false,
+        skipWaterwheelVideoBuckets: true,
         autoSubmitOrdinaryResidentOrdersForLevelUp: true,
         experienceGuardThresholdPercent: 0.37,
         flowerRackTargetArtId: null,
@@ -543,9 +587,11 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
       });
       assert.equal(savedSettings.profile.settings.autoSubmitOrdinaryResidentOrdersForLevelUp, true);
       assert.deepEqual(savedSettings.settings, {
+        autoReceiveWaterwheelBuckets: false,
+        skipWaterwheelVideoBuckets: true,
         autoSubmitOrdinaryResidentOrdersForLevelUp: true,
-        autoSubmitOrdinaryResidentOrders: true,
         autoSubmitCyclicStoryOrders: false,
+        cyclicStoryOnlyHighestExperienceOrder: false,
         experienceGuardThresholdPercent: 0.37,
         flowerRackTargetArtId: null,
         materialShopMidnightRefreshEnabled: true,
@@ -558,6 +604,22 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
       });
       assert.equal(savedSettings.settings.teamOrderTriggerProtectionEnabled, false);
       assert.equal(savedSettings.settings.experienceGuardThresholdPercent, 0.37);
+      const runtimeWaterwheelSettings = JSON.parse(await fsPromises.readFile(
+        path.join(dir, "runtime", "settings", "2088.json"),
+        "utf8",
+      ));
+      assert.deepEqual(
+        {
+          autoReceiveWaterwheelBuckets:
+            runtimeWaterwheelSettings.autoReceiveWaterwheelBuckets,
+          skipWaterwheelVideoBuckets:
+            runtimeWaterwheelSettings.skipWaterwheelVideoBuckets,
+        },
+        {
+          autoReceiveWaterwheelBuckets: false,
+          skipWaterwheelVideoBuckets: true,
+        },
+      );
 
       const flowerSettings = await postJson(`${base}/api/profiles/2088/settings/`, {
         flowerRackTargetArtId: 305101,
@@ -565,11 +627,10 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
       assert.equal(flowerSettings.settings.flowerRackTargetArtId, 305101);
       assert.equal(flowerSettings.settings.pearlHireItemReserveCount, 20);
 
-      const ordinarySettings = await fetch(`${base}/api/profiles/2088/settings/`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-xjskp-session-token": "test-local-token" },
-        body: JSON.stringify({ autoSubmitOrdinaryResidentOrdersForLevelUp: false }),
-      });
+      const ordinarySettings = await postJsonResponse(
+        `${base}/api/profiles/2088/settings/`,
+        { autoSubmitOrdinaryResidentOrdersForLevelUp: false },
+      );
       assert.equal(ordinarySettings.status, 200);
       const afterOrdinarySettings = await (await fetch(`${base}/api/profiles/2088/settings`)).json();
       assert.equal(afterOrdinarySettings.settings.flowerRackTargetArtId, 305101);
@@ -645,6 +706,21 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
         false,
       );
 
+      for (const [key, value] of [
+        ["autoReceiveWaterwheelBuckets", "false"],
+        ["skipWaterwheelVideoBuckets", 1],
+      ]) {
+        const invalidWaterwheelSwitch = await postJsonResponse(
+          `${base}/api/profiles/2088/settings/`,
+          { [key]: value },
+        );
+        assert.equal(invalidWaterwheelSwitch.status, 400);
+        assert.equal(invalidWaterwheelSwitch.json.error, "INVALID_PROFILE_SETTINGS");
+      }
+      const waterwheelSettingsAfterInvalid = await profileStore.getProfileSettings("2088");
+      assert.equal(waterwheelSettingsAfterInvalid.autoReceiveWaterwheelBuckets, false);
+      assert.equal(waterwheelSettingsAfterInvalid.skipWaterwheelVideoBuckets, true);
+
       const cyclicStorySettings = await postJsonResponse(
         `${base}/api/profiles/2088/settings/`,
         { autoSubmitCyclicStoryOrders: true },
@@ -692,11 +768,10 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
       );
       assert.equal(unknownSettings.status, 400);
 
-      const badSettings = await fetch(`${base}/api/profiles/2088/settings/`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-xjskp-session-token": "test-local-token" },
-        body: JSON.stringify({ flowerRackTargetArtId: 123456 }),
-      });
+      const badSettings = await postJsonResponse(
+        `${base}/api/profiles/2088/settings/`,
+        { flowerRackTargetArtId: 123456 },
+      );
       assert.equal(badSettings.status, 400);
       const afterBadSettings = await (await fetch(`${base}/api/profiles/2088/settings`)).json();
       assert.equal(afterBadSettings.settings.flowerRackTargetArtId, 305101);
@@ -764,12 +839,13 @@ test("system API serializes concurrent runtime settings writes per profile", asy
     resolveSecondRuntimeWriteQueued = resolve;
   });
   let firstRuntimeWriteBlocked = false;
+  let blockRuntimeWrites = false;
   let runtimeWriteQueueCount = 0;
   const runtimeSettingsFs = {
     ...fsPromises,
     async writeFile(filePath, data, writeOptions) {
       const result = await fsPromises.writeFile(filePath, data, writeOptions);
-      if (!firstRuntimeWriteBlocked && String(filePath).includes(`${path.sep}settings${path.sep}main.json.`)) {
+      if (blockRuntimeWrites && !firstRuntimeWriteBlocked && String(filePath).includes(`${path.sep}settings${path.sep}main.json.`)) {
         firstRuntimeWriteBlocked = true;
         resolveFirstRuntimeWriteStarted();
         await firstRuntimeWriteGate;
@@ -802,6 +878,7 @@ test("system API serializes concurrent runtime settings writes per profile", asy
     const server = createSystemServer({
       profileStore,
       runner,
+      coordinatedRunner: createTestCoordinatedRunner(runner),
       rootDir: dir,
       localRequestToken: "test-local-token",
       runtimeSettingsFs,
@@ -816,6 +893,9 @@ test("system API serializes concurrent runtime settings writes per profile", asy
     await server.listen(0);
     try {
       const base = `http://127.0.0.1:${server.port}`;
+      assert.equal((await fetch(`${base}/api/profiles/main/settings`)).status, 200);
+      runtimeWriteQueueCount = 0;
+      blockRuntimeWrites = true;
       const first = postJsonResponse(`${base}/api/profiles/main/settings`, { flowerRackTargetArtId: 305101 });
       await firstRuntimeWriteStarted;
       const second = postJsonResponse(`${base}/api/profiles/main/settings`, { flowerRackTargetArtId: 302003 });
@@ -824,8 +904,10 @@ test("system API serializes concurrent runtime settings writes per profile", asy
       const responses = await Promise.all([first, second]);
       assert.deepEqual(responses.map((response) => response.status), [200, 200]);
       const runtimeSettings = JSON.parse(await fsPromises.readFile(path.join(dir, "runtime", "settings", "main.json"), "utf8"));
-      const profile = await profileStore.getProfile("main");
-      assert.deepEqual(runtimeSettings, profile.settings);
+      const finalSnapshot = await (await fetch(`${base}/api/profiles/main/settings`)).json();
+      const { _meta, ...runtimeBody } = runtimeSettings;
+      assert.deepEqual(runtimeBody, finalSnapshot.settings);
+      assert.equal(_meta.settingsRevision, finalSnapshot.settingsRevision);
     } finally {
       releaseFirstRuntimeWrite();
       await server.close();
@@ -1066,7 +1148,7 @@ test("system one-shot completion failures do not poison later profile settings o
       runOnce: async () => ({ exitCode: 0 }),
       stop: async () => ({ stopped: false }),
     };
-    server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
+    server = createSystemServer({ profileStore, runner, coordinatedRunner: createTestCoordinatedRunner(runner), rootDir: dir, localRequestToken: "test-local-token" });
     await server.listen(0);
     const base = `http://127.0.0.1:${server.port}`;
 
@@ -1103,7 +1185,7 @@ test("system API stop endpoint stops the runner before closing the local console
       runOnce: async () => ({ exitCode: 0 }),
     };
 
-    server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
+    server = createSystemServer({ profileStore, runner, coordinatedRunner: createTestCoordinatedRunner(runner), rootDir: dir, localRequestToken: "test-local-token" });
     await server.listen(0);
     const base = `http://127.0.0.1:${server.port}`;
 
@@ -1169,7 +1251,7 @@ test("system API supports selected-profile bulk start and stop with multi-accoun
       runOnce: async () => ({ exitCode: 0 }),
     };
 
-    const server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
+    const server = createSystemServer({ profileStore, runner, coordinatedRunner: createTestCoordinatedRunner(runner), rootDir: dir, localRequestToken: "test-local-token" });
     await server.listen(0);
     try {
       const base = `http://127.0.0.1:${server.port}`;
@@ -1234,7 +1316,7 @@ test("system server close stops the runner before clearing the local console loc
       runOnce: async () => ({ exitCode: 0 }),
     };
 
-    server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
+    server = createSystemServer({ profileStore, runner, coordinatedRunner: createTestCoordinatedRunner(runner), rootDir: dir, localRequestToken: "test-local-token" });
     await server.listen(0);
 
     await server.close();
@@ -1293,6 +1375,7 @@ test("system API migrates legacy game-secrets and validates a profile with read-
     const server = createSystemServer({
       profileStore,
       runner,
+      coordinatedRunner: createTestCoordinatedRunner(runner),
       rootDir: dir,
       localRequestToken: "test-local-token",
       legacyUnprotect: (value) => value.slice("old:".length),
@@ -1386,7 +1469,7 @@ test("system API rejects single-profile run actions after a session-expired exit
       },
     };
 
-    const server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
+    const server = createSystemServer({ profileStore, runner, coordinatedRunner: createTestCoordinatedRunner(runner), rootDir: dir, localRequestToken: "test-local-token" });
     await server.listen(0);
     try {
       const base = `http://127.0.0.1:${server.port}`;
@@ -1458,7 +1541,7 @@ test("system API validate reports session-expired instead of missing server", as
       runOnce: async () => ({ exitCode: 42, logPath: path.join(dir, "orders.log") }),
     };
 
-    const server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
+    const server = createSystemServer({ profileStore, runner, coordinatedRunner: createTestCoordinatedRunner(runner), rootDir: dir, localRequestToken: "test-local-token" });
     await server.listen(0);
     try {
       const base = `http://127.0.0.1:${server.port}`;
@@ -1520,7 +1603,7 @@ test("system API validate reports missing server only after a successful orders 
       },
     };
 
-    const server = createSystemServer({ profileStore, runner, rootDir: dir, localRequestToken: "test-local-token" });
+    const server = createSystemServer({ profileStore, runner, coordinatedRunner: createTestCoordinatedRunner(runner), rootDir: dir, localRequestToken: "test-local-token" });
     await server.listen(0);
     try {
       const base = `http://127.0.0.1:${server.port}`;
@@ -1579,6 +1662,221 @@ test("game version API is cache-only on GET, checks the selected profile on POST
   assert.equal(schedulerStops, 1);
 });
 
+test("game version GET preserves legacy fields and adds independent code and data projections", async () => {
+  let dataReads = 0;
+  const fixture = await createGuardedServerFixture({
+    localRequestToken: "test-local-token",
+    gameVersionService: {
+      getStatus: async () => ({ localVersion: "391.0.25", remoteVersion: "400.0.15", comparison: "newer" }),
+      check: async () => assert.fail("GET must not check upstream"),
+    },
+    gameVersionScheduler: { start() {}, stop() {}, getStatus: () => ({ running: true }) },
+    gameDataSyncService: {
+      initialize: async () => {},
+      getStatus: async () => {
+        dataReads += 1;
+        return {
+          activeVersion: "2f3f6",
+          activeSourceCodeVersion: "391.0.25",
+          candidateVersion: null,
+          candidateSourceCodeVersion: null,
+          compatibilityStatus: "unknown",
+          syncStatus: "idle",
+          lastSuccessfulSyncAt: null,
+          lastError: null,
+        };
+      },
+      sync: async () => assert.fail("GET must not sync"),
+    },
+  });
+  try {
+    const response = await fetch(`${fixture.base}/api/system/game-version`);
+    const status = await response.json();
+    assert.equal(status.localVersion, "391.0.25");
+    assert.equal(status.remoteVersion, "400.0.15");
+    assert.equal(status.code.localVersion, "391.0.25");
+    assert.equal(status.code.officialVersion, "400.0.15");
+    assert.equal(status.code.reviewStatus, "pending-analysis");
+    assert.equal(status.data.activeVersion, "2f3f6");
+    assert.equal(dataReads, 1);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("game data sync API is a thin protected route and exposes stable failure evidence", async () => {
+  const syncCalls = [];
+  const dataStatus = {
+    activeVersion: "bbb22",
+    activeSourceCodeVersion: "400.0.15",
+    candidateVersion: "bbb22",
+    candidateSourceCodeVersion: "400.0.15",
+    compatibilityStatus: "compatible",
+    syncStatus: "latest",
+    lastSuccessfulSyncAt: "2026-08-12T05:00:00.000Z",
+    lastError: null,
+  };
+  const service = {
+    initialize: async () => {},
+    getStatus: async () => dataStatus,
+    sync: async (profileId) => {
+      syncCalls.push(profileId);
+      if (profileId === "blocked") {
+        throw Object.assign(new Error("请先停止全部账号任务并等待运行状态收敛"), {
+          statusCode: 409,
+          code: "GAME_DATA_SYNC_RUNTIME_ACTIVE",
+          activeDataVersion: "aaa11",
+          phase: "preflight",
+        });
+      }
+      return { previousDataVersion: "aaa11", activeDataVersion: "bbb22", loaderCount: 17 };
+    },
+  };
+  const fixture = await createGuardedServerFixture({
+    localRequestToken: "test-local-token",
+    gameDataSyncService: service,
+    gameVersionService: { getStatus: async () => ({}) },
+    gameVersionScheduler: { start() {}, stop() {}, getStatus: () => ({}) },
+  });
+  try {
+    const invalid = await postJsonResponse(`${fixture.base}/api/system/game-data/sync`, { profileId: "bad/id" });
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.json.error, "INVALID_PROFILE_ID");
+
+    const blocked = await postJsonResponse(`${fixture.base}/api/system/game-data/sync`, { profileId: "blocked" });
+    assert.equal(blocked.status, 409);
+    assert.equal(blocked.json.error, "GAME_DATA_SYNC_RUNTIME_ACTIVE");
+    assert.equal(blocked.json.activeDataVersion, "aaa11");
+    assert.equal(blocked.json.phase, "preflight");
+
+    const success = await postJsonResponse(`${fixture.base}/api/system/game-data/sync`, { profileId: "main" });
+    assert.equal(success.status, 200);
+    assert.equal(success.json.codeUpdated, false);
+    assert.equal(success.json.data.activeVersion, "bbb22");
+    assert.equal(success.json.data.previousVersion, "aaa11");
+    assert.equal(success.json.data.loaderCount, 17);
+    assert.deepEqual(syncCalls, ["blocked", "main"]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("profile status defaults to a compact projection and supports full compatibility plus ETag", async () => {
+  const fixture = await createGuardedServerFixture({ localRequestToken: "test-local-token" });
+  const statusDir = path.join(fixture.runtimeDir, "status", "main");
+  const logDir = path.join(fixture.runtimeDir, "logs", "main");
+  try {
+    await mkdir(statusDir, { recursive: true });
+    await mkdir(logDir, { recursive: true });
+    await writeFile(path.join(statusDir, "garden-status.json"), JSON.stringify({
+      updatedAt: "2026-08-11 18:30:00",
+      cycle: 9,
+      summary: {
+        totalLand: 60,
+        doubleGoldRemainingText: "9分50秒",
+        waterDropNeedText: "还需 8",
+      },
+      automationQueue: { rows: [] },
+      waterwheel: { status: "ready" },
+      flowerRack: {
+        recommendedArts: [
+          { artId: 305101, label: "305101(青瓷瓶+红玫瑰)", salePrice: 200 },
+        ],
+      },
+      inventorySorted: Array.from({ length: 1000 }, (_, index) => ({ index, secret: "heavy" })),
+      runHistory: Array.from({ length: 1000 }, (_, index) => ({ index, secret: "heavy" })),
+    }), "utf8");
+    await writeFile(path.join(statusDir, "order-status.json"), JSON.stringify({
+      residentBoard: { completedCount: 425 },
+      runHistory: Array.from({ length: 1000 }, (_, index) => ({ index, secret: "heavy" })),
+    }), "utf8");
+    await writeFile(path.join(logDir, "auto-plant-20260811-183000.log"), "log secret", "utf8");
+
+    const compactRsp = await fetch(`${fixture.base}/api/profiles/main/status`);
+    assert.equal(compactRsp.status, 200);
+    const etag = compactRsp.headers.get("etag");
+    assert.match(etag, /^"[a-f0-9]{64}"$/);
+    const compactText = await compactRsp.text();
+    const compact = JSON.parse(compactText);
+    assert.equal(compact.summary.land.total, 60);
+    assert.equal(compact.projection.garden.waterwheel.status, "ready");
+    assert.deepEqual(compact.projection.garden.flowerRack.recommendedArts, [
+      { artId: 305101, label: "305101(青瓷瓶+红玫瑰)", salePrice: 200 },
+    ]);
+    assert.equal(compact.projection.order.residentBoard.completedCount, 425);
+    assert.equal(typeof compact.revision, "string");
+    assert.equal(Object.hasOwn(compact, "gardenStatus"), false);
+    assert.equal(Object.hasOwn(compact, "orderStatus"), false);
+    assert.equal(Object.hasOwn(compact, "logs"), false);
+    assert.doesNotMatch(compactText, /log secret|inventorySorted|runHistory/);
+
+    const unchangedRsp = await fetch(`${fixture.base}/api/profiles/main/status`, {
+      headers: { "if-none-match": etag },
+    });
+    assert.equal(unchangedRsp.status, 304);
+    assert.equal(await unchangedRsp.text(), "");
+
+    const fullRsp = await fetch(`${fixture.base}/api/profiles/main/status?full=1`);
+    assert.equal(fullRsp.status, 200);
+    const full = await fullRsp.json();
+    assert.equal(full.gardenStatus.data.inventorySorted.length, 1000);
+    assert.equal(full.orderStatus.data.runHistory.length, 1000);
+    assert.equal(full.logs[0].name, "auto-plant-20260811-183000.log");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("experience guard API requires explicit revisioned rearm and waits for worker authority", async () => {
+  const fixture = await createGuardedServerFixture({ localRequestToken: "test-local-token" });
+  try {
+    const statePath = path.join(
+      fixture.runtimeDir,
+      "system",
+      "experience-guards",
+      "main.json",
+    );
+    const guard = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+    guard.observeAuthoritative({ level: 19, currentExp: 80_000, requiredExp: 81_400, enabled: true });
+    guard.observeAuthoritative({ level: 20, currentExp: 1, requiredExp: 100_000, enabled: true });
+
+    const beforeRsp = await fetch(`${fixture.base}/api/profiles/main/experience-guard`);
+    assert.equal(beforeRsp.status, 200);
+    const before = await beforeRsp.json();
+    assert.equal(before.state.breached, true);
+
+    const unconfirmed = await postJsonResponse(
+      `${fixture.base}/api/profiles/main/experience-guard`,
+      { expectedStateRevision: before.state.stateRevision, confirm: false },
+      "test-local-token",
+    );
+    assert.equal(unconfirmed.status, 400);
+    assert.equal(unconfirmed.json.error, "EXPERIENCE_GUARD_REARM_CONFIRMATION_REQUIRED");
+
+    const accepted = await postJsonResponse(
+      `${fixture.base}/api/profiles/main/experience-guard`,
+      { expectedStateRevision: before.state.stateRevision, confirm: true },
+      "test-local-token",
+    );
+    assert.equal(accepted.status, 202);
+    assert.equal(accepted.json.rearmState, "pending-authoritative-confirmation");
+    assert.equal(guard.getDecision({ enabled: true }).blocked, true);
+
+    guard.observeAuthoritative({
+      level: 20,
+      currentExp: 2,
+      requiredExp: 100_000,
+      enabled: true,
+      source: "worker-authority",
+      eligibleRearmRequestId: accepted.json.request.requestId,
+    });
+    assert.equal(guard.getDecision({ enabled: true }).blocked, false);
+    assert.equal(guard.getState().ceilingLevel, 20);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("game version POST rejects an invalid profile id before invoking the service", async () => {
   const checkedProfiles = [];
   const fixture = await createGuardedServerFixture({
@@ -1610,6 +1908,15 @@ async function createGuardedServerFixture(options = {}) {
     listProfiles: async () => [],
     getProfile: async (id) => ({ id, hasCredentials: false, settings: {} }),
     loadProfileEnv: async () => ({}),
+    readSettingsStateForProtocol: async () => {
+      throw Object.assign(new Error("profile not found"), { code: "PROFILE_NOT_FOUND" });
+    },
+    compareAndWriteTentativeSettingsForProtocol: async () => {
+      throw new Error("unexpected settings mutation");
+    },
+    conditionalRollbackSettingsForProtocol: async () => {
+      throw new Error("unexpected settings rollback");
+    },
   };
   const runner = {
     runtime: async () => ({ activeTasks: [], activeByProfile: {}, runningCount: 0, legacyProcesses: [] }),
@@ -1626,8 +1933,10 @@ async function createGuardedServerFixture(options = {}) {
     runtimeDir,
     profileStore,
     runner,
+    coordinatedRunner: createTestCoordinatedRunner(runner),
     gameVersionService: options.gameVersionService,
     gameVersionScheduler: options.gameVersionScheduler,
+    gameDataSyncService: options.gameDataSyncService,
     localRequestToken: options.localRequestToken,
     legacyMigrator: {
       inspect: async () => ({ complete: false }),
@@ -1647,9 +1956,14 @@ async function createGuardedServerFixture(options = {}) {
 }
 
 async function postJson(url, body, token = "test-local-token") {
+  const settingsHeaders = await buildProfileSettingsTestHeaders(url, token);
   const rsp = await fetch(url, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-xjskp-session-token": token },
+    headers: {
+      "content-type": "application/json",
+      "x-xjskp-session-token": token,
+      ...settingsHeaders,
+    },
     body: JSON.stringify(body),
   });
   const json = await rsp.json();
@@ -1659,14 +1973,37 @@ async function postJson(url, body, token = "test-local-token") {
   return json;
 }
 
-async function postJsonResponse(url, body, token = "test-local-token") {
+async function postJsonResponse(url, body, token = "test-local-token", snapshot = null) {
+  const settingsHeaders = await buildProfileSettingsTestHeaders(url, token, snapshot);
   const rsp = await fetch(url, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-xjskp-session-token": token },
+    headers: {
+      "content-type": "application/json",
+      "x-xjskp-session-token": token,
+      ...settingsHeaders,
+    },
     body: JSON.stringify(body),
   });
   const json = await rsp.json();
   return { status: rsp.status, json };
+}
+
+let profileSettingsTransactionSequence = 0;
+
+async function buildProfileSettingsTestHeaders(url, token, snapshot = null) {
+  if (!/\/api\/profiles\/[^/]+\/settings\/?$/.test(String(url))) return {};
+  let current = snapshot;
+  if (!current) {
+    const response = await fetch(url, {
+      headers: { "x-xjskp-session-token": token },
+    });
+    current = await response.json();
+  }
+  profileSettingsTransactionSequence += 1;
+  return {
+    "if-match": `"${current.settingsEpoch}:${current.settingsRevision}"`,
+    "x-xjskp-settings-transaction-id": `server-test-transaction-${profileSettingsTransactionSequence}`,
+  };
 }
 
 function instrumentProfileOperationCoordinator(coordinator, onQueued) {
@@ -1674,6 +2011,32 @@ function instrumentProfileOperationCoordinator(coordinator, onQueued) {
     run(profileId, operation) {
       onQueued(profileId);
       return coordinator.run(profileId, operation);
+    },
+    runCanonical(profileId, operation) {
+      onQueued(profileId);
+      return coordinator.runCanonical(profileId, operation);
+    },
+  };
+}
+
+function createTestCoordinatedRunner(runner) {
+  if (typeof runner.beginAutomationAlreadyCoordinated === "function") return runner;
+  return {
+    ...runner,
+    async beginAutomationAlreadyCoordinated(profile, mode) {
+      if (mode === "loop") {
+        const started = await runner.startLoop(profile);
+        return {
+          confirmStartup: async () => started,
+          waitForExit: async () => started,
+        };
+      }
+      if (typeof runner.beginRunOnce === "function") {
+        return runner.beginRunOnce(profile, mode);
+      }
+      return {
+        waitForExit: async () => runner.runOnce(profile, mode),
+      };
     },
   };
 }

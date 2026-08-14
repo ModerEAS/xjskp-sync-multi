@@ -177,6 +177,85 @@ test("mergeGameSync does not double deduct an item when itemAddChg and oi.bo bot
   assert.equal(getBag(merged)[300808], 1);
 });
 
+test("mergeGameSync applies a root itemAddChg deduction down to zero", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          23015: 1,
+        },
+      },
+    },
+  };
+  const update = {
+    itemAddChg: {
+      itemMap: {
+        23015: -1,
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[23015], 0);
+});
+
+test("mergeGameSync applies a root oi deduction to the current flower count", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          23015: 5,
+        },
+      },
+    },
+  };
+  const update = {
+    oi: {
+      bo: {
+        23015: -2,
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[23015], 3);
+});
+
+test("mergeGameSync applies duplicate root and $usrTot item changes only once", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          23015: 2,
+          23016: 4,
+        },
+      },
+    },
+  };
+  const update = {
+    itemAddChg: {
+      itemMap: {
+        23015: -1,
+        23016: -2,
+      },
+    },
+    $usrTot: {
+      oi: {
+        bo: {
+          23015: -1,
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[23015], 1);
+  assert.equal(getBag(merged)[23016], 2);
+});
+
 test("mergeGameSync does not apply water itemAddChg when an update bag still contains the old count", () => {
   const base = {
     $usrTot: {

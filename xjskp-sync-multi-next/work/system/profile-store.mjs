@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 
 import {
   REQUIRED_CREDENTIAL_FIELDS,
@@ -22,8 +23,11 @@ import {
 const SENSITIVE_FIELDS = ["CTOKEN", "PC_TOKEN", "BABI_TOKEN", "OPEN_ID"];
 const CREDENTIAL_FIELDS = new Set(["CTOKEN", "PC_USER_ID", "PC_TOKEN", "BABI_TOKEN", "OPEN_ID"]);
 export const DEFAULT_PROFILE_SETTINGS = {
+  autoReceiveWaterwheelBuckets: true,
+  skipWaterwheelVideoBuckets: false,
   autoSubmitOrdinaryResidentOrdersForLevelUp: false,
   autoSubmitCyclicStoryOrders: false,
+  cyclicStoryOnlyHighestExperienceOrder: false,
   experienceGuardThresholdPercent: DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
   flowerRackTargetArtId: null,
   materialShopMidnightRefreshEnabled: false,
@@ -34,10 +38,20 @@ export const DEFAULT_PROFILE_SETTINGS = {
   teamOrderPaidRenewProtectionEnabled: true,
   teamOrderGuardMultiplier: DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
 };
+const PROFILE_SETTINGS_CANONICAL_KEYS = Object.freeze(
+  Object.keys(DEFAULT_PROFILE_SETTINGS),
+);
+const PROFILE_SETTINGS_EPOCH_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const PROFILE_SETTINGS_LEGACY_REVISION_KEYS = new Set([
+  "autoSubmitOrdinaryResidentOrders",
+]);
 export const PROFILE_SETTING_INPUT_KEYS = Object.freeze([
+  "autoReceiveWaterwheelBuckets",
+  "skipWaterwheelVideoBuckets",
   "autoSubmitOrdinaryResidentOrdersForLevelUp",
   "autoSubmitOrdinaryResidentOrders",
   "autoSubmitCyclicStoryOrders",
+  "cyclicStoryOnlyHighestExperienceOrder",
   "experienceGuardThresholdPercent",
   "flowerRackTargetArtId",
   "materialShopMidnightRefreshEnabled",
@@ -75,6 +89,7 @@ export function createProfileStore(options = {}) {
   const unprotect = options.unprotect || unprotectValue;
   const now = options.now || (() => new Date());
   const fileSystem = options.fs || fs;
+  const createSettingsEpoch = options.createSettingsEpoch || randomUUID;
   const profileWriteQueues = new Map();
 
   async function importProfile(input = {}) {
@@ -87,6 +102,13 @@ export function createProfileStore(options = {}) {
     return enqueueProfileWrite(id, async () => {
       await fileSystem.mkdir(accountsDir, { recursive: true });
       const existing = await readProfileFile(id).catch(() => null);
+      const hasProtocolState = hasProfileSettingsProtocolMarker(existing);
+      if (hasProtocolState && Object.hasOwn(input, "settings")) {
+        const error = new Error("Settings cannot be imported into a protocol profile");
+        error.code = "PROFILE_SETTINGS_IMPORT_NOT_SUPPORTED";
+        error.statusCode = 400;
+        throw error;
+      }
       const timestamp = now().toISOString();
       const record = {
         version: 1,
@@ -98,7 +120,10 @@ export function createProfileStore(options = {}) {
         lastValidatedAt: existing?.lastValidatedAt || null,
         serverIdx: normalizeServerIdx(existing?.serverIdx ?? existing?.lastGsIdx),
         serverText: formatServerText(existing?.serverIdx ?? existing?.lastGsIdx),
-        settings: mergeProfileSettings(existing?.settings, input.settings),
+        settings: hasProtocolState
+          ? existing.settings
+          : mergeProfileSettings(existing?.settings, input.settings),
+        ...copyProfileSettingsProtocolMarkers(existing),
         secrets: {
           ...(existing?.secrets || {}),
         },
@@ -142,6 +167,12 @@ export function createProfileStore(options = {}) {
   async function updateProfileSettings(id, settings = {}) {
     return enqueueProfileWrite(id, async () => {
       const record = await readProfileFile(id);
+      if (hasProfileSettingsProtocolMarker(record)) {
+        const error = new Error("Profile settings protocol precondition is required");
+        error.code = "PROFILE_SETTINGS_PRECONDITION_REQUIRED";
+        error.statusCode = 428;
+        throw error;
+      }
       record.settings = mergeProfileSettings(record.settings, settings);
       record.updatedAt = now().toISOString();
       await writeJsonAtomic(profilePath(id), record);
@@ -165,6 +196,181 @@ export function createProfileStore(options = {}) {
       throw new Error(`Profile ${id} is missing credentials: ${missing.join(", ")}`);
     }
     return normalized;
+  }
+
+  async function readSettingsStateForProtocol(id) {
+    assertCanonicalProtocolProfileId(id);
+    return enqueueProfileWrite(id, async () => {
+      const record = await readProfileFile(id);
+      const prepared = prepareProfileSettingsProtocolState(
+        record,
+        id,
+        createSettingsEpoch,
+      );
+      if (prepared.persisted) {
+        await writeJsonAtomic(profilePath(id), prepared.record);
+      }
+      return buildProtocolStoreResult(
+        prepared.record,
+        prepared.snapshot,
+        prepared.persisted,
+      );
+    });
+  }
+
+  async function compareAndWriteTentativeSettingsForProtocol(id, options = {}) {
+    assertCanonicalProtocolProfileId(id);
+    return enqueueProfileWrite(id, async () => {
+      const record = await readProfileFile(id);
+      const prepared = prepareProfileSettingsProtocolState(
+        record,
+        id,
+        createSettingsEpoch,
+      );
+      assertCompleteProtocolSnapshot(options.expectedSnapshot);
+      if (!protocolSnapshotsEqual(prepared.snapshot, options.expectedSnapshot)) {
+        if (prepared.persisted) {
+          await writeJsonAtomic(profilePath(id), prepared.record);
+        }
+        return {
+          ...buildProtocolStoreResult(
+            prepared.record,
+            prepared.snapshot,
+            prepared.persisted,
+          ),
+          matched: false,
+          applied: false,
+        };
+      }
+
+      const patch = options.patch;
+      if (
+        !isPlainRecord(patch)
+        || Object.keys(patch).length === 0
+        || Object.keys(patch).some((key) => !Object.hasOwn(DEFAULT_PROFILE_SETTINGS, key))
+      ) {
+        throw profileSettingsStoreError(
+          "INVALID_PROFILE_SETTINGS",
+          "Protocol patch must contain canonical profile setting keys",
+        );
+      }
+      const merged = normalizeCanonicalSettings(
+        mergeProfileSettings(prepared.snapshot.settings, patch),
+      );
+      const changedKeys = PROFILE_SETTINGS_CANONICAL_KEYS.filter(
+        (key) => !jsonScalarEqual(merged[key], prepared.snapshot.settings[key]),
+      );
+      if (changedKeys.length === 0) {
+        if (prepared.persisted) {
+          await writeJsonAtomic(profilePath(id), prepared.record);
+        }
+        return {
+          ...buildProtocolStoreResult(
+            prepared.record,
+            prepared.snapshot,
+            prepared.persisted,
+          ),
+          matched: true,
+          applied: false,
+          previousSnapshot: cloneProtocolSnapshot(prepared.snapshot),
+        };
+      }
+      if (prepared.snapshot.settingsRevision === Number.MAX_SAFE_INTEGER) {
+        throw profileSettingsStoreError(
+          "PROFILE_SETTINGS_REVISION_INVALID",
+          "Profile settings revision cannot be incremented safely",
+        );
+      }
+
+      const nextRevision = prepared.snapshot.settingsRevision + 1;
+      const nextKeyRevisions = {
+        ...prepared.snapshot.settingsKeyRevisions,
+      };
+      for (const key of changedKeys) nextKeyRevisions[key] = nextRevision;
+      const nextRecord = {
+        ...prepared.record,
+        settings: merged,
+        settingsEpoch: prepared.snapshot.settingsEpoch,
+        settingsRevision: nextRevision,
+        settingsKeyRevisions: nextKeyRevisions,
+        updatedAt: now().toISOString(),
+      };
+      const nextSnapshot = buildProtocolSnapshot(nextRecord, {
+        settings: merged,
+        settingsEpoch: prepared.snapshot.settingsEpoch,
+        settingsRevision: nextRevision,
+        settingsKeyRevisions: nextKeyRevisions,
+      });
+      const tentativeResult = {
+        ...buildProtocolStoreResult(nextRecord, nextSnapshot, true),
+        matched: true,
+        applied: true,
+        changedKeys,
+        previousSnapshot: cloneProtocolSnapshot(prepared.snapshot),
+      };
+      try {
+        await writeJsonAtomic(profilePath(id), nextRecord);
+      } catch (cause) {
+        const error = new Error("Tentative profile settings write result is unknown", {
+          cause,
+        });
+        error.code = "PROFILE_SETTINGS_TENTATIVE_WRITE_UNKNOWN";
+        error.tentativeResult = tentativeResult;
+        throw error;
+      }
+      return tentativeResult;
+    });
+  }
+
+  async function conditionalRollbackSettingsForProtocol(id, options = {}) {
+    assertCanonicalProtocolProfileId(id);
+    return enqueueProfileWrite(id, async () => {
+      assertCompleteProtocolSnapshot(options.tentativeSnapshot);
+      assertCompleteProtocolSnapshot(options.previousSnapshot);
+      const record = await readProfileFile(id);
+      const prepared = prepareProfileSettingsProtocolState(
+        record,
+        id,
+        createSettingsEpoch,
+      );
+      if (!protocolSnapshotsEqual(prepared.snapshot, options.tentativeSnapshot)) {
+        return {
+          ...buildProtocolStoreResult(
+            prepared.record,
+            prepared.snapshot,
+            false,
+          ),
+          rolledBack: false,
+        };
+      }
+      if (
+        options.previousSnapshot.settingsEpoch
+        !== options.tentativeSnapshot.settingsEpoch
+      ) {
+        throw profileSettingsStoreError(
+          "PROFILE_SETTINGS_EPOCH_INVALID",
+          "Conditional rollback cannot change the settings epoch",
+        );
+      }
+      const rollbackRecord = {
+        ...prepared.record,
+        settings: { ...options.previousSnapshot.settings },
+        settingsEpoch: options.previousSnapshot.settingsEpoch,
+        settingsRevision: options.previousSnapshot.settingsRevision,
+        settingsKeyRevisions: {
+          ...options.previousSnapshot.settingsKeyRevisions,
+        },
+      };
+      const rollbackSnapshot = buildProtocolSnapshot(
+        rollbackRecord,
+        options.previousSnapshot,
+      );
+      await writeJsonAtomic(profilePath(id), rollbackRecord);
+      return {
+        ...buildProtocolStoreResult(rollbackRecord, rollbackSnapshot, true),
+        rolledBack: true,
+      };
+    });
   }
 
   async function loadProfileCredentialFields(id, fields = []) {
@@ -249,6 +455,9 @@ export function createProfileStore(options = {}) {
     getProfile,
     getProfileSettings,
     updateProfileSettings,
+    readSettingsStateForProtocol,
+    compareAndWriteTentativeSettingsForProtocol,
+    conditionalRollbackSettingsForProtocol,
     loadProfileCredentialFields,
     loadProfileEnv,
     markValidated,
@@ -274,9 +483,19 @@ export function normalizeProfileSettings(settings = {}) {
     : settings?.autoSubmitOrdinaryResidentOrders === true;
   return {
     ...DEFAULT_PROFILE_SETTINGS,
+    autoReceiveWaterwheelBuckets:
+      typeof settings?.autoReceiveWaterwheelBuckets === "boolean"
+        ? settings.autoReceiveWaterwheelBuckets
+        : true,
+    skipWaterwheelVideoBuckets:
+      typeof settings?.skipWaterwheelVideoBuckets === "boolean"
+        ? settings.skipWaterwheelVideoBuckets
+        : false,
     autoSubmitOrdinaryResidentOrdersForLevelUp: levelUpEnabled,
     autoSubmitOrdinaryResidentOrders: levelUpEnabled,
     autoSubmitCyclicStoryOrders: settings?.autoSubmitCyclicStoryOrders === true,
+    cyclicStoryOnlyHighestExperienceOrder:
+      settings?.cyclicStoryOnlyHighestExperienceOrder === true,
     experienceGuardThresholdPercent: isValidExperienceGuardThresholdPercent(
       settings?.experienceGuardThresholdPercent,
     )
@@ -310,6 +529,24 @@ export function normalizeProfileSettings(settings = {}) {
 
 export function mergeProfileSettings(existing = {}, input = {}) {
   const settings = normalizeProfileSettings(existing);
+  if (Object.hasOwn(input || {}, "autoReceiveWaterwheelBuckets")) {
+    if (typeof input.autoReceiveWaterwheelBuckets !== "boolean") {
+      const err = new Error("Invalid autoReceiveWaterwheelBuckets");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.autoReceiveWaterwheelBuckets = input.autoReceiveWaterwheelBuckets;
+  }
+  if (Object.hasOwn(input || {}, "skipWaterwheelVideoBuckets")) {
+    if (typeof input.skipWaterwheelVideoBuckets !== "boolean") {
+      const err = new Error("Invalid skipWaterwheelVideoBuckets");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.skipWaterwheelVideoBuckets = input.skipWaterwheelVideoBuckets;
+  }
   if (Object.hasOwn(input || {}, "autoSubmitOrdinaryResidentOrdersForLevelUp")) {
     if (typeof input.autoSubmitOrdinaryResidentOrdersForLevelUp !== "boolean") {
       const err = new Error(
@@ -339,6 +576,16 @@ export function mergeProfileSettings(existing = {}, input = {}) {
       throw err;
     }
     settings.autoSubmitCyclicStoryOrders = input.autoSubmitCyclicStoryOrders;
+  }
+  if (Object.hasOwn(input || {}, "cyclicStoryOnlyHighestExperienceOrder")) {
+    if (typeof input.cyclicStoryOnlyHighestExperienceOrder !== "boolean") {
+      const err = new Error("Invalid cyclicStoryOnlyHighestExperienceOrder");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.cyclicStoryOnlyHighestExperienceOrder =
+      input.cyclicStoryOnlyHighestExperienceOrder;
   }
   if (Object.hasOwn(input || {}, "experienceGuardThresholdPercent")) {
     const value = input.experienceGuardThresholdPercent;
@@ -435,6 +682,272 @@ export function mergeProfileSettings(existing = {}, input = {}) {
   }
   settings.autoSubmitOrdinaryResidentOrders = settings.autoSubmitOrdinaryResidentOrdersForLevelUp;
   return settings;
+}
+
+function prepareProfileSettingsProtocolState(record, canonicalId, createSettingsEpoch) {
+  const nextRecord = { ...record };
+  let persisted = false;
+  let settingsEpoch = record.settingsEpoch;
+  if (!Object.hasOwn(record, "settingsEpoch")) {
+    settingsEpoch = createSettingsEpoch();
+    if (!isProtocolSettingsEpoch(settingsEpoch)) {
+      throw profileSettingsStoreError(
+        "PROFILE_SETTINGS_EPOCH_INVALID",
+        "Settings epoch generator returned an invalid UUID v4",
+      );
+    }
+    nextRecord.settingsEpoch = settingsEpoch;
+    persisted = true;
+  } else if (!isProtocolSettingsEpoch(settingsEpoch)) {
+    throw profileSettingsStoreError(
+      "PROFILE_SETTINGS_EPOCH_INVALID",
+      "Profile settings epoch is invalid",
+    );
+  }
+
+  const hasRevision = Object.hasOwn(record, "settingsRevision");
+  const hasKeyRevisions = Object.hasOwn(record, "settingsKeyRevisions");
+  let settingsRevision = 0;
+  let settingsKeyRevisions = Object.fromEntries(
+    PROFILE_SETTINGS_CANONICAL_KEYS.map((key) => [key, 0]),
+  );
+  if (!hasRevision && hasKeyRevisions) {
+    throw profileSettingsStoreError(
+      "PROFILE_SETTINGS_REVISION_INVALID",
+      "Profile has key revisions without a profile settings revision",
+    );
+  }
+  if (hasRevision) {
+    if (!isProtocolSettingsRevision(record.settingsRevision)) {
+      throw profileSettingsStoreError(
+        "PROFILE_SETTINGS_REVISION_INVALID",
+        "Profile settings revision is invalid",
+      );
+    }
+    settingsRevision = Object.is(record.settingsRevision, -0)
+      ? 0
+      : record.settingsRevision;
+    if (!hasKeyRevisions) {
+      settingsKeyRevisions = Object.fromEntries(
+        PROFILE_SETTINGS_CANONICAL_KEYS.map((key) => [key, settingsRevision]),
+      );
+      nextRecord.settingsKeyRevisions = settingsKeyRevisions;
+      persisted = true;
+    } else {
+      if (!isPlainRecord(record.settingsKeyRevisions)) {
+        throw profileSettingsStoreError(
+          "PROFILE_SETTINGS_REVISION_INVALID",
+          "Profile settings key revisions must be an object",
+        );
+      }
+      const allowedKeys = new Set([
+        ...PROFILE_SETTINGS_CANONICAL_KEYS,
+        ...PROFILE_SETTINGS_LEGACY_REVISION_KEYS,
+      ]);
+      if (Object.keys(record.settingsKeyRevisions).some((key) => !allowedKeys.has(key))) {
+        throw profileSettingsStoreError(
+          "PROFILE_SETTINGS_REVISION_INVALID",
+          "Profile settings key revisions contain an unknown key",
+        );
+      }
+      settingsKeyRevisions = {};
+      for (const key of PROFILE_SETTINGS_CANONICAL_KEYS) {
+        const value = record.settingsKeyRevisions[key];
+        if (isProtocolSettingsRevision(value) && value > settingsRevision) {
+          throw profileSettingsStoreError(
+            "PROFILE_SETTINGS_REVISION_INVALID",
+            "A profile settings key revision exceeds the profile revision",
+          );
+        }
+        settingsKeyRevisions[key] = isProtocolSettingsRevision(value)
+          ? (Object.is(value, -0) ? 0 : value)
+          : settingsRevision;
+      }
+      if (
+        !protocolKeyRevisionsEqual(record.settingsKeyRevisions, settingsKeyRevisions)
+        || Object.keys(record.settingsKeyRevisions).some(
+          (key) => PROFILE_SETTINGS_LEGACY_REVISION_KEYS.has(key),
+        )
+      ) {
+        nextRecord.settingsKeyRevisions = settingsKeyRevisions;
+        persisted = true;
+      }
+    }
+    if (Object.is(record.settingsRevision, -0)) {
+      nextRecord.settingsRevision = 0;
+      persisted = true;
+    }
+  }
+
+  const settings = normalizeCanonicalSettings(record.settings);
+  if (nextRecord.id !== canonicalId) {
+    nextRecord.id = canonicalId;
+    persisted = true;
+  }
+  return {
+    record: nextRecord,
+    persisted,
+    snapshot: buildProtocolSnapshot(nextRecord, {
+      settings,
+      settingsEpoch,
+      settingsRevision,
+      settingsKeyRevisions,
+    }),
+  };
+}
+
+function hasProfileSettingsProtocolMarker(record) {
+  return Boolean(
+    record
+    && [
+      "settingsEpoch",
+      "settingsRevision",
+      "settingsKeyRevisions",
+    ].some((key) => Object.hasOwn(record, key)),
+  );
+}
+
+function copyProfileSettingsProtocolMarkers(record) {
+  if (!record) return {};
+  const markers = {};
+  for (const key of [
+    "settingsEpoch",
+    "settingsRevision",
+    "settingsKeyRevisions",
+  ]) {
+    if (Object.hasOwn(record, key)) {
+      markers[key] = key === "settingsKeyRevisions" && isPlainRecord(record[key])
+        ? { ...record[key] }
+        : record[key];
+    }
+  }
+  return markers;
+}
+
+function buildProtocolStoreResult(record, snapshot, persisted) {
+  return {
+    profile: toProfileSummary(record),
+    snapshot: cloneProtocolSnapshot(snapshot),
+    persisted,
+  };
+}
+
+function buildProtocolSnapshot(record, snapshot) {
+  return {
+    settings: { ...snapshot.settings },
+    settingsEpoch: snapshot.settingsEpoch,
+    settingsRevision: snapshot.settingsRevision,
+    settingsKeyRevisions: { ...snapshot.settingsKeyRevisions },
+    profileUpdatedAt: record.updatedAt || null,
+  };
+}
+
+function cloneProtocolSnapshot(snapshot) {
+  return {
+    settings: { ...snapshot.settings },
+    settingsEpoch: snapshot.settingsEpoch,
+    settingsRevision: snapshot.settingsRevision,
+    settingsKeyRevisions: { ...snapshot.settingsKeyRevisions },
+    profileUpdatedAt: snapshot.profileUpdatedAt || null,
+  };
+}
+
+function normalizeCanonicalSettings(settings = {}) {
+  const normalized = normalizeProfileSettings(settings);
+  return Object.fromEntries(
+    PROFILE_SETTINGS_CANONICAL_KEYS.map((key) => [key, normalized[key]]),
+  );
+}
+
+function protocolSnapshotsEqual(left, right) {
+  return Boolean(
+    left
+    && right
+    && left.settingsEpoch === right.settingsEpoch
+    && left.settingsRevision === right.settingsRevision
+    && PROFILE_SETTINGS_CANONICAL_KEYS.every(
+      (key) => (
+        jsonScalarEqual(left.settings?.[key], right.settings?.[key])
+        && left.settingsKeyRevisions?.[key] === right.settingsKeyRevisions?.[key]
+      ),
+    )
+  );
+}
+
+function protocolKeyRevisionsEqual(left, right) {
+  return (
+    isPlainRecord(left)
+    && Object.keys(left).length === PROFILE_SETTINGS_CANONICAL_KEYS.length
+    && PROFILE_SETTINGS_CANONICAL_KEYS.every(
+      (key) => left[key] === right[key],
+    )
+  );
+}
+
+function assertCompleteProtocolSnapshot(snapshot) {
+  let normalizedSettings = null;
+  try {
+    normalizedSettings = snapshot?.settings
+      ? normalizeCanonicalSettings(snapshot.settings)
+      : null;
+  } catch {
+    normalizedSettings = null;
+  }
+  const valid = Boolean(
+    snapshot
+    && isPlainRecord(snapshot.settings)
+    && Object.keys(snapshot.settings).length === PROFILE_SETTINGS_CANONICAL_KEYS.length
+    && isProtocolSettingsEpoch(snapshot.settingsEpoch)
+    && isProtocolSettingsRevision(snapshot.settingsRevision)
+    && isPlainRecord(snapshot.settingsKeyRevisions)
+    && Object.keys(snapshot.settingsKeyRevisions).length === PROFILE_SETTINGS_CANONICAL_KEYS.length
+    && PROFILE_SETTINGS_CANONICAL_KEYS.every(
+      (key) => (
+        Object.hasOwn(snapshot.settings, key)
+        && jsonScalarEqual(snapshot.settings[key], normalizedSettings?.[key])
+        && Object.hasOwn(snapshot.settingsKeyRevisions, key)
+        && isProtocolSettingsRevision(snapshot.settingsKeyRevisions[key])
+        && snapshot.settingsKeyRevisions[key] <= snapshot.settingsRevision
+      ),
+    )
+  );
+  if (!valid) {
+    throw new TypeError("A complete settings protocol snapshot is required");
+  }
+}
+
+function assertCanonicalProtocolProfileId(id) {
+  if (typeof id !== "string" || !id || sanitizeProfileId(id) !== id) {
+    throw profileSettingsStoreError(
+      "INVALID_PROFILE_ID_CANONICAL_FORM",
+      "Profile ID must already be canonical",
+    );
+  }
+}
+
+function isProtocolSettingsEpoch(value) {
+  return typeof value === "string" && PROFILE_SETTINGS_EPOCH_PATTERN.test(value);
+}
+
+function isProtocolSettingsRevision(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPlainRecord(value) {
+  if (value == null || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function jsonScalarEqual(left, right) {
+  return left === right || (Number.isNaN(left) && Number.isNaN(right));
+}
+
+function profileSettingsStoreError(code, message) {
+  const error = new Error(message);
+  error.code = code;
+  error.statusCode = code === "INVALID_PROFILE_SETTINGS" ? 400 : 503;
+  return error;
 }
 
 export function normalizeServerIdx(value) {

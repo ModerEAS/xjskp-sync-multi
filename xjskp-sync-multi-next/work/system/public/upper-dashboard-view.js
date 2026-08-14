@@ -28,13 +28,25 @@ export function createUpperDashboardRenderer(getNode) {
       setTextIfChanged(nodes.lockState, view.lockState);
     },
     renderGameVersion(view) {
-      setAttributeIfChanged(nodes.gameVersionMeta, "data-state", view.state);
-      setAttributeIfChanged(nodes.gameVersionMeta, "title", view.metaTitle);
-      setTextIfChanged(nodes.localGameVersion, view.localVersion);
-      setTextIfChanged(nodes.remoteGameVersion, view.remoteVersion);
-      setBooleanPropertyIfChanged(nodes.checkGameVersionButton, "disabled", view.buttonDisabled);
-      setTextIfChanged(nodes.checkGameVersionButton, view.buttonText);
-      setAttributeIfChanged(nodes.checkGameVersionButton, "title", view.buttonTitle);
+      setAttributeIfChanged(nodes.gameVersionMeta, "data-state", view.code.state);
+      setAttributeIfChanged(nodes.gameVersionMeta, "title", view.code.title);
+      setTextIfChanged(nodes.localGameVersion, view.code.localVersion);
+      setTextIfChanged(nodes.remoteGameVersion, view.code.officialVersion);
+      setTextIfChanged(nodes.gameCodeReviewState, view.code.statusText);
+      setAttributeIfChanged(nodes.gameDataVersionMeta, "data-state", view.data.state);
+      setAttributeIfChanged(nodes.gameDataVersionMeta, "title", view.data.title);
+      setTextIfChanged(nodes.activeGameDataVersion, view.data.activeVersion);
+      setTextIfChanged(nodes.activeGameDataSourceCodeVersion, view.data.sourceCodeVersion);
+      setTextIfChanged(nodes.gameDataSyncState, view.data.statusText);
+      setBooleanPropertyIfChanged(nodes.checkGameVersionButton, "disabled", view.checkButton.disabled);
+      setTextIfChanged(nodes.checkGameVersionButton, view.checkButton.text);
+      setAttributeIfChanged(nodes.checkGameVersionButton, "title", view.checkButton.title);
+      setBooleanPropertyIfChanged(nodes.syncGameDataButton, "disabled", view.syncButton.disabled);
+      setTextIfChanged(nodes.syncGameDataButton, view.syncButton.text);
+      setAttributeIfChanged(nodes.syncGameDataButton, "title", view.syncButton.title);
+      setBooleanPropertyIfChanged(nodes.gameDataSyncFeedback, "hidden", !view.feedback.visible);
+      setAttributeIfChanged(nodes.gameDataSyncFeedback, "data-state", view.feedback.state);
+      setTextIfChanged(nodes.gameDataSyncFeedback, view.feedback.text);
     },
     renderLegacyShell(view) {
       setBooleanPropertyIfChanged(nodes.legacyBanner, "hidden", !view.visible);
@@ -104,7 +116,9 @@ export function createUpperDashboardRenderer(getNode) {
 function cacheNodes(getNode) {
   const ids = [
     "servicePort", "servicePid", "refreshTime", "lockState",
-    "gameVersionMeta", "localGameVersion", "remoteGameVersion", "checkGameVersionButton",
+    "gameVersionMeta", "localGameVersion", "remoteGameVersion", "gameCodeReviewState",
+    "gameDataVersionMeta", "activeGameDataVersion", "activeGameDataSourceCodeVersion", "gameDataSyncState",
+    "checkGameVersionButton", "syncGameDataButton", "gameDataSyncFeedback",
     "legacyBanner", "profileCountValue", "wizardPanel", "wizardBadge", "wizardTitle",
     "wizardValidationError", "wizardValidatedAt", "wizardMigrationProfileId", "wizardMissing",
     "migrateLegacyButton", "validateProfileButton", "openImportButton",

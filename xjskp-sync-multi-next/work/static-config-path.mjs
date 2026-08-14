@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { readActiveGameDataBundle } from "./game-data-version.mjs";
+import { readActiveGameRelease } from "./game-release-version.mjs";
 
 export const STATIC_CONFIG_DIR = "work";
 export const STATIC_CONFIG_BASENAME = "g-data.69b61.text";
@@ -115,9 +117,15 @@ function findPackageReferencedStaticConfigFile(dir, fsModule) {
 export function findLatestStaticConfigPath(options = {}) {
   const dir = options.dir || STATIC_CONFIG_DIR;
   const fsModule = options.fsModule || fs;
+  const rootDir = path.resolve(options.rootDir || process.cwd());
+  const shouldReadActive = options.rootDir || path.resolve(dir) === path.join(rootDir, STATIC_CONFIG_DIR);
+  const release = shouldReadActive ? readActiveGameRelease({ rootDir, fsModule }) : null;
+  if (release) return release.data.staticConfigPath;
+  const active = shouldReadActive ? readActiveGameDataBundle({ rootDir, fsModule }) : null;
+  if (active) return active.staticConfigPath;
   return path.join(dir, findLatestStaticConfigFile(dir, fsModule));
 }
 
 export function getDefaultStaticConfigPath() {
-  return findLatestStaticConfigPath();
+  return findLatestStaticConfigPath({ rootDir: process.cwd() });
 }

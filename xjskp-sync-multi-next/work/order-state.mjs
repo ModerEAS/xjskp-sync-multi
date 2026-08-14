@@ -626,6 +626,77 @@ function normalizeFlowerRequirement(entry) {
   return { itemId: 0, need: 0 };
 }
 
+function getSpecialOrder(sync, kind) {
+  const orderFlower = sync?.orderFlowerTot?.orderFlower || sync?.orderFlower || {};
+  if (kind === "satin") return orderFlower.orderSatin || null;
+  if (kind === "decorate") return orderFlower.orderDecorate || null;
+  return null;
+}
+
+function specialOrderFingerprint(order) {
+  if (isEmptyObject(order)) return null;
+  const requirements = (order.flowers || [])
+    .map(normalizeFlowerRequirement)
+    .filter((item) => item.itemId && item.need)
+    .map((item) => [item.itemId, item.need])
+    .sort((left, right) => left[0] - right[0] || left[1] - right[1]);
+  return JSON.stringify({
+    requirements,
+    npcId: order.npcId ?? null,
+    dialogId: order.dialogId ?? null,
+    finishCnt: order.finishCnt ?? null,
+    cTime: order.cTime ?? null,
+  });
+}
+
+export function markSpecialOrderStockRejection(sync, kind, itemId, options = {}) {
+  if (!sync || typeof sync !== "object" || !SPECIAL_ORDER_DEFS[kind]) return sync;
+  const normalizedItemId = toNumber(itemId, null);
+  if (normalizedItemId == null || normalizedItemId <= 0) return sync;
+  const order = getSpecialOrder(sync, kind);
+  const orderFingerprint = specialOrderFingerprint(order);
+  if (!orderFingerprint) return sync;
+  const requirement = (order.flowers || [])
+    .map(normalizeFlowerRequirement)
+    .find((item) => item.itemId === normalizedItemId);
+  if (!requirement) return sync;
+  const bag = getBag(sync);
+  const observedHave = toNumber(bag[normalizedItemId] ?? bag[String(normalizedItemId)]);
+  const nowMs = options.nowMs ?? Date.now();
+  return {
+    ...sync,
+    $specialOrderStockRejections: {
+      ...(sync.$specialOrderStockRejections || {}),
+      [kind]: {
+        code: toNumber(options.code, 301),
+        itemId: normalizedItemId,
+        need: requirement.need,
+        observedHave,
+        confirmedAt: new Date(nowMs).toISOString(),
+        orderFingerprint,
+      },
+    },
+  };
+}
+
+function resolveSpecialOrderStockRejection(order, requirements, rejection) {
+  if (!rejection || rejection.orderFingerprint !== specialOrderFingerprint(order)) return null;
+  const requirement = requirements.find((item) => item.itemId === Number(rejection.itemId));
+  if (!requirement) return null;
+  const observedHave = toNumber(rejection.observedHave, null);
+  if (observedHave == null || requirement.have > observedHave) return null;
+  return {
+    code: toNumber(rejection.code, 301),
+    itemId: requirement.itemId,
+    need: requirement.need,
+    observedHave,
+    currentHave: requirement.have,
+    confirmedAt: rejection.confirmedAt || null,
+    exactHaveKnown: requirement.have < requirement.need,
+    reason: "server-confirmed-out-of-stock",
+  };
+}
+
 function summarizeSpecialOrder(order, kind, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
   const nameMap = options.nameMap || {};
@@ -669,6 +740,8 @@ function summarizeSpecialOrder(order, kind, options = {}) {
       cTimeText: "-",
       requirements: [],
       videoRwd: {},
+      serverConfirmedOutOfStock: false,
+      stockRejection: null,
     };
   }
 
@@ -691,6 +764,11 @@ function summarizeSpecialOrder(order, kind, options = {}) {
     });
   const isVideo = toNumber(order.isVideo) !== 0;
   const hasEnoughItems = requirements.every((item) => item.enough);
+  const stockRejection = resolveSpecialOrderStockRejection(
+    order,
+    requirements,
+    options.stockRejection,
+  );
 
   let status = "ready";
   let statusText = "可完成";
@@ -715,6 +793,10 @@ function summarizeSpecialOrder(order, kind, options = {}) {
   } else if (!hasEnoughItems) {
     status = "missing-items";
     statusText = "缺少材料";
+    canFinish = false;
+  } else if (stockRejection) {
+    status = "server-confirmed-out-of-stock";
+    statusText = "服务端确认缺货";
     canFinish = false;
   }
 
@@ -748,6 +830,8 @@ function summarizeSpecialOrder(order, kind, options = {}) {
     cTimeText: formatDateTime(order.cTime),
     requirements,
     videoRwd: order.videoRwd || {},
+    serverConfirmedOutOfStock: Boolean(stockRejection),
+    stockRejection,
   };
 }
 
@@ -889,11 +973,13 @@ export function summarizeOrderFlowerStatus(sync, options = {}) {
       ...shared,
       completion: completionCounts.satin,
       residentBoard: completionCounts.residentBoard,
+      stockRejection: sync?.$specialOrderStockRejections?.satin,
     }),
     decorate: summarizeSpecialOrder(orderFlower.orderDecorate, "decorate", {
       ...shared,
       completion: completionCounts.decorate,
       residentBoard: completionCounts.residentBoard,
+      stockRejection: sync?.$specialOrderStockRejections?.decorate,
     }),
     ordinary: summarizeOrdinaryResidentOrders(orderFlower.orderMap, {
       ...shared,

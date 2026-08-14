@@ -146,9 +146,13 @@
 
 | 模块 | 职责 |
 | --- | --- |
-| `flower-level-config.mjs`（307 行） | 解码游戏静态配置表（`decodeConfigRows` / `findConfigTable`），获取花等级等 |
+| `flower-level-config.mjs`（350 行） | 解码游戏静态配置表（`decodeConfigRows` / `findConfigTable`），按客户端专属行/公式获取花等级和升级成本 |
 | `static-config-path.mjs`（123 行） | 定位静态配置路径（`getDefaultStaticConfigPath`） |
 | `status-format.mjs`（111 行） | 格式化输出：`flowerName`（花名）、`formatWanNumber`（万单位）、`formatDateTime` / `formatDuration`、`formatFlowerLabel`、`loadFlowerNameMap` |
+| `status-format-html.mjs`（27 行） | HTML/Markdown 转义与成熟/普通秒数格式化纯函数 |
+| `water-drop-status.mjs`（65 行） | 水滴状态文案、紧凑快照、动作流转和休眠快照纯函数 |
+| `order-status-document.mjs`（71 行） | 构造并原子写入 `order-status.json`；运行历史和写入器由主入口显式注入 |
+| `status-artifact-writer.mjs`（61 行） | 状态产物 `.tmp` 写入、同步 rename、瞬态错误重试和多目标失败隔离 |
 | `loop-interval.mjs`（31 行） | 每轮间隔配置（`getLoopIntervalConfig` / `getLoopSleepSeconds`） |
 | `automation-stop.mjs`（59 行） | 停机请求文件（`readAutomationStopRequest` / `writeAutomationStopRequest` / `clearAutomationStopRequest`），主循环每轮检查是否收到停止请求 |
 | `log-retention.mjs`（78 行） | 日志保留策略（清理过期日志） |

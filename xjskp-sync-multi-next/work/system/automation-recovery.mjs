@@ -1,6 +1,12 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
 
+import { sanitizeProfileId } from "./profile-store.mjs";
+import {
+  isCanonicalProfileSettingsId,
+  isProfileSettingsEpoch,
+} from "./profile-settings-protocol.mjs";
+
 const RECOVERY_DELAYS_MS = Object.freeze([2_000, 5_000, 15_000, 30_000, 60_000]);
 const RECOVERABLE_RUNTIME_REASONS = new Set([
   "pid-not-found",
@@ -44,6 +50,10 @@ export function createDesiredRunStore(options = {}) {
   }
 
   async function read(profileId) {
+    return await readUnlocked(profileId);
+  }
+
+  async function readUnlocked(profileId) {
     try {
       return normalizeRecord(JSON.parse(await fs.readFile(filePath(profileId), "utf8")));
     } catch (err) {
@@ -76,27 +86,20 @@ export function createDesiredRunStore(options = {}) {
 
   async function write(profileId, patch = {}) {
     const id = normalizeProfileId(profileId);
-    const previousWrite = writeQueues.get(id) || Promise.resolve();
-    let tracked;
-    const current = previousWrite
-      .catch(() => {})
-      .then(() => writeUnlocked(id, patch));
-    tracked = current.finally(() => {
-      if (writeQueues.get(id) === tracked) writeQueues.delete(id);
-    });
-    writeQueues.set(id, tracked);
-    return await tracked;
+    return await enqueueDesiredOperation(id, () => writeUnlocked(id, patch));
   }
 
-  async function writeUnlocked(id, patch) {
-    const previous = await read(id);
+  async function writeUnlocked(id, patch, options = {}) {
+    const previous = options.previous === undefined
+      ? await readUnlocked(id)
+      : options.previous;
     const record = normalizeRecord({
       ...(previous || {}),
       ...patch,
       version: 1,
       profileId: id,
       mode: "loop",
-      updatedAt: now().toISOString(),
+      updatedAt: options.updatedAt || now().toISOString(),
     });
     await fs.mkdir(dir, { recursive: true });
     const target = filePath(id);
@@ -118,12 +121,90 @@ export function createDesiredRunStore(options = {}) {
     }
   }
 
+  function enqueueDesiredOperation(profileId, operation) {
+    const queueKey = canonicalQueueKey(profileId);
+    const previousWrite = writeQueues.get(queueKey) || Promise.resolve();
+    let tracked;
+    const current = previousWrite.catch(() => {}).then(operation);
+    tracked = current.finally(() => {
+      if (writeQueues.get(queueKey) === tracked) writeQueues.delete(queueKey);
+    });
+    writeQueues.set(queueKey, tracked);
+    return tracked;
+  }
+
+  function readForProtocol(profileId) {
+    assertCanonicalProtocolProfileId(profileId);
+    return enqueueDesiredOperation(profileId, () => readProtocolUnlocked(profileId));
+  }
+
+  function writeForProtocol(profileId, patch = {}) {
+    assertCanonicalProtocolProfileId(profileId);
+    assertProtocolPatch(patch);
+    return enqueueDesiredOperation(profileId, async () => {
+      const previous = await readProtocolUnlocked(profileId);
+      const updatedAt = nextProtocolUpdatedAt(previous, now);
+      const candidate = buildCandidateRecord(profileId, previous, patch, updatedAt);
+      assertProtocolCandidate(previous, candidate);
+      return await writeUnlocked(profileId, patch, { previous, updatedAt });
+    });
+  }
+
+  function conditionalWriteForProtocol(profileId, options = {}) {
+    assertCanonicalProtocolProfileId(profileId);
+    const patch = options.patch || {};
+    assertProtocolPatch(patch);
+    return enqueueDesiredOperation(profileId, async () => {
+      const previous = await readProtocolUnlocked(profileId);
+      if (!matchesProtocolExpectation(previous, options)) {
+        return { matched: false, record: previous };
+      }
+      const updatedAt = nextProtocolUpdatedAt(previous, now);
+      const candidate = buildCandidateRecord(profileId, previous, patch, updatedAt);
+      assertProtocolCandidate(previous, candidate);
+      const record = await writeUnlocked(profileId, patch, { previous, updatedAt });
+      return { matched: true, record };
+    });
+  }
+
+  async function readProtocolUnlocked(profileId) {
+    let parsed;
+    try {
+      parsed = JSON.parse(await fs.readFile(filePath(profileId), "utf8"));
+    } catch (error) {
+      if (error?.code === "ENOENT") return null;
+      if (error instanceof SyntaxError) {
+        error.code = "DESIRED_RUN_STATE_INVALID";
+      }
+      throw error;
+    }
+    assertProtocolRawRecord(parsed, profileId);
+    return normalizeRecord(parsed);
+  }
+
+  function runCanonicalMigrationExclusive(profileId, operation) {
+    assertCanonicalProtocolProfileId(profileId);
+    if (typeof operation !== "function") {
+      throw new TypeError("A canonical migration operation is required");
+    }
+    return enqueueDesiredOperation(profileId, () => operation({
+      kind: "desired",
+      directory: dir,
+      targetPath: filePath(profileId),
+    }));
+  }
+
   return {
+    runtimeDir,
     dir,
     filePath,
     read,
     list,
     write,
+    readForProtocol,
+    writeForProtocol,
+    conditionalWriteForProtocol,
+    runCanonicalMigrationExclusive,
   };
 }
 
@@ -151,6 +232,9 @@ function normalizeRecord(value) {
     nextRetryAt: normalizeNullableText(value.nextRetryAt),
     lastReason: normalizeNullableText(value.lastReason),
     updatedAt: normalizeNullableText(value.updatedAt),
+    ...(Object.hasOwn(value, "settingsEpoch")
+      ? { settingsEpoch: normalizeNullableText(value.settingsEpoch) }
+      : {}),
   };
 }
 
@@ -158,6 +242,179 @@ function normalizeProfileId(value) {
   const id = String(value || "").trim();
   if (!id) throw new Error("profileId is required");
   return id;
+}
+
+function canonicalQueueKey(value) {
+  const id = normalizeProfileId(value);
+  return sanitizeProfileId(id);
+}
+
+function assertCanonicalProtocolProfileId(profileId) {
+  if (!isCanonicalProfileSettingsId(profileId)) {
+    const error = new Error("Profile ID must already be canonical");
+    error.code = "INVALID_PROFILE_ID_CANONICAL_FORM";
+    throw error;
+  }
+}
+
+const PROTOCOL_PATCH_KEYS = new Set([
+  "desiredState",
+  "restartAttempt",
+  "recoveryStatus",
+  "nextRetryAt",
+  "lastReason",
+  "settingsEpoch",
+]);
+const PROTOCOL_RECORD_KEYS = new Set([
+  "version",
+  "profileId",
+  "mode",
+  ...PROTOCOL_PATCH_KEYS,
+  "updatedAt",
+]);
+const PROTOCOL_RECOVERY_STATUSES = new Set([
+  null,
+  "starting",
+  "running",
+  "scheduled",
+  "blocked",
+  "stopped",
+]);
+
+function assertProtocolPatch(patch) {
+  if (!isPlainRecord(patch) || Object.keys(patch).some((key) => !PROTOCOL_PATCH_KEYS.has(key))) {
+    const error = new TypeError("Desired-run protocol patch contains an unsupported field");
+    error.code = "INVALID_DESIRED_RUN_PATCH";
+    throw error;
+  }
+}
+
+function buildCandidateRecord(profileId, previous, patch, updatedAt) {
+  const merged = {
+    ...(previous || {}),
+    ...patch,
+  };
+  return {
+    version: 1,
+    profileId,
+    mode: "loop",
+    desiredState: ownValueOrDefault(merged, "desiredState", "stopped"),
+    restartAttempt: ownValueOrDefault(merged, "restartAttempt", 0),
+    recoveryStatus: ownValueOrDefault(merged, "recoveryStatus", null),
+    nextRetryAt: ownValueOrDefault(merged, "nextRetryAt", null),
+    lastReason: ownValueOrDefault(merged, "lastReason", null),
+    updatedAt,
+    ...(Object.hasOwn(merged, "settingsEpoch")
+      ? { settingsEpoch: merged.settingsEpoch }
+      : {}),
+  };
+}
+
+function nextProtocolUpdatedAt(previous, now) {
+  const current = now();
+  const currentMilliseconds = current instanceof Date ? current.getTime() : Number.NaN;
+  if (!Number.isFinite(currentMilliseconds)) {
+    throw new TypeError("Desired-run protocol clock must return a valid Date");
+  }
+  const previousMilliseconds = typeof previous?.updatedAt === "string"
+    ? Date.parse(previous.updatedAt)
+    : Number.NaN;
+  const nextMilliseconds = Number.isFinite(previousMilliseconds)
+    ? Math.max(currentMilliseconds, previousMilliseconds + 1)
+    : currentMilliseconds;
+  return new Date(nextMilliseconds).toISOString();
+}
+
+function assertProtocolRawRecord(record, profileId) {
+  const validNullableText = (value) => (
+    value === undefined || value === null || typeof value === "string"
+  );
+  const valid = Boolean(
+    isPlainRecord(record)
+    && Object.keys(record).every((key) => PROTOCOL_RECORD_KEYS.has(key))
+    && (record.version === undefined || record.version === 1)
+    && record.profileId === profileId
+    && (record.mode === undefined || record.mode === "loop")
+    && ["running", "stopped"].includes(record.desiredState)
+    && Number.isSafeInteger(record.restartAttempt)
+    && record.restartAttempt >= 0
+    && validNullableText(record.recoveryStatus)
+    && validNullableText(record.nextRetryAt)
+    && validNullableText(record.lastReason)
+    && validNullableText(record.updatedAt)
+    && (
+      !Object.hasOwn(record, "settingsEpoch")
+      || isProfileSettingsEpoch(record.settingsEpoch)
+    )
+  );
+  if (valid) return;
+  const error = new Error("Desired-run protocol state is invalid or not canonically owned");
+  error.code = record?.profileId !== profileId
+    ? "PROFILE_ID_CANONICAL_COLLISION"
+    : "DESIRED_RUN_STATE_INVALID";
+  throw error;
+}
+
+function assertProtocolCandidate(previous, candidate) {
+  const validShape = Boolean(
+    isPlainRecord(candidate)
+    && Object.keys(candidate).every((key) => PROTOCOL_RECORD_KEYS.has(key))
+    && candidate.version === 1
+    && isCanonicalProfileSettingsId(candidate.profileId)
+    && candidate.mode === "loop"
+    && ["running", "stopped"].includes(candidate.desiredState)
+    && Number.isSafeInteger(candidate.restartAttempt)
+    && candidate.restartAttempt >= 0
+    && PROTOCOL_RECOVERY_STATUSES.has(candidate.recoveryStatus)
+    && isNullableText(candidate.nextRetryAt)
+    && isNullableText(candidate.lastReason)
+    && isNullableText(candidate.updatedAt)
+  );
+  if (!validShape) {
+    const error = new Error("Desired-run protocol candidate is invalid");
+    error.code = "DESIRED_RUN_STATE_INVALID";
+    throw error;
+  }
+  if (isProfileSettingsEpoch(candidate?.settingsEpoch)) return;
+  const mayKeepMissingLegacy = Boolean(
+    previous
+    && !Object.hasOwn(previous, "settingsEpoch")
+    && !Object.hasOwn(candidate || {}, "settingsEpoch")
+    && candidate.desiredState === "stopped",
+  );
+  if (mayKeepMissingLegacy) return;
+  const error = new Error("A valid settings epoch is required for desired-run protocol writes");
+  error.code = "PROFILE_SETTINGS_EPOCH_INVALID";
+  throw error;
+}
+
+function ownValueOrDefault(record, key, fallback) {
+  return Object.hasOwn(record, key) ? record[key] : fallback;
+}
+
+function isNullableText(value) {
+  return value === null || typeof value === "string";
+}
+
+function matchesProtocolExpectation(record, options) {
+  if (!record) return false;
+  return [
+    ["expectedUpdatedAt", "updatedAt"],
+    ["expectedSettingsEpoch", "settingsEpoch"],
+    ["expectedDesiredState", "desiredState"],
+    ["expectedRecoveryStatus", "recoveryStatus"],
+    ["expectedRestartAttempt", "restartAttempt"],
+    ["expectedNextRetryAt", "nextRetryAt"],
+  ].every(([expectedKey, recordKey]) => (
+    !Object.hasOwn(options, expectedKey)
+    || Object.is(options[expectedKey], record[recordKey])
+  ));
+}
+
+function isPlainRecord(value) {
+  if (value == null || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
 function normalizeNullableText(value) {

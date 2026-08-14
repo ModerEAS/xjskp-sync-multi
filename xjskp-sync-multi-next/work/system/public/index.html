@@ -18,10 +18,18 @@
         <span class="meta-pill">服务 PID <strong id="servicePid">-</strong></span>
         <span class="meta-pill">刷新 <strong id="refreshTime">-</strong></span>
         <span class="meta-pill">运行锁 <strong id="lockState">-</strong></span>
-        <span id="gameVersionMeta" class="meta-pill game-version-meta" data-state="unknown" title="官方版本尚未检查">
-          运行版 <strong id="localGameVersion">-</strong>
+        <span id="gameVersionMeta" class="meta-pill game-version-meta code-version-meta" data-state="unknown" title="代码版本尚未检查">
+          代码 <strong id="localGameVersion">-</strong>
           <span class="version-divider">/</span>
-          最新版 <strong id="remoteGameVersion">-</strong>
+          官方 <strong id="remoteGameVersion">-</strong>
+          <span class="version-divider">·</span>
+          <span id="gameCodeReviewState" class="version-status">未检查</span>
+        </span>
+        <span id="gameDataVersionMeta" class="meta-pill game-version-meta data-version-meta" data-state="unknown" title="数据版本状态未知">
+          数据 <strong id="activeGameDataVersion">-</strong>
+          <span class="version-source">（来源 <strong id="activeGameDataSourceCodeVersion">-</strong>）</span>
+          <span class="version-divider">·</span>
+          <span id="gameDataSyncState" class="version-status">未知</span>
         </span>
         <button id="remoteAccessButton" title="配置节点小宝等远程访问地址">远程访问设置</button>
         <button id="refreshButton" title="重新读取账号、任务和监控状态">刷新</button>
@@ -143,7 +151,10 @@
             <button id="onceButton">执行一轮</button>
             <button id="ordersButton">只查订单</button>
             <button id="checkGameVersionButton" disabled title="请先选择账号">检查游戏官方版本</button>
+            <button id="syncGameDataButton" disabled title="请先选择账号">同步最新版游戏代码和数据</button>
           </div>
+
+          <p id="gameDataSyncFeedback" class="game-data-sync-feedback" data-state="neutral" hidden></p>
 
           <div id="accountLevelSummary" class="account-level-summary">
             <span id="accountServerSummary" class="account-summary-chip">区服 <strong id="accountServerSummaryValue">-</strong></span>
@@ -229,6 +240,14 @@
       <div id="automationStopBanner" class="automation-stop-banner" hidden>
         <strong id="automationStopTitle"></strong>
         <span id="automationStopMessage"></span>
+      </div>
+      <div id="settingsTransactionPanel" class="settings-transaction-panel" data-state="unavailable" aria-live="polite" hidden>
+        <span id="settingsTransactionStatus">设置状态尚未加载</span>
+        <div class="settings-transaction-actions">
+          <button id="settingsReconcileButton" type="button" class="secondary" hidden>重新确认</button>
+          <button id="settingsAdoptCurrentButton" type="button" class="secondary" hidden>采用当前值</button>
+          <button id="settingsReapplyButton" type="button" hidden>重新应用我的值</button>
+        </div>
       </div>
       <div id="queueMatrix" class="queue-matrix"></div>
       <section id="teamOrderPanel" class="team-order-console" aria-labelledby="teamOrderTitle" hidden>

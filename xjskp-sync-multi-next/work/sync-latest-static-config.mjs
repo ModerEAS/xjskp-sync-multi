@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
+import { loadAccountLevelConfig } from "./account-level-config.mjs";
 import { loadCyclicNoteConfig } from "./cyclic-note-state.mjs";
 import { loadCyclicStoryConfig } from "./cyclic-story-state.mjs";
 import { loadExperienceSettlementConfig } from "./experience-settlement.mjs";
@@ -231,7 +232,7 @@ function extractTarBuffer(buffer, destDir) {
   return files;
 }
 
-function readAppVersionFromManifestPath(manifestPath, fallback = null) {
+export function readAppVersionFromManifestPath(manifestPath, fallback = null) {
   try {
     const xml = fs.readFileSync(manifestPath, "utf8");
     return xml.match(/<appVersion>\s*([^<\s]+)\s*<\/appVersion>/i)?.[1]?.trim() || fallback;
@@ -405,6 +406,11 @@ function objectHasRows(value, key) {
 }
 
 const DEFAULT_BUSINESS_CONFIG_LOADERS = Object.freeze([
+  {
+    name: "accountLevel",
+    load: loadAccountLevelConfig,
+    validate: (value) => mapHasRows(value, "levels") ? [] : ["account-level-table-empty"],
+  },
   {
     name: "flowerLevel",
     load: loadFlowerLevelConfig,
@@ -1056,6 +1062,32 @@ async function downloadFirstText(urls, fetchImpl = fetch, label = "static config
   throw new Error(`Unable to download ${label}: ${errors.join("; ")}`);
 }
 
+export async function downloadStaticConfigResource({
+  resource,
+  baseUrls = [],
+  outputPath,
+  fetchImpl = fetch,
+} = {}) {
+  if (!resource?.nativePath || !/^[0-9a-f]+$/i.test(String(resource?.version || ""))) {
+    throw new Error("Static config resource descriptor is invalid");
+  }
+  if (!outputPath) throw new Error("Static config output path is required");
+  const urls = baseUrls.map((base) => new URL(resource.nativePath, base).href);
+  if (!urls.length) throw new Error("No base URLs available for static config");
+  const downloaded = await downloadFirstText(urls, fetchImpl, "static config");
+  const buffer = Buffer.from(downloaded.text, "utf8");
+  if (buffer.length === 0) throw new Error("Downloaded static config is empty");
+  JSON.parse(downloaded.text);
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  fs.writeFileSync(outputPath, buffer);
+  return {
+    configPath: outputPath,
+    bytes: buffer.length,
+    sha256: sha256(buffer),
+    downloadUrl: downloaded.url,
+  };
+}
+
 export async function downloadPackageResourceConfigFromModules({
   modulesPath = path.join(LATEST_PACKAGE_EXTRACT_DIR, "tar", "modules.json"),
   baseUrls = [],
@@ -1311,12 +1343,15 @@ async function main() {
     ? summarizeStaticConfigTableFile(legacyStaticConfigPath)
     : null;
   const resource = packageResourceConfig.resource;
-  const urls = bases.map((base) => new URL(resource.nativePath, base).href);
-  const downloaded = await downloadFirstText(urls, fetch, "static config");
-  const bytes = Buffer.byteLength(downloaded.text, "utf8");
-  const hash = sha256(Buffer.from(downloaded.text, "utf8"));
   const outPath = path.join(STATIC_CONFIG_OUT_DIR, `g-data.${resource.version}.text`);
-  fs.writeFileSync(outPath, downloaded.text, "utf8");
+  const downloaded = await downloadStaticConfigResource({
+    resource,
+    baseUrls: bases,
+    outputPath: outPath,
+    fetchImpl: fetch,
+  });
+  const bytes = downloaded.bytes;
+  const hash = downloaded.sha256;
   const staticConfigTableCounts = summarizeStaticConfigTableFile(outPath);
   const staticConfigTableCountDiff = diffStaticConfigTableCounts(previousTableCounts, staticConfigTableCounts);
   const legacyStaticConfigTableCountDiff = diffStaticConfigTableCounts(legacyStaticConfigTableCounts, staticConfigTableCounts);
@@ -1363,7 +1398,7 @@ async function main() {
     resourceVersion: resource.version,
     resourceUuid: resource.uuid,
     nativePath: resource.nativePath,
-    downloadUrl: downloaded.url,
+    downloadUrl: downloaded.downloadUrl,
     configPath: outPath,
     bytes,
     sha256: hash,

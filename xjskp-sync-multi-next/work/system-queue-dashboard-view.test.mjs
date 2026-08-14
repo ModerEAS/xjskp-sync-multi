@@ -27,6 +27,56 @@ test("T4 exposes fixed queue cards, controls, and activity slots without queue r
   for (const id of CONTROL_IDS) assert.ok(findById(fixture.document.body, id), id);
 });
 
+test("flower rack is the first secondary card and occupies half of the desktop row", async () => {
+  const fixture = createFixture();
+  createRenderer(fixture);
+  const cards = findAllByAttribute(fixture.nodes.queueMatrix, "data-queue-card");
+  assert.deepEqual(cards.slice(7, 13).map((card) => card.getAttribute("data-queue-card")), [
+    "flower-rack",
+    "palace-order",
+    "customer-order",
+    "guild-land",
+    "pearl",
+    "material-shop",
+  ]);
+  assert.equal(cards[7].classList.contains("queue-layout-secondary-1"), true);
+
+  const styles = await readFile("work/system/public/styles.css", "utf8");
+  assert.match(
+    styles,
+    /\.queue-matrix-secondary \.queue-layout-secondary-1\s*\{\s*grid-column:\s*span 6;/,
+  );
+});
+
+test("satin and material render independent status and missing detail leaves", () => {
+  const fixture = createFixture();
+  const renderer = createRenderer(fixture);
+  const view = queueView();
+  view.common.satin.satinCooldown = "缺少材料";
+  view.common.satin.satinMissing = "黄玫瑰(1/0)";
+  view.common.satin.materialCooldown = "冷却中（3分20秒）";
+  view.common.satin.materialMissing = "无";
+
+  renderer.render(view);
+
+  assert.equal(
+    findByAttribute(fixture.document.body, "data-queue-field", "satin-cooldown")?.textContent,
+    "缺少材料",
+  );
+  assert.equal(
+    findByAttribute(fixture.document.body, "data-queue-field", "satin-missing")?.textContent,
+    "黄玫瑰(1/0)",
+  );
+  assert.equal(
+    findByAttribute(fixture.document.body, "data-queue-field", "material-cooldown")?.textContent,
+    "冷却中（3分20秒）",
+  );
+  assert.equal(
+    findByAttribute(fixture.document.body, "data-queue-field", "material-missing")?.textContent,
+    "无",
+  );
+});
+
 test("same new-object queue snapshot keeps identity and performs zero writes", () => {
   const fixture = createFixture();
   const renderer = createRenderer(fixture);
@@ -38,10 +88,218 @@ test("same new-object queue snapshot keeps identity and performs zero writes", (
 
   renderer.render(structuredClone(view));
 
-  assert.deepEqual(fixture.writes, []);
-  assert.deepEqual(fixture.structuralWrites, []);
+  assertDomRecords(fixture.writes, []);
+  assertDomRecords(fixture.structuralWrites, []);
   assert.deepEqual(findAllByAttribute(fixture.nodes.queueMatrix, "data-queue-card"), cards);
   assert.deepEqual(CONTROL_IDS.map((id) => findById(fixture.document.body, id)), controls);
+});
+
+test("waterwheel card renders account bucket receive and indented video bucket controls", () => {
+  const fixture = createFixture();
+  const renderer = createRenderer(fixture);
+
+  renderer.render(queueView());
+
+  const receiveToggle = findById(fixture.document.body, "waterwheelBucketReceiveToggle");
+  const skipToggle = findById(fixture.document.body, "waterwheelVideoBucketSkipToggle");
+  const receiveLabel = findByAttribute(
+    fixture.document.body,
+    "for",
+    "waterwheelBucketReceiveToggle",
+  );
+  const skipLabel = findByAttribute(
+    fixture.document.body,
+    "for",
+    "waterwheelVideoBucketSkipToggle",
+  );
+  const receiveState = findByAttribute(
+    fixture.document.body,
+    "data-queue-field",
+    "waterwheel-bucket-receive-enabled",
+  );
+  const explanation = findByAttribute(
+    fixture.document.body,
+    "data-queue-field",
+    "waterwheel-video-bucket-skip-description",
+  );
+
+  assert.ok(receiveToggle);
+  assert.ok(skipToggle);
+  assert.equal(receiveToggle.checked, true);
+  assert.equal(receiveToggle.disabled, false);
+  assert.equal(skipToggle.checked, false);
+  assert.equal(skipToggle.disabled, false);
+  assert.equal(receiveLabel.classList.contains("queue-switch"), true);
+  assert.equal(skipLabel.classList.contains("queue-switch"), true);
+  assert.equal(skipLabel.classList.contains("waterwheel-video-bucket-skip-switch"), true);
+  assert.equal(receiveState.textContent, "开启");
+  assert.equal(explanation.textContent, "跳过视频观看，领取当前桶基础 3–7 水滴；不是丢弃该桶");
+});
+
+test("waterwheel video bucket child control has real indentation and narrow-screen wrapping styles", async () => {
+  const styles = await readFile("work/system/public/styles.css", "utf8");
+
+  assert.match(
+    styles,
+    /\.waterwheel-video-bucket-skip-switch\s*\{(?=[^}]*margin-left:\s*16px)(?=[^}]*min-width:\s*0)[^}]*\}/s,
+  );
+  assert.match(
+    styles,
+    /\.waterwheel-video-bucket-skip-switch\s*>\s*span\s*\{(?=[^}]*display:\s*grid)(?=[^}]*min-width:\s*0)[^}]*\}/s,
+  );
+  assert.match(
+    styles,
+    /\.waterwheel-video-bucket-skip-switch\s+small\s*\{(?=[^}]*display:\s*block)(?=[^}]*overflow-wrap:\s*anywhere)(?=[^}]*white-space:\s*normal)[^}]*\}/s,
+  );
+});
+
+test("waterwheel parent off or no account disables the child without losing its saved checked value", () => {
+  const fixture = createFixture();
+  const renderer = createRenderer(fixture);
+  const view = queueView();
+  view.common.waterwheel.videoBucketSkipEnabled = true;
+  renderer.render(view);
+  const receiveToggle = findById(fixture.document.body, "waterwheelBucketReceiveToggle");
+  const skipToggle = findById(fixture.document.body, "waterwheelVideoBucketSkipToggle");
+  const receiveState = findByAttribute(
+    fixture.document.body,
+    "data-queue-field",
+    "waterwheel-bucket-receive-enabled",
+  );
+  fixture.clearWrites();
+
+  const parentOff = structuredClone(view);
+  parentOff.common.waterwheel.bucketReceiveEnabled = false;
+  parentOff.common.waterwheel.bucketReceiveEnabledText = "关闭";
+  parentOff.common.waterwheel.videoBucketSkipDisabled = true;
+  renderer.render(parentOff);
+
+  assert.equal(receiveToggle.checked, false);
+  assert.equal(receiveState.textContent, "关闭");
+  assert.equal(skipToggle.checked, true);
+  assert.equal(skipToggle.disabled, true);
+  assertDomRecords(fixture.writes, [
+    { node: receiveToggle, kind: "property", name: "checked", value: false },
+    { node: receiveState, kind: "property", name: "textContent", value: "关闭" },
+    { node: skipToggle, kind: "property", name: "disabled", value: true },
+  ]);
+  assertDomRecords(fixture.structuralWrites, []);
+  fixture.clearWrites();
+
+  const parentOn = structuredClone(parentOff);
+  parentOn.common.waterwheel.bucketReceiveEnabled = true;
+  parentOn.common.waterwheel.bucketReceiveEnabledText = "开启";
+  parentOn.common.waterwheel.videoBucketSkipDisabled = false;
+  renderer.render(parentOn);
+
+  assert.equal(receiveToggle.checked, true);
+  assert.equal(receiveState.textContent, "开启");
+  assert.equal(skipToggle.checked, true);
+  assert.equal(skipToggle.disabled, false);
+  assertDomRecords(fixture.writes, [
+    { node: receiveToggle, kind: "property", name: "checked", value: true },
+    { node: receiveState, kind: "property", name: "textContent", value: "开启" },
+    { node: skipToggle, kind: "property", name: "disabled", value: false },
+  ]);
+  assertDomRecords(fixture.structuralWrites, []);
+  fixture.clearWrites();
+
+  const noAccount = structuredClone(parentOn);
+  noAccount.common.waterwheel.bucketReceiveDisabled = true;
+  noAccount.common.waterwheel.videoBucketSkipDisabled = true;
+  renderer.render(noAccount);
+
+  assert.equal(receiveToggle.disabled, true);
+  assert.equal(skipToggle.checked, true);
+  assert.equal(skipToggle.disabled, true);
+  assertDomRecords(fixture.writes, [
+    { node: receiveToggle, kind: "property", name: "disabled", value: true },
+    { node: skipToggle, kind: "property", name: "disabled", value: true },
+  ]);
+  assertDomRecords(fixture.structuralWrites, []);
+});
+
+test("waterwheel runtime effective state updates status without overriding profile checked values", () => {
+  const fixture = createFixture();
+  const renderer = createRenderer(fixture);
+  const view = queueView();
+  view.common.waterwheel.videoBucketSkipEnabled = true;
+  renderer.render(view);
+  const receiveToggle = findById(fixture.document.body, "waterwheelBucketReceiveToggle");
+  const skipToggle = findById(fixture.document.body, "waterwheelVideoBucketSkipToggle");
+  const status = findByAttribute(fixture.document.body, "data-queue-field", "waterwheel-status");
+  fixture.clearWrites();
+
+  const runtimeDisabled = structuredClone(view);
+  runtimeDisabled.common.waterwheel.effectiveAutoReceiveEnabled = false;
+  runtimeDisabled.common.waterwheel.effectiveSkipVideoBucketsEnabled = false;
+  runtimeDisabled.common.waterwheel.status = "AUTO_HANDLE_WATERWHEEL 已关闭；仅同步状态";
+  renderer.render(runtimeDisabled);
+
+  assert.equal(receiveToggle.checked, true);
+  assert.equal(skipToggle.checked, true);
+  assertDomRecords(fixture.writes, [
+    {
+      node: status,
+      kind: "property",
+      name: "textContent",
+      value: "AUTO_HANDLE_WATERWHEEL 已关闭；仅同步状态",
+    },
+  ]);
+  assertDomRecords(fixture.structuralWrites, []);
+});
+
+test("each waterwheel switch field patches only its matching dynamic node or property", () => {
+  const cases = [
+    {
+      path: ["common", "waterwheel", "bucketReceiveEnabled"],
+      value: false,
+      id: "waterwheelBucketReceiveToggle",
+      name: "checked",
+    },
+    {
+      path: ["common", "waterwheel", "bucketReceiveDisabled"],
+      value: true,
+      id: "waterwheelBucketReceiveToggle",
+      name: "disabled",
+    },
+    {
+      path: ["common", "waterwheel", "bucketReceiveEnabledText"],
+      value: "关闭",
+      field: "waterwheel-bucket-receive-enabled",
+      name: "textContent",
+    },
+    {
+      path: ["common", "waterwheel", "videoBucketSkipEnabled"],
+      value: true,
+      id: "waterwheelVideoBucketSkipToggle",
+      name: "checked",
+    },
+    {
+      path: ["common", "waterwheel", "videoBucketSkipDisabled"],
+      value: true,
+      id: "waterwheelVideoBucketSkipToggle",
+      name: "disabled",
+    },
+  ];
+
+  for (const item of cases) {
+    const fixture = createFixture();
+    const renderer = createRenderer(fixture);
+    const view = queueView();
+    renderer.render(view);
+    const node = item.id
+      ? findById(fixture.document.body, item.id)
+      : findByAttribute(fixture.document.body, "data-queue-field", item.field);
+    fixture.clearWrites();
+
+    renderer.render(withValue(view, item.path, item.value));
+
+    assertDomRecords(fixture.writes, [
+      { node, kind: "property", name: item.name, value: item.value },
+    ], item.path.join("."));
+    assertDomRecords(fixture.structuralWrites, [], item.path.join("."));
+  }
 });
 
 test("cyclic story auto submit toggle patches checked, disabled, and copy without rebuilds", () => {
@@ -50,39 +308,48 @@ test("cyclic story auto submit toggle patches checked, disabled, and copy withou
   const view = queueView();
   renderer.render(view);
   const toggle = findById(fixture.document.body, "cyclicStoryAutoSubmitToggle");
+  const onlyHighestToggle = findById(
+    fixture.document.body,
+    "cyclicStoryOnlyHighestExperienceToggle",
+  );
   const enabledText = findByAttribute(
     fixture.document.body,
     "data-cyclic-story-field",
     "auto-submit-enabled",
   );
   assert.ok(toggle);
+  assert.ok(onlyHighestToggle);
   assert.equal(toggle.checked, false);
   assert.equal(toggle.disabled, false);
+  assert.equal(onlyHighestToggle.checked, false);
+  assert.equal(onlyHighestToggle.disabled, true);
   assert.equal(enabledText.textContent, "关闭");
   fixture.clearWrites();
 
   const enabledView = withValue(view, ["cyclicStory", "autoSubmitEnabled"], true);
   // app.js 每次重建 view 时 buildCyclicStoryView 会同步计算 enabledText
   enabledView.cyclicStory.enabledText = "开启";
+  enabledView.cyclicStory.onlyHighestExperienceDisabled = false;
   renderer.render(enabledView);
-  assert.deepEqual(fixture.writes, [
+  assertDomRecords(fixture.writes, [
     { node: toggle, kind: "property", name: "checked", value: true },
     { node: enabledText, kind: "property", name: "textContent", value: "开启" },
+    { node: onlyHighestToggle, kind: "property", name: "disabled", value: false },
   ]);
-  assert.deepEqual(fixture.structuralWrites, []);
+  assertDomRecords(fixture.structuralWrites, []);
 
   fixture.clearWrites();
   const disabledView = withValue(enabledView, ["cyclicStory", "disabled"], true);
   renderer.render(disabledView);
-  assert.deepEqual(fixture.writes, [
+  assertDomRecords(fixture.writes, [
     { node: toggle, kind: "property", name: "disabled", value: true },
   ]);
-  assert.deepEqual(fixture.structuralWrites, []);
+  assertDomRecords(fixture.structuralWrites, []);
 
   fixture.clearWrites();
   renderer.render(structuredClone(disabledView));
-  assert.deepEqual(fixture.writes, []);
-  assert.deepEqual(fixture.structuralWrites, []);
+  assertDomRecords(fixture.writes, []);
+  assertDomRecords(fixture.structuralWrites, []);
 });
 
 test("changing cycle or a generic pending value only writes its own leaf and necessary state class", () => {
@@ -104,13 +371,13 @@ test("changing cycle or a generic pending value only writes its own leaf and nec
     },
   });
 
-  assert.deepEqual(fixture.writes, [
+  assertDomRecords(fixture.writes, [
     { node: cycle, kind: "property", name: "textContent", value: "11" },
     { node: freeWater, kind: "class-toggle", name: "pending", value: true },
     { node: freeWater, kind: "class-toggle", name: "idle", value: false },
     { node: pending, kind: "property", name: "textContent", value: "1" },
   ]);
-  assert.deepEqual(fixture.structuralWrites, []);
+  assertDomRecords(fixture.structuralWrites, []);
 });
 
 test("independent queue values patch only their own dynamic leaf", () => {
@@ -174,10 +441,10 @@ test("independent queue values patch only their own dynamic leaf", () => {
 
     renderer.render(withValue(view, path, value));
 
-    assert.deepEqual(fixture.writes, [
+    assertDomRecords(fixture.writes, [
       { node, kind: "property", name: "textContent", value },
     ], path.join("."));
-    assert.deepEqual(fixture.structuralWrites, [], path.join("."));
+    assertDomRecords(fixture.structuralWrites, [], path.join("."));
   }
 });
 
@@ -218,8 +485,8 @@ test("mixed configuration descriptions update only their controls and value frag
 
     renderer.render(withValue(view, path, value));
 
-    assert.deepEqual(fixture.writes, expectedWrites, path.join("."));
-    assert.deepEqual(fixture.structuralWrites, [], path.join("."));
+    assertDomRecords(fixture.writes, expectedWrites, path.join("."));
+    assertDomRecords(fixture.structuralWrites, [], path.join("."));
   }
 });
 
@@ -235,8 +502,8 @@ test("automation stop banner keeps its shell and patches a changed title only", 
 
   renderer.render({ ...view, stopInfo: { ...view.stopInfo, title: "登录状态停止" } });
 
-  assert.deepEqual(fixture.writes, [{ node: fixture.nodes.automationStopTitle, kind: "property", name: "textContent", value: "登录状态停止" }]);
-  assert.deepEqual(fixture.structuralWrites, []);
+  assertDomRecords(fixture.writes, [{ node: fixture.nodes.automationStopTitle, kind: "property", name: "textContent", value: "登录状态停止" }]);
+  assertDomRecords(fixture.structuralWrites, []);
 });
 
 test("focused dirty config value survives polling while adjacent live fields update", () => {
@@ -264,7 +531,7 @@ test("focused dirty config value survives polling while adjacent live fields upd
 
   assert.strictEqual(fixture.document.activeElement, input);
   assert.equal(input.value, "0.07");
-  assert.deepEqual(fixture.writes, [
+  assertDomRecords(fixture.writes, [
     { node: threshold, kind: "property", name: "textContent", value: "9180" },
   ]);
 
@@ -274,10 +541,57 @@ test("focused dirty config value survives polling while adjacent live fields upd
     forceControlIds: new Set([input.id]),
   });
   assert.equal(input.value, "0.05");
-  assert.deepEqual(fixture.writes, [
+  assertDomRecords(fixture.writes, [
     { node: input, kind: "property", name: "value", value: "0.05" },
     { node: threshold, kind: "property", name: "textContent", value: "9179" },
   ]);
+});
+
+test("experience guard card exposes explicit rearm only for a recoverable persistent lock", () => {
+  const fixture = createFixture();
+  const rearmCalls = [];
+  const renderer = createRenderer(fixture, {
+    onExperienceGuardRearm: () => rearmCalls.push("rearm"),
+  });
+  const view = queueView();
+  renderer.render(view);
+  const button = findById(fixture.document.body, "experienceGuardRearmButton");
+  const note = findByAttribute(
+    fixture.document.body,
+    "data-queue-field",
+    "experience-rearm-status",
+  );
+
+  assert.ok(button);
+  assert.equal(button.hidden, true);
+
+  const blocked = structuredClone(view);
+  blocked.common.experienceGuard = {
+    ...blocked.common.experienceGuard,
+    state: "blocked",
+    panelBlocked: true,
+    rearmVisible: true,
+    rearmDisabled: false,
+    rearmPending: false,
+    rearmStatus: "停止或重启不会解除；请确认当前等级后重新布防。",
+  };
+  renderer.render(blocked);
+
+  assert.equal(button.hidden, false);
+  assert.equal(button.disabled, false);
+  assert.equal(button.textContent, "重新布防当前等级");
+  assert.equal(note.textContent, "停止或重启不会解除；请确认当前等级后重新布防。");
+  button.click();
+  assert.deepEqual(rearmCalls, ["rearm"]);
+
+  const pending = structuredClone(blocked);
+  pending.common.experienceGuard.rearmDisabled = true;
+  pending.common.experienceGuard.rearmPending = true;
+  pending.common.experienceGuard.rearmStatus = "重新布防已提交，等待实时等级确认。";
+  renderer.render(pending);
+  assert.equal(button.disabled, true);
+  assert.equal(button.textContent, "等待权威确认");
+  assert.equal(note.textContent, "重新布防已提交，等待实时等级确认。");
 });
 
 test("all editable value controls protect only their focused draft during polling", () => {
@@ -360,7 +674,7 @@ test("all editable value controls protect only their focused draft during pollin
       item.adjacentValue,
       item.id,
     );
-    assert.deepEqual(fixture.structuralWrites, [], item.id);
+    assertDomRecords(fixture.structuralWrites, [], item.id);
 
     fixture.clearWrites();
     renderer.render(next, {
@@ -368,10 +682,68 @@ test("all editable value controls protect only their focused draft during pollin
       forceControlIds: new Set([item.id]),
     });
     assert.equal(control.value, item.serverValue, item.id);
-    assert.deepEqual(fixture.writes, [
+    assertDomRecords(fixture.writes, [
       { node: control, kind: "property", name: "value", value: item.serverValue },
     ], item.id);
   }
+});
+
+test("flower rack options follow the current account and retain an outside Top 5 selection", () => {
+  const fixture = createFixture();
+  const renderer = createRenderer(fixture);
+  const accountA = queueView();
+  accountA.secondary.flowerRack = {
+    ...accountA.secondary.flowerRack,
+    selectedArtId: "302009",
+    options: [
+      { artId: null, label: "不自动上架", description: "只收取到期金币" },
+      { artId: 302009, label: "302009(幽木流芳+星河映蕊+蜜合月见草+金白德鸢)", description: "金币单价 1200" },
+      { artId: 301722, label: "301722(丹青瓷瓶+轻紫大花葱+蓝叶苏铁+粉鹤芋)", description: "金币单价 1100" },
+    ],
+  };
+
+  renderer.render(accountA);
+  const select = findById(fixture.document.body, "flowerRackTargetSelect");
+  assert.equal(select.value, "302009");
+  assert.deepEqual(
+    select.children.map((option) => [option.getAttribute("value"), option.textContent]),
+    [
+      ["", "不自动上架"],
+      ["302009", "302009(幽木流芳+星河映蕊+蜜合月见草+金白德鸢)"],
+      ["301722", "301722(丹青瓷瓶+轻紫大花葱+蓝叶苏铁+粉鹤芋)"],
+    ],
+  );
+
+  const accountB = structuredClone(accountA);
+  accountB.secondary.flowerRack.selectedArtId = "305101";
+  accountB.secondary.flowerRack.options = [
+    { artId: null, label: "不自动上架", description: "只收取到期金币" },
+    { artId: 300307, label: "300307(云纹瓶+红玫瑰)", description: "金币单价 900" },
+    { artId: 305101, label: "305101(藤韵花篮+棉花小熊+轮生冬青+粉红木槿花)", description: "上次选择，不在当前金币 Top 5 中" },
+  ];
+
+  fixture.document.activeElement = select;
+  select.value = "301722";
+  fixture.clearWrites();
+  renderer.render(accountB, { dirtyControlIds: new Set(["flowerRackTargetSelect"]) });
+  assert.equal(select.value, "301722");
+  assert.deepEqual(
+    select.children.map((option) => option.getAttribute("value")),
+    ["", "302009", "301722"],
+  );
+  assertDomRecords(fixture.structuralWrites, []);
+
+  renderer.render(accountB, { forceControlIds: new Set(["flowerRackTargetSelect"]) });
+
+  assert.equal(select.value, "305101");
+  assert.deepEqual(
+    select.children.map((option) => [option.getAttribute("value"), option.textContent]),
+    [
+      ["", "不自动上架"],
+      ["300307", "300307(云纹瓶+红玫瑰)"],
+      ["305101", "305101(藤韵花篮+棉花小熊+轮生冬青+粉红木槿花)"],
+    ],
+  );
 });
 
 test("tab changes and team protection updates preserve fixed nodes", () => {
@@ -400,7 +772,7 @@ test("tab changes and team protection updates preserve fixed nodes", () => {
   assert.equal(remaining.textContent, "2分59秒");
   assert.equal(fixture.nodes.queueMatrix.hidden, true);
   assert.equal(fixture.nodes.teamOrderPanel.hidden, false);
-  assert.deepEqual(fixture.structuralWrites, []);
+  assertDomRecords(fixture.structuralWrites, []);
 
   const guardFormula = findByAttribute(fixture.document.body, "data-queue-field", "team-order-guard-formula");
   assert.equal(guardFormula.textContent, "暂无组团经验历史");
@@ -415,7 +787,7 @@ test("tab changes and team protection updates preserve fixed nodes", () => {
     },
   });
   assert.equal(guardFormula.textContent, "历史最高 5000 × 2 = 10000");
-  assert.deepEqual(fixture.structuralWrites, []);
+  assertDomRecords(fixture.structuralWrites, []);
 });
 
 test("T5 connects ordinary contents, cyclic note, and team archives to keyed renderers", async () => {
@@ -437,8 +809,11 @@ test("T5 connects ordinary contents, cyclic note, and team archives to keyed ren
 });
 
 const CONTROL_IDS = [
+  "waterwheelBucketReceiveToggle",
+  "waterwheelVideoBucketSkipToggle",
   "ordinaryAutoSubmitToggle",
   "experienceGuardThresholdInput",
+  "experienceGuardRearmButton",
   "flowerRackTargetSelect",
   "pearlHireItemReserveInput",
   "materialShopMidnightRefreshToggle",
@@ -448,15 +823,13 @@ const CONTROL_IDS = [
   "teamOrderPaidRenewProtectionToggle",
   "teamOrderGuardMultiplierInput",
   "cyclicStoryAutoSubmitToggle",
+  "cyclicStoryOnlyHighestExperienceToggle",
 ];
 
-function createRenderer(fixture) {
+function createRenderer(fixture, options = {}) {
   return createQueueDashboardRenderer(fixture.getNode, {
-    flowerRackOptions: [
-      { artId: null, label: "不自动上架", description: "只收取到期金币" },
-      { artId: 305101, label: "藤韵花篮 (305101)", description: "配方一" },
-    ],
     materialShopCostOptions: [0, 1, 2, 4, 8, 12, 16],
+    ...options,
   });
 }
 
@@ -477,6 +850,11 @@ function queueView() {
     statusOk: true,
     common: {
       waterwheel: generic({
+        bucketReceiveEnabled: true,
+        bucketReceiveDisabled: false,
+        bucketReceiveEnabledText: "开启",
+        videoBucketSkipEnabled: false,
+        videoBucketSkipDisabled: false,
         waterDrop: "32/65",
         nextDrop: "1分09秒",
         bucketCurrent: "30",
@@ -503,7 +881,9 @@ function queueView() {
         materialCompleted: "66",
         materialLimit: "120",
         satinCooldown: "0分04秒",
+        satinMissing: "无",
         materialCooldown: "0分04秒",
+        materialMissing: "无",
       }),
       experienceGuard: {
         state: "idle",
@@ -518,6 +898,10 @@ function queueView() {
         threshold: "9179",
         remaining: "577,3655",
         rule: "经验保护服务端规则",
+        rearmVisible: false,
+        rearmDisabled: true,
+        rearmPending: false,
+        rearmStatus: "",
       },
       land: generic(),
       mainTask: {
@@ -541,6 +925,10 @@ function queueView() {
       flowerRack: {
         state: "idle",
         selectedArtId: "",
+        options: [
+          { artId: null, label: "不自动上架", description: "只收取到期金币" },
+          { artId: 305101, label: "305101(藤韵花篮+棉花小熊)", description: "配方一" },
+        ],
         disabled: false,
         description: "只收取到期金币",
         hasData: true,
@@ -671,6 +1059,7 @@ class FakeElement {
     this.children = [];
     this.attributes = new Map();
     this.classes = new Set();
+    this.listeners = new Map();
     this._textContent = "";
     this._hidden = false;
     this._disabled = false;
@@ -739,6 +1128,14 @@ class FakeElement {
     this.attributes.delete(name);
     this.ownerDocument.writes.push({ node: this, kind: "attribute-remove", name });
   }
+  addEventListener(type, handler) {
+    const handlers = this.listeners.get(type) || [];
+    handlers.push(handler);
+    this.listeners.set(type, handlers);
+  }
+  click() {
+    for (const handler of this.listeners.get("click") || []) handler({ target: this });
+  }
   set innerHTML(_value) { throw new Error("T4 fixed renderer must not use innerHTML"); }
 }
 
@@ -765,6 +1162,38 @@ function findAllByAttribute(root, name) {
   if (root.getAttribute(name) !== null) matches.push(root);
   for (const child of root.children) matches.push(...findAllByAttribute(child, name));
   return matches;
+}
+
+function assertDomRecords(actual, expected, message) {
+  assert.deepEqual(
+    actual.map(normalizeDomRecord),
+    expected.map(normalizeDomRecord),
+    message,
+  );
+}
+
+function normalizeDomRecord(record) {
+  const normalized = { ...record };
+  if ("parent" in normalized) normalized.parent = describeDomNode(normalized.parent);
+  if ("node" in normalized) normalized.node = describeDomNode(normalized.node);
+  return normalized;
+}
+
+function describeDomNode(node) {
+  if (!node || typeof node !== "object") return node;
+  if (node.id) return `#${node.id}`;
+  for (const attribute of [
+    "data-cyclic-story-field",
+    "data-queue-field",
+    "data-queue-card",
+    "data-cyclic-story-slot",
+  ]) {
+    const value = node.getAttribute?.(attribute);
+    if (value !== null && value !== undefined) {
+      return `${node.tagName || "node"}[${attribute}=${value}]`;
+    }
+  }
+  return node.tagName || "node";
 }
 
 function functionSlice(script, startName, endName, required = true) {

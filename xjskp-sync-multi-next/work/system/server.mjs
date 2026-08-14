@@ -1,4 +1,5 @@
 import http from "node:http";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,14 +9,29 @@ import { fileURLToPath } from "node:url";
 import { createLegacyCredentialMigrator } from "./legacy-credentials.mjs";
 import { createGameVersionScheduler } from "./game-version-scheduler.mjs";
 import { createGameVersionService } from "./game-version-service.mjs";
+import { readGameCodeStatus } from "./game-code-status.mjs";
+import { createGameDataOperationCoordinator } from "./game-data-operation-coordinator.mjs";
+import { createGameDataSyncService } from "./game-data-sync-service.mjs";
 import { createLocalRequestGuard } from "./local-request-guard.mjs";
 import { createAutomationRunner } from "./process-manager.mjs";
 import { createProfileOperationCoordinator } from "./profile-operation-coordinator.mjs";
+import { createDesiredRunStore } from "./automation-recovery.mjs";
+import { createAccountResetService } from "./account-reset-service.mjs";
 import {
-  PROFILE_SETTING_INPUT_KEYS,
   createProfileStore,
-  normalizeProfileSettings,
 } from "./profile-store.mjs";
+import { createProfileCanonicalMigration } from "./profile-canonical-migration.mjs";
+import {
+  PROFILE_SETTINGS_PROTOCOL_VERSION,
+  isCanonicalProfileSettingsId,
+} from "./profile-settings-protocol.mjs";
+import {
+  completeProfileSettingsMutation,
+  createProfileSettingsKernel,
+  createProfileSettingsService,
+  prepareProfileSettingsMutationEnvelope,
+} from "./profile-settings-service.mjs";
+import { createProfileStartCoordination } from "./profile-start-coordination.mjs";
 import { createRuntimeSettingsStore } from "./runtime-settings-store.mjs";
 import { createSystemSettingsStore } from "./system-settings-store.mjs";
 import {
@@ -24,13 +40,23 @@ import {
   resolveRealPathWithinRoot,
 } from "./team-order-artifacts.mjs";
 import {
+  backupServerLock,
   clearServerLock,
   readServerLock,
   serverLockPath,
   writeServerLock,
 } from "./runtime-lock.mjs";
+import {
+  acquireServerSingletonGuard,
+  resolveServerGuardIdentity,
+} from "./server-singleton-guard.mjs";
 import { isSafeLogName, listLogFiles, readJsonFileSafe, readLogFile } from "./status-store.mjs";
 import { buildProfileStatusSummary } from "./status-summary.mjs";
+import { buildProfileStatusProjection } from "./status-projection.mjs";
+import {
+  createExperienceGuardRearmRequest,
+  createPersistentExperienceLevelGuard,
+} from "../experience-guard-state.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PORT = 43722;
@@ -43,9 +69,16 @@ export function createSystemServer(options = {}) {
   const rootDir = options.rootDir || path.resolve(__dirname, "..", "..");
   const runtimeDir = options.runtimeDir || path.join(rootDir, "runtime");
   const publicDir = options.publicDir || path.join(__dirname, "public");
+  const listenHost = options.listenHost || "0.0.0.0";
   const profileStore = options.profileStore || createProfileStore({
     accountsDir: path.join(runtimeDir, "accounts"),
   });
+  const accountResetService = options.accountResetService || createAccountResetService({
+    runtimeDir,
+    profileStore,
+  });
+  const gameDataOperationCoordinator = options.gameDataOperationCoordinator
+    || createGameDataOperationCoordinator();
   const gameVersionService = options.gameVersionService || createGameVersionService({
     rootDir,
     runtimeDir,
@@ -54,6 +87,7 @@ export function createSystemServer(options = {}) {
     timeoutMs: options.gameVersionTimeoutMs,
     fs: options.gameVersionFs,
     now: options.gameVersionNow,
+    operationCoordinator: gameDataOperationCoordinator,
   });
   const gameVersionScheduler = options.gameVersionScheduler || createGameVersionScheduler({
     check: () => gameVersionService.checkScheduled(),
@@ -75,14 +109,75 @@ export function createSystemServer(options = {}) {
     onWriteQueued: options.onSystemSettingsWriteQueued,
   });
   const profileOperationCoordinator = options.profileOperationCoordinator || createProfileOperationCoordinator();
+  const desiredRunStore = options.desiredRunStore || createDesiredRunStore({
+    runtimeDir,
+    fs: options.desiredRunFs || fs,
+    now: options.desiredRunNow,
+  });
+  let profileStartCoordination = options.profileStartCoordination || null;
   const runner = options.runner || createAutomationRunner({
     rootDir,
     runtimeDir,
     startupConfirmMs: options.startupConfirmMs ?? process.env.XJSKP_STARTUP_CONFIRM_MS ?? DEFAULT_STARTUP_CONFIRM_MS,
     runtimeSettingsStore,
+    desiredRunStore,
+    systemOperationCoordinator: gameDataOperationCoordinator,
     profileLoader: (profileId) => loadExecutableProfile(profileId, { requireServer: true }),
+    recoveryCoordinator: (request) => {
+      if (!profileStartCoordination) {
+        const error = new Error("Profile start coordination is not ready");
+        error.code = "PROFILE_START_COORDINATION_NOT_READY";
+        throw error;
+      }
+      return profileStartCoordination.handleRecoveryEvent(request);
+    },
     ...(options.runnerOptions || {}),
   });
+  const gameDataSyncService = options.gameDataSyncService || createGameDataSyncService({
+    rootDir,
+    runtimeDir,
+    profileStore,
+    runner,
+    operationCoordinator: gameDataOperationCoordinator,
+    queryOfficialMetadata: options.queryOfficialGameMetadata,
+    syncCandidate: options.syncGameDataCandidate,
+    fs: options.gameDataStatusFs,
+    now: options.gameDataNow,
+  });
+  const canonicalMigration = options.canonicalMigration || createProfileCanonicalMigration({
+    runtimeDir,
+    runtimeSettingsStore,
+    desiredRunStore,
+    fs: options.canonicalMigrationFs || fs,
+    isAliasActive: async (profileId) => isRunnerProfileActive(runner, profileId),
+  });
+  const profileSettingsKernel = options.profileSettingsKernel || createProfileSettingsKernel({
+    profileStore,
+    runtimeSettingsStore,
+    inspectCanonicalSources: (profileId) => canonicalMigration.reconcile(profileId),
+  });
+  const profileSettingsService = options.profileSettingsService || createProfileSettingsService({
+    kernel: profileSettingsKernel,
+    runCoordinated: (profileId, operation) => profileOperationCoordinator.runCanonical(
+      profileId,
+      async (canonicalId) => {
+        await accountResetService.assertProfileReady(canonicalId);
+        return operation();
+      },
+    ),
+  });
+  if (!profileStartCoordination) {
+    profileStartCoordination = createProfileStartCoordination({
+      runCanonical: profileOperationCoordinator.runCanonical,
+      profileStore,
+      runtimeSettingsStore,
+      desiredRunStore,
+      canonicalMigration,
+      loadExecutableProfile,
+      runner: options.coordinatedRunner || runner,
+      now: options.profileStartNow,
+    });
+  }
   const legacyMigrator = options.legacyMigrator || createLegacyCredentialMigrator({
     rootDir,
     profileStore,
@@ -94,11 +189,21 @@ export function createSystemServer(options = {}) {
     maxBodyBytes: options.maxBodyBytes,
     allowedHosts: options.allowedHosts,
   });
+  const singletonGuardFactory = options.singletonGuardFactory || acquireServerSingletonGuard;
+  const singletonIdentityResolver = options.singletonIdentityResolver || resolveServerGuardIdentity;
+  const singletonGuardOptions = options.singletonGuardOptions || {};
+  const singletonHealthTimeoutMs = Math.max(50, Number(options.singletonHealthTimeoutMs) || 750);
   let httpServer = null;
   let host = null;
   let port = null;
   let closing = false;
+  let closePromise = null;
   let shutdownRunnerStopped = false;
+  let singletonGuard = null;
+  let serverIdentity = null;
+  let discoveryLifecycle = null;
+  let discoveryStartedAt = null;
+  let discoveryWritten = false;
 
   async function handle(req, res) {
     try {
@@ -123,6 +228,14 @@ export function createSystemServer(options = {}) {
         lastExit: err.lastExit || undefined,
         legacyProcesses: err.legacyProcesses || undefined,
         active: err.active || undefined,
+        recovery: err.recovery || undefined,
+        desiredState: err.desiredState || undefined,
+        operationId: err.operationId || undefined,
+        completedSteps: err.completedSteps || undefined,
+        activeDataVersion: err.activeDataVersion ?? undefined,
+        candidateDataVersion: err.candidateDataVersion ?? undefined,
+        phase: err.phase || undefined,
+        reportPath: err.reportPath || undefined,
       });
     }
   }
@@ -130,7 +243,10 @@ export function createSystemServer(options = {}) {
   async function handleApi(req, res, url) {
     requestGuard.assertLocalHost(req, port);
     if (req.method === "GET" && url.pathname === "/api/session") {
-      sendJson(res, 200, { token: requestGuard.token });
+      sendJson(res, 200, {
+        token: requestGuard.token,
+        settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
+      });
       return;
     }
     if (req.method === "POST") requestGuard.assertMutation(req, port);
@@ -138,13 +254,25 @@ export function createSystemServer(options = {}) {
     if (req.method === "GET" && url.pathname === "/api/health") {
       sendJson(res, 200, {
         ok: true,
+        version: serverIdentity ? 2 : 1,
+        instanceId: serverIdentity?.instanceId || null,
         rootDir,
         runtimeDir,
+        canonicalRuntimeDir: serverIdentity?.canonicalRuntimeDir || null,
+        guardName: serverIdentity?.guardName || null,
+        lifecycle: discoveryLifecycle,
         port,
         pid: process.pid,
         lockPath: serverLockPath(runtimeDir),
       });
       return;
+    }
+
+    if (closing && req.method === "POST") {
+      const error = new Error("The system server is stopping");
+      error.statusCode = 503;
+      error.code = "SYSTEM_SERVER_STOPPING";
+      throw error;
     }
 
     if (req.method === "GET" && url.pathname === "/api/runtime") {
@@ -184,6 +312,33 @@ export function createSystemServer(options = {}) {
       return;
     }
 
+    if (req.method === "POST" && url.pathname === "/api/system/game-data/sync") {
+      const body = await requestGuard.readJsonBody(req);
+      const profileId = String(body?.profileId || "");
+      if (!/^[A-Za-z0-9_-]+$/.test(profileId)) {
+        const error = new Error("请选择用于同步游戏代码和数据的账号");
+        error.statusCode = 400;
+        error.code = "INVALID_PROFILE_ID";
+        throw error;
+      }
+      const result = await gameDataSyncService.sync(profileId);
+      sendJson(res, 200, {
+        data: {
+          ...await gameDataSyncService.getStatus(),
+          previousVersion: result.previousDataVersion || null,
+          previousCodeVersion: result.previousCodeVersion || null,
+          activeCodeVersion: result.activeCodeVersion || null,
+          codeCompatibilityStatus: result.codeCompatibilityStatus || null,
+          loaderCount: result.loaderCount ?? null,
+        },
+        codeUpdated: Boolean(
+          result.activeCodeVersion
+          && result.activeCodeVersion !== result.previousCodeVersion
+        ),
+      });
+      return;
+    }
+
     if (req.method === "GET" && url.pathname === "/api/system/settings") {
       sendJson(res, 200, await systemSettingsStore.read());
       return;
@@ -199,6 +354,13 @@ export function createSystemServer(options = {}) {
     }
 
     if (req.method === "POST" && url.pathname === "/api/system/stop") {
+      const body = await requestGuard.readJsonBody(req);
+      if (body.instanceId && body.instanceId !== serverIdentity?.instanceId) {
+        const error = new Error("The requested server instance is no longer the current owner");
+        error.statusCode = 409;
+        error.code = "SYSTEM_SERVER_INSTANCE_MISMATCH";
+        throw error;
+      }
       const result = await runner.stop(null);
       shutdownRunnerStopped = true;
       sendJson(res, 200, result);
@@ -220,7 +382,21 @@ export function createSystemServer(options = {}) {
     }
 
     if (req.method === "POST" && url.pathname === "/api/migration/legacy-credentials") {
-      sendJson(res, 200, await legacyMigrator.migrate());
+      const migration = await legacyMigrator.migrate();
+      if (!migration?.profile?.id) {
+        sendJson(res, 200, migration);
+        return;
+      }
+      const committed = await profileSettingsService.readCommitted(migration.profile.id);
+      if (committed.statusCode !== 200) {
+        sendProfileSettingsResult(res, committed);
+        return;
+      }
+      sendJson(res, 200, {
+        ...migration,
+        settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
+        profile: committed.body.profile,
+      });
       return;
     }
 
@@ -231,8 +407,23 @@ export function createSystemServer(options = {}) {
 
     if (req.method === "POST" && url.pathname === "/api/profiles/import") {
       const body = await requestGuard.readJsonBody(req);
+      if (body && Object.hasOwn(body, "settings")) {
+        sendJson(res, 400, {
+          error: "PROFILE_SETTINGS_IMPORT_NOT_SUPPORTED",
+          message: "Profile settings cannot be imported through the credentials route",
+        });
+        return;
+      }
       const profile = await profileStore.importProfile(body);
-      sendJson(res, 200, { profile });
+      const committed = await profileSettingsService.readCommitted(profile.id);
+      if (committed.statusCode !== 200) {
+        sendProfileSettingsResult(res, committed);
+        return;
+      }
+      sendJson(res, 200, {
+        settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
+        profile: committed.body.profile,
+      });
       return;
     }
 
@@ -249,69 +440,97 @@ export function createSystemServer(options = {}) {
       return;
     }
 
-    const profileRoute = url.pathname.match(/^\/api\/profiles\/([^/]+)\/(start|stop|once|orders|status|logs|reset|validate|settings|team-orders)\/?$/);
+    const profileRoute = url.pathname.match(/^\/api\/profiles\/([^/]+)\/(start|stop|once|orders|status|logs|reset|validate|settings|team-orders|experience-guard)\/?$/);
     if (!profileRoute) {
       sendJson(res, 404, { error: "NOT_FOUND", message: "Unknown API route" });
       return;
     }
 
-    const profileId = decodeProfileId(profileRoute[1]);
+    const profileId = decodeCanonicalProfileId(profileRoute[1]);
     const action = profileRoute[2];
 
-    if (req.method === "GET" && action === "settings") {
-      if (!profileStore.getProfileSettings) {
-        sendJson(res, 501, { error: "NOT_SUPPORTED", message: "Profile settings are not supported by this store" });
-        return;
+    if (action === "experience-guard" && req.method === "GET") {
+      await accountResetService.assertProfileReady(profileId);
+      await profileStore.getProfile(profileId);
+      const statePath = resolveWithinRoot(
+        runtimeDir,
+        "system",
+        "experience-guards",
+        `${profileId}.json`,
+      );
+      const guard = createPersistentExperienceLevelGuard({ profileId, statePath });
+      sendJson(res, 200, {
+        profileId,
+        state: guard.getState(),
+        pendingRearm: guard.getPendingRearm(),
+      });
+      return;
+    }
+
+    if (action === "experience-guard" && req.method === "POST") {
+      await accountResetService.assertProfileReady(profileId);
+      await profileStore.getProfile(profileId);
+      const body = await requestGuard.readJsonBody(req);
+      const statePath = resolveWithinRoot(
+        runtimeDir,
+        "system",
+        "experience-guards",
+        `${profileId}.json`,
+      );
+      try {
+        const request = createExperienceGuardRearmRequest({
+          profileId,
+          statePath,
+          expectedStateRevision: body?.expectedStateRevision,
+          confirmed: body?.confirm === true,
+        });
+        sendJson(res, 202, {
+          profileId,
+          rearmState: "pending-authoritative-confirmation",
+          request,
+        });
+      } catch (error) {
+        const statusCode = error?.code === "EXPERIENCE_GUARD_REARM_CONFIRMATION_REQUIRED"
+          ? 400
+          : 409;
+        sendJson(res, statusCode, {
+          error: error?.code || "EXPERIENCE_GUARD_REARM_FAILED",
+          message: error?.message || String(error),
+          currentStateRevision: error?.currentStateRevision ?? null,
+        });
       }
-      sendJson(res, 200, { settings: await profileStore.getProfileSettings(profileId) });
+      return;
+    }
+
+    if (req.method === "GET" && action === "settings") {
+      await accountResetService.assertProfileReady(profileId);
+      sendProfileSettingsResult(
+        res,
+        await profileSettingsService.readCommitted(profileId),
+      );
       return;
     }
 
     if (req.method === "POST" && action === "settings") {
-      if (!profileStore.updateProfileSettings) {
-        sendJson(res, 501, { error: "NOT_SUPPORTED", message: "Profile settings are not supported by this store" });
+      const envelope = prepareProfileSettingsMutationEnvelope({
+        profileId,
+        ifMatch: req.headers["if-match"],
+        transactionId: req.headers["x-xjskp-settings-transaction-id"],
+      });
+      if (!envelope.ok) {
+        sendProfileSettingsResult(res, envelope.result);
         return;
       }
       const body = await requestGuard.readJsonBody(req);
-      const settingKeys = Object.keys(body || {});
-      const supportedSettingKeys = new Set(PROFILE_SETTING_INPUT_KEYS);
-      if (
-        settingKeys.length === 0
-        || settingKeys.some((key) => !supportedSettingKeys.has(key))
-      ) {
-        sendJson(res, 400, {
-          error: "INVALID_PROFILE_SETTINGS",
-          message: "Missing or unsupported profile setting",
-        });
+      const completed = completeProfileSettingsMutation(envelope.envelope, body);
+      if (!completed.ok) {
+        sendProfileSettingsResult(res, completed.result);
         return;
       }
-      const { profile, settings } = await profileOperationCoordinator.run(profileId, async () => {
-        const previousSettings = profileStore.getProfileSettings
-          ? normalizeProfileSettings(
-              await profileStore.getProfileSettings(profileId),
-            )
-          : null;
-        const updatedProfile = await profileStore.updateProfileSettings(profileId, body || {});
-        const updatedSettings = normalizeProfileSettings(updatedProfile.settings);
-        try {
-          await writeRuntimeProfileSettings(profileId, updatedSettings);
-        } catch (error) {
-          if (previousSettings) {
-            try {
-              await profileStore.updateProfileSettings(
-                profileId,
-                previousSettings,
-              );
-            } catch (rollbackError) {
-              error.profileSettingsRollbackError =
-                rollbackError?.message || String(rollbackError);
-            }
-          }
-          throw error;
-        }
-        return { profile: updatedProfile, settings: updatedSettings };
-      });
-      sendJson(res, 200, { profile, settings });
+      sendProfileSettingsResult(
+        res,
+        await profileSettingsService.mutatePrepared(completed.prepared),
+      );
       return;
     }
 
@@ -342,9 +561,15 @@ export function createSystemServer(options = {}) {
       });
       const failure = await buildValidationFailure(profileId, result);
       if (failure) {
+        const committed = await profileSettingsService.readCommitted(profileId);
+        if (committed.statusCode !== 200) {
+          sendProfileSettingsResult(res, committed);
+          return;
+        }
         sendJson(res, failure.statusCode, {
           valid: false,
-          profile: await profileStore.getProfile(profileId),
+          settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
+          profile: committed.body.profile,
           result,
           ...failure.body,
         });
@@ -355,9 +580,15 @@ export function createSystemServer(options = {}) {
       const updatedProfile = valid && profileStore.markValidated
         ? await profileStore.markValidated(profileId, undefined, serverInfo)
         : await profileStore.getProfile(profileId);
+      const committed = await profileSettingsService.readCommitted(updatedProfile.id);
+      if (committed.statusCode !== 200) {
+        sendProfileSettingsResult(res, committed);
+        return;
+      }
       sendJson(res, valid ? 200 : 422, {
         valid,
-        profile: updatedProfile,
+        settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
+        profile: committed.body.profile,
         result,
         ...(valid ? {} : { error: "MISSING_ACCOUNT_SERVER", message: VALIDATION_MISSING_SERVER_MESSAGE }),
       });
@@ -365,11 +596,37 @@ export function createSystemServer(options = {}) {
     }
 
     if (req.method === "POST" && action === "reset") {
-      if (!profileStore.resetCredentials) {
+      if (!profileStore.resetCredentials || !accountResetService) {
         sendJson(res, 501, { error: "NOT_SUPPORTED", message: "Profile reset is not supported by this store" });
         return;
       }
-      sendJson(res, 200, { profile: await profileStore.resetCredentials(profileId) });
+      const result = await profileOperationCoordinator.runCanonical(profileId, async () => {
+        try {
+          await profileStore.getProfile(profileId);
+        } catch (error) {
+          if (error?.code === "ENOENT") {
+            error.statusCode = 404;
+            error.code = "PROFILE_NOT_FOUND";
+          }
+          throw error;
+        }
+        const resetPlan = await accountResetService.plan([profileId]);
+        return await accountResetService.execute(resetPlan, {
+          validateQuiescent: async (plan) => assertProfileResetQuiescent(profileId, plan),
+        });
+      });
+      const committed = await profileSettingsService.readCommitted(profileId);
+      if (committed.statusCode !== 200) {
+        sendProfileSettingsResult(res, committed);
+        return;
+      }
+      sendJson(res, 200, {
+        resetState: "credentials-cleared",
+        operationId: result.operationId,
+        artifactActions: result.targets,
+        settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
+        profile: committed.body.profile,
+      });
       return;
     }
 
@@ -384,9 +641,39 @@ export function createSystemServer(options = {}) {
     if (req.method === "GET" && action === "status") {
       const statusDir = resolveWithinRoot(runtimeDir, "status", profileId);
       const logDir = resolveWithinRoot(runtimeDir, "logs", profileId);
+      const gardenStatusPath = path.join(statusDir, "garden-status.json");
+      const orderStatusPath = path.join(statusDir, "order-status.json");
+      const full = url.searchParams.get("full") === "1";
+      if (!full) {
+        const revision = await buildProfileStatusRevision({
+          profileId,
+          gardenStatusPath,
+          orderStatusPath,
+        });
+        const etag = `"${revision}"`;
+        if (requestEtagMatches(req.headers["if-none-match"], etag)) {
+          sendNotModified(res, etag);
+          return;
+        }
+        const [gardenStatus, orderStatus] = await Promise.all([
+          readJsonFileSafe(gardenStatusPath),
+          readJsonFileSafe(orderStatusPath),
+        ]);
+        const summary = buildProfileStatusSummary({
+          profileId,
+          statusDir,
+          logDir,
+          gardenStatus,
+          orderStatus,
+          logs: [],
+        });
+        const projection = buildProfileStatusProjection({ gardenStatus, orderStatus });
+        sendJson(res, 200, { summary, projection, revision }, { etag });
+        return;
+      }
       const [gardenStatus, orderStatus] = await Promise.all([
-        readJsonFileSafe(path.join(statusDir, "garden-status.json")),
-        readJsonFileSafe(path.join(statusDir, "order-status.json")),
+        readJsonFileSafe(gardenStatusPath),
+        readJsonFileSafe(orderStatusPath),
       ]);
       const logs = await listLogFiles(logDir, { limit: 8 });
       const summary = buildProfileStatusSummary({
@@ -416,6 +703,7 @@ export function createSystemServer(options = {}) {
   }
 
   async function loadExecutableProfile(profileId, options = {}) {
+    await accountResetService.assertProfileReady(profileId);
     const [profile, env] = await Promise.all([
       profileStore.getProfile(profileId),
       profileStore.loadProfileEnv(profileId),
@@ -451,19 +739,10 @@ export function createSystemServer(options = {}) {
     const shouldAssertRunnableSession = options.assertRunnableSession !== false;
     if (shouldAssertRunnableSession) await assertRunnableSession(profileId);
     await loadExecutableProfile(profileId, { requireServer });
-    const started = await profileOperationCoordinator.run(profileId, async () => {
-      if (shouldAssertRunnableSession) await assertRunnableSession(profileId);
-      const profile = await loadExecutableProfile(profileId, { requireServer });
-      if (mode === "loop") return await runner.startLoop(profile);
-      return await beginProfileRunOnce(profile, mode);
-    });
-    return mode === "loop" ? started : await started.waitForExit();
-  }
-
-  async function beginProfileRunOnce(profile, mode) {
-    if (runner.beginRunOnce) return await runner.beginRunOnce(profile, mode);
-    const completion = runner.runOnce(profile, mode);
-    return { waitForExit: () => completion };
+    if (mode === "loop") {
+      return await profileStartCoordination.startManualLoop(profileId);
+    }
+    return await profileStartCoordination.runManualOnce(profileId, mode);
   }
 
   async function bulkStartProfiles(profileIds = []) {
@@ -624,69 +903,272 @@ export function createSystemServer(options = {}) {
     };
   }
 
-  async function writeRuntimeProfileSettings(profileId, settings) {
-    return await runtimeSettingsStore.write(profileId, settings);
-  }
-
   async function listProfilesWithLegacyMigration() {
     const profiles = await profileStore.listProfiles();
+    const committedProfiles = await Promise.all(
+      profiles.map((profile) => buildCommittedProfileListItem(profile)),
+    );
     if (profiles.some((profile) => profile.hasCredentials)) {
-      return { profiles, legacyMigration: { attempted: false, migrated: false } };
+      return {
+        settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
+        profiles: committedProfiles,
+        legacyMigration: { attempted: false, migrated: false },
+      };
     }
 
     const status = await legacyMigrator.inspect();
     if (!status.complete) {
-      return { profiles, legacyMigration: { attempted: false, migrated: false, status } };
+      return {
+        settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
+        profiles: committedProfiles,
+        legacyMigration: { attempted: false, migrated: false, status },
+      };
     }
 
     return {
-      profiles,
+      settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
+      profiles: committedProfiles,
       legacyMigration: { attempted: false, migrated: false, status },
     };
   }
 
-  async function getGameVersionStatus() {
+  async function buildCommittedProfileListItem(profile) {
+    const committed = await profileSettingsService.readCommitted(profile.id);
+    if (committed.body?.profile) {
+      return {
+        ...committed.body.profile,
+        runtimeSyncStatus: committed.body.runtimeSyncStatus,
+        ...(committed.body.error
+          ? { settingsStateError: committed.body.error }
+          : {}),
+      };
+    }
     return {
-      ...await gameVersionService.getStatus(),
+      ...withoutProfileSettingsState(profile),
+      runtimeSyncStatus: committed.body?.runtimeSyncStatus || "degraded",
+      settingsStateError: committed.body?.error || "PROFILE_SETTINGS_RUNTIME_DEGRADED",
+      ...(committed.body?.collisionSources
+        ? { collisionSources: committed.body.collisionSources }
+        : {}),
+    };
+  }
+
+  async function assertProfileResetQuiescent(profileId, resetPlan) {
+    const runtime = await (runner.snapshot ? runner.snapshot() : runner.runtime());
+    const target = resetPlan?.targets?.find((candidate) => candidate.profileId === profileId);
+    const unresolvedActiveArtifact = target?.artifacts?.find((artifact) => artifact.kind === "active-task") || null;
+    const desiredArtifact = target?.artifacts?.find((artifact) => artifact.kind === "desired-run") || null;
+    let persistedDesired = null;
+    if (desiredArtifact) {
+      try {
+        persistedDesired = JSON.parse(await fs.readFile(desiredArtifact.path, "utf8"));
+      } catch (error) {
+        if (error?.code !== "ENOENT") persistedDesired = { desiredState: "unresolved" };
+      }
+    }
+    const active = runtime.activeByProfile?.[profileId]
+      || runtime.activeTasks?.find((task) => task.profileId === profileId)
+      || (runtime.active?.profileId === profileId ? runtime.active : null)
+      || (runtime.activeTask?.task?.profileId === profileId ? runtime.activeTask : null);
+    const recovery = runtime.recoveryByProfile?.[profileId]
+      || runtime.desiredRuns?.find((record) => record.profileId === profileId)
+      || null;
+    const desiredState = recovery?.desiredState || persistedDesired?.desiredState || null;
+    const recoveryStatus = String(recovery?.recoveryStatus || "").toLowerCase();
+    const recoveryBlocking = recovery?.recoveryPending === true
+      || ["scheduled", "starting", "running"].includes(recoveryStatus);
+    if (!active && !unresolvedActiveArtifact && desiredState !== "running" && desiredState !== "unresolved" && !recoveryBlocking) return;
+    const error = new Error("请先停止账号任务，并等待自动恢复和 active-task 状态完全收敛后再重置凭据");
+    error.statusCode = 409;
+    error.code = "PROFILE_RESET_REQUIRES_STOP";
+    error.active = active || undefined;
+    error.recovery = recovery || undefined;
+    error.desiredState = desiredState || undefined;
+    throw error;
+  }
+
+  async function getGameVersionStatus() {
+    const [version, data] = await Promise.all([
+      gameVersionService.getStatus(),
+      gameDataSyncService.getStatus(),
+    ]);
+    return {
+      ...version,
       schedule: gameVersionScheduler.getStatus?.() || null,
+      code: await readGameCodeStatus({
+        rootDir,
+        localVersion: version.localVersion,
+        officialVersion: version.remoteVersion,
+        comparison: version.comparison,
+        fs: options.gameCodeStatusFs,
+      }),
+      data,
     };
   }
 
   async function listen(preferredPort = DEFAULT_PORT) {
-    if (httpServer) return;
-    if (await systemSettingsStore.exists()) {
-      requestGuard.setAllowedHosts((await systemSettingsStore.read()).allowedHosts);
+    if (httpServer || singletonGuard) return;
+    if (closing) {
+      const error = new Error("The system server is stopping");
+      error.code = "SYSTEM_SERVER_STOPPING";
+      throw error;
     }
-    httpServer = http.createServer(handle);
-    port = await listenWithFallback(httpServer, preferredPort);
-    host = httpServer.address()?.address || "0.0.0.0";
-    await writeServerLock({ runtimeDir, rootDir, port });
-    await runner.restoreDesiredLoops?.();
-    gameVersionScheduler.start?.();
+    shutdownRunnerStopped = false;
+    let restoreAttempted = false;
+    let schedulerStarted = false;
+    try {
+      serverIdentity = await singletonIdentityResolver(runtimeDir, singletonGuardOptions);
+      const inspectOwner = () => inspectDiscoveryOwner({
+        runtimeDir,
+        rootDir,
+        identity: serverIdentity,
+        timeoutMs: singletonHealthTimeoutMs,
+      });
+      const preflightOwner = await inspectOwner();
+      throwIfLegacyOwner(preflightOwner);
+
+      singletonGuard = await singletonGuardFactory({
+        ...singletonGuardOptions,
+        runtimeDir,
+        identity: serverIdentity,
+        inspectOwner,
+      });
+      serverIdentity = {
+        ...serverIdentity,
+        instanceId: singletonGuard.instanceId || serverIdentity.instanceId,
+        canonicalRuntimeDir: singletonGuard.canonicalRuntimeDir || serverIdentity.canonicalRuntimeDir,
+        guardName: singletonGuard.guardName || serverIdentity.guardName,
+      };
+
+      const postAcquireOwner = await inspectOwner();
+      throwIfVerifiedOwner(postAcquireOwner);
+      await backupServerLock(runtimeDir, { instanceId: serverIdentity.instanceId });
+
+      await gameDataSyncService.initialize?.();
+
+      if (await systemSettingsStore.exists()) {
+        requestGuard.setAllowedHosts((await systemSettingsStore.read()).allowedHosts);
+      }
+      httpServer = http.createServer(handle);
+      port = await listenWithFallback(httpServer, preferredPort, listenHost);
+      host = httpServer.address()?.address || "0.0.0.0";
+      discoveryStartedAt = new Date().toISOString();
+      await writeDiscovery("starting");
+      discoveryWritten = true;
+
+      restoreAttempted = true;
+      await runner.restoreDesiredLoops?.();
+      gameVersionScheduler.start?.();
+      schedulerStarted = true;
+      await writeDiscovery("ready");
+    } catch (error) {
+      await rollbackStartup({ restoreAttempted, schedulerStarted });
+      throw error;
+    }
   }
 
   async function close(options = {}) {
-    if (closing) return;
+    if (closePromise) return closePromise;
+    closePromise = closeInternal(options).finally(() => {
+      closePromise = null;
+    });
+    return closePromise;
+  }
+
+  async function closeInternal(options = {}) {
+    if (!httpServer && !singletonGuard && !discoveryWritten) return;
     closing = true;
+    let firstError = null;
+    const cleanup = async (operation) => {
+      try {
+        await operation();
+      } catch (error) {
+        firstError ||= error;
+      }
+    };
     try {
-      gameVersionScheduler.stop?.();
+      if (discoveryWritten) await cleanup(() => writeDiscovery("stopping"));
+      await cleanup(async () => gameVersionScheduler.stop?.());
       if (options.stopRunner !== false && !shutdownRunnerStopped && runner?.stop) {
+        await cleanup(async () => {
+          if (runner.shutdown) await runner.shutdown();
+          else await runner.stop(null);
+          shutdownRunnerStopped = true;
+        });
+      }
+      await cleanup(closeHttpServer);
+      if (discoveryWritten && serverIdentity?.instanceId) {
+        await cleanup(() => clearServerLock(runtimeDir, { instanceId: serverIdentity.instanceId }));
+      }
+      if (singletonGuard) await cleanup(() => singletonGuard.release());
+    } finally {
+      resetServerLifecycleState();
+      closing = false;
+    }
+    if (firstError) throw firstError;
+  }
+
+  async function writeDiscovery(lifecycle) {
+    discoveryLifecycle = lifecycle;
+    await writeServerLock({
+      runtimeDir,
+      rootDir,
+      port,
+      instanceId: serverIdentity.instanceId,
+      canonicalRuntimeDir: serverIdentity.canonicalRuntimeDir,
+      guardName: serverIdentity.guardName,
+      lifecycle,
+      startedAt: discoveryStartedAt,
+    });
+  }
+
+  async function rollbackStartup({ restoreAttempted, schedulerStarted }) {
+    if (schedulerStarted) {
+      try {
+        await gameVersionScheduler.stop?.();
+      } catch {}
+    }
+    if (restoreAttempted && runner?.stop) {
+      try {
         if (runner.shutdown) await runner.shutdown();
         else await runner.stop(null);
         shutdownRunnerStopped = true;
-      }
-      if (httpServer) {
-        await new Promise((resolve, reject) => {
-          httpServer.close((err) => (err ? reject(err) : resolve()));
-        });
-      }
-      await clearServerLock(runtimeDir);
-      httpServer = null;
-      host = null;
-      port = null;
-    } finally {
-      closing = false;
+      } catch {}
     }
+    try {
+      await closeHttpServer();
+    } catch {}
+    if (discoveryWritten && serverIdentity?.instanceId) {
+      try {
+        await clearServerLock(runtimeDir, { instanceId: serverIdentity.instanceId });
+      } catch {}
+    }
+    if (singletonGuard) {
+      try {
+        await singletonGuard.release();
+      } catch {}
+    }
+    resetServerLifecycleState();
+  }
+
+  async function closeHttpServer() {
+    const current = httpServer;
+    httpServer = null;
+    if (!current?.listening) return;
+    await new Promise((resolve, reject) => {
+      current.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+
+  function resetServerLifecycleState() {
+    httpServer = null;
+    host = null;
+    port = null;
+    singletonGuard = null;
+    serverIdentity = null;
+    discoveryLifecycle = null;
+    discoveryStartedAt = null;
+    discoveryWritten = false;
   }
 
   return {
@@ -726,7 +1208,7 @@ export function createSystemServer(options = {}) {
     }
     const parts = url.pathname.split("/").filter(Boolean).map((part) => decodePathComponent(part, "Invalid artifact path encoding"));
     const [, profileId, kind, name] = parts;
-    const safeProfileId = validateProfileId(profileId);
+    const safeProfileId = validateCanonicalProfileId(profileId);
     let filePath = null;
     let teamOrderArtifact = false;
     if (kind === "garden-status.html") filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "garden-status.html");
@@ -796,8 +1278,34 @@ export function createSystemServer(options = {}) {
   }
 }
 
-function sendJson(res, statusCode, data) {
-  sendText(res, statusCode, JSON.stringify(data), "application/json; charset=utf-8");
+function sendJson(res, statusCode, data, headers = {}) {
+  sendText(res, statusCode, JSON.stringify(data), "application/json; charset=utf-8", headers);
+}
+
+function sendProfileSettingsResult(res, result) {
+  if (!result || !Number.isInteger(result.statusCode) || !result.body) {
+    throw new TypeError("A profile settings service result is required");
+  }
+  sendJson(res, result.statusCode, result.body);
+}
+
+function withoutProfileSettingsState(profile = {}) {
+  const {
+    settings,
+    settingsEpoch,
+    settingsRevision,
+    settingsKeyRevisions,
+    ...metadata
+  } = profile;
+  return metadata;
+}
+
+async function isRunnerProfileActive(runner, profileId) {
+  const snapshot = await (runner.snapshot ? runner.snapshot() : runner.runtime());
+  if (snapshot?.activeByProfile && Object.hasOwn(snapshot.activeByProfile, profileId)) {
+    return true;
+  }
+  return (snapshot?.activeTasks || []).some((task) => task?.profileId === profileId);
 }
 
 function validateSystemSettingsInput(body) {
@@ -838,12 +1346,51 @@ function invalidSystemSettings(message) {
   return err;
 }
 
-function sendText(res, statusCode, text, type) {
+function sendText(res, statusCode, text, type, headers = {}) {
   res.writeHead(statusCode, {
     "content-type": type,
     "cache-control": "no-store",
+    ...headers,
   });
   res.end(text);
+}
+
+function sendNotModified(res, etag) {
+  res.writeHead(304, {
+    "cache-control": "no-store",
+    etag,
+  });
+  res.end();
+}
+
+async function buildProfileStatusRevision({ profileId, gardenStatusPath, orderStatusPath }) {
+  const [garden, order] = await Promise.all([
+    statusFileSignature(gardenStatusPath),
+    statusFileSignature(orderStatusPath),
+  ]);
+  return createHash("sha256")
+    .update(JSON.stringify({ profileId, garden, order }))
+    .digest("hex");
+}
+
+async function statusFileSignature(filePath) {
+  try {
+    const stat = await fs.stat(filePath);
+    return {
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+    };
+  } catch (error) {
+    if (error?.code === "ENOENT") return { missing: true };
+    return { error: error?.code || "STAT_FAILED" };
+  }
+}
+
+function requestEtagMatches(header, etag) {
+  return String(header || "")
+    .split(",")
+    .map((value) => value.trim())
+    .some((value) => value === etag || value === `W/${etag}` || value === "*");
 }
 
 function sendBuffer(res, statusCode, content, type) {
@@ -866,16 +1413,22 @@ function contentType(filePath) {
 
 function uniqueProfileIds(profileIds = []) {
   if (!Array.isArray(profileIds)) return [];
-  return Array.from(new Set(profileIds.map((id) => validateProfileId(id))));
+  return Array.from(new Set(profileIds.map((id) => validateCanonicalProfileId(id))));
 }
 
-function decodeProfileId(value) {
-  return validateProfileId(decodePathComponent(value, "Invalid profile id encoding"));
+function decodeCanonicalProfileId(value) {
+  return validateCanonicalProfileId(
+    decodePathComponent(value, "Invalid profile id encoding"),
+  );
 }
 
-function validateProfileId(value) {
+function validateCanonicalProfileId(value) {
   const profileId = String(value || "");
-  if (!/^[A-Za-z0-9_-]+$/.test(profileId)) throw invalidPathParameter("Invalid profile id");
+  if (!isCanonicalProfileSettingsId(profileId)) {
+    const error = invalidPathParameter("Profile ID must already be in canonical form");
+    error.code = "INVALID_PROFILE_ID_CANONICAL_FORM";
+    throw error;
+  }
   return profileId;
 }
 
@@ -904,14 +1457,14 @@ function invalidPathParameter(message) {
   return err;
 }
 
-function listenWithFallback(server, preferredPort) {
+function listenWithFallback(server, preferredPort, listenHost = "0.0.0.0") {
   return new Promise((resolve, reject) => {
     let candidate = Number(preferredPort);
     if (!Number.isInteger(candidate) || candidate < 0) candidate = DEFAULT_PORT;
     const maxPort = candidate + 30;
     const tryListen = () => {
       server.once("error", onError);
-      server.listen(candidate, "0.0.0.0", () => {
+      server.listen(candidate, listenHost, () => {
         server.off("error", onError);
         resolve(server.address().port);
       });
@@ -927,6 +1480,95 @@ function listenWithFallback(server, preferredPort) {
     };
     tryListen();
   });
+}
+
+async function inspectDiscoveryOwner({ runtimeDir, rootDir, identity, timeoutMs }) {
+  const lock = await readServerLock(runtimeDir);
+  const discoveryPort = Number(lock?.port);
+  if (!lock || !Number.isInteger(discoveryPort) || discoveryPort < 1 || discoveryPort > 65535) {
+    return null;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`http://127.0.0.1:${discoveryPort}/api/health`, {
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const health = await response.json();
+    if (Number(health?.pid) !== Number(lock.pid) || Number(health?.port) !== discoveryPort) {
+      return null;
+    }
+
+    if (Number(lock.version) === 1) {
+      if (!sameConfiguredPath(lock.rootDir, rootDir)) return null;
+      if (health.runtimeDir && !sameConfiguredPath(health.runtimeDir, runtimeDir)) return null;
+      return {
+        status: "legacy",
+        healthy: true,
+        version: 1,
+        pid: Number(lock.pid),
+        port: discoveryPort,
+        rootDir: lock.rootDir,
+      };
+    }
+
+    if (Number(lock.version) !== 2 || Number(health?.version) !== 2) return null;
+    if (!lock.instanceId || lock.instanceId !== health.instanceId) return null;
+    if (lock.canonicalRuntimeDir !== identity.canonicalRuntimeDir) return null;
+    if (health.canonicalRuntimeDir !== identity.canonicalRuntimeDir) return null;
+    if (lock.guardName !== identity.guardName || health.guardName !== identity.guardName) return null;
+    if (lock.lifecycle !== health.lifecycle) return null;
+    return {
+      status: lock.lifecycle === "ready" ? "ready" : lock.lifecycle,
+      healthy: true,
+      version: 2,
+      instanceId: lock.instanceId,
+      pid: Number(lock.pid),
+      port: discoveryPort,
+      lifecycle: lock.lifecycle,
+      canonicalRuntimeDir: lock.canonicalRuntimeDir,
+      guardName: lock.guardName,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function throwIfLegacyOwner(owner) {
+  if (owner?.status !== "legacy") return;
+  const error = new Error("A legacy server is still running for this runtimeDir; stop it before starting v2");
+  error.code = "SYSTEM_SERVER_LEGACY_OWNER_RUNNING";
+  error.owner = owner;
+  throw error;
+}
+
+function throwIfVerifiedOwner(owner) {
+  throwIfLegacyOwner(owner);
+  if (owner?.status === "ready" && Number(owner.version) === 2) {
+    const error = new Error("A server already owns this runtimeDir");
+    error.code = "SYSTEM_SERVER_ALREADY_RUNNING";
+    error.owner = owner;
+    throw error;
+  }
+  if (owner?.healthy) {
+    const error = new Error("Another server is active but its singleton ownership is unresolved");
+    error.code = "SYSTEM_SERVER_SINGLETON_UNRESOLVED";
+    error.owner = owner;
+    throw error;
+  }
+}
+
+function sameConfiguredPath(left, right) {
+  if (!left || !right) return false;
+  if (process.platform === "win32") {
+    return path.win32.normalize(String(left).replaceAll("/", "\\")).toLowerCase()
+      === path.win32.normalize(String(right).replaceAll("/", "\\")).toLowerCase();
+  }
+  return path.resolve(String(left)) === path.resolve(String(right));
 }
 
 function lanAccessUrls(port) {
@@ -976,11 +1618,26 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
       });
     });
   }
-  await server.listen(preferredPort);
-  const url = `http://127.0.0.1:${server.port}/`;
-  console.log(`xjskp automation system: ${url}`);
-  for (const lanUrl of lanAccessUrls(server.port)) {
-    console.log(`LAN access: ${lanUrl}`);
+  try {
+    await server.listen(preferredPort);
+    const url = `http://127.0.0.1:${server.port}/`;
+    console.log(`xjskp automation system: ${url}`);
+    for (const lanUrl of lanAccessUrls(server.port)) {
+      console.log(`LAN access: ${lanUrl}`);
+    }
+    if (open) openBrowser(url);
+  } catch (error) {
+    if (error?.code === "SYSTEM_SERVER_ALREADY_RUNNING" && error.owner?.port) {
+      const url = `http://127.0.0.1:${error.owner.port}/`;
+      console.log(`Existing xjskp automation system: ${url}`);
+      if (open) openBrowser(url);
+    } else {
+      console.error(JSON.stringify({
+        error: error?.code || "SYSTEM_SERVER_START_FAILED",
+        message: error?.message || String(error),
+        owner: error?.owner || undefined,
+      }));
+      process.exitCode = 1;
+    }
   }
-  if (open) openBrowser(url);
 }

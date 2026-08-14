@@ -12,6 +12,106 @@ import {
   normalizeProfileSettings,
 } from "./system/profile-store.mjs";
 
+test("profile settings normalize waterwheel bucket switches with compatible defaults", () => {
+  assert.deepEqual(
+    {
+      autoReceiveWaterwheelBuckets:
+        normalizeProfileSettings({}).autoReceiveWaterwheelBuckets,
+      skipWaterwheelVideoBuckets:
+        normalizeProfileSettings({}).skipWaterwheelVideoBuckets,
+    },
+    {
+      autoReceiveWaterwheelBuckets: true,
+      skipWaterwheelVideoBuckets: false,
+    },
+  );
+  assert.equal(
+    normalizeProfileSettings({ autoReceiveWaterwheelBuckets: false })
+      .autoReceiveWaterwheelBuckets,
+    false,
+  );
+  assert.equal(
+    normalizeProfileSettings({ skipWaterwheelVideoBuckets: true })
+      .skipWaterwheelVideoBuckets,
+    true,
+  );
+  assert.equal(
+    normalizeProfileSettings({ autoReceiveWaterwheelBuckets: "false" })
+      .autoReceiveWaterwheelBuckets,
+    true,
+  );
+  assert.equal(
+    normalizeProfileSettings({ skipWaterwheelVideoBuckets: "true" })
+      .skipWaterwheelVideoBuckets,
+    false,
+  );
+});
+
+test("profile settings accept only boolean waterwheel bucket switches", () => {
+  for (const key of [
+    "autoReceiveWaterwheelBuckets",
+    "skipWaterwheelVideoBuckets",
+  ]) {
+    assert.equal(PROFILE_SETTING_INPUT_KEYS.includes(key), true);
+    for (const value of [true, false]) {
+      assert.equal(mergeProfileSettings({}, { [key]: value })[key], value);
+    }
+    for (const value of ["true", "false", 1, 0, null]) {
+      assert.throws(
+        () => mergeProfileSettings({}, { [key]: value }),
+        (error) => (
+          error?.code === "INVALID_PROFILE_SETTINGS"
+          && error?.statusCode === 400
+        ),
+      );
+    }
+  }
+});
+
+test("profile store persists waterwheel bucket switches per account", async () => {
+  const fixture = await createProfileStoreFixture();
+  try {
+    await fixture.store.importProfile(makeCredentialProfile("main"));
+    await fixture.store.importProfile(makeCredentialProfile("alt"));
+
+    await fixture.store.updateProfileSettings("main", {
+      autoReceiveWaterwheelBuckets: false,
+      skipWaterwheelVideoBuckets: true,
+    });
+
+    assert.deepEqual(
+      {
+        autoReceiveWaterwheelBuckets:
+          (await fixture.store.getProfileSettings("main"))
+            .autoReceiveWaterwheelBuckets,
+        skipWaterwheelVideoBuckets:
+          (await fixture.store.getProfileSettings("main"))
+            .skipWaterwheelVideoBuckets,
+      },
+      {
+        autoReceiveWaterwheelBuckets: false,
+        skipWaterwheelVideoBuckets: true,
+      },
+    );
+    assert.deepEqual(
+      {
+        autoReceiveWaterwheelBuckets:
+          (await fixture.store.getProfileSettings("alt"))
+            .autoReceiveWaterwheelBuckets,
+        skipWaterwheelVideoBuckets:
+          (await fixture.store.getProfileSettings("alt"))
+            .skipWaterwheelVideoBuckets,
+      },
+      {
+        autoReceiveWaterwheelBuckets: true,
+        skipWaterwheelVideoBuckets: false,
+      },
+    );
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("profile settings default pearl hire item reserve to one hundred", () => {
   assert.equal(normalizeProfileSettings({}).pearlHireItemReserveCount, 100);
 });
@@ -288,6 +388,23 @@ test("profile settings persist boolean cyclic story auto submit switch", () => {
   );
 });
 
+test("profile settings persist boolean cyclic story highest experience switch", () => {
+  const key = "cyclicStoryOnlyHighestExperienceOrder";
+  assert.equal(
+    mergeProfileSettings({}, { [key]: true })[key],
+    true,
+  );
+  assert.equal(normalizeProfileSettings({})[key], false);
+  assert.equal(PROFILE_SETTING_INPUT_KEYS.includes(key), true);
+  assert.throws(
+    () => mergeProfileSettings({}, { [key]: "true" }),
+    (err) => (
+      err.code === "INVALID_PROFILE_SETTINGS"
+      && err.statusCode === 400
+    ),
+  );
+});
+
 test("profile settings accept non-negative safe pearl hire item reserves", () => {
   for (const value of [0, 6, 20, 100, Number.MAX_SAFE_INTEGER]) {
     assert.equal(mergeProfileSettings({}, { pearlHireItemReserveCount: value }).pearlHireItemReserveCount, value);
@@ -368,9 +485,12 @@ test("profile store encrypts sensitive fields and lists profiles without secrets
         label: "主号",
         pcUserId: "2088123456789012",
         settings: {
+          autoReceiveWaterwheelBuckets: true,
+          skipWaterwheelVideoBuckets: false,
           autoSubmitOrdinaryResidentOrdersForLevelUp: false,
           autoSubmitOrdinaryResidentOrders: false,
           autoSubmitCyclicStoryOrders: false,
+          cyclicStoryOnlyHighestExperienceOrder: false,
           experienceGuardThresholdPercent: 0.5,
           flowerRackTargetArtId: null,
           materialShopMidnightRefreshEnabled: false,
@@ -466,9 +586,12 @@ test("profile store persists level-up ordinary resident order auto-submit settin
     });
 
     assert.deepEqual(await store.getProfileSettings("main"), {
+      autoReceiveWaterwheelBuckets: true,
+      skipWaterwheelVideoBuckets: false,
       autoSubmitOrdinaryResidentOrdersForLevelUp: false,
       autoSubmitOrdinaryResidentOrders: false,
       autoSubmitCyclicStoryOrders: false,
+      cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
       materialShopMidnightRefreshEnabled: false,
@@ -485,9 +608,12 @@ test("profile store persists level-up ordinary resident order auto-submit settin
     });
 
     assert.deepEqual(updated.settings, {
+      autoReceiveWaterwheelBuckets: true,
+      skipWaterwheelVideoBuckets: false,
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
       autoSubmitCyclicStoryOrders: false,
+      cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
       materialShopMidnightRefreshEnabled: false,
@@ -499,9 +625,12 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       teamOrderGuardMultiplier: 2,
     });
     assert.deepEqual(await store.getProfileSettings("main"), {
+      autoReceiveWaterwheelBuckets: true,
+      skipWaterwheelVideoBuckets: false,
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
       autoSubmitCyclicStoryOrders: false,
+      cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
       materialShopMidnightRefreshEnabled: false,
@@ -518,9 +647,12 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitOrdinaryResidentOrders: false,
     });
     assert.deepEqual(legacyUpdated.settings, {
+      autoReceiveWaterwheelBuckets: true,
+      skipWaterwheelVideoBuckets: false,
       autoSubmitOrdinaryResidentOrdersForLevelUp: false,
       autoSubmitOrdinaryResidentOrders: false,
       autoSubmitCyclicStoryOrders: false,
+      cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
       materialShopMidnightRefreshEnabled: false,
@@ -568,6 +700,10 @@ test("profile store persists flower rack target per account and reset keeps sett
 
     assert.equal((await store.getProfileSettings("a")).flowerRackTargetArtId, 305101);
     assert.equal((await store.getProfileSettings("b")).flowerRackTargetArtId, 302003);
+
+    await store.updateProfileSettings("a", { flowerRackTargetArtId: 300101 });
+    assert.equal((await store.getProfileSettings("a")).flowerRackTargetArtId, 300101);
+    await store.updateProfileSettings("a", { flowerRackTargetArtId: 305101 });
 
     const reset = await store.resetCredentials("a");
     assert.equal(reset.settings.flowerRackTargetArtId, 305101);

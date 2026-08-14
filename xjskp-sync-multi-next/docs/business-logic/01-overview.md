@@ -26,7 +26,9 @@
 
 ```
 ├─ work/                          # 核心业务代码（自动化 + 系统层）
-│  ├─ inspect-garden-dryrun.mjs   # 自动化核心（11788 行：登录 + 主循环 + 全部动作）
+│  ├─ inspect-garden-dryrun.mjs   # 自动化核心入口（12109 行：登录 + 主循环 + 动作编排）
+│  ├─ status-format-html.mjs      # HTML/Markdown 转义与秒数格式化纯函数
+│  ├─ water-drop-status.mjs       # 水滴状态展示与动作流转格式化纯函数
 │  ├─ *-state.mjs                 # 各业务模块状态读取/决策（订单、花架、珍珠、材料商店...）
 │  ├─ *.test.mjs                  # 对应单元测试
 │  ├─ system/                     # 系统层

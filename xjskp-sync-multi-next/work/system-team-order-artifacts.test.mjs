@@ -603,6 +603,11 @@ class FakeElement {
 class FakeDocument {
   constructor() {
     this.elements = new Map();
+    this.queueTabs = ["common", "secondary", "activities", "team-orders"].map((key) => {
+      const element = new FakeElement(`queue-tab-${key}`, this, "button");
+      element.dataset.queueTab = key;
+      return element;
+    });
   }
 
   get profileCards() {
@@ -622,6 +627,7 @@ class FakeDocument {
 
   querySelectorAll(selector) {
     if (selector === ".profile-card") return this.profileCards;
+    if (selector === "[data-queue-tab]") return this.queueTabs;
     return [];
   }
 
@@ -680,10 +686,9 @@ function jsonResponse(data, status = 200) {
 
 function profileStatus(profileId) {
   return {
-    summary: { profileId },
-    gardenStatus: { data: null },
-    orderStatus: { data: null },
-    logs: [],
+    summary: { profileId, risk: { experienceGuardBlocked: false } },
+    projection: { garden: null, order: null },
+    revision: `revision-${profileId}`,
   };
 }
 
@@ -770,6 +775,8 @@ async function createUiHarness(t, options = {}) {
   });
 
   await import(`./system/public/app.js?team-order-ui=${Date.now()}-${Math.random()}`);
+  document.queueTabs.find((element) => element.dataset.queueTab === "team-orders").click();
+  await flushTasks();
   return {
     document,
     pending,

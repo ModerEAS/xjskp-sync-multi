@@ -73,6 +73,30 @@ function makeSync({
   };
 }
 
+function makeStrategyOrder({ orderIdx, expectedExperience, status = "ready" }) {
+  return {
+    orderIdx,
+    orderId: orderIdx + 1,
+    flowerId: 23001 + orderIdx,
+    flowerName: `测试花${orderIdx}`,
+    cost: 80,
+    have: status === "inventory-shortage" ? 0 : 80,
+    remainingMs: status === "cooling" ? 1_000 : 0,
+    status,
+    ready: status === "ready",
+    expectedExperience,
+  };
+}
+
+function makeStrategyStatus(orders) {
+  return {
+    active: true,
+    phase: 2,
+    batchId: 99001,
+    orders,
+  };
+}
+
 test("cyclic story constants match the official client protocol", () => {
   assert.equal(CYCLIC_STORY_ACTIVITY_TYPE, 4003);
   assert.equal(CYCLIC_STORY_SCORE_ITEM_ID, 1108);
@@ -225,6 +249,68 @@ test("cyclic story auto submit toggle clears pending actions when disabled", () 
   const defaulted = summarizeCyclicStoryStatus(syncValue, baseOptions);
   assert.deepEqual(defaulted.pendingAutoSubmitActions, getAutoSubmitCyclicStoryActions(defaulted));
   assert.equal(defaulted.pendingAutoSubmitActions.length, 1);
+});
+
+test("cyclic story highest experience strategy locks the current three orders and chooses one stable winner", () => {
+  const status = makeStrategyStatus([
+    makeStrategyOrder({ orderIdx: 2, expectedExperience: 30 }),
+    makeStrategyOrder({ orderIdx: 0, expectedExperience: 50 }),
+    makeStrategyOrder({ orderIdx: 1, expectedExperience: 50 }),
+    makeStrategyOrder({ orderIdx: 3, expectedExperience: 500 }),
+  ]);
+
+  assert.deepEqual(
+    getAutoSubmitCyclicStoryActions(status, { onlyHighestExperienceOrder: true })
+      .map((action) => action.orderIdx),
+    [0],
+  );
+});
+
+test("cyclic story highest experience strategy waits for every current order to leave cooldown", () => {
+  const status = makeStrategyStatus([
+    makeStrategyOrder({ orderIdx: 0, expectedExperience: 100 }),
+    makeStrategyOrder({ orderIdx: 1, expectedExperience: 300, status: "cooling" }),
+    makeStrategyOrder({ orderIdx: 2, expectedExperience: 200 }),
+  ]);
+
+  assert.deepEqual(
+    getAutoSubmitCyclicStoryActions(status, { onlyHighestExperienceOrder: true }),
+    [],
+  );
+});
+
+test("cyclic story highest experience strategy does not downgrade when the winner lacks inventory", () => {
+  const status = makeStrategyStatus([
+    makeStrategyOrder({ orderIdx: 0, expectedExperience: 100 }),
+    makeStrategyOrder({ orderIdx: 1, expectedExperience: 300, status: "inventory-shortage" }),
+    makeStrategyOrder({ orderIdx: 2, expectedExperience: 200 }),
+  ]);
+
+  assert.deepEqual(
+    getAutoSubmitCyclicStoryActions(status, { cyclicStoryOnlyHighestExperienceOrder: true }),
+    [],
+  );
+});
+
+test("cyclic story highest experience strategy fails closed for unknown experience and remains off by default", () => {
+  const status = makeStrategyStatus([
+    makeStrategyOrder({ orderIdx: 0, expectedExperience: 100 }),
+    makeStrategyOrder({ orderIdx: 1, expectedExperience: null }),
+    makeStrategyOrder({ orderIdx: 2, expectedExperience: 200 }),
+  ]);
+
+  assert.deepEqual(
+    getAutoSubmitCyclicStoryActions(status, { onlyHighestExperienceOrder: true }),
+    [],
+  );
+  assert.deepEqual(
+    getAutoSubmitCyclicStoryActions(makeStrategyStatus([
+      makeStrategyOrder({ orderIdx: 0, expectedExperience: 100 }),
+      makeStrategyOrder({ orderIdx: 1, expectedExperience: 300 }),
+      makeStrategyOrder({ orderIdx: 2, expectedExperience: 200 }),
+    ])).map((action) => action.orderIdx),
+    [0, 1, 2],
+  );
 });
 
 test("cyclic story fails closed for inactive, missing batch, missing config, or missing validTime", () => {

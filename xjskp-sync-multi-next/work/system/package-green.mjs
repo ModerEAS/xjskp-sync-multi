@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 const ROOT_FILES = [
   "package.json",
   "README.md",
+  "client-analysis/latest.json",
   "start-system.cmd",
   "stop-system.cmd",
   "reset-auto-plant-secrets.cmd",
@@ -19,23 +20,38 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "account-level-config.mjs",
+  "account-command-gateway.mjs",
+  "account-scheduler.mjs",
+  "automation-module-health.mjs",
   "automation-stop.mjs",
   "cyclic-note-state.mjs",
   "cyclic-story-state.mjs",
   "experience-settlement.mjs",
+  "experience-guard-state.mjs",
   "extract-flower-names.mjs",
   "flower-level-config.mjs",
+  "flower-upgrade-state.mjs",
   "flower-names.json",
   "flower-rack-state.mjs",
   "flower-source-state.mjs",
   "fml-land-state.mjs",
   "free-water-state.mjs",
+  "game-data-version.mjs",
+  "game-data-compatibility.mjs",
+  "game-data-candidate-sync.mjs",
+  "automation-game-contract.mjs",
+  "game-code-version.mjs",
+  "game-code-compatibility.mjs",
+  "game-release-candidate-sync.mjs",
+  "game-release-version.mjs",
   "garden-state.mjs",
   "inspect-garden-dryrun.mjs",
   "loop-interval.mjs",
   "main-task-state.mjs",
   "material-shop-state.mjs",
   "official-game-info.mjs",
+  "order-status-document.mjs",
   "order-state.mjs",
   "pearl-state.mjs",
   "package-system.ps1",
@@ -46,6 +62,8 @@ const WORK_FILES = [
   "start-system.ps1",
   "static-config-path.mjs",
   "status-format.mjs",
+  "status-format-html.mjs",
+  "status-artifact-writer.mjs",
   "stop-system.ps1",
   "sync-latest-static-config.mjs",
   "sync-latest-static-config.ps1",
@@ -54,6 +72,7 @@ const WORK_FILES = [
   "team-order-runner.mjs",
   "team-order-state.mjs",
   "waterwheel-state.mjs",
+  "water-drop-status.mjs",
   "latest-game-info.json",
 ];
 
@@ -75,7 +94,12 @@ const RUNTIME_DIRS_TO_PRESERVE = [
   "status",
   "logs",
   "settings",
+  "game-data",
+  "game-code",
   path.join("system", "desired-runs"),
+  path.join("system", "experience-guards"),
+  path.join("system", "canonical-migration-backups"),
+  path.join("system", "account-reset"),
 ];
 const MIN_ZIP_FILE_DATE = new Date(1980, 0, 1, 0, 0, 0);
 
@@ -199,8 +223,11 @@ function buildRunReadme() {
     "5. 默认最多 3 个账号同时运行，可通过 XJSKP_MAX_PARALLEL_TASKS 调整并发上限。",
     "6. run-auto-plant.cmd 仍是单账号兼容入口，不作为多账号启动方式。",
     "7. 双击 stop-system.cmd 或 停止系统.cmd 可关闭本地服务和托管任务。",
-    "8. 双击 重置账号凭据.cmd 会清空 runtime/accounts 下的账号凭据。",
+    "8. 先停止系统，再双击 重置账号凭据.cmd；它只清除凭据和运行时残留，保留账号卡与设置，并支持按 operationId 恢复。",
     "9. 后续运行和修复都以这个绿色包目录为准。",
+    "",
+    "升级到另一台机器：先停止全部任务，再覆盖完整绿色包程序文件（bin、work、根目录启动脚本、package.json、client-analysis），不要只复制 work。",
+    "目标机器的 runtime 必须保留或合并：accounts、settings、status、game-data、game-code 和 system；覆盖后重启系统并在浏览器强制刷新。",
     "",
   ].join("\r\n");
 }
@@ -235,7 +262,14 @@ async function restoreRuntimeData({ rootDir, outputDir, preservedRuntimeDir }) {
     for (const sourceRuntimeDir of sourceRuntimeDirs) {
       const source = path.join(sourceRuntimeDir, name);
       if (await pathExists(source)) {
-        await mergeDirectory(source, target);
+        const preservedExperienceGuardWins = Boolean(
+          preservedRuntimeDir
+          && path.resolve(sourceRuntimeDir) === path.resolve(preservedRuntimeDir)
+          && name === path.join("system", "experience-guards"),
+        );
+        await mergeDirectory(source, target, {
+          overwriteExisting: preservedExperienceGuardWins,
+        });
       }
     }
     await fs.mkdir(target, { recursive: true });
@@ -259,6 +293,7 @@ async function runtimeRestoreSources({ rootDir, outputDir, preservedRuntimeDir }
   const outputIsCanonical = path.resolve(canonicalRuntimeDir) === path.resolve(outputRuntimeDir);
   if (outputIsCanonical) {
     await addSource(preservedRuntimeDir);
+    await addSource(path.join(rootDir, "runtime"));
   } else {
     await addSource(canonicalRuntimeDir);
     await addSource(preservedRuntimeDir);
@@ -269,18 +304,18 @@ async function runtimeRestoreSources({ rootDir, outputDir, preservedRuntimeDir }
   return sources;
 }
 
-async function mergeDirectory(sourceDir, targetDir) {
+async function mergeDirectory(sourceDir, targetDir, options = {}) {
   await fs.mkdir(targetDir, { recursive: true });
   const entries = await fs.readdir(sourceDir, { withFileTypes: true });
   for (const entry of entries) {
     const source = path.join(sourceDir, entry.name);
     const target = path.join(targetDir, entry.name);
     if (entry.isDirectory()) {
-      await mergeDirectory(source, target);
+      await mergeDirectory(source, target, options);
       continue;
     }
     if (!entry.isFile()) continue;
-    if (await shouldCopyRuntimeFile(source, target)) {
+    if (options.overwriteExisting || await shouldCopyRuntimeFile(source, target)) {
       await copyFilePreservingTimes(source, target);
     }
   }

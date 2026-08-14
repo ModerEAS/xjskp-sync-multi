@@ -64,13 +64,15 @@ test("buildAutomationEnv routes one profile into isolated runtime paths", () => 
       PC_TOKEN: "pc",
       BABI_TOKEN: "babi",
       OPEN_ID: "open",
+      STATIC_CONFIG_PATH: "E:\\unsafe-profile-override.text",
     },
     mode: "orders",
     statusDir: "runtime/status/main",
     logPath: "runtime/logs/main/auto.log",
     profileId: "main",
     settingsPath: "runtime/settings/main.json",
-    baseEnv: { PATH: "C:\\node" },
+    runtimeDir: "runtime",
+    baseEnv: { PATH: "C:\\node", STATIC_CONFIG_PATH: "E:\\unsafe-parent-override.text" },
   });
 
   assert.equal(env.ACTION, "orders-status");
@@ -80,12 +82,57 @@ test("buildAutomationEnv routes one profile into isolated runtime paths", () => 
   assert.equal(env.ORDER_STATUS_JSON_PATH, path.join("runtime/status/main", "order-status.json"));
   assert.equal(env.TEAM_ORDER_STOP_PATH, path.join("runtime/status/main", "team-order-stop.json"));
   assert.equal(env.AUTO_PLANT_LOG_PATH, undefined);
+  assert.equal(env.STATIC_CONFIG_PATH, undefined);
   assert.equal(env.XJSKP_MANAGED_LOGGING, "1");
   assert.equal(env.PROFILE_ID, "main");
   assert.equal(env.PROFILE_SETTINGS_PATH, "runtime/settings/main.json");
   assert.equal(env.FLOWER_RACK_SETTINGS_PATH, "runtime/settings/main.json");
+  assert.equal(
+    env.EXPERIENCE_GUARD_STATE_PATH,
+    path.join("runtime", "system", "experience-guards", "main.json"),
+  );
+  assert.equal(
+    env.EXPERIENCE_GUARD_REARM_PATH,
+    path.join("runtime", "system", "experience-guards", "main.rearm.json"),
+  );
   assert.equal(env.PC_USER_ID, "2088");
   assert.equal(env.PATH, "C:\\node");
+});
+
+test("system data-sync admission blocks every managed start before creating a worker", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-system-gate-"));
+  try {
+    let workerCreations = 0;
+    const runner = createAutomationRunner({
+      rootDir: dir,
+      runtimeDir: path.join(dir, "runtime"),
+      processProvider: async () => [],
+      workerFactory: () => {
+        workerCreations += 1;
+        throw new Error("worker must not be created");
+      },
+      systemOperationCoordinator: {
+        async reserveRuntimeTransition() {
+          const error = new Error("syncing");
+          error.statusCode = 409;
+          error.code = "GAME_DATA_SYNC_IN_PROGRESS";
+          throw error;
+        },
+      },
+    });
+
+    await assert.rejects(
+      runner.startLoop(makeProfile("main")),
+      (error) => error.code === "GAME_DATA_SYNC_IN_PROGRESS",
+    );
+    await assert.rejects(
+      runner.beginRunOnce(makeProfile("main"), "orders"),
+      (error) => error.code === "GAME_DATA_SYNC_IN_PROGRESS",
+    );
+    assert.equal(workerCreations, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("createAutomationRunner clears a stale profile stop request before worker start", async () => {
@@ -113,6 +160,7 @@ test("createAutomationRunner clears a stale profile stop request before worker s
     assert.equal(await readAutomationStopRequest(stopPath), null);
     worker.emit("exit", 0);
     await waitForLastTaskExit(runtimeDir);
+    await runner.runtime();
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -530,9 +578,12 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
     assert.equal(spawnedOptions.env.FLOWER_RACK_SETTINGS_PATH, settingsPath);
     assert.equal(spawnedOptions.env.PROFILE_ID, "main");
     assert.deepEqual(JSON.parse(await readFile(settingsPath, "utf8")), {
+      autoReceiveWaterwheelBuckets: true,
+      skipWaterwheelVideoBuckets: false,
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
       autoSubmitCyclicStoryOrders: false,
+      cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: 302003,
       materialShopMidnightRefreshEnabled: false,
@@ -1521,6 +1572,24 @@ test("desired run store persists only recovery metadata without profile credenti
     });
     const raw = await readFile(store.filePath("main"), "utf8");
     assert.doesNotMatch(raw, /PC_TOKEN|must-not-be-written|token/i);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("desired run store preserves the optional profile settings epoch", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-desired-run-epoch-"));
+  try {
+    const store = createDesiredRunStore({ runtimeDir: path.join(dir, "runtime") });
+    await store.write("main", {
+      desiredState: "stopped",
+      recoveryStatus: "stopped",
+      settingsEpoch: "epoch-main",
+    });
+
+    assert.equal((await store.read("main")).settingsEpoch, "epoch-main");
+    await store.write("main", { lastReason: "credentials-reset" });
+    assert.equal((await store.read("main")).settingsEpoch, "epoch-main");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

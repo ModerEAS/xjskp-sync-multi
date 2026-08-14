@@ -251,3 +251,34 @@ test("buildProfileStatusSummary exposes experience guard stop risk", () => {
   assert.equal(result.risk.automationStopped.reason, "experience-guard");
   assert.equal(result.risk.loginState, "normal");
 });
+
+test("buildProfileStatusSummary exposes persistent module health even without cycle errors", () => {
+  const result = buildProfileStatusSummary({
+    profileId: "main",
+    statusDir: "runtime/status/main",
+    logDir: "runtime/logs/main",
+    gardenStatus: {
+      ok: true,
+      data: {
+        summary: { cycleErrorCount: 0 },
+        moduleHealth: {
+          status: "degraded",
+          unhealthyCount: 1,
+          modules: {
+            flowerUpgrade: {
+              status: "degraded",
+              lastError: { code: "301", message: "server-rejected:301" },
+            },
+          },
+        },
+        automationQueue: { rows: [] },
+      },
+    },
+    orderStatus: { ok: false, errorType: "not-found" },
+    logs: [],
+  });
+
+  assert.equal(result.risk.cycleErrorCount, 0);
+  assert.equal(result.risk.moduleHealth.unhealthyCount, 1);
+  assert.equal(result.risk.hasAutomationRisk, true);
+});

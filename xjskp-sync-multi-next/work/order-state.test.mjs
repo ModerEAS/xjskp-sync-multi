@@ -7,6 +7,7 @@ import {
   getAutoSubmitPalaceOrderActions,
   loadOrderFlowerConfig,
   markOrdinaryResidentOrderRefill,
+  markSpecialOrderStockRejection,
   summarizeFlowerArtInventory,
   summarizeOrderCustomerStatus,
   summarizeOrderFlowerStatus,
@@ -329,6 +330,97 @@ test("summarizeOrderFlowerStatus reports finishable and video orders", () => {
   assert.equal(status.decorate.status, "video");
   assert.equal(status.decorate.statusText, "视频订单");
   assert.equal(status.decorate.isVideo, true);
+});
+
+test("special order stock rejection fails closed until stock increases or the order changes", () => {
+  const sync = {
+    $usrTot: {
+      data: {
+        bag: {
+          23001: 80,
+          23002: 3,
+        },
+      },
+    },
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: {
+          flowers: [[23001, 1]],
+          finishCnt: 63,
+          isVideo: 0,
+          cdTime: "2026-06-16T01:00:00.000Z",
+          cTime: "2026-06-16T00:30:00.000Z",
+        },
+      },
+    },
+  };
+  const marked = markSpecialOrderStockRejection(sync, "satin", 23001, {
+    nowMs: NOW,
+    code: 301,
+  });
+
+  const blocked = summarizeOrderFlowerStatus(marked, { nowMs: NOW }).satin;
+  assert.equal(blocked.status, "server-confirmed-out-of-stock");
+  assert.equal(blocked.statusText, "服务端确认缺货");
+  assert.equal(blocked.canFinish, false);
+  assert.equal(blocked.serverConfirmedOutOfStock, true);
+  assert.deepEqual(blocked.stockRejection, {
+    code: 301,
+    itemId: 23001,
+    need: 1,
+    observedHave: 80,
+    currentHave: 80,
+    confirmedAt: new Date(NOW).toISOString(),
+    exactHaveKnown: false,
+    reason: "server-confirmed-out-of-stock",
+  });
+  assert.deepEqual(getAutoSubmitOrderActions(summarizeOrderFlowerStatus(marked, { nowMs: NOW })), []);
+
+  const exactShortage = summarizeOrderFlowerStatus({
+    ...marked,
+    $usrTot: {
+      ...marked.$usrTot,
+      data: {
+        ...marked.$usrTot.data,
+        bag: { ...marked.$usrTot.data.bag, 23001: 0 },
+      },
+    },
+  }, { nowMs: NOW }).satin;
+  assert.equal(exactShortage.status, "missing-items");
+  assert.equal(exactShortage.requirements[0].have, 0);
+  assert.equal(exactShortage.stockRejection.exactHaveKnown, true);
+
+  const replenished = summarizeOrderFlowerStatus({
+    ...marked,
+    $usrTot: {
+      ...marked.$usrTot,
+      data: {
+        ...marked.$usrTot.data,
+        bag: { ...marked.$usrTot.data.bag, 23001: 81 },
+      },
+    },
+  }, { nowMs: NOW }).satin;
+  assert.equal(replenished.status, "ready");
+  assert.equal(replenished.canFinish, true);
+  assert.equal(replenished.stockRejection, null);
+
+  const nextOrder = summarizeOrderFlowerStatus({
+    ...marked,
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: {
+          flowers: [[23002, 1]],
+          finishCnt: 64,
+          isVideo: 0,
+          cdTime: "2026-06-16T01:00:00.000Z",
+          cTime: "2026-06-16T01:30:00.000Z",
+        },
+      },
+    },
+  }, { nowMs: NOW }).satin;
+  assert.equal(nextOrder.status, "ready");
+  assert.equal(nextOrder.canFinish, true);
+  assert.equal(nextOrder.stockRejection, null);
 });
 
 test("ordinary resident submission keeps a config-backed refill countdown placeholder", () => {

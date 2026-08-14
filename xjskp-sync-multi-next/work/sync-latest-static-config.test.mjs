@@ -6,6 +6,7 @@ import path from "node:path";
 
 import {
   downloadAndExtractLatestGamePackage,
+  downloadStaticConfigResource,
   decodeCocosUuid,
   parseResourceVersionToken,
   resolveStaticConfigResource,
@@ -312,6 +313,41 @@ test("diffStaticConfigTableCounts reports current minus baseline deltas", () => 
     c_flowerArt: { rowCountDelta: 0, effectiveRowCountDelta: 0 },
     c_item: { rowCountDelta: 10, effectiveRowCountDelta: 9 },
   });
+});
+
+test("downloadStaticConfigResource validates JSON before writing the isolated candidate file", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "candidate-static-config-"));
+  try {
+    const outputPath = path.join(outDir, "g-data.beef1.text");
+    const resource = {
+      version: "beef1",
+      nativePath: "assets/resources/native/aa/file.beef1.text",
+    };
+    const result = await downloadStaticConfigResource({
+      resource,
+      baseUrls: ["https://cdn.example/"],
+      outputPath,
+      fetchImpl: async () => new Response("{}"),
+    });
+    assert.equal(result.configPath, outputPath);
+    assert.equal(result.bytes, 2);
+    assert.match(result.sha256, /^[a-f0-9]{64}$/);
+    assert.equal(fs.readFileSync(outputPath, "utf8"), "{}");
+
+    const invalidPath = path.join(outDir, "g-data.bad12.text");
+    await assert.rejects(
+      downloadStaticConfigResource({
+        resource: { ...resource, version: "bad12" },
+        baseUrls: ["https://cdn.example/"],
+        outputPath: invalidPath,
+        fetchImpl: async () => new Response("not-json"),
+      }),
+      /Unexpected token|JSON/,
+    );
+    assert.equal(fs.existsSync(invalidPath), false);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
 });
 
 test("collectAutomationInterfaceReferences scans production sources and excludes tests and package artifacts", () => {

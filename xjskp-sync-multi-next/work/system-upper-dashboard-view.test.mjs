@@ -15,7 +15,14 @@ const FIXED_NODE_IDS = [
   "gameVersionMeta",
   "localGameVersion",
   "remoteGameVersion",
+  "gameCodeReviewState",
+  "gameDataVersionMeta",
+  "activeGameDataVersion",
+  "activeGameDataSourceCodeVersion",
+  "gameDataSyncState",
   "checkGameVersionButton",
+  "syncGameDataButton",
+  "gameDataSyncFeedback",
   "legacyBanner",
   "profileCountValue",
   "wizardPanel",
@@ -155,6 +162,34 @@ test("changing only land empty count writes only the target value node", () => {
     name: "textContent",
     value: "2",
   }]);
+});
+
+test("code and data version fragments patch independently", () => {
+  const fixture = createTrackedFixture();
+  const renderer = createUpperDashboardRenderer(fixture.getNode);
+  const view = createUpperDashboardView();
+  renderUpperDashboard(renderer, view);
+  fixture.clearWrites();
+
+  renderer.renderGameVersion({
+    ...view.gameVersion,
+    data: {
+      ...view.gameVersion.data,
+      state: "same",
+      activeVersion: "abc12",
+      sourceCodeVersion: "400.0.15",
+      statusText: "最新",
+      title: "当前启用数据 abc12",
+    },
+  });
+
+  assert.deepEqual(new Set(fixture.writes.map((entry) => entry.target)), new Set([
+    "gameDataVersionMeta",
+    "activeGameDataVersion",
+    "activeGameDataSourceCodeVersion",
+    "gameDataSyncState",
+  ]));
+  assert.equal(fixture.writes.some((entry) => ["gameVersionMeta", "localGameVersion", "remoteGameVersion", "gameCodeReviewState"].includes(entry.target)), false);
 });
 
 test("each resource and account level field writes only its own value node", () => {
@@ -315,13 +350,35 @@ function createUpperDashboardView() {
       lockState: "正常",
     },
     gameVersion: {
-      state: "same",
-      localVersion: "391.0.25",
-      remoteVersion: "391.0.25",
-      metaTitle: "当前运行版本已是官方最新版本",
-      buttonDisabled: false,
-      buttonText: "检查游戏官方版本",
-      buttonTitle: "当前运行版本已是官方最新版本",
+      code: {
+        state: "same",
+        localVersion: "391.0.25",
+        officialVersion: "391.0.25",
+        statusText: "已是最新",
+        title: "当前运行版本已是官方最新版本",
+      },
+      data: {
+        state: "current",
+        activeVersion: "2f3f6",
+        sourceCodeVersion: "391.0.25",
+        statusText: "当前启用",
+        title: "当前启用数据 2f3f6",
+      },
+      checkButton: {
+        disabled: false,
+        text: "检查游戏官方版本",
+        title: "当前运行版本已是官方最新版本",
+      },
+      syncButton: {
+        disabled: false,
+        text: "同步最新版游戏代码和数据",
+        title: "当前启用数据 2f3f6",
+      },
+      feedback: {
+        visible: false,
+        state: "neutral",
+        text: "",
+      },
     },
     legacy: { visible: false },
     profileCount: { value: "2" },

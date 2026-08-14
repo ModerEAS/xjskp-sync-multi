@@ -30,7 +30,7 @@ export function createQueueDashboardRenderer(getNode, options = {}) {
   setAttributeIfChanged(shell.cycle, "data-queue-field", "cycle");
   setAttributeIfChanged(shell.step, "data-queue-field", "step");
 
-  const common = createCommonCards(document);
+  const common = createCommonCards(document, options);
   const secondary = createSecondaryCards(document, options);
   const cyclicStory = createCyclicStoryRenderer(document, "queue-layout-activities-1");
   setAttributeIfChanged(cyclicStory.root, "data-queue-card", "cyclic-story");
@@ -84,14 +84,9 @@ export function createQueueDashboardRenderer(getNode, options = {}) {
   };
 }
 
-function createCommonCards(document) {
+function createCommonCards(document, options) {
   return {
-    waterwheel: createGenericCard(document, "waterwheel", "水车水滴", "queue-layout-common-1", [
-      metric("水滴", "waterwheel-water-drop"),
-      metric("下一滴", "waterwheel-next-drop"),
-      pairMetric("水桶", "waterwheel-bucket-current", "waterwheel-bucket-max"),
-      videoMetric("下一桶", "waterwheel-next-bucket", "waterwheel-next-video"),
-    ]),
+    waterwheel: createWaterwheelCard(document, "queue-layout-common-1"),
     freeWater: createGenericCard(document, "free-water", "挑水工水滴", "queue-layout-common-2"),
     ordinary: createOrdinaryCard(document, "queue-layout-common-3"),
     satin: createGenericCard(document, "satin-material", "丝绸建材", "queue-layout-common-4", [
@@ -99,10 +94,12 @@ function createCommonCards(document) {
       metric("建材", "material-value"),
       pairMetric("丝绸完成", "satin-completed", "satin-limit"),
       pairMetric("建材完成", "material-completed", "material-limit"),
-      metric("丝绸冷却", "satin-cooldown"),
-      metric("建材冷却", "material-cooldown"),
+      metric("丝绸状态", "satin-cooldown"),
+      metric("丝绸缺货", "satin-missing"),
+      metric("建材状态", "material-cooldown"),
+      metric("建材缺货", "material-missing"),
     ]),
-    experienceGuard: createExperienceGuardCard(document, "queue-layout-common-5"),
+    experienceGuard: createExperienceGuardCard(document, "queue-layout-common-5", options),
     land: createGenericCard(document, "land-replant", "土地补种", "queue-layout-common-6"),
     mainTask: createMainTaskCard(document, "queue-layout-common-7"),
   };
@@ -110,10 +107,10 @@ function createCommonCards(document) {
 
 function createSecondaryCards(document, options) {
   return {
-    palace: createGenericCard(document, "palace-order", "宫廷订单", "queue-layout-secondary-1"),
-    customer: createGenericCard(document, "customer-order", "顾客订单", "queue-layout-secondary-2"),
-    guild: createGenericCard(document, "guild-land", "公会土地", "queue-layout-secondary-3"),
-    flowerRack: createFlowerRackCard(document, "queue-layout-secondary-4", options.flowerRackOptions || []),
+    flowerRack: createFlowerRackCard(document, "queue-layout-secondary-1"),
+    palace: createGenericCard(document, "palace-order", "宫廷订单", "queue-layout-secondary-2"),
+    customer: createGenericCard(document, "customer-order", "顾客订单", "queue-layout-secondary-3"),
+    guild: createGenericCard(document, "guild-land", "公会土地", "queue-layout-secondary-4"),
     pearl: createPearlCard(document, "queue-layout-secondary-5"),
     materialShop: createMaterialShopCard(
       document,
@@ -124,18 +121,7 @@ function createSecondaryCards(document, options) {
 }
 
 function patchCommon(records, view, document, options) {
-  patchGenericCard(records.waterwheel, view.waterwheel);
-  patchMetric(records.waterwheel.metrics, "waterwheel-water-drop", view.waterwheel.waterDrop);
-  patchMetric(records.waterwheel.metrics, "waterwheel-next-drop", view.waterwheel.nextDrop);
-  patchMetric(records.waterwheel.metrics, "waterwheel-bucket-current", view.waterwheel.bucketCurrent);
-  patchMetric(records.waterwheel.metrics, "waterwheel-bucket-max", view.waterwheel.bucketMax);
-  patchMetric(records.waterwheel.metrics, "waterwheel-next-bucket", view.waterwheel.nextBucket);
-  patchMetric(records.waterwheel.metrics, "waterwheel-next-video", "视频");
-  setBooleanPropertyIfChanged(
-    records.waterwheel.metrics.get("waterwheel-next-video"),
-    "hidden",
-    !view.waterwheel.nextBucketVideo,
-  );
+  patchWaterwheelCard(records.waterwheel, view.waterwheel);
   patchGenericCard(records.freeWater, view.freeWater);
   patchOrdinaryCard(records.ordinary, view.ordinary);
   patchGenericCard(records.satin, view.satin);
@@ -147,7 +133,9 @@ function patchCommon(records, view, document, options) {
     ["material-completed", view.satin.materialCompleted],
     ["material-limit", view.satin.materialLimit],
     ["satin-cooldown", view.satin.satinCooldown],
+    ["satin-missing", view.satin.satinMissing],
     ["material-cooldown", view.satin.materialCooldown],
+    ["material-missing", view.satin.materialMissing],
   ]) patchMetric(records.satin.metrics, field, value);
   patchExperienceGuardCard(records.experienceGuard, view.experienceGuard, document, options);
   patchGenericCard(records.land, view.land);
@@ -169,6 +157,104 @@ function createGenericCard(document, key, title, layoutClass, metricDefinitions 
   if (record.metrics.root) record.root.append(record.metrics.root);
   record.root.append(record.status, record.rule);
   return record;
+}
+
+function createWaterwheelCard(document, layoutClass) {
+  const record = createCardShell(
+    document,
+    "waterwheel",
+    "水车水滴",
+    layoutClass,
+    { pending: true, status: true, rule: true },
+  );
+  const bucketReceiveLabel = createElement(document, "label", ["queue-switch"]);
+  setAttributeIfChanged(bucketReceiveLabel, "for", "waterwheelBucketReceiveToggle");
+  const bucketReceiveToggle = createControl(
+    document,
+    "input",
+    "waterwheelBucketReceiveToggle",
+    { type: "checkbox" },
+  );
+  const bucketReceiveEnabledText = createTextLeaf(
+    document,
+    "b",
+    "",
+    "waterwheel-bucket-receive-enabled",
+  );
+  bucketReceiveLabel.append(
+    bucketReceiveToggle,
+    createTextLeaf(document, "span", "领取水车水桶"),
+    bucketReceiveEnabledText,
+  );
+
+  const videoBucketSkipLabel = createElement(
+    document,
+    "label",
+    ["queue-switch", "waterwheel-video-bucket-skip-switch"],
+  );
+  setAttributeIfChanged(videoBucketSkipLabel, "for", "waterwheelVideoBucketSkipToggle");
+  const videoBucketSkipToggle = createControl(
+    document,
+    "input",
+    "waterwheelVideoBucketSkipToggle",
+    { type: "checkbox" },
+  );
+  const videoBucketSkipText = createElement(document, "span");
+  const videoBucketSkipDescription = createTextLeaf(
+    document,
+    "small",
+    "跳过视频观看，领取当前桶基础 3–7 水滴；不是丢弃该桶",
+    "waterwheel-video-bucket-skip-description",
+  );
+  videoBucketSkipText.append(
+    createTextLeaf(document, "strong", "跳过视频桶"),
+    videoBucketSkipDescription,
+  );
+  videoBucketSkipLabel.append(videoBucketSkipToggle, videoBucketSkipText);
+
+  const metrics = createMetrics(document, [
+    metric("水滴", "waterwheel-water-drop"),
+    metric("下一滴", "waterwheel-next-drop"),
+    pairMetric("水桶", "waterwheel-bucket-current", "waterwheel-bucket-max"),
+    videoMetric("下一桶", "waterwheel-next-bucket", "waterwheel-next-video"),
+  ]);
+  record.root.append(
+    bucketReceiveLabel,
+    videoBucketSkipLabel,
+    metrics.root,
+    record.status,
+    record.rule,
+  );
+  return {
+    ...record,
+    bucketReceiveLabel,
+    bucketReceiveToggle,
+    bucketReceiveEnabledText,
+    videoBucketSkipLabel,
+    videoBucketSkipToggle,
+    videoBucketSkipDescription,
+    metrics,
+  };
+}
+
+function patchWaterwheelCard(record, view) {
+  patchGenericCard(record, view);
+  setBooleanPropertyIfChanged(record.bucketReceiveToggle, "checked", view.bucketReceiveEnabled);
+  setBooleanPropertyIfChanged(record.bucketReceiveToggle, "disabled", view.bucketReceiveDisabled);
+  setTextIfChanged(record.bucketReceiveEnabledText, view.bucketReceiveEnabledText);
+  setBooleanPropertyIfChanged(record.videoBucketSkipToggle, "checked", view.videoBucketSkipEnabled);
+  setBooleanPropertyIfChanged(record.videoBucketSkipToggle, "disabled", view.videoBucketSkipDisabled);
+  patchMetric(record.metrics, "waterwheel-water-drop", view.waterDrop);
+  patchMetric(record.metrics, "waterwheel-next-drop", view.nextDrop);
+  patchMetric(record.metrics, "waterwheel-bucket-current", view.bucketCurrent);
+  patchMetric(record.metrics, "waterwheel-bucket-max", view.bucketMax);
+  patchMetric(record.metrics, "waterwheel-next-bucket", view.nextBucket);
+  patchMetric(record.metrics, "waterwheel-next-video", "视频");
+  setBooleanPropertyIfChanged(
+    record.metrics.get("waterwheel-next-video"),
+    "hidden",
+    !view.nextBucketVideo,
+  );
 }
 
 function patchGenericCard(record, view) {
@@ -245,7 +331,7 @@ function patchOrdinaryCard(record, view) {
   patchMetric(record.metrics, "ordinary-gate", view.gateReason);
 }
 
-function createExperienceGuardCard(document, layoutClass) {
+function createExperienceGuardCard(document, layoutClass, options = {}) {
   const record = createCardShell(
     document,
     "experience-guard",
@@ -269,7 +355,19 @@ function createExperienceGuardCard(document, layoutClass) {
   const status = createLabeledValue(document, "经验保护状态：", "experience-status");
   const threshold = createLabeledValue(document, "经验保护线：", "experience-threshold");
   const remaining = createLabeledValue(document, "距离经验保护线：", "experience-remaining");
-  panel.append(control, status.root, threshold.root, remaining.root);
+  const rearm = createElement(document, "div", ["experience-guard-rearm"]);
+  const rearmButton = createControl(document, "button", "experienceGuardRearmButton", {
+    type: "button",
+  });
+  const rearmStatus = createTextLeaf(
+    document,
+    "small",
+    "",
+    "experience-rearm-status",
+  );
+  rearmButton.addEventListener("click", () => options.onExperienceGuardRearm?.());
+  rearm.append(rearmButton, rearmStatus);
+  panel.append(control, status.root, threshold.root, remaining.root, rearm);
   record.root.append(panel, record.rule);
   return {
     ...record,
@@ -278,6 +376,9 @@ function createExperienceGuardCard(document, layoutClass) {
     status: status.value,
     threshold: threshold.value,
     remaining: remaining.value,
+    rearm,
+    rearmButton,
+    rearmStatus,
   };
 }
 
@@ -292,6 +393,15 @@ function patchExperienceGuardCard(record, view, document, options) {
   setTextIfChanged(record.status, view.status);
   setTextIfChanged(record.threshold, view.threshold);
   setTextIfChanged(record.remaining, view.remaining);
+  setBooleanPropertyIfChanged(record.rearm, "hidden", !view.rearmVisible);
+  setBooleanPropertyIfChanged(record.rearmButton, "hidden", !view.rearmVisible);
+  setBooleanPropertyIfChanged(record.rearmButton, "disabled", view.rearmDisabled);
+  setAttributeIfChanged(record.rearmButton, "aria-busy", view.rearmPending ? "true" : "false");
+  setTextIfChanged(
+    record.rearmButton,
+    view.rearmPending ? "等待权威确认" : "重新布防当前等级",
+  );
+  setTextIfChanged(record.rearmStatus, view.rearmStatus || "");
   setTextIfChanged(record.rule, view.rule || "");
   setBooleanPropertyIfChanged(record.rule, "hidden", !view.rule);
 }
@@ -343,16 +453,11 @@ function patchMainTaskCard(record, view) {
   setBooleanPropertyIfChanged(record.rule, "hidden", !view.rule);
 }
 
-function createFlowerRackCard(document, layoutClass, options) {
+function createFlowerRackCard(document, layoutClass) {
   const record = createCardShell(document, "flower-rack", "花架金币", layoutClass, { pending: true, status: true, rule: "note" });
   const control = createElement(document, "label", ["queue-switch", "flower-rack-target-switch"]);
   setAttributeIfChanged(control, "for", "flowerRackTargetSelect");
   const select = createControl(document, "select", "flowerRackTargetSelect");
-  for (const option of options) {
-    const node = createTextLeaf(document, "option", option.label);
-    setAttributeIfChanged(node, "value", option.artId == null ? "" : String(option.artId));
-    select.append(node);
-  }
   const description = createTextLeaf(document, "b", "", "flower-rack-description");
   control.append(createTextLeaf(document, "span", "上架花艺"), select, description);
   const metrics = createMetrics(document, [
@@ -365,6 +470,9 @@ function createFlowerRackCard(document, layoutClass, options) {
 
 function patchFlowerRackCard(record, view, document, options) {
   patchQueueState(record.root, view.state);
+  if (!shouldPreserveDraft(document, record.select, options)) {
+    patchFlowerRackOptions(record.select, view.options, document);
+  }
   patchDraftValue(document, record.select, view.selectedArtId, options);
   setBooleanPropertyIfChanged(record.select, "disabled", view.disabled);
   setTextIfChanged(record.description, view.description);
@@ -374,6 +482,32 @@ function patchFlowerRackCard(record, view, document, options) {
   setTextIfChanged(record.status, view.status || "-");
   setTextIfChanged(record.rule, view.rule || "");
   setBooleanPropertyIfChanged(record.rule, "hidden", !view.rule);
+}
+
+function patchFlowerRackOptions(select, options, document) {
+  const desired = (Array.isArray(options) ? options : []).map((option) => ({
+    value: option?.artId == null ? "" : String(option.artId),
+    label: String(option?.label || ""),
+  }));
+  const current = Array.from(select.children || []);
+  if (
+    current.length === desired.length
+    && current.every((node, index) => (
+      node.getAttribute("value") === desired[index].value
+      && node.textContent === desired[index].label
+    ))
+  ) return;
+
+  const available = new Map(current.map((node) => [node.getAttribute("value") || "", node]));
+  const nextNodes = desired.map((option) => {
+    const node = available.get(option.value) || createElement(document, "option");
+    setAttributeIfChanged(node, "value", option.value);
+    setTextIfChanged(node, option.label);
+    available.delete(option.value);
+    return node;
+  });
+  for (const node of available.values()) select.removeChild(node);
+  for (const node of nextNodes) select.append(node);
 }
 
 function createPearlCard(document, layoutClass) {
@@ -595,10 +729,14 @@ function patchQueueState(root, state) {
 }
 
 function patchDraftValue(document, control, value, options) {
+  if (shouldPreserveDraft(document, control, options)) return false;
+  return setValueIfChanged(control, value);
+}
+
+function shouldPreserveDraft(document, control, options) {
   const dirty = options.dirtyControlIds?.has(control.id) === true;
   const force = options.forceControlIds?.has(control.id) === true;
-  if (dirty && document.activeElement === control && !force) return false;
-  return setValueIfChanged(control, value);
+  return dirty && document.activeElement === control && !force;
 }
 
 function createMetrics(document, definitions) {

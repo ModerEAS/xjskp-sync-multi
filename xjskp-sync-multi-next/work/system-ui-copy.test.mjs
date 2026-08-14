@@ -28,19 +28,24 @@ test("console places the official version control in the requested toolbar and t
   ]);
   const lockIndex = html.indexOf('id="lockState"');
   const versionIndex = html.indexOf('id="gameVersionMeta"');
+  const dataVersionIndex = html.indexOf('id="gameDataVersionMeta"');
   const refreshIndex = html.indexOf('id="refreshButton"');
   const ordersIndex = html.indexOf('id="ordersButton"');
   const checkIndex = html.indexOf('id="checkGameVersionButton"');
+  const syncIndex = html.indexOf('id="syncGameDataButton"');
 
-  assert.ok(lockIndex >= 0 && lockIndex < versionIndex && versionIndex < refreshIndex);
-  assert.ok(ordersIndex >= 0 && ordersIndex < checkIndex);
-  assert.match(html, /运行版\s*<strong id="localGameVersion">-<\/strong>/);
-  assert.match(html, /最新版\s*<strong id="remoteGameVersion">-<\/strong>/);
+  assert.ok(lockIndex >= 0 && lockIndex < versionIndex && versionIndex < dataVersionIndex && dataVersionIndex < refreshIndex);
+  assert.ok(ordersIndex >= 0 && ordersIndex < checkIndex && checkIndex < syncIndex);
+  assert.match(html, /代码\s*<strong id="localGameVersion">-<\/strong>/);
+  assert.match(html, /官方\s*<strong id="remoteGameVersion">-<\/strong>/);
+  assert.match(html, /数据\s*<strong id="activeGameDataVersion">-<\/strong>/);
   assert.match(html, />检查游戏官方版本<\/button>/);
+  assert.match(html, />同步最新版游戏代码和数据<\/button>/);
   assert.match(script, /api\("\/api\/system\/game-version"\)/);
   assert.match(script, /api\("\/api\/system\/game-version\/check"/);
+  assert.match(script, /api\("\/api\/system\/game-data\/sync"/);
   assert.match(script, /function renderGameVersion\(\)/);
-  assert.match(script, /检查游戏官方版本/);
+  assert.match(script, /from "\.\/game-version-view\.js"/);
   assert.match(styles, /\.game-version-meta/);
   assert.match(styles, /\.game-version-meta\[data-state="newer"\]/);
   assert.doesNotMatch(html, /id="gameVersionPanel"/);
@@ -233,7 +238,7 @@ test("flower rack target selector reserves enough width for complete option text
   assert.match(queueView, /\["queue-switch", "flower-rack-target-switch"\]/);
   assert.match(
     styles,
-    /\.flower-rack-target-switch\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(0,\s*168px\)/s,
+    /\.flower-rack-target-switch\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(280px,\s*2fr\)/s,
   );
   assert.match(styles, /\.flower-rack-target-switch\s+select\s*{[^}]*width:\s*100%/s);
   assert.match(styles, /\.flower-rack-target-switch\s+b\s*{[^}]*grid-column:\s*1\s*\/\s*-1/s);
@@ -367,7 +372,7 @@ test("console monitor renders six compact ordinary resident order slots", async 
   assert.match(script, /readyCount/);
   assert.match(script, /pendingAutoSubmitActions/);
   assert.match(script, /updateProfileSettings/);
-  assert.match(script, /api\/profiles\/\$\{encodeURIComponent\(profileId\)\}\/settings/);
+  assert.match(script, /api\/profiles\/\$\{encodeURIComponent\(effect\.profileId\)\}\/settings/);
   assert.match(script, /autoSubmitOrdinaryResidentOrdersForLevelUp/);
   assert.match(script, /pearlHireItemReserveCount/);
   assert.match(script, /pearlHireItemReserveInput/);

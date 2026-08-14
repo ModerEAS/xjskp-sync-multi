@@ -1,9 +1,6 @@
 import fs from "node:fs";
-
-const DEFAULT_FLOWER_NAME_PATHS = [
-  "work/flower-names.json",
-  "outputs/flower-names.json",
-];
+import { getDefaultFlowerNamePaths } from "./game-data-version.mjs";
+import { readActiveGameRelease } from "./game-release-version.mjs";
 
 function pad2(value) {
   return String(value).padStart(2, "0");
@@ -84,9 +81,11 @@ function normalizeNameValue(value) {
   return "";
 }
 
-export function loadFlowerNameMap(paths = DEFAULT_FLOWER_NAME_PATHS) {
+export function loadFlowerNameMap(paths, options = {}) {
+  const release = paths ? null : readActiveGameRelease({ rootDir: options.rootDir || process.cwd() });
+  const resolvedPaths = paths || (release ? [release.data.flowerNamesPath] : getDefaultFlowerNamePaths(options));
   const names = {};
-  for (const filePath of paths) {
+  for (const filePath of resolvedPaths) {
     if (!fs.existsSync(filePath)) continue;
     const raw = fs.readFileSync(filePath, "utf8");
     if (!raw.trim()) continue;

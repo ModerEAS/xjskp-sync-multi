@@ -485,6 +485,7 @@ export function summarizeCyclicStoryStatus(syncValue, options = {}) {
     scoreItemName: itemName(CYCLIC_STORY_SCORE_ITEM_ID, config),
     expOrderNum,
     expOrderMax: config.globals.expOrderMax,
+    onlyHighestExperienceOrder: isOnlyHighestExperienceOrderEnabled(options),
     orders,
     orderInfoSourcePath: act?.ext?.cyclicStory ? "ext.cyclicStory.orderInfo" : "d.ext.cyclicStory.orderInfo",
     configSourcePath: config.sourcePath,
@@ -492,7 +493,7 @@ export function summarizeCyclicStoryStatus(syncValue, options = {}) {
   };
   status.pendingAutoSubmitActions = options.autoSubmitEnabled === false
     ? []
-    : getAutoSubmitCyclicStoryActions(status);
+    : getAutoSubmitCyclicStoryActions(status, options);
   return status;
 }
 
@@ -529,11 +530,40 @@ function getPhaseView(phase) {
   };
 }
 
-export function getAutoSubmitCyclicStoryActions(status) {
+function isOnlyHighestExperienceOrderEnabled(options = {}) {
+  return options.onlyHighestExperienceOrder === true
+    || options.cyclicStoryOnlyHighestExperienceOrder === true;
+}
+
+function getOnlyHighestExperienceOrder(status) {
+  const currentOrders = Array.isArray(status?.orders)
+    ? status.orders.slice(0, 3)
+    : [];
+  if (currentOrders.length !== 3) return null;
+
+  if (currentOrders.some((order) => (
+    order?.orderIdx == null
+    || !["ready", "inventory-shortage"].includes(order.status)
+    || order.status === "cooling"
+    || (order.remainingMs != null && order.remainingMs > 0)
+    || !Number.isFinite(order.expectedExperience)
+  ))) return null;
+
+  return [...currentOrders].sort((left, right) => (
+    Number(right.expectedExperience) - Number(left.expectedExperience)
+    || Number(left.orderIdx) - Number(right.orderIdx)
+  ))[0] || null;
+}
+
+export function getAutoSubmitCyclicStoryActions(status, options = {}) {
   if (!status?.active || status.phase !== CYCLIC_STORY_PHASE_ACTIVE || !status.batchId) return [];
-  return (status.orders || [])
-    .filter((order) => order?.ready && order.orderIdx != null)
-    .slice(0, CYCLIC_STORY_MAX_SUBMIT_PER_CYCLE)
+  const onlyHighestExperienceOrder = isOnlyHighestExperienceOrderEnabled(options);
+  const orders = onlyHighestExperienceOrder
+    ? [getOnlyHighestExperienceOrder(status)].filter(Boolean).filter((order) => order.ready)
+    : (status.orders || [])
+      .filter((order) => order?.ready && order.orderIdx != null)
+      .slice(0, CYCLIC_STORY_MAX_SUBMIT_PER_CYCLE);
+  return orders
     .map((order) => ({
       kind: "cyclicStory",
       iface: CYCLIC_STORY_IFACES.recvOrderRwd,

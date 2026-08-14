@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import {
@@ -60,3 +63,61 @@ test("loads flower names from string and object mappings", () => {
     fs.rmSync(tmpPath, { force: true });
   }
 });
+
+test("loads the active data bundle flower names before legacy fallbacks", () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "xjskp-active-flower-names-"));
+  try {
+    const versionDir = path.join(rootDir, "runtime", "game-data", "versions", "2f3f6");
+    fs.mkdirSync(versionDir, { recursive: true });
+    fs.mkdirSync(path.join(rootDir, "runtime", "status"), { recursive: true });
+    fs.mkdirSync(path.join(rootDir, "work"), { recursive: true });
+    const configText = "{}";
+    const flowerNamesText = JSON.stringify({ 23070: "活跃名称" });
+    const compatibilityReportText = JSON.stringify({ schemaVersion: 1, dataVersion: "2f3f6", status: "compatible" });
+    fs.writeFileSync(path.join(versionDir, "g-data.2f3f6.text"), configText, "utf8");
+    fs.writeFileSync(path.join(versionDir, "flower-names.json"), flowerNamesText, "utf8");
+    fs.writeFileSync(path.join(rootDir, "work", "flower-names.json"), JSON.stringify({ 23070: "旧名称", 23071: "旧版补充" }), "utf8");
+    fs.writeFileSync(
+      path.join(versionDir, "compatibility-report.json"),
+      compatibilityReportText,
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(versionDir, "manifest.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        dataVersion: "2f3f6",
+        sourceCodeVersion: "400.0.15",
+        configFile: "g-data.2f3f6.text",
+        flowerNamesFile: "flower-names.json",
+        compatibilityReportFile: "compatibility-report.json",
+        compatibilityStatus: "compatible",
+        files: {
+          "g-data.2f3f6.text": fileEvidence(configText),
+          "flower-names.json": fileEvidence(flowerNamesText),
+          "compatibility-report.json": fileEvidence(compatibilityReportText),
+        },
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(rootDir, "runtime", "status", "game-data-active.json"),
+      JSON.stringify({ schemaVersion: 1, activeDataVersion: "2f3f6" }),
+      "utf8",
+    );
+
+    const names = loadFlowerNameMap(undefined, { rootDir });
+
+    assert.equal(names[23070], "活跃名称");
+    assert.equal(names[23071], undefined);
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+function fileEvidence(text) {
+  return {
+    bytes: Buffer.byteLength(text),
+    sha256: crypto.createHash("sha256").update(text).digest("hex"),
+  };
+}

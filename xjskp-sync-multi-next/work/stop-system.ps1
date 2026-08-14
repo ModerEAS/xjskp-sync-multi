@@ -15,7 +15,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = (Resolve-Path (Join-Path $ScriptDir "..")).Path
 $SystemDir = Join-Path $RootDir "runtime\system"
 $LockPath = Join-Path $SystemDir "server.lock.json"
-$ActiveTaskPath = Join-Path $SystemDir "active-task.json"
+$RuntimeDir = Join-Path $RootDir "runtime"
 
 function Normalize-PathText([string]$Value) {
   return $Value.Replace("/", "\").ToLowerInvariant()
@@ -35,11 +35,17 @@ function Get-ServerLock {
 
 function Stop-ByApi {
   $lock = Get-ServerLock
-  if (!$lock -or !$lock.port) {
+  if (!$lock -or [int]$lock.version -ne 2 -or !$lock.instanceId -or !$lock.port) {
     return $false
   }
   try {
-    Invoke-RestMethod -Uri "http://127.0.0.1:$($lock.port)/api/system/stop" -Method Post -ContentType "application/json" -Body "{}" -TimeoutSec 3 | Out-Null
+    $session = Invoke-RestMethod -Uri "http://127.0.0.1:$($lock.port)/api/session" -Method Get -TimeoutSec 2
+    if (!$session.token) {
+      return $false
+    }
+    $headers = @{ "x-xjskp-session-token" = [string]$session.token }
+    $body = @{ instanceId = [string]$lock.instanceId } | ConvertTo-Json -Compress
+    Invoke-RestMethod -Uri "http://127.0.0.1:$($lock.port)/api/system/stop" -Method Post -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 3 | Out-Null
     Start-Sleep -Milliseconds 700
     return $true
   }
@@ -48,25 +54,52 @@ function Stop-ByApi {
   }
 }
 
-function Stop-RelatedProcesses {
+function Stop-RelatedProcesses($Lock) {
+  if (!$Lock -or [int]$Lock.version -ne 2 -or !$Lock.instanceId -or !$Lock.pid) {
+    return 0
+  }
   $rootNeedle = Normalize-PathText([string]$RootDir)
+  $runtimeNeedle = Normalize-PathText([string]$RuntimeDir)
+  if (
+    (Normalize-PathText([string]$Lock.rootDir)) -ne $rootNeedle -or
+    (Normalize-PathText([string]$Lock.runtimeDir)) -ne $runtimeNeedle
+  ) {
+    return 0
+  }
   $allProcesses = @(Get-CimInstance Win32_Process)
   $targetIds = @{}
 
-  foreach ($proc in $allProcesses) {
-    $commandLine = Normalize-PathText([string]$proc.CommandLine)
-    if (!$commandLine.Contains($rootNeedle)) {
-      continue
+  $owner = $allProcesses | Where-Object { [int]$_.ProcessId -eq [int]$Lock.pid } | Select-Object -First 1
+  if (!$owner) {
+    return 0
+  }
+  $ownerCommandLine = Normalize-PathText([string]$owner.CommandLine)
+  if (!$ownerCommandLine.Contains($rootNeedle) -or !$ownerCommandLine.Contains("work\system\server.mjs")) {
+    return 0
+  }
+  $targetIds[[int]$owner.ProcessId] = $true
+
+  $allowedWrapperMarkers = @(
+    "start-system.cmd",
+    "work\start-system.ps1",
+    "run-auto-plant.cmd",
+    "work\run-auto-plant.ps1"
+  )
+  $parentId = [int]$owner.ParentProcessId
+  while ($parentId -gt 0) {
+    $parent = $allProcesses | Where-Object { [int]$_.ProcessId -eq $parentId } | Select-Object -First 1
+    if (!$parent) {
+      break
     }
-    $isRelated = (
-      $commandLine.Contains("work\system\server.mjs") -or
-      $commandLine.Contains("work\inspect-garden-dryrun.mjs") -or
-      $commandLine.Contains("run-auto-plant.cmd") -or
-      ($commandLine.Contains("work\run-auto-plant.ps1") -and $commandLine.Contains("-loop"))
-    )
-    if ($isRelated) {
-      $targetIds[[int]$proc.ProcessId] = $true
+    $parentCommandLine = Normalize-PathText([string]$parent.CommandLine)
+    $isVerifiedWrapper = $parentCommandLine.Contains($rootNeedle) -and @(
+      $allowedWrapperMarkers | Where-Object { $parentCommandLine.Contains($_) }
+    ).Count -gt 0
+    if (!$isVerifiedWrapper) {
+      break
     }
+    $targetIds[[int]$parent.ProcessId] = $true
+    $parentId = [int]$parent.ParentProcessId
   }
 
   $changed = $true
@@ -103,11 +136,9 @@ function Stop-RelatedProcesses {
 }
 
 Write-Host "Stopping xjskp automation console..." -ForegroundColor Cyan
+$ownerLock = Get-ServerLock
 $apiStopped = Stop-ByApi
-$fallbackStopped = Stop-RelatedProcesses
-
-Remove-Item -LiteralPath $LockPath -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath $ActiveTaskPath -Force -ErrorAction SilentlyContinue
+$fallbackStopped = if ($apiStopped) { 0 } else { Stop-RelatedProcesses $ownerLock }
 
 if ($apiStopped -or $fallbackStopped -gt 0) {
   Write-Host "Stopped. API: $apiStopped, fallback processes: $fallbackStopped" -ForegroundColor Green

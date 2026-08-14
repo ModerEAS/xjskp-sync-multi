@@ -39,7 +39,7 @@ function Get-ServerLock {
 }
 
 function Test-HealthyService($Lock) {
-  if (!$Lock -or !$Lock.pid -or !$Lock.port) {
+  if (!$Lock -or [int]$Lock.version -ne 2 -or !$Lock.instanceId -or !$Lock.pid -or !$Lock.port) {
     return $false
   }
   try {
@@ -50,7 +50,17 @@ function Test-HealthyService($Lock) {
     $health = $response.Content | ConvertFrom-Json
     $healthRoot = Normalize-PathText([string]$health.rootDir)
     $rootNeedle = Normalize-PathText([string]$RootDir)
-    return ([int]$health.pid -eq [int]$Lock.pid -and $healthRoot -eq $rootNeedle)
+    return (
+      [int]$health.version -eq 2 -and
+      [string]$health.instanceId -eq [string]$Lock.instanceId -and
+      [int]$health.pid -eq [int]$Lock.pid -and
+      [int]$health.port -eq [int]$Lock.port -and
+      [string]$health.canonicalRuntimeDir -eq [string]$Lock.canonicalRuntimeDir -and
+      [string]$health.guardName -eq [string]$Lock.guardName -and
+      [string]$health.lifecycle -eq "ready" -and
+      [string]$Lock.lifecycle -eq "ready" -and
+      $healthRoot -eq $rootNeedle
+    )
   }
   catch {
     return $false
@@ -107,10 +117,6 @@ if (Test-HealthyService $existingLock) {
   Write-Host "Existing xjskp automation console is healthy: http://127.0.0.1:$($existingLock.port)/" -ForegroundColor Green
   Open-Console ([int]$existingLock.port)
   exit 0
-}
-
-if ($existingLock -and (Test-Path -LiteralPath $LockPath)) {
-  Remove-Item -LiteralPath $LockPath -Force
 }
 
 New-Item -ItemType Directory -Force -Path $SystemRuntimeDir | Out-Null

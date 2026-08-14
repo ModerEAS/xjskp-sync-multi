@@ -10,6 +10,7 @@ const SLOT_COUNT = 3;
 const CARD_STATES = ["pending", "idle", "blocked"];
 const SLOT_STATES = ["ready", "cooling", "shortage", "unknown"];
 const FIXED_RULE = "规则：仅阶段2；冷却结束且库存充足时提交；每轮最多3单，不刷新/付费";
+const HIGHEST_EXPERIENCE_RULE = "最高经验模式：锁定当前3单；任一单冷却时整轮等待，三单均结束后只提交经验最高的一单；缺库存不降级";
 
 export function buildCyclicStoryView(row, fallbackCyclicStory, options) {
   const story = row?.cyclicStory || fallbackCyclicStory || {};
@@ -21,7 +22,13 @@ export function buildCyclicStoryView(row, fallbackCyclicStory, options) {
   const phaseStatus = phaseOpen
     ? row?.status || story.reasonText || phaseView.statusText
     : phaseView.statusText;
-  const autoSubmitEnabled = story.autoSubmitEnabled ?? options?.autoSubmitEnabled ?? false;
+  const autoSubmitEnabled = options?.autoSubmitEnabled
+    ?? story.autoSubmitEnabled
+    ?? false;
+  const onlyHighestExperienceEnabled = options?.onlyHighestExperienceEnabled
+    ?? story.onlyHighestExperienceEnabled
+    ?? story.onlyHighestExperienceOrder
+    ?? false;
   return {
     cardState,
     pendingCount: displayValue(pending, "0"),
@@ -39,6 +46,9 @@ export function buildCyclicStoryView(row, fallbackCyclicStory, options) {
     )),
     autoSubmitEnabled: Boolean(autoSubmitEnabled),
     enabledText: autoSubmitEnabled ? "开启" : "关闭",
+    onlyHighestExperienceEnabled: Boolean(onlyHighestExperienceEnabled),
+    onlyHighestExperienceEnabledText: onlyHighestExperienceEnabled ? "开启" : "关闭",
+    onlyHighestExperienceDisabled: !options?.hasProfile || !autoSubmitEnabled,
     disabled: !options?.hasProfile,
   };
 }
@@ -64,6 +74,20 @@ export function createCyclicStoryRenderer(document, layoutClass = "queue-layout-
       setBooleanPropertyIfChanged(nodes.autoSubmitInput, "checked", view.autoSubmitEnabled);
       setBooleanPropertyIfChanged(nodes.autoSubmitInput, "disabled", view.disabled);
       setTextIfChanged(nodes.autoSubmitEnabledText, view.enabledText);
+      setBooleanPropertyIfChanged(
+        nodes.onlyHighestExperienceInput,
+        "checked",
+        view.onlyHighestExperienceEnabled,
+      );
+      setBooleanPropertyIfChanged(
+        nodes.onlyHighestExperienceInput,
+        "disabled",
+        view.onlyHighestExperienceDisabled,
+      );
+      setTextIfChanged(
+        nodes.onlyHighestExperienceEnabledText,
+        view.onlyHighestExperienceEnabledText,
+      );
       for (let index = 0; index < SLOT_COUNT; index += 1) {
         patchSlot(nodes.slots[index], view.slots[index]);
       }
@@ -103,9 +127,45 @@ function createCardNodes(document, root) {
     createText(document, "span", "自动提交莳花纪闻订单"),
     autoSubmitEnabledText,
   );
+  const onlyHighestExperienceControl = createElement(document, "label", [
+    "queue-switch",
+    "cyclic-story-highest-experience-switch",
+  ]);
+  setAttributeIfChanged(
+    onlyHighestExperienceControl,
+    "for",
+    "cyclicStoryOnlyHighestExperienceToggle",
+  );
+  const onlyHighestExperienceInput = createElement(document, "input");
+  setAttributeIfChanged(onlyHighestExperienceInput, "type", "checkbox");
+  setAttributeIfChanged(
+    onlyHighestExperienceInput,
+    "id",
+    "cyclicStoryOnlyHighestExperienceToggle",
+  );
+  const onlyHighestExperienceText = createElement(document, "span");
+  const onlyHighestExperienceDescription = createText(
+    document,
+    "small",
+    "任一当前订单冷却时整轮等待；最高经验单缺库存不降级",
+  );
+  const onlyHighestExperienceEnabledText = createField(
+    document,
+    "b",
+    "only-highest-experience-enabled",
+  );
+  onlyHighestExperienceText.append(
+    createText(document, "strong", "只做最高经验订单"),
+    onlyHighestExperienceDescription,
+  );
+  onlyHighestExperienceControl.append(
+    onlyHighestExperienceInput,
+    onlyHighestExperienceText,
+    onlyHighestExperienceEnabledText,
+  );
   const rule = createElement(document, "p", ["queue-note"]);
-  setTextIfChanged(rule, FIXED_RULE);
-  root.append(stats, autoSubmitControl, phaseStatus, grid, rule);
+  setTextIfChanged(rule, `${FIXED_RULE}；${HIGHEST_EXPERIENCE_RULE}`);
+  root.append(stats, autoSubmitControl, onlyHighestExperienceControl, phaseStatus, grid, rule);
   return {
     pending,
     phase,
@@ -118,6 +178,9 @@ function createCardNodes(document, root) {
     phaseStatus,
     autoSubmitInput,
     autoSubmitEnabledText,
+    onlyHighestExperienceInput,
+    onlyHighestExperienceDescription,
+    onlyHighestExperienceEnabledText,
     slots,
   };
 }

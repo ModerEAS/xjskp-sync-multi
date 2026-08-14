@@ -15,6 +15,11 @@ export function buildProfileStatusSummary({
   const summary = garden?.summary || {};
   const automationStopped = summary.automationStopped || null;
   const experienceGuard = summary.experienceGuard || garden?.experienceGuard || null;
+  const moduleHealth = garden?.moduleHealth || summary.moduleHealth || {
+    status: "healthy",
+    unhealthyCount: 0,
+    modules: {},
+  };
   const queueRows = garden?.automationQueue?.rows || [];
   const ok = Boolean(garden);
   const loginState = automationStopped?.reason === "session-expired"
@@ -52,6 +57,8 @@ export function buildProfileStatusSummary({
     experienceGuard,
     risk: {
       cycleErrorCount: summary.cycleErrorCount ?? 0,
+      moduleHealth,
+      hasAutomationRisk: (summary.cycleErrorCount ?? 0) > 0 || (moduleHealth.unhealthyCount ?? 0) > 0,
       loopError: summary.loopError || null,
       automationStopped,
       experienceGuardBlocked: experienceGuard?.blocked === true,

@@ -1,8 +1,7 @@
 import {
-  beginProfileSettingsUpdate,
   getTeamOrderProtectionView,
-  rollbackProfileSettingsUpdate,
 } from "./profile-settings-state.js";
+import { createProfileSettingsClient } from "./profile-settings-client.js";
 import {
   TEAM_ORDER_VISIBLE_DAY_COUNT,
   computeTeamOrderGuardExp,
@@ -19,6 +18,7 @@ import {
 import { createKeyedCollectionsRenderer } from "./keyed-collections-view.js";
 import { buildCyclicStoryView } from "./cyclic-story-view.js";
 import { createQueueDashboardRenderer } from "./queue-dashboard-view.js";
+import { buildSpecialOrderCategoryView } from "./special-order-view.js";
 import { createQueueCollectionsRenderer } from "./queue-collections-view.js";
 import { createTeamOrderArchiveRenderer } from "./team-order-archive-view.js";
 import { createUpperDashboardRenderer } from "./upper-dashboard-view.js";
@@ -26,6 +26,11 @@ import {
   formatAllowedHostsInput,
   parseAllowedHostsInput,
 } from "./allowed-hosts-view.js";
+import {
+  buildGameVersionView,
+  formatGameDataSyncFailure,
+  formatGameDataSyncSuccess,
+} from "./game-version-view.js";
 
 const QUEUE_MODULE_GROUPS = {
   common: [
@@ -52,14 +57,6 @@ const QUEUE_MODULE_GROUPS = {
 
 const QUEUE_TAB_KEYS = new Set(["common", "secondary", "activities", "team-orders"]);
 
-const FLOWER_RACK_TARGET_OPTIONS = [
-  { artId: null, label: "不自动上架", description: "只收取到期金币" },
-  { artId: 305101, label: "藤韵花篮 (305101)", description: "棉花小熊 + 轮生冬青 + 粉红木槿花" },
-  { artId: 301722, label: "丹青瓷瓶 (301722)", description: "轻紫大花葱 + 蓝叶苏铁 + 粉鹤芋" },
-  { artId: 302003, label: "幽木流芳 (302003)", description: "星河映蕊 + 粉樱月见草 + 金白德鸢" },
-  { artId: 302009, label: "幽木流芳 (302009)", description: "星河映蕊 + 蜜合月见草 + 金白德鸢" },
-];
-
 const MATERIAL_SHOP_REFRESH_MAX_COST_OPTIONS = [0, 1, 2, 4, 8, 12, 16];
 const GAME_VERSION_COPY = {
   unknown: "尚未检查官方版本",
@@ -82,6 +79,9 @@ const state = {
   runtime: null,
   migration: null,
   status: null,
+  statusEtag: null,
+  experienceGuardControl: null,
+  experienceGuardControlLoadError: null,
   gardenData: null,
   orderData: null,
   logs: [],
@@ -92,12 +92,16 @@ const state = {
     total: 0,
   },
   teamOrderLoading: false,
+  teamOrderLoadedProfileId: null,
+  teamOrderLoadingProfileId: null,
   teamOrderLoadError: null,
   statusLoadError: null,
   validationError: null,
   pendingAction: null,
   gameVersion: null,
   versionCheckPending: false,
+  gameDataSyncPending: false,
+  gameDataSyncFeedback: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -106,8 +110,10 @@ const keyedCollections = createKeyedCollectionsRenderer($, {
   onProfileSelect: selectProfileFromCard,
 });
 const queueDashboard = createQueueDashboardRenderer($, {
-  flowerRackOptions: FLOWER_RACK_TARGET_OPTIONS,
   materialShopCostOptions: MATERIAL_SHOP_REFRESH_MAX_COST_OPTIONS,
+  onExperienceGuardRearm: () => {
+    guarded(rearmCurrentExperienceGuard).catch(() => {});
+  },
 });
 const queueCollections = createQueueCollectionsRenderer($);
 const teamOrderArchive = createTeamOrderArchiveRenderer($);
@@ -120,9 +126,8 @@ let refreshInFlight = null;
 let refreshGeneration = 0;
 let gameVersionStateGeneration = 0;
 let localSessionToken = null;
-let experienceGuardSettingsPendingProfileId = null;
-let teamOrderGuardSettingsPendingProfileId = null;
 let lastQueueProfileId = null;
+const experienceGuardRearmFlights = new Set();
 const queueControlDrafts = new Map();
 const QUEUE_VALUE_CONTROL_IDS = new Set([
   "experienceGuardThresholdInput",
@@ -132,6 +137,29 @@ const QUEUE_VALUE_CONTROL_IDS = new Set([
   "materialShopRefreshMaxCostSelect",
   "teamOrderGuardMultiplierInput",
 ]);
+const PROFILE_SETTINGS_CONTROL_IDS = Object.freeze({
+  autoReceiveWaterwheelBuckets: "waterwheelBucketReceiveToggle",
+  skipWaterwheelVideoBuckets: "waterwheelVideoBucketSkipToggle",
+  experienceGuardThresholdPercent: "experienceGuardThresholdInput",
+  autoSubmitOrdinaryResidentOrdersForLevelUp: "ordinaryAutoSubmitToggle",
+  autoSubmitCyclicStoryOrders: "cyclicStoryAutoSubmitToggle",
+  cyclicStoryOnlyHighestExperienceOrder: "cyclicStoryOnlyHighestExperienceToggle",
+  teamOrderTriggerProtectionEnabled: "teamOrderProtectionToggle",
+  teamOrderPaidRenewProtectionEnabled: "teamOrderPaidRenewProtectionToggle",
+  flowerRackTargetArtId: "flowerRackTargetSelect",
+  pearlHireItemReserveCount: "pearlHireItemReserveInput",
+  materialShopMidnightRefreshEnabled: "materialShopMidnightRefreshToggle",
+  materialShopRefreshWindowStart: "materialShopRefreshWindowStartInput",
+  materialShopRefreshMaxCostYuanbao: "materialShopRefreshMaxCostSelect",
+  teamOrderGuardMultiplier: "teamOrderGuardMultiplierInput",
+});
+const profileSettingsClient = createProfileSettingsClient({
+  sendMutation: sendProfileSettingsMutation,
+  sendReconcile: sendProfileSettingsReconcile,
+  refreshSession: () => getLocalSessionToken(true),
+  onChange: handleProfileSettingsChange,
+  onNotice: handleProfileSettingsNotice,
+});
 
 on("refreshButton", "click", () => guardedRefreshAll());
 on("remoteAccessButton", "click", toggleRemoteAccessPanel);
@@ -148,9 +176,13 @@ on("stopButton", "click", () => guarded(() => runProfileAction("stop")));
 on("onceButton", "click", () => guarded(() => runProfileAction("once")));
 on("ordersButton", "click", () => guarded(() => runProfileAction("orders")));
 on("checkGameVersionButton", "click", () => guarded(checkGameVersion));
+on("syncGameDataButton", "click", () => guarded(syncGameData));
 on("closeSystemButton", "click", () => guarded(closeSystem));
 on("stopLegacyButton", "click", () => guarded(stopLegacy));
 on("takeoverButton", "click", () => guarded(takeoverLegacy));
+on("settingsReconcileButton", "click", () => guarded(reconcileCurrentProfileSettings));
+on("settingsAdoptCurrentButton", "click", () => guarded(() => resolveCurrentSettingsConflict("adopt-current")));
+on("settingsReapplyButton", "click", () => guarded(() => resolveCurrentSettingsConflict("reapply")));
 
 document.querySelectorAll("[data-queue-tab]").forEach((button) => {
   button.addEventListener("click", () => {
@@ -158,7 +190,10 @@ document.querySelectorAll("[data-queue-tab]").forEach((button) => {
     if (state.queueTab === nextTab) return;
     state.queueTab = nextTab;
     renderQueue();
-    if (nextTab === "team-orders") renderTeamOrders();
+    if (nextTab === "team-orders") {
+      renderTeamOrders();
+      guarded(loadCurrentProfileTeamOrders, { silent: true }).catch(() => {});
+    }
   });
 });
 
@@ -182,10 +217,6 @@ document.addEventListener("change", (event) => {
       renderQueue({ forceControlIds: [event.target.id] });
       return;
     }
-    if (experienceGuardSettingsPendingProfileId === profile.id) {
-      renderQueue({ forceControlIds: [event.target.id] });
-      return;
-    }
     if (experienceGuardThresholdPercent === null) {
       event.target.value = formatExperienceGuardThresholdPercent(
         profile.settings?.experienceGuardThresholdPercent,
@@ -194,26 +225,13 @@ document.addEventListener("change", (event) => {
       renderQueue({ forceControlIds: [event.target.id] });
       return;
     }
-    const profileId = profile.id;
     event.target.value = formatExperienceGuardThresholdPercent(
       experienceGuardThresholdPercent,
     );
-    experienceGuardSettingsPendingProfileId = profileId;
-    event.target.disabled = true;
-    event.target.setAttribute("aria-busy", "true");
-    guarded(async () => {
-      try {
-        await updateProfileSettings(
-          { experienceGuardThresholdPercent },
-          { successMessage: `经验保护百分比已更新为 ${formatExperienceGuardThresholdPercent(experienceGuardThresholdPercent)}%。` },
-        );
-      } finally {
-        if (experienceGuardSettingsPendingProfileId === profileId) {
-          experienceGuardSettingsPendingProfileId = null;
-        }
-        renderQueue({ forceControlIds: [event.target.id] });
-      }
-    });
+    guarded(() => updateProfileSettings(
+      { experienceGuardThresholdPercent },
+      { successMessage: `经验保护百分比已更新为 ${formatExperienceGuardThresholdPercent(experienceGuardThresholdPercent)}%。` },
+    ));
     return;
   }
   if (event.target?.id === "teamOrderGuardMultiplierInput") {
@@ -227,10 +245,6 @@ document.addEventListener("change", (event) => {
       renderQueue({ forceControlIds: [event.target.id] });
       return;
     }
-    if (teamOrderGuardSettingsPendingProfileId === profile.id) {
-      renderQueue({ forceControlIds: [event.target.id] });
-      return;
-    }
     if (teamOrderGuardMultiplier === null) {
       event.target.value = formatTeamOrderGuardMultiplier(
         profile.settings?.teamOrderGuardMultiplier,
@@ -239,35 +253,45 @@ document.addEventListener("change", (event) => {
       renderQueue({ forceControlIds: [event.target.id] });
       return;
     }
-    const profileId = profile.id;
     event.target.value = formatTeamOrderGuardMultiplier(
       teamOrderGuardMultiplier,
     );
-    teamOrderGuardSettingsPendingProfileId = profileId;
-    event.target.disabled = true;
-    event.target.setAttribute("aria-busy", "true");
-    guarded(async () => {
-      try {
-        await updateProfileSettings(
-          { teamOrderGuardMultiplier },
-          { successMessage: `团队订单守卫倍数已更新为 ${formatTeamOrderGuardMultiplier(teamOrderGuardMultiplier)}。` },
-        );
-      } finally {
-        if (teamOrderGuardSettingsPendingProfileId === profileId) {
-          teamOrderGuardSettingsPendingProfileId = null;
-        }
-        renderQueue({ forceControlIds: [event.target.id] });
-      }
-    });
+    guarded(() => updateProfileSettings(
+      { teamOrderGuardMultiplier },
+      { successMessage: `团队订单守卫倍数已更新为 ${formatTeamOrderGuardMultiplier(teamOrderGuardMultiplier)}。` },
+    ));
+    return;
+  }
+  if (event.target?.id === "waterwheelBucketReceiveToggle") {
+    guarded(() => updateProfileSettings(
+      { autoReceiveWaterwheelBuckets: event.target.checked },
+      {
+        successMessage: event.target.checked
+          ? "领取水车水桶已开启，下一轮自动化循环生效。"
+          : "领取水车水桶已关闭，水车状态仍会继续刷新。",
+      },
+    ));
+    return;
+  }
+  if (event.target?.id === "waterwheelVideoBucketSkipToggle") {
+    guarded(() => updateProfileSettings(
+      { skipWaterwheelVideoBuckets: event.target.checked },
+      {
+        successMessage: event.target.checked
+          ? "跳过视频桶已开启，下一轮可免看视频领取当前桶基础水滴。"
+          : "跳过视频桶已关闭，遇到视频桶时将保留不领取。",
+      },
+    ));
     return;
   }
   if (event.target?.id === "materialShopMidnightRefreshToggle") {
     const materialShopMidnightRefreshEnabled = event.target.checked;
     const maxCostYuanbao = currentProfile()?.settings?.materialShopRefreshMaxCostYuanbao ?? 4;
     const maxSpendYuanbao = getMaterialShopRefreshMaxSpend(maxCostYuanbao);
+    const confirmationMessage = `开启材料商城午夜前主动刷新？每天先用免费次数，再执行单次价格不超过 ${maxCostYuanbao} 元宝的刷新（包含所选值）；当前公式下最多累计消费 ${maxSpendYuanbao} 元宝。`;
     if (
       materialShopMidnightRefreshEnabled
-      && !confirm(`开启材料商城午夜前主动刷新？每天先用免费次数，再执行单次价格不超过 ${maxCostYuanbao} 元宝的刷新（包含所选值）；当前公式下最多累计消费 ${maxSpendYuanbao} 元宝。`)
+      && !confirm(confirmationMessage)
     ) {
       event.target.checked = false;
       return;
@@ -278,6 +302,9 @@ document.addEventListener("change", (event) => {
         successMessage: materialShopMidnightRefreshEnabled
           ? "材料商城午夜前主动刷新已开启，下一轮在指定窗口生效。"
           : "材料商城午夜前主动刷新已关闭。",
+        reconfirm: materialShopMidnightRefreshEnabled
+          ? () => confirm(confirmationMessage)
+          : () => true,
       },
     ));
     return;
@@ -306,25 +333,32 @@ document.addEventListener("change", (event) => {
     }
     const previous = currentProfile()?.settings?.materialShopRefreshMaxCostYuanbao ?? 4;
     const maxSpendYuanbao = getMaterialShopRefreshMaxSpend(materialShopRefreshMaxCostYuanbao);
+    const confirmationMessage = `提高元宝刷新上限？单次价格等于 ${materialShopRefreshMaxCostYuanbao} 元宝时也会执行；当前公式下最多累计消费 ${maxSpendYuanbao} 元宝。`;
     if (
       materialShopRefreshMaxCostYuanbao > previous
-      && !confirm(`提高元宝刷新上限？单次价格等于 ${materialShopRefreshMaxCostYuanbao} 元宝时也会执行；当前公式下最多累计消费 ${maxSpendYuanbao} 元宝。`)
+      && !confirm(confirmationMessage)
     ) {
       renderQueue({ forceControlIds: [event.target.id] });
       return;
     }
     guarded(() => updateProfileSettings(
       { materialShopRefreshMaxCostYuanbao },
-      { successMessage: `材料商城元宝刷新上限已更新为单次 ≤ ${materialShopRefreshMaxCostYuanbao}，包含所选值；最多累计 ${maxSpendYuanbao} 元宝。` },
+      {
+        successMessage: `材料商城元宝刷新上限已更新为单次 ≤ ${materialShopRefreshMaxCostYuanbao}，包含所选值；最多累计 ${maxSpendYuanbao} 元宝。`,
+        reconfirm: materialShopRefreshMaxCostYuanbao > previous
+          ? () => confirm(confirmationMessage)
+          : () => true,
+      },
     ));
     return;
   }
   if (event.target?.id === "teamOrderProtectionToggle") {
     const teamOrderTriggerReleaseEnabled = event.target.checked;
     const teamOrderTriggerProtectionEnabled = !teamOrderTriggerReleaseEnabled;
+    const confirmationMessage = "开启 49/99 组团触发放行？只有双倍金币剩余超过3分钟时才会跨过 49/99 并触发免费组团；否则仍强制保护。是否付费续开由右侧的元宝续次数放行独立控制。";
     if (
       teamOrderTriggerReleaseEnabled
-      && !confirm("开启 49/99 组团触发放行？只有双倍金币剩余超过3分钟时才会跨过 49/99 并触发免费组团；否则仍强制保护。是否付费续开由右侧的元宝续次数放行独立控制。")
+      && !confirm(confirmationMessage)
     ) {
       event.target.checked = false;
       return;
@@ -335,6 +369,9 @@ document.addEventListener("change", (event) => {
         successMessage: teamOrderTriggerReleaseEnabled
           ? "49/99 组团触发放行已开启；双倍金币超过3分钟门禁仍强制生效。"
           : "49/99 组团触发放行已关闭，下一次提交决策生效。",
+        reconfirm: teamOrderTriggerReleaseEnabled
+          ? () => confirm(confirmationMessage)
+          : () => true,
       },
     ));
     return;
@@ -342,9 +379,10 @@ document.addEventListener("change", (event) => {
   if (event.target?.id === "teamOrderPaidRenewProtectionToggle") {
     const teamOrderPaidRenewReleaseEnabled = event.target.checked;
     const teamOrderPaidRenewProtectionEnabled = !teamOrderPaidRenewReleaseEnabled;
+    const confirmationMessage = "开启元宝续次数放行？这是按自然触发持续生效的付费授权；当前每次最多消费 60 元宝续开 1 次。每天可能在第 50/100 单触发两次，若都有续开机会，当日最多可能消费 120 元宝。";
     if (
       teamOrderPaidRenewReleaseEnabled
-      && !confirm("开启元宝续次数放行？这是按自然触发持续生效的付费授权；当前每次最多消费 60 元宝续开 1 次。每天可能在第 50/100 单触发两次，若都有续开机会，当日最多可能消费 120 元宝。")
+      && !confirm(confirmationMessage)
     ) {
       event.target.checked = false;
       return;
@@ -355,6 +393,9 @@ document.addEventListener("change", (event) => {
         successMessage: teamOrderPaidRenewReleaseEnabled
           ? "元宝续次数放行已开启；下一次符合条件的自然触发将最多消费 60 元宝续开 1 次。"
           : "元宝续次数放行已关闭，不会自动消费元宝续次数。",
+        reconfirm: teamOrderPaidRenewReleaseEnabled
+          ? () => confirm(confirmationMessage)
+          : () => true,
       },
     ));
     return;
@@ -370,6 +411,17 @@ document.addEventListener("change", (event) => {
         successMessage: event.target.checked
           ? "自动提交莳花纪闻订单已开启。"
           : "自动提交莳花纪闻订单已关闭。",
+      },
+    ));
+    return;
+  }
+  if (event.target?.id === "cyclicStoryOnlyHighestExperienceToggle") {
+    guarded(() => updateProfileSettings(
+      { cyclicStoryOnlyHighestExperienceOrder: event.target.checked },
+      {
+        successMessage: event.target.checked
+          ? "莳花纪闻已切换为只做最高经验订单；任一当前订单冷却时整轮等待，最高经验单缺库存也不会降级。"
+          : "莳花纪闻最高经验订单模式已关闭，恢复按当前订单顺序最多提交三单。",
       },
     ));
     return;
@@ -399,9 +451,10 @@ document.addEventListener("change", (event) => {
   }
 });
 
+await initializeProfileSettingsProtocol();
 await guardedRefreshAll();
 guarded(loadSystemSettings, { silent: true }).catch(() => {});
-setInterval(() => guardedRefreshAll({ silent: true }).catch(() => {}), 5000);
+setInterval(() => guardedRefreshLive({ silent: true }).catch(() => {}), 5000);
 
 function toggleRemoteAccessPanel() {
   const panel = $("remoteAccessPanel");
@@ -437,6 +490,15 @@ function guardedRefreshAll(options = {}) {
   return refreshInFlight;
 }
 
+function guardedRefreshLive(options = {}) {
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = guarded(refreshLive, options)
+    .finally(() => {
+      refreshInFlight = null;
+    });
+  return refreshInFlight;
+}
+
 async function refreshAll() {
   const generation = beginRefreshGeneration();
   const gameVersionGeneration = gameVersionStateGeneration;
@@ -449,20 +511,12 @@ async function refreshAll() {
       () => ({ ok: false }),
     ),
   ]);
-  const profiles = sortProfiles(profilesData.profiles || []);
+  const profiles = sortProfiles(profileSettingsClient.applyProfilesResponse(profilesData));
   const selectedProfileId = chooseProfileId(profiles, state.selectedProfileId);
+  const selectedProfileChanged = selectedProfileId !== state.selectedProfileId;
   const profileStatus = selectedProfileId
     ? await fetchProfileStatus(selectedProfileId)
-    : {
-      status: null,
-      gardenData: null,
-      orderData: null,
-      logs: [],
-      teamOrders: emptyTeamOrderPage(),
-      teamOrderLoading: false,
-      teamOrderLoadError: null,
-      statusLoadError: null,
-    };
+    : emptySelectedProfileView();
   const gameVersion = gameVersionResult.ok
     ? gameVersionResult.value
     : {
@@ -479,6 +533,7 @@ async function refreshAll() {
     selectedProfileId,
     migration,
     gameVersion,
+    ...(selectedProfileChanged ? emptySelectedProfileView() : {}),
     ...profileStatus,
   };
   if (!isCurrentRefreshGeneration(generation)) return false;
@@ -487,6 +542,35 @@ async function refreshAll() {
   }
   Object.assign(state, snapshot);
   renderAll();
+  if (state.queueTab === "team-orders") {
+    guarded(loadCurrentProfileTeamOrders, { silent: true }).catch(() => {});
+  }
+  profileSettingsClient.pumpDue(profiles.map((profile) => profile.id)).catch(() => {});
+  return true;
+}
+
+async function refreshLive() {
+  const generation = beginRefreshGeneration();
+  const profileId = state.selectedProfileId;
+  const [runtime, profileStatus] = await Promise.all([
+    api("/api/runtime"),
+    profileId
+      ? fetchProfileStatus(profileId, {
+          etag: state.statusEtag,
+          loadExperienceGuard: state.experienceGuardControl == null,
+        })
+      : Promise.resolve({ notModified: true }),
+  ]);
+  if (!isCurrentRefreshGeneration(generation) || state.selectedProfileId !== profileId) return false;
+  state.runtime = runtime;
+  if (profileStatus.notModified) {
+    renderRuntime();
+    renderProfiles();
+    renderTask();
+    return true;
+  }
+  Object.assign(state, profileStatus);
+  renderAll();
   return true;
 }
 
@@ -494,31 +578,55 @@ async function loadProfileStatus(profileId, generation = beginRefreshGeneration(
   const profileStatus = await fetchProfileStatus(profileId);
   if (!isCurrentRefreshGeneration(generation) || state.selectedProfileId !== profileId) return false;
   Object.assign(state, profileStatus);
+  if (state.queueTab === "team-orders") {
+    guarded(loadCurrentProfileTeamOrders, { silent: true }).catch(() => {});
+  }
   return true;
 }
 
-async function fetchProfileStatus(profileId) {
+async function fetchProfileStatus(profileId, options = {}) {
   const encodedProfileId = encodeURIComponent(profileId);
-  const [statusResult, teamOrderResult] = await Promise.allSettled([
-    api(`/api/profiles/${encodedProfileId}/status`),
-    fetchRecentTeamOrders(encodedProfileId),
-  ]);
-  const status = statusResult.status === "fulfilled" ? statusResult.value : {};
-  const teamOrders = teamOrderResult.status === "fulfilled"
-    ? teamOrderResult.value
-    : emptyTeamOrderPage();
+  let statusResponse;
+  try {
+    statusResponse = await api(`/api/profiles/${encodedProfileId}/status`, {
+      headers: options.etag ? { "if-none-match": options.etag } : {},
+      allowNotModified: true,
+      withResponseMetadata: true,
+    });
+  } catch (error) {
+    return {
+      notModified: false,
+      statusEtag: options.etag || null,
+      statusLoadError: errorMessage(error),
+    };
+  }
+  if (statusResponse.notModified) {
+    return {
+      notModified: true,
+      statusEtag: statusResponse.etag || options.etag || null,
+    };
+  }
+  const status = statusResponse.data || {};
+  const needsExperienceGuardControl = status.summary?.risk?.experienceGuardBlocked === true;
+  const experienceGuardResult = needsExperienceGuardControl && options.loadExperienceGuard !== false
+    ? await api(`/api/profiles/${encodedProfileId}/experience-guard`).then(
+        (value) => ({ ok: true, value }),
+        (error) => ({ ok: false, error }),
+      )
+    : null;
   return {
+    notModified: false,
     status: status.summary || null,
-    gardenData: status.gardenStatus?.data || null,
-    orderData: status.orderStatus?.data || null,
-    logs: status.logs || status.summary?.logs || [],
-    teamOrders,
-    teamOrderLoading: false,
-    teamOrderLoadError: teamOrderResult.status === "rejected"
-      ? errorMessage(teamOrderResult.reason)
+    statusEtag: statusResponse.etag || null,
+    gardenData: status.projection?.garden || null,
+    orderData: status.projection?.order || null,
+    logs: [],
+    statusLoadError: null,
+    experienceGuardControl: needsExperienceGuardControl
+      ? (experienceGuardResult?.ok ? experienceGuardResult.value : state.experienceGuardControl)
       : null,
-    statusLoadError: statusResult.status === "rejected"
-      ? errorMessage(statusResult.reason)
+    experienceGuardControlLoadError: experienceGuardResult && !experienceGuardResult.ok
+      ? errorMessage(experienceGuardResult.error)
       : null,
   };
 }
@@ -555,6 +663,35 @@ async function fetchRecentTeamOrders(encodedProfileId, now = new Date()) {
     total,
     summary,
   };
+}
+
+async function loadCurrentProfileTeamOrders() {
+  const profileId = state.selectedProfileId;
+  if (!profileId) return false;
+  if (state.teamOrderLoadedProfileId === profileId) return true;
+  if (state.teamOrderLoadingProfileId === profileId) return false;
+  state.teamOrderLoading = true;
+  state.teamOrderLoadingProfileId = profileId;
+  state.teamOrderLoadError = null;
+  renderTeamOrders();
+  try {
+    const teamOrders = await fetchRecentTeamOrders(encodeURIComponent(profileId));
+    if (state.selectedProfileId !== profileId) return false;
+    state.teamOrders = teamOrders;
+    state.teamOrderLoadedProfileId = profileId;
+    return true;
+  } catch (error) {
+    if (state.selectedProfileId === profileId) {
+      state.teamOrderLoadError = errorMessage(error);
+    }
+    throw error;
+  } finally {
+    if (state.teamOrderLoadingProfileId === profileId) {
+      state.teamOrderLoading = false;
+      state.teamOrderLoadingProfileId = null;
+      if (state.selectedProfileId === profileId) renderTeamOrders();
+    }
+  }
 }
 
 function beginRefreshGeneration() {
@@ -643,7 +780,7 @@ async function resetCredentials() {
     showToast("请先选择账号。");
     return;
   }
-  if (!confirm(`确认重置 ${profile.label} 的凭据？账号卡会保留，启动前需要重新导入。`)) return;
+  if (!confirm(`请先停止 ${profile.label} 并等待状态收敛。确认重置凭据？账号卡和设置会保留，启动前需要重新导入。`)) return;
   await api(`/api/profiles/${encodeURIComponent(profile.id)}/reset`, { method: "POST", body: {} });
   state.validationError = null;
   await refreshAfterAction();
@@ -676,6 +813,88 @@ async function runProfileAction(action) {
   } finally {
     clearPendingAction(action, actionProfileId);
   }
+}
+
+async function rearmCurrentExperienceGuard() {
+  const profile = currentProfile();
+  if (!profile) {
+    showToast("请先选择账号。");
+    return;
+  }
+  const actionProfileId = profile.id;
+  const actionProfileLabel = profile.label || actionProfileId;
+  if (experienceGuardRearmFlights.has(actionProfileId)) return;
+  experienceGuardRearmFlights.add(actionProfileId);
+  renderQueue();
+
+  try {
+    const encodedProfileId = encodeURIComponent(actionProfileId);
+    const guardControl = await api(`/api/profiles/${encodedProfileId}/experience-guard`);
+    if (state.selectedProfileId !== actionProfileId) {
+      showToast(`已切换账号，未对 ${actionProfileLabel} 执行重新布防。`);
+      return;
+    }
+    if (guardControl?.pendingRearm) {
+      state.experienceGuardControl = guardControl;
+      renderQueue();
+      showToast("重新布防已提交，等待实时等级确认。");
+      return;
+    }
+
+    const guardState = guardControl?.state || null;
+    if (!Number.isInteger(guardState?.stateRevision)) {
+      throw new Error("经验保护状态缺少有效 revision，请刷新后重试。");
+    }
+    if (!isExperienceGuardRearmRecoverable(guardState)) {
+      throw new Error("当前经验保护状态不能通过重新布防恢复，请先查看异常原因。");
+    }
+
+    const level = guardState.lastAuthoritativeLevel ?? guardState.ceilingLevel ?? "未知";
+    const confirmed = confirm(
+      `确认重新布防账号“${actionProfileLabel}”吗？\n\n`
+      + `系统将在下一次实时权威读取后，以当时等级（当前记录：${level}）作为新的等级上限。\n`
+      + "停止或重启任务不会解除该锁；本操作不会自动启动或停止账号。",
+    );
+    if (!confirmed || state.selectedProfileId !== actionProfileId) return;
+
+    const result = await api(`/api/profiles/${encodedProfileId}/experience-guard`, {
+      method: "POST",
+      body: {
+        confirm: true,
+        expectedStateRevision: guardState.stateRevision,
+      },
+    });
+    if (state.selectedProfileId === actionProfileId) {
+      state.experienceGuardControl = {
+        profileId: actionProfileId,
+        state: guardState,
+        pendingRearm: result?.request || { requestId: "pending" },
+      };
+      renderQueue();
+    }
+    const refreshOk = await refreshAfterAction();
+    showToast(refreshOk
+      ? `账号“${actionProfileLabel}”重新布防已提交，等待实时等级确认。`
+      : `账号“${actionProfileLabel}”重新布防已提交，但状态刷新失败，请稍后刷新。`);
+    return result;
+  } catch (error) {
+    if (error?.status === 409) {
+      await refreshAfterFailedAction();
+      throw new Error("经验保护状态已更新，请查看最新状态后重新确认；系统没有自动重试。");
+    }
+    throw error;
+  } finally {
+    experienceGuardRearmFlights.delete(actionProfileId);
+    renderQueue();
+  }
+}
+
+function isExperienceGuardRearmRecoverable(guardState) {
+  if (!guardState) return false;
+  if (guardState.invalid === true) {
+    return guardState.invalidReason === "experience-guard-settlement-unresolved";
+  }
+  return guardState.breached === true;
 }
 
 async function refreshAfterFailedAction() {
@@ -791,37 +1010,108 @@ async function updateProfileSettings(nextSettings, options = {}) {
   }
   const profileId = profile.id;
   const changedControlIds = getControlIdsForSettings(nextSettings);
-  beginRefreshGeneration();
-  const transaction = beginProfileSettingsUpdate(profile, nextSettings);
-  renderQueue();
   try {
-    const data = await api(`/api/profiles/${encodeURIComponent(profileId)}/settings`, {
-      method: "POST",
-      body: transaction.requestSettings,
+    profileSettingsClient.enqueue(profileId, nextSettings, {
+      successMessage: options.successMessage,
+      reconfirm: options.reconfirm,
     });
-    beginRefreshGeneration();
-    const nextProfile = data.profile || profile;
-    state.profiles = state.profiles.map((item) => (
-      item.id === nextProfile.id ? { ...item, ...nextProfile } : item
-    ));
-    if (state.selectedProfileId !== profileId) return;
-    await loadProfileStatus(profileId);
-    renderAll();
-    if (options.successMessage) {
-      showToast(options.successMessage);
-      return;
-    }
-    showToast(nextProfile.settings?.autoSubmitOrdinaryResidentOrdersForLevelUp === true
-      ? "等级提升自动提交普通居民订单已开启。"
-      : "等级提升自动提交普通居民订单已关闭。");
+    renderQueue({ forceControlIds: changedControlIds });
   } catch (err) {
-    beginRefreshGeneration();
-    rollbackProfileSettingsUpdate(profile, transaction);
     if (state.selectedProfileId === profileId) {
       renderQueue({ forceControlIds: changedControlIds });
     }
-    showToast(`设置保存失败：${err.message || "未知错误"}`);
+    showToast(`设置暂不可修改：${err.message || "未知错误"}`);
   }
+}
+
+function handleProfileSettingsChange({ profileId, changedKeys = [] }) {
+  const effectiveSettings = profileSettingsClient.getEffectiveSettings(profileId);
+  if (effectiveSettings) {
+    state.profiles = state.profiles.map((profile) => (
+      profile.id === profileId ? { ...profile, settings: effectiveSettings } : profile
+    ));
+  }
+  if (state.selectedProfileId === profileId) {
+    renderQueue({ forceControlIds: getControlIdsForSettingKeys(changedKeys) });
+  }
+  renderProfileSettingsTransactionPanel();
+}
+
+function handleProfileSettingsNotice({ profileId, transaction, context }) {
+  if (state.selectedProfileId !== profileId) return;
+  const messages = {
+    "committed-superseded": "设置已保存，但随后又被其他页面修改。",
+    satisfied: "当前服务端状态已满足，无需重复保存。",
+    "explicit-failed": "设置保存失败，未改变其他待保存设置。",
+    "profile-recreated": "账号设置已重建，旧页面中的待保存设置已终止。",
+    "profile-missing": "账号已不存在，待保存设置已终止。",
+    terminated: "已按你的选择结束原设置事务。",
+  };
+  if (transaction.status === "committed") {
+    showToast(context.successMessage || "设置已保存。下一轮自动化循环生效。");
+    guarded(async () => {
+      if (await loadProfileStatus(profileId)) renderAll();
+    }, { silent: true }).catch(() => {});
+    return;
+  }
+  showToast(messages[transaction.status] || `设置事务已结束：${transaction.status}`);
+}
+
+async function sendProfileSettingsMutation(effect) {
+  const token = await getLocalSessionToken();
+  return await fetchProfileSettingsResponse(
+    `/api/profiles/${encodeURIComponent(effect.profileId)}/settings`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-xjskp-session-token": token,
+        "if-match": effect.ifMatch,
+        "x-xjskp-settings-transaction-id": effect.transactionId,
+      },
+      body: JSON.stringify(effect.patch),
+    },
+  );
+}
+
+async function sendProfileSettingsReconcile(effect, { signal } = {}) {
+  return await fetchProfileSettingsResponse(
+    `/api/profiles/${encodeURIComponent(effect.profileId)}/settings`,
+    { method: "GET", cache: "no-store", signal },
+  );
+}
+
+async function fetchProfileSettingsResponse(path, init) {
+  const response = await fetch(path, init);
+  const text = await response.text();
+  let data = {};
+  if (text) data = JSON.parse(text);
+  return { status: response.status, data };
+}
+
+async function initializeProfileSettingsProtocol() {
+  try {
+    await getLocalSessionToken(true);
+  } catch {
+    profileSettingsClient.setSessionProtocolVersion(null);
+  }
+}
+
+async function reconcileCurrentProfileSettings() {
+  const profileId = state.selectedProfileId;
+  if (!profileId) return;
+  await profileSettingsClient.manualReconcile(profileId);
+  renderProfileSettingsTransactionPanel();
+}
+
+async function resolveCurrentSettingsConflict(decision) {
+  const profileId = state.selectedProfileId;
+  if (!profileId) return;
+  const transaction = profileSettingsClient.getProfileState(profileId).inflightTransaction;
+  if (!transaction) return;
+  await profileSettingsClient.resolve(profileId, transaction.transactionId, decision);
+  renderQueue();
+  renderProfileSettingsTransactionPanel();
 }
 
 async function closeSystem() {
@@ -842,21 +1132,12 @@ async function takeoverLegacy() {
 }
 
 function getControlIdsForSettings(settings) {
-  const mapping = {
-    experienceGuardThresholdPercent: "experienceGuardThresholdInput",
-    autoSubmitOrdinaryResidentOrdersForLevelUp: "ordinaryAutoSubmitToggle",
-    autoSubmitCyclicStoryOrders: "cyclicStoryAutoSubmitToggle",
-    teamOrderTriggerProtectionEnabled: "teamOrderProtectionToggle",
-    teamOrderPaidRenewProtectionEnabled: "teamOrderPaidRenewProtectionToggle",
-    flowerRackTargetArtId: "flowerRackTargetSelect",
-    pearlHireItemReserveCount: "pearlHireItemReserveInput",
-    materialShopMidnightRefreshEnabled: "materialShopMidnightRefreshToggle",
-    materialShopRefreshWindowStart: "materialShopRefreshWindowStartInput",
-    materialShopRefreshMaxCostYuanbao: "materialShopRefreshMaxCostSelect",
-    teamOrderGuardMultiplier: "teamOrderGuardMultiplierInput",
-  };
-  return Object.keys(settings)
-    .map((key) => mapping[key])
+  return getControlIdsForSettingKeys(Object.keys(settings));
+}
+
+function getControlIdsForSettingKeys(keys) {
+  return keys
+    .map((key) => PROFILE_SETTINGS_CONTROL_IDS[key])
     .filter(Boolean);
 }
 
@@ -868,14 +1149,19 @@ async function checkGameVersion() {
   state.versionCheckPending = true;
   renderGameVersion();
   try {
-    const gameVersion = await api("/api/system/game-version/check", {
+    const checked = await api("/api/system/game-version/check", {
       method: "POST",
       body: { profileId },
     });
     gameVersionStateGeneration += 1;
-    state.gameVersion = gameVersion;
-    const copy = GAME_VERSION_COPY[gameVersion.comparison] || GAME_VERSION_COPY.unknown;
-    showToast(`${copy}：运行版 ${gameVersion.localVersion || "-"}，最新版 ${gameVersion.remoteVersion || "-"}。`);
+    state.gameVersion = { ...(state.gameVersion || {}), ...checked };
+    try {
+      state.gameVersion = await api("/api/system/game-version");
+    } catch {
+      // 检查已经成功时保留 POST 结果；组合状态会在后续刷新恢复。
+    }
+    const copy = GAME_VERSION_COPY[checked.comparison] || GAME_VERSION_COPY.unknown;
+    showToast(`${copy}：运行版 ${checked.localVersion || "-"}，最新版 ${checked.remoteVersion || "-"}。`);
   } catch (error) {
     try {
       const gameVersion = await api("/api/system/game-version");
@@ -888,6 +1174,79 @@ async function checkGameVersion() {
   } finally {
     state.versionCheckPending = false;
     renderGameVersion();
+  }
+}
+
+async function syncGameData() {
+  const profileId = state.selectedProfileId;
+  if (!profileId || state.gameDataSyncPending) return;
+  const syncGeneration = ++gameVersionStateGeneration;
+  state.gameDataSyncPending = true;
+  state.gameDataSyncFeedback = null;
+  renderGameVersion();
+  const polling = { stopped: false };
+  const pollPromise = pollGameDataSyncStatus(polling, syncGeneration);
+  try {
+    const result = await api("/api/system/game-data/sync", {
+      method: "POST",
+      body: { profileId },
+    });
+    polling.stopped = true;
+    const finalGeneration = ++gameVersionStateGeneration;
+    await pollPromise;
+    if (finalGeneration === gameVersionStateGeneration) {
+      state.gameVersion = {
+        ...(state.gameVersion || {}),
+        data: result.data,
+      };
+    }
+    try {
+      const gameVersion = await api("/api/system/game-version");
+      if (finalGeneration === gameVersionStateGeneration) state.gameVersion = gameVersion;
+    } catch {
+      // POST 已确认成功时保留响应内的数据状态；后续刷新会恢复完整组合状态。
+    }
+    state.gameDataSyncFeedback = {
+      visible: true,
+      state: "success",
+      text: formatGameDataSyncSuccess(result),
+    };
+    showToast(state.gameDataSyncFeedback.text);
+  } catch (error) {
+    polling.stopped = true;
+    const finalGeneration = ++gameVersionStateGeneration;
+    await pollPromise;
+    try {
+      const gameVersion = await api("/api/system/game-version");
+      if (finalGeneration === gameVersionStateGeneration) state.gameVersion = gameVersion;
+    } catch {
+      // 保留当前页面已知状态；错误响应仍带有当前活跃数据版本。
+    }
+    state.gameDataSyncFeedback = {
+      visible: true,
+      state: "error",
+      text: formatGameDataSyncFailure(error, state.gameVersion?.data),
+    };
+    showToast(state.gameDataSyncFeedback.text);
+  } finally {
+    polling.stopped = true;
+    await pollPromise;
+    state.gameDataSyncPending = false;
+    renderGameVersion();
+  }
+}
+
+async function pollGameDataSyncStatus(control, generation) {
+  while (!control.stopped && generation === gameVersionStateGeneration) {
+    try {
+      const gameVersion = await api("/api/system/game-version");
+      if (control.stopped || generation !== gameVersionStateGeneration) return;
+      state.gameVersion = gameVersion;
+      renderGameVersion();
+    } catch {
+      // 同步主请求负责最终反馈；轮询失败不产生未处理 Promise。
+    }
+    await wait(600);
   }
 }
 
@@ -916,34 +1275,16 @@ function renderRuntime() {
 }
 
 function renderGameVersion() {
-  const version = state.gameVersion || {};
-  const checking = state.versionCheckPending || version.checking === true;
-  const comparison = GAME_VERSION_COPY[version.comparison] ? version.comparison : "unknown";
-  const hasError = Boolean(version.lastError?.message);
-  const nextCheckText = version.schedule?.nextCheckAt
-    ? `下次自动检查：${formatDateTime(version.schedule.nextCheckAt)}`
-    : "自动检查：每天 03:00、15:00";
-  const lastSuccessText = version.lastSuccessfulCheckAt
-    ? `最近成功：${formatDateTime(version.lastSuccessfulCheckAt)}`
-    : "最近成功：-";
-  const statusText = checking
-    ? "正在检查游戏官方版本"
-    : hasError
-      ? `本次检查失败：${version.lastError.message}`
-      : GAME_VERSION_COPY[comparison];
-  upperDashboard.renderGameVersion({
-    state: checking ? "checking" : hasError ? "error" : comparison,
-    localVersion: version.localVersion || "-",
-    remoteVersion: version.remoteVersion || "-",
-    metaTitle: `${statusText}；${lastSuccessText}；${nextCheckText}`,
-    buttonDisabled: !state.selectedProfileId || checking,
-    buttonText: checking ? "检查中…" : "检查游戏官方版本",
-    buttonTitle: !state.selectedProfileId
-      ? "请先选择账号"
-      : checking
-        ? "游戏官方版本检查正在进行"
-        : `${GAME_VERSION_COPY[comparison]}；${nextCheckText}`,
+  const view = buildGameVersionView({
+    version: state.gameVersion,
+    profile: currentProfile(),
+    runtime: state.runtime,
+    pendingAction: state.pendingAction,
+    versionCheckPending: state.versionCheckPending,
+    syncPending: state.gameDataSyncPending,
   });
+  if (state.gameDataSyncFeedback) view.feedback = state.gameDataSyncFeedback;
+  upperDashboard.renderGameVersion(view);
 }
 
 function renderLegacyBanner() {
@@ -989,6 +1330,9 @@ function selectProfileFromCard(profileId) {
   state.validationError = null;
   clearSelectedProfileView();
   renderAll();
+  if (state.queueTab === "team-orders") {
+    guarded(loadCurrentProfileTeamOrders, { silent: true }).catch(() => {});
+  }
   guarded(async () => {
     const loaded = await loadProfileStatus(profileId, generation);
     if (!loaded) return;
@@ -1161,6 +1505,98 @@ function renderQueue({ forceControlIds = [] } = {}) {
       ? buildCyclicNoteQueueView(findQueueRow(byArea, { area: "花笺集芳" }))
       : null,
   );
+  applyProfileSettingsControlStates();
+  renderProfileSettingsTransactionPanel();
+}
+
+function getProfileSettingsControlState(profileId, key) {
+  if (!profileId) return { busy: false, status: "unavailable" };
+  const profileState = profileSettingsClient.getProfileState(profileId);
+  const active = [profileState.inflightTransaction, ...profileState.queuedTransactions]
+    .filter((transaction) => transaction && Object.hasOwn(transaction.patch || {}, key));
+  const transaction = active[0] || null;
+  return {
+    busy: Boolean(transaction),
+    status: transaction?.status || "idle",
+  };
+}
+
+function canMutateProfileSettings(profileId) {
+  if (!profileId || !profileSettingsClient.isProtocolCompatible()) return false;
+  const profileState = profileSettingsClient.getProfileState(profileId);
+  return profileState.authority === "authoritative"
+    && profileState.readState === "ready"
+    && !profileState.blockState;
+}
+
+function applyProfileSettingsControlStates() {
+  const profile = currentProfile();
+  const profileId = profile?.id || null;
+  const canMutate = canMutateProfileSettings(profileId);
+  for (const [key, controlId] of Object.entries(PROFILE_SETTINGS_CONTROL_IDS)) {
+    const control = $(controlId);
+    if (!control) continue;
+    const transactionView = getProfileSettingsControlState(profileId, key);
+    const dependencyBlocked = (
+      key === "skipWaterwheelVideoBuckets"
+      && profile?.settings?.autoReceiveWaterwheelBuckets === false
+    ) || (
+      key === "cyclicStoryOnlyHighestExperienceOrder"
+      && profile?.settings?.autoSubmitCyclicStoryOrders === false
+    );
+    control.disabled = !canMutate || dependencyBlocked;
+    control.setAttribute("aria-busy", transactionView.busy ? "true" : "false");
+    control.dataset.settingsTransactionState = transactionView.status;
+  }
+}
+
+function renderProfileSettingsTransactionPanel() {
+  const panel = $("settingsTransactionPanel");
+  if (!panel) return;
+  const profileId = state.selectedProfileId;
+  const profileState = profileId ? profileSettingsClient.getProfileState(profileId) : null;
+  const transaction = profileState?.inflightTransaction || null;
+  const queuedCount = profileState?.queuedTransactions?.length || 0;
+  const status = transaction?.status
+    || profileState?.blockState
+    || (profileState?.readState === "ready" ? "idle" : profileState?.readState)
+    || "unavailable";
+  const copy = {
+    idle: "设置已同步",
+    ready: "设置等待发送",
+    sending: "正在保存设置",
+    queued: "设置已加入队列",
+    confirming: transaction?.reason === "replay-result-unknown"
+      ? "重发结果未知，正在确认服务端状态"
+      : "正在确认保存结果",
+    conflict: "设置与其他页面发生冲突，需要你确认",
+    "blocked-runtime-degraded": "运行时设置暂未同步，正在修复",
+    "profile-committed-runtime-degraded": "设置已写入，正在修复运行时同步",
+    "blocked-canonical-collision": "账号标识存在冲突，设置已暂停",
+    "blocked-settings-state-invalid": "账号设置状态损坏，设置已暂停",
+    "protocol-incompatible": "页面与本地服务协议不匹配，请刷新或重启匹配版本",
+    "profile-missing": "账号不存在，设置不可用",
+    unavailable: "设置状态尚未加载",
+    degraded: "设置状态暂不可确认",
+  };
+  const label = $("settingsTransactionStatus");
+  if (label) label.textContent = `${copy[status] || status}${queuedCount ? `；队列 ${queuedCount} 项` : ""}`;
+  const reconcileButton = $("settingsReconcileButton");
+  const adoptButton = $("settingsAdoptCurrentButton");
+  const reapplyButton = $("settingsReapplyButton");
+  const reconcilable = [
+    "confirming",
+    "blocked-runtime-degraded",
+    "profile-committed-runtime-degraded",
+  ].includes(transaction?.status);
+  if (reconcileButton) reconcileButton.hidden = !reconcilable;
+  if (adoptButton) adoptButton.hidden = transaction?.status !== "conflict";
+  if (reapplyButton) {
+    reapplyButton.hidden = transaction?.status !== "conflict"
+      && !(transaction?.status === "confirming" && transaction?.reason === "replay-result-unknown");
+  }
+  panel.dataset.state = status;
+  panel.hidden = !profileId;
 }
 
 function buildQueueDashboardView(activeTab, byArea) {
@@ -1203,6 +1639,8 @@ function buildQueueDashboardView(activeTab, byArea) {
     },
     cyclicStory: buildCyclicStoryView(cyclicStoryRow, state.gardenData?.cyclicStory, {
       autoSubmitEnabled: currentProfile()?.settings?.autoSubmitCyclicStoryOrders,
+      onlyHighestExperienceEnabled:
+        currentProfile()?.settings?.cyclicStoryOnlyHighestExperienceOrder,
       hasProfile: Boolean(currentProfile()),
     }),
     teamOrderSettings: buildTeamOrderSettingsView(),
@@ -1220,11 +1658,21 @@ function buildGenericQueueView(row) {
 }
 
 function buildWaterwheelQueueView(row) {
+  const profile = currentProfile();
+  const bucketReceiveEnabled =
+    profile?.settings?.autoReceiveWaterwheelBuckets !== false;
+  const videoBucketSkipEnabled =
+    profile?.settings?.skipWaterwheelVideoBuckets === true;
   const resources = state.status?.resources || {};
   const summary = state.gardenData?.summary || {};
   const waterwheel = state.gardenData?.waterwheel || {};
   return {
     ...buildGenericQueueView(row),
+    bucketReceiveEnabled,
+    bucketReceiveDisabled: !profile,
+    bucketReceiveEnabledText: bucketReceiveEnabled ? "开启" : "关闭",
+    videoBucketSkipEnabled,
+    videoBucketSkipDisabled: !profile || !bucketReceiveEnabled,
     waterDrop: valueOrDash(
       resources.waterDropText || summary.waterDropText || waterwheel.waterDropText,
     ),
@@ -1254,6 +1702,8 @@ function buildSatinMaterialQueueView(row) {
   const decorate = specialOrders?.decorate || {};
   const satinCompletion = getOrderCompletionParts(satin);
   const materialCompletion = getOrderCompletionParts(decorate);
+  const satinView = buildSpecialOrderCategoryView(satin);
+  const materialView = buildSpecialOrderCategoryView(decorate);
   return {
     ...buildGenericQueueView(row),
     satin: formatWanNumber(resources.satinSilkText || summary.satinSilkText),
@@ -1264,8 +1714,10 @@ function buildSatinMaterialQueueView(row) {
     satinLimit: satinCompletion.limit,
     materialCompleted: materialCompletion.current,
     materialLimit: materialCompletion.limit,
-    satinCooldown: valueOrDash(formatOrderCooldown(satin)),
-    materialCooldown: valueOrDash(formatOrderCooldown(decorate)),
+    satinCooldown: valueOrDash(satinView.status),
+    satinMissing: satinView.missing,
+    materialCooldown: valueOrDash(materialView.status),
+    materialMissing: materialView.missing,
   };
 }
 
@@ -1323,7 +1775,24 @@ function buildExperienceGuardQueueView(row) {
     thresholdPercent: profile?.settings?.experienceGuardThresholdPercent,
     experienceGuard: currentExperienceGuard(),
   });
-  const pending = profile?.id === experienceGuardSettingsPendingProfileId;
+  const pending = getProfileSettingsControlState(
+    profile?.id,
+    "experienceGuardThresholdPercent",
+  ).busy;
+  const guardControl = state.experienceGuardControl;
+  const persistentState = guardControl?.state || null;
+  const rearmPending = Boolean(guardControl?.pendingRearm)
+    || experienceGuardRearmFlights.has(profile?.id);
+  const rearmRecoverable = isExperienceGuardRearmRecoverable(persistentState);
+  const rearmLoadFailed = Boolean(state.experienceGuardControlLoadError && guardView.blocked);
+  const rearmVisible = rearmPending || rearmRecoverable || rearmLoadFailed;
+  const rearmStatus = guardControl?.pendingRearm
+    ? "重新布防已提交，等待实时等级确认；停止账号将在下次启动时确认。"
+    : state.experienceGuardControlLoadError
+      ? `重新布防状态读取失败：${state.experienceGuardControlLoadError}`
+      : rearmRecoverable
+        ? "停止或重启不会解除；请确认当前等级后重新布防。"
+        : "";
   return {
     state: guardView.blocked
       ? "blocked"
@@ -1331,7 +1800,7 @@ function buildExperienceGuardQueueView(row) {
     hasData: Boolean(row),
     pending: valueOrDash(row?.pending ?? 0),
     inputValue: guardView.thresholdPercentText,
-    inputDisabled: !profile || pending,
+    inputDisabled: !canMutateProfileSettings(profile?.id),
     inputBusy: pending,
     panelBlocked: guardView.blocked,
     panelPending: pending,
@@ -1339,6 +1808,10 @@ function buildExperienceGuardQueueView(row) {
     threshold: formatWanNumber(guardView.thresholdRemainingExp),
     remaining: formatWanNumber(guardView.remainingToProtectionExp),
     rule: row?.rule || "",
+    rearmVisible,
+    rearmDisabled: !profile || rearmPending || !rearmRecoverable,
+    rearmPending,
+    rearmStatus,
   };
 }
 
@@ -1364,13 +1837,31 @@ function buildMainTaskQueueView(row) {
 
 function buildFlowerRackQueueView(row) {
   const profile = currentProfile();
-  const selectedArtId = profile?.settings?.flowerRackTargetArtId ?? null;
-  const selectedOption = FLOWER_RACK_TARGET_OPTIONS.find((option) => (
-    option.artId === selectedArtId
-  )) || FLOWER_RACK_TARGET_OPTIONS[0];
+  const flowerRack = state.gardenData?.flowerRack || null;
+  const recommendationsLoaded = Array.isArray(flowerRack?.recommendedArts);
+  const recommendations = recommendationsLoaded
+    ? flowerRack.recommendedArts.map(normalizeFlowerRackOption).filter(Boolean).slice(0, 5)
+    : [];
+  const selectedArtId = normalizeFlowerRackArtId(profile?.settings?.flowerRackTargetArtId);
+  const offOption = {
+    artId: null,
+    label: "不自动上架",
+    description: recommendationsLoaded ? "只收取到期金币" : "启动账号后更新推荐列表",
+  };
+  const options = [offOption, ...recommendations];
+  let selectedOption = recommendations.find((option) => option.artId === selectedArtId) || null;
+  if (!selectedOption && selectedArtId !== null) {
+    const retainedOption = buildRetainedFlowerRackOption(flowerRack?.targetArt, selectedArtId);
+    if (retainedOption) {
+      options.push(retainedOption);
+      selectedOption = retainedOption;
+    }
+  }
+  selectedOption ||= offOption;
   return {
     state: normalizeQueueState(row),
     hasData: Boolean(row),
+    options,
     selectedArtId: selectedOption.artId == null ? "" : String(selectedOption.artId),
     disabled: !profile,
     description: selectedOption.description,
@@ -1379,6 +1870,91 @@ function buildFlowerRackQueueView(row) {
     status: row?.status || "-",
     rule: row?.rule || selectedOption.description,
   };
+}
+
+function normalizeFlowerRackArtId(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const artId = Number(value);
+  return Number.isSafeInteger(artId) && artId > 0 ? artId : null;
+}
+
+function normalizeFlowerRackOption(option) {
+  const artId = normalizeFlowerRackArtId(option?.artId);
+  const rawLabel = String(option?.label || "").trim();
+  if (artId === null || !rawLabel) return null;
+  const salePrice = Number(option?.salePrice);
+  const rackGold = Number(option?.rackGold);
+  const label = formatFlowerRackOptionLabel(artId, rawLabel, salePrice, rackGold);
+  return {
+    artId,
+    label,
+    description: Number.isFinite(rackGold)
+      ? `双倍每架 ${formatChineseInteger(rackGold)} 金币；单件 ${formatChineseInteger(salePrice)}`
+      : Number.isFinite(salePrice) ? `单件金币 ${formatChineseInteger(salePrice)}（旧状态）` : "账号推荐花艺",
+  };
+}
+
+function buildRetainedFlowerRackOption(targetArt, selectedArtId) {
+  if (normalizeFlowerRackArtId(targetArt?.artId) !== selectedArtId) return null;
+  const materials = Array.isArray(targetArt?.recipe?.materials)
+    ? targetArt.recipe.materials
+    : [];
+  const materialLabels = materials.map((material) => {
+    const name = String(material?.itemName || "").trim();
+    if (!name) return null;
+    const need = Number(material?.needPerArt);
+    return material?.kind === "flower" && Number.isFinite(need) && need > 1
+      ? `${name}x${need}`
+      : name;
+  }).filter(Boolean);
+  const recipeLabel = materialLabels.length
+    ? `${selectedArtId}(${materialLabels.join("+")})`
+    : String(targetArt?.label || `${selectedArtId}(${targetArt?.name || "上次选择"})`);
+  const label = formatFlowerRackOptionLabel(
+    selectedArtId,
+    recipeLabel,
+    targetArt?.salePrice,
+    targetArt?.rackGold,
+  );
+  return {
+    artId: selectedArtId,
+    label,
+    description: "上次选择，不在当前金币 Top 5 中",
+  };
+}
+
+function formatFlowerRackOptionLabel(artId, label, salePrice, rackGold) {
+  const rawLabel = String(label || "").trim();
+  const recipeStart = rawLabel.indexOf("(");
+  const recipeText = recipeStart >= 0 ? rawLabel.slice(recipeStart) : `(${rawLabel || "配方待更新"})`;
+  const normalizedSalePrice = Number(salePrice);
+  const normalizedRackGold = Number(rackGold);
+  const priceText = Number.isFinite(normalizedRackGold) && normalizedRackGold > 0
+    ? `双倍每架${formatChineseInteger(normalizedRackGold)}金币`
+    : Number.isFinite(normalizedSalePrice) && normalizedSalePrice > 0
+      ? `单件${formatChineseInteger(normalizedSalePrice)}金币（旧状态）`
+    : "无金币售价";
+  return `${artId}【${priceText}】${recipeText}`;
+}
+
+function formatChineseInteger(value) {
+  const amount = Math.max(0, Math.round(Number(value) || 0));
+  if (amount < 10000) return String(amount);
+  const yi = Math.floor(amount / 100000000);
+  const belowYi = amount % 100000000;
+  const wan = Math.floor(belowYi / 10000);
+  const belowWan = belowYi % 10000;
+  let text = yi > 0 ? `${yi}亿` : "";
+  const appendZero = () => {
+    if (text && !text.endsWith("零")) text += "零";
+  };
+  if (yi > 0 && belowYi > 0 && belowYi < 10000000) appendZero();
+  if (wan > 0) text += `${wan}万`;
+  if (belowWan > 0) {
+    if ((yi > 0 || wan > 0) && belowWan < 1000) appendZero();
+    text += belowWan;
+  }
+  return text || "0";
 }
 
 function buildPearlQueueView(row) {
@@ -1433,7 +2009,10 @@ function buildTeamOrderSettingsView() {
     paidRenewReleaseEnabled:
       profile?.settings?.teamOrderPaidRenewProtectionEnabled === false,
     guardMultiplier: String(guardMultiplier),
-    guardMultiplierBusy: teamOrderGuardSettingsPendingProfileId === profile?.id,
+    guardMultiplierBusy: getProfileSettingsControlState(
+      profile?.id,
+      "teamOrderGuardMultiplier",
+    ).busy,
     guardFormulaText: guardHistoryMaxExp === null || guardExp === null
       ? "暂无组团经验历史"
       : `历史最高 ${guardHistoryMaxExp} × ${guardMultiplier} = ${guardExp}`,
@@ -1662,14 +2241,6 @@ function formatPair(current, total) {
   return `${current}/${total}`;
 }
 
-function formatOrderCooldown(order) {
-  if (order?.isVideo) return "视频订单";
-  if (order?.dailyLimitReached === true) return "已达上限";
-  if (order?.remainingText && order.remainingText !== "-") return order.remainingText;
-  if (order?.canFinish) return "可完成";
-  return order?.statusText || "";
-}
-
 function stripTaskIndex(desc) {
   return String(desc || "").replace(/^\d+\./, "");
 }
@@ -1762,15 +2333,26 @@ function emptyTeamOrderSummary() {
   };
 }
 
+function emptySelectedProfileView() {
+  return {
+    status: null,
+    statusEtag: null,
+    gardenData: null,
+    orderData: null,
+    logs: [],
+    teamOrders: emptyTeamOrderPage(),
+    teamOrderLoading: false,
+    teamOrderLoadedProfileId: null,
+    teamOrderLoadingProfileId: null,
+    teamOrderLoadError: null,
+    statusLoadError: null,
+    experienceGuardControl: null,
+    experienceGuardControlLoadError: null,
+  };
+}
+
 function clearSelectedProfileView() {
-  state.status = null;
-  state.gardenData = null;
-  state.orderData = null;
-  state.logs = [];
-  state.teamOrders = emptyTeamOrderPage();
-  state.teamOrderLoading = true;
-  state.teamOrderLoadError = null;
-  state.statusLoadError = null;
+  Object.assign(state, emptySelectedProfileView());
 }
 
 function errorMessage(error) {
@@ -1895,18 +2477,23 @@ async function getLocalSessionToken(force = false) {
   const data = await rsp.json();
   if (!rsp.ok || !data.token) throw new Error(data.message || "无法建立本地控制台会话");
   localSessionToken = data.token;
+  profileSettingsClient.setSessionProtocolVersion(data.settingsProtocolVersion);
   return localSessionToken;
 }
 
 async function api(path, options = {}, attempt = 0) {
   const method = options.method || "GET";
-  const init = { method, headers: {} };
+  const init = { method, headers: { ...(options.headers || {}) } };
   if (method !== "GET") {
     init.headers["x-xjskp-session-token"] = await getLocalSessionToken();
     init.headers["content-type"] = "application/json";
     init.body = JSON.stringify(options.body ?? {});
   }
   const rsp = await fetch(path, init);
+  const etag = rsp.headers?.get?.("etag") || null;
+  if (rsp.status === 304 && options.allowNotModified) {
+    return { notModified: true, etag };
+  }
   const text = await rsp.text();
   const data = text ? JSON.parse(text) : {};
   if (rsp.status === 403 && data.error === "LOCAL_SESSION_TOKEN_INVALID" && attempt === 0) {
@@ -1919,6 +2506,7 @@ async function api(path, options = {}, attempt = 0) {
     err.data = data;
     throw err;
   }
+  if (options.withResponseMetadata) return { data, etag, notModified: false };
   return data;
 }
 

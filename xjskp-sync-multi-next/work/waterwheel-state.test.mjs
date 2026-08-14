@@ -55,8 +55,58 @@ test("does not touch video bucket below threshold", () => {
   assert.equal(status.nextBucketNo, 3);
   assert.equal(status.nextBucketIsVideo, true);
   assert.equal(status.canReceive, false);
-  assert.equal(status.reason, "next-bucket-video");
+  assert.equal(status.reason, "next-bucket-video-retained");
   assert.equal(status.reasonText, "下一桶是视频桶，保留不领取");
+  assert.deepEqual(getAutoWaterwheelActions(status), []);
+});
+
+test("models official skip then recv compound action for a video bucket when enabled", () => {
+  const status = summarizeWaterwheelStatus(sync({ water: 8, count: 2, advList: [3] }), {
+    config: { bucketGetMax: 60 },
+    skipVideoBuckets: true,
+  });
+
+  assert.equal(WATERWHEEL_IFACES.skip, "gs.waterwheel.skip");
+  assert.equal(status.nextBucketNo, 3);
+  assert.equal(status.nextBucketIsVideo, true);
+  assert.equal(status.canReceive, true);
+  assert.equal(status.reason, "ready-video-base");
+  assert.equal(status.reasonText, "可跳过视频并领取当前桶基础水滴");
+  assert.deepEqual(getAutoWaterwheelActions(status), [
+    {
+      type: "receiveWaterwheelVideoBucketBase",
+      nextBucketNo: 3,
+      steps: [
+        {
+          stage: "skip-video-requirement",
+          iface: WATERWHEEL_IFACES.skip,
+          args: {},
+        },
+        {
+          stage: "receive-base-reward",
+          iface: WATERWHEEL_IFACES.recv,
+          args: {},
+        },
+      ],
+    },
+  ]);
+});
+
+test("disables all waterwheel receive actions without hiding resource state", () => {
+  const status = summarizeWaterwheelStatus(sync({ water: 8, count: 2, advList: [3] }), {
+    autoReceiveEnabled: false,
+    config: { bucketGetMax: 60 },
+    skipVideoBuckets: true,
+  });
+
+  assert.equal(status.autoReceiveEnabled, false);
+  assert.equal(status.configuredSkipVideoBucketsEnabled, true);
+  assert.equal(status.skipVideoBucketsEnabled, false);
+  assert.equal(status.waterDropCount, 8);
+  assert.equal(status.remainingBucketCount, 58);
+  assert.equal(status.nextBucketNo, 3);
+  assert.equal(status.nextBucketIsVideo, true);
+  assert.equal(status.reason, "profile-setting-disabled");
   assert.deepEqual(getAutoWaterwheelActions(status), []);
 });
 

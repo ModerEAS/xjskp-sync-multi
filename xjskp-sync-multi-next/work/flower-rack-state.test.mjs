@@ -7,6 +7,8 @@ import test from "node:test";
 import {
   FLOWER_RACK_IFACES,
   TARGET_FLOWER_RACK_ART_ID,
+  attachFlowerRackRecommendations,
+  summarizeFlowerRackRecommendations,
   summarizeFlowerRackStatus,
 } from "./flower-rack-state.mjs";
 
@@ -47,6 +49,206 @@ function matureRackMap(nowMs, count = 6) {
     }];
   }));
 }
+
+function recommendationFixture() {
+  const flowerArtConfig = {
+    arts: {
+      301000: { id: 301000, vaseId: 5001, flowerIds: [23099], sPrice: [11, 1000] },
+      301001: { id: 301001, vaseId: 5001, flowerIds: [23001], sPrice: [2, 999] },
+      301002: { id: 301002, vaseId: 5001, flowerIds: [23001, 23003], sPrice: [11, 700] },
+      301003: { id: 301003, vaseId: 5001, flowerIds: [23003, 23001], sPrice: [11, 700] },
+      301004: { id: 301004, vaseId: 5001, flowerIds: [23002, 23004], sPrice: [11, 600] },
+      301005: { id: 301005, vaseId: 5001, flowerIds: [23001, 23002], sPrice: [11, 500] },
+      301006: { id: 301006, vaseId: 5001, flowerIds: [23001, 23001, 23002], sPrice: [11, 800] },
+      301007: { id: 301007, vaseId: 5001, flowerIds: [23002, 23003], sPrice: [11, 400] },
+    },
+  };
+  const itemNameMap = { 5001: "天青瓶" };
+  const nameMap = {
+    23001: "红玫瑰",
+    23002: "黄百合",
+    23003: "蓝星花",
+    23004: "紫罗兰",
+    23099: "未培育花",
+  };
+  const sync = {
+    cultivateTot: {
+      cultivateMap: {
+        23001: { flowerId: 23001, lvl: 2 },
+        23002: { flowerId: 23002, lvl: 3 },
+        23003: { flowerId: 23003, lvl: 2 },
+        23004: { flowerId: 23004, lvl: 4 },
+        23099: { flowerId: 23099, lvl: 1 },
+      },
+    },
+  };
+  return { flowerArtConfig, itemNameMap, nameMap, sync };
+}
+
+test("summarizeFlowerRackRecommendations returns per-account top five gold arts with stable labels", () => {
+  const fixture = recommendationFixture();
+  const recommendations = summarizeFlowerRackRecommendations(fixture.sync, fixture);
+
+  assert.deepEqual(
+    recommendations.map((item) => item.artId),
+    [301006, 301002, 301003, 301004, 301005],
+  );
+  assert.equal(recommendations[0].salePrice, 800);
+  assert.equal(recommendations[0].rackGold, 19200);
+  assert.equal(
+    recommendations[0].label,
+    "301006【双倍每架1万9200金币】(天青瓶+红玫瑰x2+黄百合)",
+  );
+  assert.deepEqual(recommendations[0].flowers, [
+    { flowerId: 23001, flowerName: "红玫瑰", need: 2 },
+    { flowerId: 23002, flowerName: "黄百合", need: 1 },
+  ]);
+
+  const otherAccount = {
+    cultivateTot: {
+      cultivateMap: {
+        23001: { flowerId: 23001, lvl: 2 },
+        23002: { flowerId: 23002, lvl: 2 },
+      },
+    },
+  };
+  assert.deepEqual(
+    summarizeFlowerRackRecommendations(otherAccount, fixture).map((item) => item.artId),
+    [301006, 301005],
+  );
+});
+
+test("flower rack gold labels use Chinese four-digit units without duplicated zeroes", () => {
+  const recommendations = summarizeFlowerRackRecommendations({
+    cultivateTot: {
+      cultivateMap: {
+        23001: { flowerId: 23001, cultivated: true },
+      },
+    },
+  }, {
+    flowerArtConfig: {
+      arts: {
+        301100: { id: 301100, vaseId: 5001, flowerIds: [23001], sPrice: [11, 100000001] },
+      },
+    },
+    flowerLevelConfig: { flowerById: new Map(), flowerAdvanceSkillById: new Map() },
+    itemNameMap: { 5001: "天青瓶" },
+    nameMap: { 23001: "红玫瑰" },
+    groupSize: 1,
+    recommendationGoldAddRate: 0,
+  });
+
+  assert.equal(
+    recommendations[0].label,
+    "301100【双倍每架1亿零1金币】(天青瓶+红玫瑰)",
+  );
+});
+
+test("summarizeFlowerRackRecommendations matches the client account-specific flower rack gold formula", () => {
+  const flowerArtConfig = {
+    arts: {
+      301201: { id: 301201, vaseId: 5001, flowerIds: [23001], sPrice: [11, 100] },
+      301202: { id: 301202, vaseId: 5001, flowerIds: [23002], sPrice: [11, 200] },
+      301203: { id: 301203, vaseId: 5001, flowerIds: [23003], sPrice: null },
+    },
+  };
+  const flowerLevelConfig = {
+    flowerById: new Map([
+      ["23001", { id: 23001, gld: 100 }],
+      ["23002", { id: 23002, gld: 100 }],
+      ["23003", { id: 23003, gld: 50 }],
+    ]),
+    flowerAdvanceSkillById: new Map([
+      ["9101", { id: 9101, skillType: 1, valueType: 2, value1: 20000 }],
+    ]),
+    videoGoldAddRate: 1,
+  };
+  const common = {
+    flowerArtConfig,
+    flowerLevelConfig,
+    itemNameMap: { 5001: "天青瓶" },
+    nameMap: { 23001: "红玫瑰", 23002: "黄百合", 23003: "蓝星花" },
+  };
+  const skilledAccount = {
+    cultivateTot: {
+      cultivateMap: {
+        23001: {
+          flowerId: 23001,
+          lvl: 2,
+          advanceSlotMap: { 1: { slotId: 1, skillId: 9101 } },
+        },
+        23002: { flowerId: 23002, lvl: 2 },
+        23003: { flowerId: 23003, lvl: 2 },
+      },
+    },
+  };
+
+  const recommendations = summarizeFlowerRackRecommendations(skilledAccount, common);
+  assert.deepEqual(recommendations.map((item) => item.artId), [301201, 301202, 301203]);
+  assert.equal(recommendations[0].baseSalePrice, 100);
+  assert.equal(recommendations[0].skillBonus, 230);
+  assert.equal(recommendations[0].salePrice, 330);
+  assert.equal(recommendations[0].rackGold, 7920);
+  assert.equal(recommendations[0].label, "301201【双倍每架7920金币】(天青瓶+红玫瑰)");
+  assert.equal(recommendations[2].baseSalePrice, 115);
+  assert.equal(recommendations[2].salePrice, 115);
+  assert.equal(recommendations[2].rackGold, 2760);
+
+  const doubleGoldAccount = structuredClone(skilledAccount);
+  doubleGoldAccount.videoDouble = { eTime: "2026-06-16T02:10:00.000Z" };
+  const duringDoubleGold = summarizeFlowerRackRecommendations(doubleGoldAccount, {
+    ...common,
+    nowMs: Date.parse("2026-06-16T02:00:00.000Z"),
+  });
+  assert.equal(duringDoubleGold.find((item) => item.artId === 301201).skillBonus, 230);
+  assert.equal(duringDoubleGold.find((item) => item.artId === 301201).rackGold, 7920);
+
+  const unskilledAccount = structuredClone(skilledAccount);
+  unskilledAccount.cultivateTot.cultivateMap[23001].advanceSlotMap = {};
+  assert.deepEqual(
+    summarizeFlowerRackRecommendations(unskilledAccount, common).map((item) => item.artId),
+    [301202, 301203, 301201],
+  );
+});
+
+test("summarizeFlowerRackRecommendations accepts explicit cultivated flags", () => {
+  const recommendations = summarizeFlowerRackRecommendations({
+    cultivateTot: {
+      cultivateMap: {
+        23001: { flowerId: 23001, cultivated: true, lvl: 1 },
+      },
+    },
+  }, {
+    flowerArtConfig: {
+      arts: {
+        301100: { id: 301100, vaseId: 5001, flowerIds: [23001], sPrice: [11, 321] },
+      },
+    },
+    itemNameMap: { 5001: "天青瓶" },
+    nameMap: { 23001: "红玫瑰" },
+  });
+
+  assert.deepEqual(recommendations.map((item) => item.artId), [301100]);
+});
+
+test("flower rack startup recommendations are reused and exposed by status", () => {
+  const fixture = recommendationFixture();
+  const attached = attachFlowerRackRecommendations(fixture.sync, fixture);
+  const cached = attached.$flowerRackRecommendations;
+  const reused = attachFlowerRackRecommendations({
+    cultivateTot: { cultivateMap: {} },
+    $flowerRackRecommendations: cached,
+  }, {
+    ...fixture,
+    flowerArtConfig: { arts: {} },
+  });
+
+  assert.strictEqual(reused.$flowerRackRecommendations, cached);
+  assert.deepEqual(
+    summarizeFlowerRackStatus(reused, { recommendedArts: cached }).recommendedArts,
+    cached,
+  );
+});
 
 test("summarizeFlowerRackStatus collects mature rack gold and shelves six groups of selected Danqing porcelain vase art", () => {
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
@@ -284,12 +486,14 @@ test("summarizeFlowerRackStatus makes rack flower art when flowers are enough ev
     targetArtId: 300101,
     flowerArtConfig: {
       arts: {
-        300101: { id: 300101, vaseId: 3001, flowerIds: [23001, 23002, 23003] },
+        300101: { id: 300101, vaseId: 3001, flowerIds: [23001, 23002, 23003], sPrice: [11, 321] },
       },
     },
   });
 
   assert.equal(status.targetArt.have, 27);
+  assert.equal(status.targetArt.salePrice, 321);
+  assert.equal(status.targetArt.rackGold, 7704);
   assert.equal(status.targetArt.craftableCount, 45);
   assert.equal(status.targetArt.makeNeededCount, 45);
   assert.equal(status.targetArt.availableAfterMake, 72);

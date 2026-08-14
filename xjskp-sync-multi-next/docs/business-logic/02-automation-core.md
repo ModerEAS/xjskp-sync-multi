@@ -1,6 +1,6 @@
 # 02 自动化核心（automation-core）
 
-> 对应文件：`work/inspect-garden-dryrun.mjs`（11788 行，自动化全部逻辑的载体）
+> 主入口：`work/inspect-garden-dryrun.mjs`（12109 行）；状态文档转义和水滴展示/流转纯函数已分别迁移到 `status-format-html.mjs`、`water-drop-status.mjs`。
 
 ## 1. 架构角色划分
 

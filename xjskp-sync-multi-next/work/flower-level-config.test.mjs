@@ -108,7 +108,10 @@ test("getFlowerLevelInfo returns null seconds when config is missing", () => {
 
 test("getFlowerUpgradeRequirement reads eliteId and level costs from decoded config", () => {
   const config = createFlowerLevelConfig({
-    flowerLvlRows: [{ id: -1, $lvlMax: 20 }],
+    flowerLvlRows: [
+      { id: -1, $lvlMax: 20 },
+      { id: 23001, gldCost: 100 },
+    ],
     flowerLvlCfgRows: [
       { id: 1, gldCost: 100, lvlUpCost: 1 },
       { id: 2, gldCost: 200, lvlUpCost: 2 },
@@ -129,6 +132,27 @@ test("getFlowerUpgradeRequirement reads eliteId and level costs from decoded con
   assert.equal(next.upgradable, true);
   assert.equal(next.gldCost, 200);
   assert.equal(next.eliteCost, 2);
+});
+
+test("getFlowerUpgradeRequirement prefers flower-specific costs used by the client", () => {
+  const config = createFlowerLevelConfig({
+    flowerLvlRows: [
+      { id: -1, $lvlMax: 20 },
+      { id: 2302010, gldCost: 105000, lvlUpCost: [22020, 180] },
+    ],
+    flowerLvlCfgRows: [
+      { id: 1, gldCost: 100, lvlUpCost: 1 },
+      { id: 10, gldCost: 10000, lvlUpCost: 180 },
+    ],
+    flowerRows: [{ id: 23020, seedId: 21020, eliteId: 22020 }],
+  });
+
+  const requirement = getFlowerUpgradeRequirement(23020, 10, config);
+
+  assert.equal(requirement.upgradable, true);
+  assert.equal(requirement.gldCost, 105000);
+  assert.equal(requirement.eliteId, 22020);
+  assert.equal(requirement.eliteCost, 180);
 });
 
 test("getFlowerUpgradeRequirement marks max level flowers as not upgradable", () => {
@@ -153,7 +177,7 @@ test("getFlowerUpgradeRequirement decodes real runtime config costs", () => {
 
   assert.equal(lv19.upgradable, true);
   assert.equal(lv19.eliteId, 22001);
-  assert.equal(lv19.gldCost, 75000);
+  assert.equal(lv19.gldCost, 60000);
   assert.equal(lv19.eliteCost, 15000);
   assert.equal(lv19.maxLvl, 20);
 

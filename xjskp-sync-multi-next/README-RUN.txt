@@ -9,3 +9,12 @@
 7. 双击 stop-system.cmd 或 停止系统.cmd 可关闭本地服务和托管任务。
 8. 双击 重置账号凭据.cmd 会清空 runtime/accounts 下的账号凭据。
 9. 后续运行和修复都以这个绿色包目录为准。
+
+升级到另一台机器
+
+1. 先双击 停止系统.cmd，确认页面中的全部账号均为“未运行”。
+2. 请覆盖完整绿色包的程序文件（bin、work、根目录 cmd/package.json/client-analysis），不要只复制 work。
+3. 保留目标机器的 runtime 目录并合并它；其中 accounts、settings、status、game-data、game-code 都不能丢失。
+4. 覆盖后重新双击 启动系统.cmd，再刷新页面。看到“代码/数据”版本后才可继续启动任务。
+
+只替换 work 会造成新程序逻辑与旧 runtime 数据包、旧联合发布指针或旧 Node 运行时混用，可能出现版本一直落后、设置无法保存等异常。

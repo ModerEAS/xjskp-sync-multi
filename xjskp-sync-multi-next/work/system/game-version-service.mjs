@@ -1,12 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { readActiveGameRelease } from "../game-release-version.mjs";
 
 import {
+  OFFICIAL_QUERY_CREDENTIAL_FIELDS,
   fetchOfficialGameInfo,
   normalizeOfficialGameInfo,
 } from "../official-game-info.mjs";
 
-const REQUIRED_CREDENTIAL_FIELDS = ["CTOKEN", "PC_USER_ID", "PC_TOKEN"];
 const SAFE_ERROR_MESSAGES = new Map([
   ["PROFILE_NOT_FOUND", "账号不存在"],
   ["VERSION_CHECK_CREDENTIALS_REQUIRED", "账号缺少版本检查所需凭据"],
@@ -56,6 +57,7 @@ export function createGameVersionService(options = {}) {
   const timeoutMs = options.timeoutMs ?? 10000;
   const now = options.now || (() => new Date());
   const fileSystem = options.fs || fs;
+  const operationCoordinator = options.operationCoordinator || null;
   const cachePath = path.join(runtimeDir, "status", "game-version-status.json");
 
   async function getStatus() {
@@ -77,6 +79,13 @@ export function createGameVersionService(options = {}) {
   }
 
   async function check(profileId) {
+    if (operationCoordinator?.runVersionCheck) {
+      return operationCoordinator.runVersionCheck(() => checkInternal(profileId));
+    }
+    return checkInternal(profileId);
+  }
+
+  async function checkInternal(profileId) {
     if (processCheckInProgress) {
       throw serviceError(409, "VERSION_CHECK_IN_PROGRESS", "已有版本检查正在进行");
     }
@@ -137,7 +146,7 @@ export function createGameVersionService(options = {}) {
     try {
       credentials = await profileStore.loadProfileCredentialFields(
         profileId,
-        REQUIRED_CREDENTIAL_FIELDS,
+        OFFICIAL_QUERY_CREDENTIAL_FIELDS,
       );
     } catch (error) {
       if (error?.code === "ENOENT") {
@@ -145,7 +154,7 @@ export function createGameVersionService(options = {}) {
       }
       throw error;
     }
-    const missing = REQUIRED_CREDENTIAL_FIELDS.filter((field) => !credentials?.[field]);
+    const missing = OFFICIAL_QUERY_CREDENTIAL_FIELDS.filter((field) => !credentials?.[field]);
     if (missing.length) {
       throw serviceError(422, "VERSION_CHECK_CREDENTIALS_REQUIRED", "账号缺少版本检查所需凭据");
     }
@@ -153,6 +162,8 @@ export function createGameVersionService(options = {}) {
   }
 
   async function readLocalVersion() {
+    const activeRelease = readActiveGameRelease({ rootDir });
+    if (activeRelease?.code?.appVersion) return activeRelease.code.appVersion;
     for (const manifestPath of [
       path.join(rootDir, "work", "game-pkg-latest", "Manifest.xml"),
       path.join(rootDir, "work", "game-pkg", "Manifest.xml"),

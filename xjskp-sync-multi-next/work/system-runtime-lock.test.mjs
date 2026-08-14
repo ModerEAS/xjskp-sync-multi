@@ -26,16 +26,23 @@ test("server lock records the local console process and evaluates as healthy", a
       runtimeDir,
       rootDir: dir,
       port: 43746,
+      instanceId: "instance-test",
+      canonicalRuntimeDir: runtimeDir,
+      guardName: "test-guard",
+      lifecycle: "ready",
       pid: 1234,
       now: () => new Date("2026-06-29T10:00:00.000Z"),
     });
 
+    assert.equal(lock.version, 2);
+    assert.equal(lock.instanceId, "instance-test");
     assert.equal(lock.pid, 1234);
     assert.equal(lock.port, 43746);
     assert.equal(lock.rootDir, dir);
 
     const saved = await readServerLock(runtimeDir);
     assert.equal(saved.startedAt, "2026-06-29T10:00:00.000Z");
+    assert.equal(saved.lifecycle, "ready");
 
     const status = evaluateServerLock(saved, {
       processes: [

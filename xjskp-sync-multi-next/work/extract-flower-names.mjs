@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { getDefaultStaticConfigPath } from "./static-config-path.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -95,11 +95,7 @@ function normalizeName(value) {
   return String(value ?? "").trim();
 }
 
-async function main() {
-  const inputPath = getArg("input", DEFAULT_INPUT);
-  const outputPath = getArg("output", DEFAULT_OUTPUT);
-  const config = JSON.parse(await readConfigText(inputPath));
-
+export function buildFlowerNameMap(config) {
   const itemRows = decodeRows(findTable(config, "c_item"));
   const flowerRows = decodeRows(findTable(config, "c_flower"));
   const itemById = new Map(itemRows.map((row) => [String(row.id), row]));
@@ -121,6 +117,14 @@ async function main() {
   const sorted = Object.fromEntries(
     Object.entries(names).sort(([a], [b]) => Number(a) - Number(b)),
   );
+  return sorted;
+}
+
+async function main() {
+  const inputPath = getArg("input", DEFAULT_INPUT);
+  const outputPath = getArg("output", DEFAULT_OUTPUT);
+  const config = JSON.parse(await readConfigText(inputPath));
+  const sorted = buildFlowerNameMap(config);
 
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   fs.writeFileSync(outputPath, `${JSON.stringify(sorted, null, 2)}\n`, "utf8");
@@ -132,4 +136,6 @@ async function main() {
   console.log(`Sample: ${sample}`);
 }
 
-await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await main();
+}

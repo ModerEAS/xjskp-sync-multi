@@ -1,0 +1,819 @@
+const ACCOUNT_COMMAND_GATEWAY = Symbol("xjskp.account-command-gateway");
+
+function assertTransport(transport) {
+  if (!transport || typeof transport.request !== "function") {
+    throw new TypeError("AccountCommandGateway requires a request-capable transport");
+  }
+}
+
+function assertFactory(factory, name) {
+  if (typeof factory !== "function") {
+    throw new TypeError(`AccountCommandGateway requires ${name}`);
+  }
+}
+
+export function isAccountCommandGateway(value) {
+  return value?.[ACCOUNT_COMMAND_GATEWAY] === true;
+}
+
+export function createAccountCommandGateway({
+  transport: initialTransport,
+  token: initialToken = null,
+  syncRef = { current: null },
+  contextRef = {},
+  createExperienceClient,
+  runAtRequestBoundary,
+} = {}) {
+  assertTransport(initialTransport);
+  assertFactory(createExperienceClient, "createExperienceClient");
+  assertFactory(runAtRequestBoundary, "runAtRequestBoundary");
+  if (!syncRef || typeof syncRef !== "object" || !("current" in syncRef)) {
+    throw new TypeError("AccountCommandGateway requires a mutable syncRef");
+  }
+  if (!contextRef || typeof contextRef !== "object") {
+    throw new TypeError("AccountCommandGateway requires a mutable contextRef");
+  }
+
+  let transport = initialTransport;
+  let token = initialToken;
+  let requestQueue = Promise.resolve();
+  let sessionGeneration = 1;
+
+  const privateTransport = Object.freeze({
+    async request(iface, args, requestToken = token, requestContext = {}) {
+      return transport.request(iface, args, requestToken, requestContext);
+    },
+    close() {
+      return transport.close?.();
+    },
+  });
+  const experienceClient = createExperienceClient(
+    privateTransport,
+    initialToken,
+    syncRef,
+    contextRef,
+  );
+  if (!experienceClient || typeof experienceClient.request !== "function") {
+    throw new TypeError("createExperienceClient must return a request-capable client");
+  }
+
+  const enqueue = (operation) => {
+    const run = requestQueue.then(operation, operation);
+    requestQueue = run.catch(() => {});
+    return run;
+  };
+
+  const gateway = {
+    [ACCOUNT_COMMAND_GATEWAY]: true,
+
+    request(iface, args = {}, requestToken = token, requestContext = {}) {
+      const queuedGeneration = sessionGeneration;
+      return enqueue(async () => {
+        if (queuedGeneration !== sessionGeneration) {
+          const error = new Error("Account command belongs to a stale transport generation");
+          error.code = "STALE_ACCOUNT_COMMAND_GENERATION";
+          error.iface = iface;
+          throw error;
+        }
+        const boundaryContext = {
+          ...contextRef,
+          ...requestContext,
+          iface,
+          sessionGeneration,
+        };
+        return runAtRequestBoundary(
+          boundaryContext,
+          () => experienceClient.request(
+            iface,
+            args,
+            requestToken ?? token,
+            requestContext,
+          ),
+          () => transport.close?.(),
+        );
+      });
+    },
+
+    observeSync(syncValue, context = {}) {
+      const persistentExperienceGuardState = syncRef.current?.$experienceGuardState;
+      syncRef.current = persistentExperienceGuardState
+        ? { ...syncValue, $experienceGuardState: persistentExperienceGuardState }
+        : syncValue;
+      Object.assign(contextRef, context);
+      return syncRef.current;
+    },
+
+    updateContext(context = {}) {
+      Object.assign(contextRef, context);
+    },
+
+    getSyncValue() {
+      return syncRef.current;
+    },
+
+    getSessionGeneration() {
+      return sessionGeneration;
+    },
+
+    async flush() {
+      await requestQueue;
+    },
+
+    async replaceTransport(nextTransport, options = {}) {
+      assertTransport(nextTransport);
+      await requestQueue;
+      transport = nextTransport;
+      if (Object.hasOwn(options, "token")) token = options.token;
+      if (Object.hasOwn(options, "syncValue")) {
+        syncRef.current = options.syncValue;
+        experienceClient.observeAuthoritativeSync?.(
+          options.syncValue,
+          options.context?.source || "gateway-reconnect",
+          options.context || {},
+        );
+      }
+      if (options.context && typeof options.context === "object") {
+        Object.assign(contextRef, options.context);
+      }
+      sessionGeneration += 1;
+      return sessionGeneration;
+    },
+
+    close() {
+      return transport.close?.();
+    },
+  };
+
+  return Object.freeze(gateway);
+}
+
+export function createExperienceCommandClient(
+  ws,
+  gsToken,
+  syncRef,
+  options = {},
+  dependencies = {},
+) {
+  const {
+    DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
+    ExperienceActionBlockedError,
+    ExperienceGuardStopError,
+    buildExperienceSettlementAudit,
+    classifyAutomationExperienceInterface,
+    estimateExperienceAction,
+    evaluateExperienceAction,
+    formatExperienceGuardThresholdPercent,
+    getExperienceGuardThresholdPercent,
+    isAuthorizedTeamColdStartRequest,
+    isValidExperienceGuardThresholdPercent,
+    loadExperienceSettlementConfig,
+    logExperienceGuardActionSkip,
+    mergeLandSync,
+    parseExperienceSettlementEvidence,
+    refreshExperienceGuardSync,
+    summarizeAccountLevel,
+    summarizeExperienceGuard,
+    washResponse,
+  } = dependencies;
+  const experienceConfig = options.experienceConfig || loadExperienceSettlementConfig();
+  const experienceLevelGuard = options.experienceLevelGuard || null;
+  const readThresholdPercent = () => {
+    const configured = typeof options.getExperienceGuardThresholdPercent === "function"
+      ? options.getExperienceGuardThresholdPercent()
+      : getExperienceGuardThresholdPercent();
+    return isValidExperienceGuardThresholdPercent(configured)
+      ? configured
+      : DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT;
+  };
+  const authoritySyncIfaces = new Set([
+    "gs.index.login",
+    "gs.usr.lazySync",
+    "gs.usr.heartTick",
+  ]);
+  let experienceQueue = Promise.resolve();
+  let unexpectedSettlement = null;
+  let requestSequence = 0;
+
+  const nextRequestId = () => (
+    `exp-${options.cycle ?? "na"}-${++requestSequence}`
+  );
+
+  const observePersistentAuthority = (
+    source,
+    evidence = null,
+    requestId = null,
+    eligibleRearmRequestId = null,
+  ) => {
+    if (!experienceLevelGuard) return null;
+    const accountLevel = summarizeAccountLevel(syncRef.current);
+    if (accountLevel.level == null) return experienceLevelGuard.getState();
+    const accountData = syncRef.current?.$usrTot?.data
+      || syncRef.current?.$usrTot?.usr
+      || {};
+    const state = experienceLevelGuard.observeAuthoritative({
+      level: accountLevel.level,
+      currentExp: accountLevel.currentExp,
+      requiredExp: accountLevel.requiredExp,
+      accountUid: accountData.id ?? accountData.uid ?? accountData.usrId ?? null,
+      serverIdx: accountLevel.serverIdx,
+      enabled: readThresholdPercent() > 0,
+      source,
+      evidence: evidence ? { ...evidence, requestId } : { requestId },
+      eligibleRearmRequestId,
+    });
+    syncRef.current = {
+      ...syncRef.current,
+      $experienceGuardState: state,
+    };
+    return state;
+  };
+
+  const throwPersistentLevelBreach = (
+    iface,
+    classification,
+    thresholdPercent = readThresholdPercent(),
+    requireArmed = false,
+  ) => {
+    if (!experienceLevelGuard || classification.kind === "none") return;
+    const decision = experienceLevelGuard.getDecision({
+      enabled: thresholdPercent > 0,
+    });
+    syncRef.current = {
+      ...syncRef.current,
+      $experienceGuardState: decision.state,
+    };
+    const mustWaitForBaseline = thresholdPercent > 0
+      && decision.reason === "experience-level-ceiling-unarmed"
+      && (
+        requireArmed
+        || classification.kind === "pending"
+        || iface === "gs.orderTeam.recvRwd"
+      );
+    if (!decision.blocked && !mustWaitForBaseline) return;
+    const state = decision.state || {};
+    const blockedReason = mustWaitForBaseline
+      ? "experience-level-ceiling-unarmed"
+      : decision.reason;
+    const experienceGuard = {
+      ...summarizeExperienceGuard(syncRef.current, {
+        stopped: true,
+        thresholdPercent,
+      }),
+      blocked: true,
+      reason: blockedReason,
+      armedLevel: state.armedLevel ?? null,
+      ceilingLevel: state.ceilingLevel ?? null,
+      breached: state.breached === true,
+      breachEvidence: state.breachEvidence ?? null,
+      stateRevision: state.stateRevision ?? null,
+      blockedIface: iface,
+      settlementKind: classification.kind,
+      reasonText: mustWaitForBaseline
+        ? `经验等级保护尚未取得权威等级基线，已跳过 ${iface}；无经验动作继续`
+        : state.invalid
+        ? `经验等级保护状态不可用（${decision.reason}），已跳过 ${iface}；无经验动作继续`
+        : `经验等级上限已越过：布防等级 ${state.armedLevel ?? "未知"}，上限等级 ${state.ceilingLevel ?? "未知"}，当前权威等级 ${state.lastAuthoritativeLevel ?? "未知"}；请在控制台明确重新布防后恢复收益动作`,
+    };
+    logExperienceGuardActionSkip({
+      cycle: options.cycle ?? null,
+      action: options.action || "reward-action",
+      iface,
+      experienceGuard,
+    });
+    const error = new ExperienceActionBlockedError(experienceGuard);
+    error.iface = iface;
+    throw error;
+  };
+
+  const throwInvalidPendingRearm = (
+    iface,
+    classification,
+    pending,
+    thresholdPercent = readThresholdPercent(),
+  ) => {
+    if (!pending?.invalid || classification.kind === "none" || thresholdPercent <= 0) return;
+    const experienceGuard = {
+      ...summarizeExperienceGuard(syncRef.current, {
+        stopped: true,
+        thresholdPercent,
+      }),
+      blocked: true,
+      reason: pending.reason || "experience-guard-rearm-invalid",
+      blockedIface: iface,
+      settlementKind: classification.kind,
+      reasonText: `经验等级重新布防请求不可用（${pending.reason || "experience-guard-rearm-invalid"}），已跳过 ${iface}；无经验动作继续`,
+    };
+    logExperienceGuardActionSkip({
+      cycle: options.cycle ?? null,
+      action: options.action || "reward-action",
+      iface,
+      experienceGuard,
+    });
+    const error = new ExperienceActionBlockedError(experienceGuard);
+    error.iface = iface;
+    throw error;
+  };
+
+  const emitSettlementAudit = (entry) => {
+    options.onExperienceSettlementAudit?.(entry);
+    if (entry.step === "experienceSnapshotRegression") return;
+    console.log(JSON.stringify(entry));
+  };
+
+  const runExperienceExclusive = (operation) => {
+    const run = experienceQueue.then(operation, operation);
+    experienceQueue = run.catch(() => {});
+    return run;
+  };
+
+  const mergeSuccessfulResponse = (
+    iface,
+    raw,
+    classification,
+    estimate = null,
+    requestId = null,
+    eligibleRearmRequestId = null,
+  ) => {
+    const rsp = washResponse(raw);
+    if (rsp.errMsg || !rsp.value) return { raw, rsp, actualExpDelta: 0 };
+    const evidence = parseExperienceSettlementEvidence(
+      syncRef.current,
+      rsp.value,
+    );
+    syncRef.current = mergeLandSync(syncRef.current, rsp.value);
+    const audit = buildExperienceSettlementAudit({
+      cycle: options.cycle ?? null,
+      requestId,
+      iface,
+      settlementKind: classification.kind,
+      estimate,
+      evidence,
+    });
+    if (
+      evidence.responseLevel != null
+      || (authoritySyncIfaces.has(iface) && eligibleRearmRequestId)
+    ) {
+      observePersistentAuthority(
+        evidence.responseLevel != null ? iface : `${iface}-no-change-confirmed`,
+        evidence,
+        requestId,
+        eligibleRearmRequestId,
+      );
+    }
+    emitSettlementAudit(audit);
+    if (evidence.regression) {
+      emitSettlementAudit({
+        ...audit,
+        step: "experienceSnapshotRegression",
+      });
+      console.warn(JSON.stringify({
+        ...audit,
+        step: "experienceSnapshotRegression",
+      }));
+    }
+    const actualExpDelta = Number.isFinite(Number(evidence.actualExpDelta))
+      ? Number(evidence.actualExpDelta)
+      : 0;
+    const exceedsPrediction = estimate?.known === true
+      && Number.isFinite(Number(estimate.maxExp))
+      && actualExpDelta > Number(estimate.maxExp);
+    const evidenceConflict = audit.conflict;
+    const unexpected = !authoritySyncIfaces.has(iface)
+      && (
+        evidenceConflict
+        || (
+          actualExpDelta > 0
+          && (
+            classification.kind === "none"
+            || classification.kind === "pending"
+            || exceedsPrediction
+          )
+        )
+      );
+    if (unexpected) {
+      unexpectedSettlement = {
+        requestId,
+        iface,
+        settlementKind: classification.kind,
+        actualExpDelta,
+        predictedMaxExp: estimate?.maxExp ?? null,
+        reason: evidence.regression
+          ? "experience-snapshot-regression"
+          : evidenceConflict
+            ? "experience-evidence-conflict"
+            : exceedsPrediction
+              ? "experience-exceeded-prediction"
+              : "experience-unexpected-settlement",
+        conflict: audit.conflict,
+        conflictReason: audit.conflictReason,
+      };
+      options.onUnexpectedExperienceSettlement?.(unexpectedSettlement);
+      console.warn(JSON.stringify({
+        step: "experienceUnexpectedSettlement",
+        cycle: options.cycle ?? null,
+        ...unexpectedSettlement,
+      }));
+    }
+    return { raw, rsp, actualExpDelta, evidence, audit };
+  };
+
+  const throwUnexpectedSettlement = (iface, arg = {}, thresholdPercent = readThresholdPercent()) => {
+    if (!unexpectedSettlement) return;
+    const classification = classifyAutomationExperienceInterface(iface);
+    const estimate = ["direct", "conditional"].includes(classification.kind)
+      ? estimateExperienceAction({
+          iface,
+          arg,
+          syncValue: syncRef.current,
+          config: experienceConfig,
+        })
+      : null;
+    emitSettlementAudit(buildExperienceSettlementAudit({
+      cycle: options.cycle ?? null,
+      requestId: nextRequestId(),
+      iface,
+      settlementKind: classification.kind,
+      estimate,
+      evidence: parseExperienceSettlementEvidence(
+        syncRef.current,
+        null,
+      ),
+      experienceSource: "blocked-existing-conflict",
+      conflict: true,
+      conflictReason:
+        unexpectedSettlement.conflictReason
+        || unexpectedSettlement.reason,
+    }));
+    const base = summarizeExperienceGuard(syncRef.current, {
+      stopped: true,
+      thresholdPercent,
+    });
+    const experienceGuard = {
+      ...base,
+      blocked: true,
+      reason: unexpectedSettlement.reason,
+      reasonText: `经验保护：接口 ${unexpectedSettlement.iface} 出现未预期经验 ${unexpectedSettlement.actualExpDelta}，已停止后续收益动作`,
+      unexpectedSettlement,
+      blockedIface: iface,
+    };
+    logExperienceGuardActionSkip({
+      cycle: options.cycle ?? null,
+      action: options.action || "reward-action",
+      iface,
+      experienceGuard,
+    });
+    throw new ExperienceGuardStopError(experienceGuard);
+  };
+
+  const requestAndMerge = async (iface, arg, token, classification, estimate = null) => {
+    const requestId = nextRequestId();
+    const eligibleRearmRequestId = experienceLevelGuard
+      ?.getPendingRearm?.()?.requestId ?? null;
+    const persistentIntentRequired = Boolean(
+      experienceLevelGuard
+      && classification.kind !== "none"
+      && readThresholdPercent() > 0,
+    );
+    let persistentIntentStarted = false;
+    try {
+      if (persistentIntentRequired) {
+        try {
+          experienceLevelGuard.beginProtectedAction({ requestId, iface });
+          persistentIntentStarted = true;
+        } catch (error) {
+          throwPersistentLevelBreach(iface, classification, readThresholdPercent(), true);
+          throw error;
+        }
+      }
+      const raw = await ws.request(iface, arg, token);
+      const merged = mergeSuccessfulResponse(
+        iface,
+        raw,
+        classification,
+        estimate,
+        requestId,
+        eligibleRearmRequestId,
+      );
+      if (persistentIntentStarted && merged?.evidence?.responseLevel == null) {
+        const verificationRequestId = nextRequestId();
+        const verification = await refreshExperienceGuardSync(
+          ws,
+          token,
+          syncRef.current,
+          "experienceGuardVerifyAfterAction",
+          options.cycle ?? null,
+          {
+            requestId: verificationRequestId,
+            onAudit: emitSettlementAudit,
+            returnEvidence: true,
+            thresholdPercent: readThresholdPercent(),
+          },
+        );
+        syncRef.current = verification.syncValue;
+        observePersistentAuthority(
+          verification.evidence.responseLevel != null
+            ? "post-action-authority-verification"
+            : "post-action-authority-no-change-confirmed",
+          verification.evidence,
+          verificationRequestId,
+        );
+      }
+      if (persistentIntentStarted) {
+        experienceLevelGuard.completeProtectedAction({ requestId });
+        persistentIntentStarted = false;
+      }
+      return raw;
+    } catch (error) {
+      if (persistentIntentStarted) {
+        experienceLevelGuard.markProtectedActionUncertain({ requestId });
+        persistentIntentStarted = false;
+        throwPersistentLevelBreach(iface, classification, readThresholdPercent(), true);
+      }
+      if (["direct", "conditional"].includes(classification.kind)) {
+        emitSettlementAudit(buildExperienceSettlementAudit({
+          cycle: options.cycle ?? null,
+          requestId,
+          iface,
+          settlementKind: classification.kind,
+          estimate,
+          evidence: parseExperienceSettlementEvidence(
+            syncRef.current,
+            null,
+          ),
+          experienceSource: "request-failed",
+          conflict: false,
+          conflictReason: null,
+        }));
+      }
+      throw error;
+    }
+  };
+
+  observePersistentAuthority(
+    "account-session-start",
+    null,
+    null,
+    options.initialAuthorityEligibleRearmRequestId ?? null,
+  );
+
+  return {
+    ...ws,
+    observeAuthoritativeSync(syncValue, source = "gateway-observe-sync", evidence = null) {
+      syncRef.current = syncValue;
+      return observePersistentAuthority(source, evidence);
+    },
+    async request(iface, arg, token = gsToken, requestContext = {}) {
+      const classification = classifyAutomationExperienceInterface(iface);
+      const initialThresholdPercent = readThresholdPercent();
+      const initialPendingRearm = experienceLevelGuard?.getPendingRearm?.() ?? null;
+      throwInvalidPendingRearm(
+        iface,
+        classification,
+        initialPendingRearm,
+        initialThresholdPercent,
+      );
+      const hasActionablePendingRearm = Boolean(
+        initialPendingRearm
+        && !initialPendingRearm.invalid
+        && initialPendingRearm.requestId,
+      );
+      if (!hasActionablePendingRearm) {
+        throwPersistentLevelBreach(iface, classification, initialThresholdPercent);
+      }
+      const activeTeamOrderReward =
+        iface === "gs.orderTeam.recvRwd"
+        && Number(syncRef.current?.orderTeamTot?.orderTeam?.status) === 3;
+      if (classification.kind === "none") {
+        return requestAndMerge(iface, arg, token, classification);
+      }
+      if (classification.kind === "pending" && !hasActionablePendingRearm) {
+        throwUnexpectedSettlement(iface, arg, initialThresholdPercent);
+        return requestAndMerge(iface, arg, token, classification);
+      }
+
+      return runExperienceExclusive(async () => {
+        const thresholdPercent = readThresholdPercent();
+        const thresholdPercentText = formatExperienceGuardThresholdPercent(thresholdPercent);
+        const thresholdLabel = thresholdPercent > 0
+          ? `${thresholdPercentText}%门槛`
+          : "不设门槛";
+        if (!activeTeamOrderReward) {
+          throwUnexpectedSettlement(iface, arg, thresholdPercent);
+        }
+        let refreshResult;
+        const refreshRequestId = nextRequestId();
+        const refreshEligibleRearmRequestId = experienceLevelGuard
+          ?.getPendingRearm?.()?.requestId ?? null;
+        try {
+          refreshResult = await refreshExperienceGuardSync(
+            ws,
+            token,
+            syncRef.current,
+            "experienceGuardRefreshBeforeAction",
+            options.cycle ?? null,
+            {
+              requestId: refreshRequestId,
+              onAudit: emitSettlementAudit,
+              returnEvidence: true,
+              thresholdPercent,
+            },
+          );
+          syncRef.current = refreshResult.syncValue;
+          if (
+            refreshResult.evidence.responseLevel != null
+            || refreshEligibleRearmRequestId
+          ) {
+            observePersistentAuthority(
+              refreshResult.evidence.responseLevel != null
+                ? "gs.usr.lazySync"
+                : "gs.usr.lazySync-no-change-confirmed",
+              refreshResult.evidence,
+              refreshRequestId,
+              refreshEligibleRearmRequestId,
+            );
+          }
+        } catch (err) {
+          const experienceGuard = {
+            ...summarizeExperienceGuard(syncRef.current, { thresholdPercent }),
+            blocked: true,
+            reason: "experience-guard-refresh-failed",
+            reasonText: `经验保护：${iface} 执行前经验刷新失败，已跳过当前有经验动作，无经验动作继续`,
+          };
+          const blockedEstimate = estimateExperienceAction({
+            iface,
+            arg,
+            syncValue: syncRef.current,
+            config: experienceConfig,
+          });
+          emitSettlementAudit(buildExperienceSettlementAudit({
+            cycle: options.cycle ?? null,
+            requestId: nextRequestId(),
+            iface,
+            settlementKind: classification.kind,
+            estimate: blockedEstimate,
+            evidence: parseExperienceSettlementEvidence(
+              syncRef.current,
+              null,
+            ),
+            experienceSource: "blocked-refresh-failed",
+            conflict: false,
+            conflictReason: null,
+          }));
+          logExperienceGuardActionSkip({
+            cycle: options.cycle ?? null,
+            action: options.action || "reward-action",
+            iface,
+            experienceGuard,
+            error: err?.message || String(err),
+          });
+          const skip = new ExperienceActionBlockedError(experienceGuard);
+          skip.iface = iface;
+          skip.cause = err;
+          throw skip;
+        }
+        throwPersistentLevelBreach(iface, classification, thresholdPercent, true);
+        if (classification.kind === "pending") {
+          return requestAndMerge(iface, arg, token, classification);
+        }
+        if (refreshResult.evidence.conflict && !activeTeamOrderReward) {
+          const blockedEstimate = estimateExperienceAction({
+            iface,
+            arg,
+            syncValue: syncRef.current,
+            config: experienceConfig,
+          });
+          unexpectedSettlement = {
+            requestId: refreshRequestId,
+            iface: "gs.usr.lazySync",
+            settlementKind: "authority-refresh",
+            actualExpDelta: refreshResult.evidence.actualExpDelta,
+            predictedMaxExp: null,
+            reason: refreshResult.evidence.regression
+              ? "experience-snapshot-regression"
+              : "experience-evidence-conflict",
+            conflict: true,
+            conflictReason: refreshResult.evidence.conflictReason,
+          };
+          emitSettlementAudit(buildExperienceSettlementAudit({
+            cycle: options.cycle ?? null,
+            requestId: nextRequestId(),
+            iface,
+            settlementKind: classification.kind,
+            estimate: blockedEstimate,
+            evidence: refreshResult.evidence,
+            experienceSource: "blocked-evidence-conflict",
+            conflict: true,
+            conflictReason: refreshResult.evidence.conflictReason,
+          }));
+          const experienceGuard = {
+            ...summarizeExperienceGuard(syncRef.current, { thresholdPercent }),
+            blocked: true,
+            reason: refreshResult.evidence.regression
+              ? "experience-snapshot-regression"
+              : "experience-evidence-conflict",
+            reasonText: refreshResult.evidence.regression
+              ? `${iface} 执行前权威刷新出现同等级经验回退，已保留保护上界并跳过当前有经验动作`
+              : `${iface} 执行前权威刷新出现经验响应冲突，已保留保护上界并跳过当前有经验动作`,
+          };
+          throw new ExperienceActionBlockedError(experienceGuard);
+        }
+
+        const estimate = estimateExperienceAction({
+          iface,
+          arg,
+          syncValue: syncRef.current,
+          config: experienceConfig,
+        });
+        if (activeTeamOrderReward) {
+          return requestAndMerge(
+            iface,
+            arg,
+            token,
+            classification,
+            estimate,
+          );
+        }
+        if (isAuthorizedTeamColdStartRequest(iface, requestContext)) {
+          console.log(JSON.stringify({
+            step: "teamOrderColdStartExperienceBypass",
+            cycle: options.cycle ?? null,
+            iface,
+            reason: requestContext.teamTriggerDecision.reason,
+            teamOrderReservationId:
+              requestContext.teamTriggerDecision.teamOrderReservationId,
+            predictedMaxExp: estimate.maxExp ?? null,
+          }));
+          return requestAndMerge(
+            iface,
+            arg,
+            token,
+            classification,
+            estimate,
+          );
+        }
+        const accountLevel = summarizeAccountLevel(syncRef.current);
+        const decision = evaluateExperienceAction({
+          account: {
+            known: accountLevel.currentExp != null && accountLevel.requiredExp != null,
+            currentExp: accountLevel.currentExp,
+            requiredExp: accountLevel.requiredExp,
+          },
+          estimate,
+          thresholdPercent,
+        });
+        const summarizedGuard = summarizeExperienceGuard(syncRef.current, {
+          stopped: decision.blocked,
+          thresholdPercent,
+        });
+        const guard = {
+          ...summarizedGuard,
+          blocked: decision.blocked,
+          reason: decision.reason,
+          settlementKind: classification.kind,
+          predictedMinExp: estimate.minExp,
+          predictedMaxExp: estimate.maxExp,
+          predictionSource: estimate.source,
+          projectedExp: decision.projectedExp ?? null,
+          thresholdPercent: decision.thresholdPercent ?? summarizedGuard.thresholdPercent,
+          thresholdRemainingExp:
+            decision.thresholdRemainingExp ?? summarizedGuard.thresholdRemainingExp,
+          protectionLimitExp:
+            decision.protectionLimitExp ?? summarizedGuard.protectionLimitExp,
+          remainingToProtectionExp:
+            decision.remainingToProtectionExp ?? summarizedGuard.remainingToProtectionExp,
+          reasonText: decision.blocked
+            ? `经验保护（${thresholdLabel}）：${iface} 预测经验上界 ${estimate.maxExp ?? "未知"}，距保护线 ${decision.remainingToProtectionExp ?? summarizedGuard.remainingToProtectionExp ?? "未知"}，已跳过当前有经验动作，无经验动作继续`
+            : `经验保护（${thresholdLabel}）：${iface} 预测经验上界 ${estimate.maxExp}，距保护线 ${decision.remainingToProtectionExp ?? summarizedGuard.remainingToProtectionExp ?? "未知"}，经验空间充足`,
+        };
+        if (decision.blocked) {
+          emitSettlementAudit(buildExperienceSettlementAudit({
+            cycle: options.cycle ?? null,
+            requestId: nextRequestId(),
+            iface,
+            settlementKind: classification.kind,
+            estimate,
+            evidence: parseExperienceSettlementEvidence(
+              syncRef.current,
+              null,
+            ),
+            experienceSource: "blocked-before-request",
+            conflict: false,
+            conflictReason: null,
+          }));
+          logExperienceGuardActionSkip({
+            cycle: options.cycle ?? null,
+            action: options.action || "reward-action",
+            iface,
+            experienceGuard: guard,
+          });
+          throw new ExperienceActionBlockedError(guard);
+        }
+
+        return requestAndMerge(iface, arg, token, classification, estimate);
+      });
+    },
+    close() {
+      return ws.close?.();
+    },
+  };
+}

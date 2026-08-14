@@ -60,7 +60,8 @@ runGardenCycle 主循环（21 步经营动作，每轮 30~58s）
 | --- | --- |
 | `work/start-system.ps1` / `启动系统.cmd` | 启动控制台系统（server + process manager） |
 | `work/run-auto-plant.ps1` / `运行自动化.cmd` | 直接命令行运行自动化（不经过控制台） |
-| `work/inspect-garden-dryrun.mjs` | 自动化核心（单文件 11788 行，主循环 + 登录 + 全部动作） |
+| `work/inspect-garden-dryrun.mjs` | 自动化核心入口（12109 行，主循环 + 登录 + 动作编排） |
+| `work/status-format-html.mjs` / `work/water-drop-status.mjs` | 状态文档转义、秒数格式化与水滴展示/流转纯函数 |
 | `work/system/server.mjs` | 本地控制台 HTTP 服务（902 行，全部 API） |
 | `work/system/process-manager.mjs` | 进程/worker 生命周期管理 + 自动恢复（1742 行） |
 | `work/system/automation-worker.mjs` | worker 线程包装（日志桥接、状态产物原子写） |

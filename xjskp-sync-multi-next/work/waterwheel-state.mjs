@@ -9,6 +9,7 @@ import { getDefaultStaticConfigPath } from "./static-config-path.mjs";
 export const WATERWHEEL_IFACES = {
   enter: "gs.waterwheel.enter",
   recv: "gs.waterwheel.recv",
+  skip: "gs.waterwheel.skip",
 };
 
 export const DEFAULT_WATERWHEEL_THRESHOLD = 16;
@@ -113,6 +114,9 @@ export function getWaterwheelState(sync) {
 export function summarizeWaterwheelStatus(sync, options = {}) {
   const config = safeLoadWaterwheelConfig(options);
   const nowMs = options.nowMs ?? Date.now();
+  const autoReceiveEnabled = options.autoReceiveEnabled !== false;
+  const configuredSkipVideoBucketsEnabled = options.skipVideoBuckets === true;
+  const skipVideoBucketsEnabled = autoReceiveEnabled && configuredSkipVideoBucketsEnabled;
   const state = getWaterwheelState(sync);
   const exists = Boolean(state && Object.keys(state).length);
   const waterDrop = getWaterDropStatus(sync, nowMs);
@@ -133,6 +137,9 @@ export function summarizeWaterwheelStatus(sync, options = {}) {
   if (!exists) {
     reason = "no-waterwheel-state";
     reasonText = "暂无水车状态";
+  } else if (!autoReceiveEnabled) {
+    reason = options.autoReceiveDisabledReason || "profile-setting-disabled";
+    reasonText = options.autoReceiveDisabledReasonText || "账号已关闭领取水车水桶";
   } else if (!hasPlantWaterNeed) {
     reason = plantWaterRefill?.reason || "no-planting-need";
     reasonText = plantWaterRefill?.reasonText || "当前没有需要种植的土地组";
@@ -142,19 +149,39 @@ export function summarizeWaterwheelStatus(sync, options = {}) {
   } else if (remainingBucketCount <= 0) {
     reason = "no-bucket-remaining";
     reasonText = "今日水桶已到上限";
-  } else if (nextBucketIsVideo) {
-    reason = "next-bucket-video";
+  } else if (nextBucketIsVideo && !skipVideoBucketsEnabled) {
+    reason = "next-bucket-video-retained";
     reasonText = "下一桶是视频桶，保留不领取";
+  } else if (nextBucketIsVideo) {
+    reason = "ready-video-base";
+    reasonText = "可跳过视频并领取当前桶基础水滴";
   }
 
-  const canReceive = reason === "ready";
+  const canReceive = reason === "ready" || reason === "ready-video-base";
   const pendingActions = canReceive
-    ? [{
-        type: "recvWaterwheelBucket",
-        iface: WATERWHEEL_IFACES.recv,
-        args: {},
-        nextBucketNo,
-      }]
+    ? [nextBucketIsVideo
+      ? {
+          type: "receiveWaterwheelVideoBucketBase",
+          nextBucketNo,
+          steps: [
+            {
+              stage: "skip-video-requirement",
+              iface: WATERWHEEL_IFACES.skip,
+              args: {},
+            },
+            {
+              stage: "receive-base-reward",
+              iface: WATERWHEEL_IFACES.recv,
+              args: {},
+            },
+          ],
+        }
+      : {
+          type: "recvWaterwheelBucket",
+          iface: WATERWHEEL_IFACES.recv,
+          args: {},
+          nextBucketNo,
+        }]
     : [];
 
   return {
@@ -165,6 +192,9 @@ export function summarizeWaterwheelStatus(sync, options = {}) {
     waterDropText: `${waterDrop.count}/${waterDrop.displayLimit}`,
     threshold,
     waterDropLow,
+    autoReceiveEnabled,
+    configuredSkipVideoBucketsEnabled,
+    skipVideoBucketsEnabled,
     claimedBucketCount,
     maxBucketCount,
     remainingBucketCount,

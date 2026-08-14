@@ -134,6 +134,26 @@ test("runtime profile settings normalize the cyclic story auto submit switch", a
   );
 });
 
+test("runtime profile settings normalize the cyclic story highest experience switch", async () => {
+  const { normalizeProfileAutomationSettings } = await import(
+    `./inspect-garden-dryrun.mjs?cyclic-story-highest-experience-settings-normalize=${Date.now()}`
+  );
+  assert.equal(
+    normalizeProfileAutomationSettings({}).cyclicStoryOnlyHighestExperienceOrder,
+    false,
+  );
+  assert.equal(
+    normalizeProfileAutomationSettings({ cyclicStoryOnlyHighestExperienceOrder: true })
+      .cyclicStoryOnlyHighestExperienceOrder,
+    true,
+  );
+  assert.equal(
+    normalizeProfileAutomationSettings({ cyclicStoryOnlyHighestExperienceOrder: "true" })
+      .cyclicStoryOnlyHighestExperienceOrder,
+    false,
+  );
+});
+
 test("runtime cyclic story auto submit setting reads the persisted profile switch", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "cyclic-story-auto-submit-setting-"));
   const settingsPath = path.join(outDir, "profile-settings.json");
@@ -151,6 +171,33 @@ test("runtime cyclic story auto submit setting reads the persisted profile switc
     });
     fs.writeFileSync(settingsPath, JSON.stringify({ autoSubmitCyclicStoryOrders: true }), "utf8");
     assert.deepEqual(getCyclicStoryAutoSubmitSetting(), {
+      enabled: true,
+      reason: null,
+      source: "profile-setting",
+    });
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runtime cyclic story highest experience setting reads the persisted profile switch", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "cyclic-story-highest-experience-setting-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  process.env.PROFILE_SETTINGS_PATH = settingsPath;
+  try {
+    const { getCyclicStoryOnlyHighestExperienceSetting } = await import(
+      `./inspect-garden-dryrun.mjs?cyclic-story-highest-experience-setting-helper=${Date.now()}`
+    );
+    fs.writeFileSync(settingsPath, JSON.stringify({ cyclicStoryOnlyHighestExperienceOrder: false }), "utf8");
+    assert.deepEqual(getCyclicStoryOnlyHighestExperienceSetting(), {
+      enabled: false,
+      reason: "highest-experience-only-disabled-by-profile-setting",
+      source: "profile-setting",
+    });
+    fs.writeFileSync(settingsPath, JSON.stringify({ cyclicStoryOnlyHighestExperienceOrder: true }), "utf8");
+    assert.deepEqual(getCyclicStoryOnlyHighestExperienceSetting(), {
       enabled: true,
       reason: null,
       source: "profile-setting",
@@ -307,6 +354,85 @@ test("ordinary resident preflight cannot bypass the current effective 49/99 gate
     },
     { levelUpEnabled: false },
   ).length, 1);
+});
+
+test("runtime profile settings normalize waterwheel parent and video bucket switches", async () => {
+  const { normalizeProfileAutomationSettings } = await import(
+    `./inspect-garden-dryrun.mjs?waterwheel-profile-settings-normalization=${Date.now()}`
+  );
+
+  assert.deepEqual(
+    {
+      autoReceiveWaterwheelBuckets: normalizeProfileAutomationSettings({}).autoReceiveWaterwheelBuckets,
+      skipWaterwheelVideoBuckets: normalizeProfileAutomationSettings({}).skipWaterwheelVideoBuckets,
+    },
+    {
+      autoReceiveWaterwheelBuckets: true,
+      skipWaterwheelVideoBuckets: false,
+    },
+  );
+  assert.equal(
+    normalizeProfileAutomationSettings({ autoReceiveWaterwheelBuckets: false }).autoReceiveWaterwheelBuckets,
+    false,
+  );
+  assert.equal(
+    normalizeProfileAutomationSettings({ skipWaterwheelVideoBuckets: true }).skipWaterwheelVideoBuckets,
+    true,
+  );
+  assert.equal(
+    normalizeProfileAutomationSettings({ autoReceiveWaterwheelBuckets: "false" }).autoReceiveWaterwheelBuckets,
+    true,
+  );
+  assert.equal(
+    normalizeProfileAutomationSettings({ skipWaterwheelVideoBuckets: 1 }).skipWaterwheelVideoBuckets,
+    false,
+  );
+});
+
+test("waterwheel automation setting resolver distinguishes runtime and profile disable reasons", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "waterwheel-setting-resolver-"));
+  const settingsPath = path.join(outDir, "settings.json");
+  const oldEnv = { ...process.env };
+
+  try {
+    process.env.PROFILE_SETTINGS_PATH = settingsPath;
+    process.env.AUTO_HANDLE_WATERWHEEL = "0";
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      autoReceiveWaterwheelBuckets: true,
+      skipWaterwheelVideoBuckets: true,
+    }), "utf8");
+    const { getWaterwheelAutomationSetting } = await import(
+      `./inspect-garden-dryrun.mjs?waterwheel-setting-resolver=${Date.now()}`
+    );
+
+    assert.deepEqual(getWaterwheelAutomationSetting(), {
+      configuredAutoReceiveEnabled: true,
+      effectiveAutoReceiveEnabled: false,
+      configuredSkipVideoBucketsEnabled: true,
+      effectiveSkipVideoBucketsEnabled: false,
+      source: "profile-setting",
+      reason: "runtime-disabled",
+      reasonText: "AUTO_HANDLE_WATERWHEEL 已关闭水车自动处理",
+    });
+
+    process.env.AUTO_HANDLE_WATERWHEEL = "1";
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      autoReceiveWaterwheelBuckets: false,
+      skipWaterwheelVideoBuckets: true,
+    }), "utf8");
+    assert.deepEqual(getWaterwheelAutomationSetting(), {
+      configuredAutoReceiveEnabled: false,
+      effectiveAutoReceiveEnabled: false,
+      configuredSkipVideoBucketsEnabled: true,
+      effectiveSkipVideoBucketsEnabled: false,
+      source: "profile-setting",
+      reason: "profile-setting-disabled",
+      reasonText: "账号已关闭领取水车水桶",
+    });
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
 });
 
 test("team-order checkpoint passes the live paid-renew protection reader into the runner", () => {
@@ -2048,6 +2174,7 @@ test("experience regression lets an active team order settle atomically before b
   );
   assert.deepEqual(requests, [
     "gs.usr.lazySync",
+    "gs.usr.lazySync",
     "gs.orderTeam.recvRwd",
   ]);
   const rewardAudit = settlementAudits.find(
@@ -2678,6 +2805,11 @@ test("runGardenCycle receives non-video waterwheel bucket below threshold and st
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
     assert.equal(statusJson.summary.waterwheelActionCount, 1);
     assert.equal(statusJson.summary.waterwheelReceivedCount, 1);
+    assert.equal(statusJson.summary.waterwheelNormalReceivedCount, 1);
+    assert.equal(statusJson.summary.waterwheelVideoBaseReceivedCount, 0);
+    assert.equal(statusJson.waterwheel.receivedCount, 1);
+    assert.equal(statusJson.waterwheel.normalReceivedCount, 1);
+    assert.equal(statusJson.waterwheel.videoBaseReceivedCount, 0);
     assert.equal(statusJson.waterwheel.remainingBucketCount, 57);
     assert.equal(statusJson.waterwheel.nextBucketNo, 4);
     assert.equal(statusJson.waterwheel.nextBucketIsVideo, true);
@@ -2725,7 +2857,7 @@ test("runGardenCycle leaves video waterwheel bucket untouched below threshold", 
     assert.equal(statusJson.summary.waterwheelReceivedCount, 0);
     assert.equal(statusJson.waterwheel.nextBucketNo, 3);
     assert.equal(statusJson.waterwheel.nextBucketIsVideo, true);
-    assert.equal(statusJson.waterwheel.reason, "next-bucket-video");
+    assert.equal(statusJson.waterwheel.reason, "next-bucket-video-retained");
   } finally {
     process.env = oldEnv;
     fs.rmSync(outDir, { recursive: true, force: true });
@@ -2893,7 +3025,7 @@ test("runGardenCycle keeps video waterwheel bucket untouched when seeded backlog
     assert.equal(seededSkip?.reason, "waiting-water-for-seeded-land-group");
 
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
-    assert.equal(statusJson.waterwheel.reason, "next-bucket-video");
+    assert.equal(statusJson.waterwheel.reason, "next-bucket-video-retained");
     assert.equal(statusJson.summary.waterwheelReceivedCount, 0);
     assert.equal(statusJson.summary.plantedCount, 0);
     assert.equal(statusJson.summary.wateredCount, 0);
@@ -3736,6 +3868,65 @@ test("waitWithOnlineHeartTick runs read-only asset sync on its own interval with
     assert.equal(requestLog.filter((item) => item.iface === "gs.usr.lazySync").length, 2);
     assert.equal(requestLog.filter((item) => item.iface === "gs.usrLand.refresh").length, 0);
     assert.equal(result.$usrTot.data.bag[ITEM_IDS.WATER_DROP], 9);
+  } finally {
+    process.env = oldEnv;
+  }
+});
+
+test("waitWithOnlineHeartTick shares one authoritative snapshot and cuts idle game requests by at least eighty percent", async () => {
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    STATUS_REFRESH_INTERVAL_SECONDS: "5",
+    ACCOUNT_SNAPSHOT_INTERVAL_SECONDS: "30",
+    ONLINE_HEART_TICK_INTERVAL_SECONDS: "60",
+  });
+  delete process.env.ASSET_SYNC_INTERVAL_SECONDS;
+
+  try {
+    const [{ waitWithOnlineHeartTick }, { createAccountScheduler }] = await Promise.all([
+      import(`./inspect-garden-dryrun.mjs?shared-authority-wait-test=${Date.now()}`),
+      import("./account-scheduler.mjs"),
+    ]);
+    let nowMs = Date.parse("2026-08-11T10:00:00.000Z");
+    const requestLog = [];
+    const statusWrites = [];
+    const sync = makeSync(Object.fromEntries(makeLandEntries(1001, 16, {})), 100);
+    const ws = {
+      async request(iface) {
+        requestLog.push({ iface, at: nowMs });
+        if (iface === "gs.usr.lazySync") return raw({ $usrTot: sync.$usrTot });
+        if (iface === "gs.usrLand.refresh") return raw({ usrLandTot: sync.usrLandTot });
+        if (iface === "gs.usr.heartTick") return raw({});
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+    const scheduler = createAccountScheduler({ accountId: "idle-budget", nowFn: () => nowMs });
+
+    await waitWithOnlineHeartTick(ws, "test-token", sync, 60_000, {
+      nowFn: () => nowMs,
+      waitFn: async (ms) => {
+        nowMs += ms;
+      },
+      accountScheduler: scheduler,
+      growthHandler: async (_ws, _token, next) => ({ syncValue: next }),
+      customerOrderRefresher: async (_ws, _token, next) => next,
+      statusWriter: (value, context) => statusWrites.push({ value, context }),
+    });
+
+    const oldIdleRequestBudget = (11 * 3) + 1;
+    assert.ok(
+      requestLog.length <= Math.floor(oldIdleRequestBudget * 0.2),
+      `expected at least 80% reduction from ${oldIdleRequestBudget}, got ${requestLog.length}`,
+    );
+    assert.deepEqual(
+      requestLog.map((item) => item.iface),
+      ["gs.usr.heartTick", "gs.usr.lazySync", "gs.usrLand.refresh"],
+    );
+    assert.equal(statusWrites.length, 11);
+    assert.equal(scheduler.snapshot().authority.refreshCount, 1);
+    assert.equal(scheduler.snapshot().modules.statusArtifact.runCount, 11);
+    assert.equal(scheduler.snapshot().modules.authoritativeSnapshot.nextRunAtMs, Date.parse("2026-08-11T10:01:00.000Z"));
   } finally {
     process.env = oldEnv;
   }
@@ -4598,6 +4789,647 @@ test("waitWithOnlineHeartTick rethrows websocket status refresh timeouts for rec
     assert.deepEqual(statusWrites, []);
   } finally {
     process.env = oldEnv;
+  }
+});
+
+test("runGardenCycle sends no waterwheel recv or skip when the profile parent switch is disabled", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-profile-disabled-"));
+  const settingsPath = path.join(outDir, "settings.json");
+  const oldEnv = { ...process.env };
+  const oldLog = console.log;
+  const logs = [];
+  console.log = (line = "") => { logs.push(String(line)); };
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoReceiveWaterwheelBuckets: false,
+    skipWaterwheelVideoBuckets: true,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_HANDLE_WATERWHEEL: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?waterwheel-profile-disabled-cycle-test=${Date.now()}`
+    );
+    const requestLog = [];
+    const sync = makeSync(Object.fromEntries(makeLandEntries(1001, 16, {})), 100);
+    sync.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = 0;
+    sync.waterwheel = { count: 2, advList: [3] };
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw(sync);
+        if (iface === "gs.waterwheel.enter") return raw({ waterwheel: sync.waterwheel });
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((item) => item.iface === "gs.waterwheel.recv" || item.iface === "gs.waterwheel.skip")
+        .map((item) => item.iface),
+      [],
+    );
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.waterwheelActionCount, 0);
+    assert.equal(statusJson.summary.waterwheelReceivedCount, 0);
+    assert.equal(statusJson.waterwheel.configuredAutoReceiveEnabled, false);
+    assert.equal(statusJson.waterwheel.effectiveAutoReceiveEnabled, false);
+    assert.equal(statusJson.waterwheel.autoReceiveEnabled, false);
+    assert.equal(statusJson.waterwheel.configuredSkipVideoBucketsEnabled, true);
+    assert.equal(statusJson.waterwheel.effectiveSkipVideoBucketsEnabled, false);
+    assert.equal(statusJson.waterwheel.skipVideoBucketsEnabled, false);
+    assert.equal(statusJson.waterwheel.autoReceiveSettingSource, "profile-setting");
+    assert.equal(statusJson.waterwheel.autoReceiveDisabledReason, "profile-setting-disabled");
+    assert.deepEqual(statusJson.waterwheel.pendingWaterwheelActions, []);
+    assert.equal(statusJson.waterwheel.waterDropText, "0/65");
+    assert.equal(statusJson.waterwheel.remainingBucketCount, 58);
+    assert.equal(statusJson.waterwheel.nextBucketNo, 3);
+    assert.equal(statusJson.waterwheel.nextBucketIsVideo, true);
+    const waterwheelQueueRow = statusJson.automationQueue.rows.find((row) => row.area === "水车水桶");
+    assert.equal(waterwheelQueueRow?.pending, 0);
+    assert.match(waterwheelQueueRow?.status || "", /账号已关闭领取水车水桶/);
+    assert.match(waterwheelQueueRow?.rule || "", /仅同步水车状态，不调用 skip\/recv/);
+    assert.match(statusJson.waterwheel.autoReceiveRule, /do not call gs\.waterwheel\.skip or gs\.waterwheel\.recv/);
+    const skipLog = logs
+      .map((line) => {
+        try { return JSON.parse(line); } catch { return null; }
+      })
+      .find((entry) => entry?.step === "waterwheelReceiveSkip");
+    assert.equal(skipLog?.reason, "profile-setting-disabled");
+  } finally {
+    console.log = oldLog;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle exposes configured-on but effective-off waterwheel state when runtime env is disabled", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-runtime-disabled-"));
+  const settingsPath = path.join(outDir, "settings.json");
+  const oldEnv = { ...process.env };
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoReceiveWaterwheelBuckets: true,
+    skipWaterwheelVideoBuckets: true,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_HANDLE_WATERWHEEL: "0",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?waterwheel-runtime-disabled-cycle-test=${Date.now()}`
+    );
+    const requestLog = [];
+    const sync = makeSync(Object.fromEntries(makeLandEntries(1001, 16, {})), 100);
+    sync.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = 0;
+    sync.waterwheel = { count: 2, advList: [3] };
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw(sync);
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((item) => item.iface === "gs.waterwheel.recv" || item.iface === "gs.waterwheel.skip")
+        .map((item) => item.iface),
+      [],
+    );
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.waterwheel.configuredAutoReceiveEnabled, true);
+    assert.equal(statusJson.waterwheel.effectiveAutoReceiveEnabled, false);
+    assert.equal(statusJson.waterwheel.autoReceiveEnabled, false);
+    assert.equal(statusJson.waterwheel.configuredSkipVideoBucketsEnabled, true);
+    assert.equal(statusJson.waterwheel.effectiveSkipVideoBucketsEnabled, false);
+    assert.equal(statusJson.waterwheel.skipVideoBucketsEnabled, false);
+    assert.equal(statusJson.waterwheel.autoReceiveSettingSource, "profile-setting");
+    assert.equal(statusJson.waterwheel.autoReceiveDisabledReason, "runtime-disabled");
+    assert.deepEqual(statusJson.waterwheel.pendingWaterwheelActions, []);
+    const waterwheelQueueRow = statusJson.automationQueue.rows.find((row) => row.area === "水车水桶");
+    assert.equal(waterwheelQueueRow?.pending, 0);
+    assert.match(waterwheelQueueRow?.status || "", /AUTO_HANDLE_WATERWHEEL 已关闭/);
+    assert.match(waterwheelQueueRow?.rule || "", /仅同步水车状态，不调用 skip\/recv/);
+    assert.match(statusJson.waterwheel.autoReceiveRule, /do not call gs\.waterwheel\.skip or gs\.waterwheel\.recv/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(settingsPath, "utf8")), {
+      autoReceiveWaterwheelBuckets: true,
+      skipWaterwheelVideoBuckets: true,
+    });
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle retains a video waterwheel bucket when the profile child switch is disabled", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-video-profile-retained-"));
+  const settingsPath = path.join(outDir, "settings.json");
+  const oldEnv = { ...process.env };
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoReceiveWaterwheelBuckets: true,
+    skipWaterwheelVideoBuckets: false,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_HANDLE_WATERWHEEL: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?waterwheel-video-profile-retained-cycle-test=${Date.now()}`
+    );
+    const requestLog = [];
+    const sync = makeSync(Object.fromEntries(makeLandEntries(1001, 16, {})), 100);
+    sync.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = 0;
+    sync.waterwheel = { count: 2, advList: [3] };
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw(sync);
+        if (iface === "gs.waterwheel.enter") return raw({ waterwheel: sync.waterwheel });
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((item) => item.iface === "gs.waterwheel.recv" || item.iface === "gs.waterwheel.skip")
+        .map((item) => item.iface),
+      [],
+    );
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.waterwheelActionCount, 0);
+    assert.equal(statusJson.waterwheel.configuredAutoReceiveEnabled, true);
+    assert.equal(statusJson.waterwheel.effectiveAutoReceiveEnabled, true);
+    assert.equal(statusJson.waterwheel.autoReceiveEnabled, true);
+    assert.equal(statusJson.waterwheel.configuredSkipVideoBucketsEnabled, false);
+    assert.equal(statusJson.waterwheel.effectiveSkipVideoBucketsEnabled, false);
+    assert.equal(statusJson.waterwheel.skipVideoBucketsEnabled, false);
+    assert.deepEqual(statusJson.waterwheel.pendingWaterwheelActions, []);
+    assert.equal(statusJson.waterwheel.reason, "next-bucket-video-retained");
+    const waterwheelQueueRow = statusJson.automationQueue.rows.find((row) => row.area === "水车水桶");
+    assert.equal(waterwheelQueueRow?.pending, 0);
+    assert.match(waterwheelQueueRow?.status || "", /保留不领取/);
+    assert.match(waterwheelQueueRow?.rule || "", /保留视频桶/);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle receives a video bucket base reward in strict skip then recv order", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-video-base-"));
+  const settingsPath = path.join(outDir, "settings.json");
+  const oldEnv = { ...process.env };
+  const oldLog = console.log;
+  const logs = [];
+  console.log = (line = "") => { logs.push(String(line)); };
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoReceiveWaterwheelBuckets: true,
+    skipWaterwheelVideoBuckets: true,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_MAX_RECEIVES_PER_CYCLE: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?waterwheel-video-base-cycle-test=${Date.now()}`
+    );
+    const requestLog = [];
+    let waterDrops = 0;
+    let waterwheel = { count: 2, advList: [3] };
+    const makeCurrentSync = () => {
+      const sync = makeSync(Object.fromEntries(makeLandEntries(1001, 16, {})), 100);
+      sync.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = waterDrops;
+      sync.waterwheel = waterwheel;
+      return sync;
+    };
+    let currentSync = makeCurrentSync();
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(currentSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw(currentSync);
+        if (iface === "gs.waterwheel.enter") return raw({ waterwheel });
+        if (iface === "gs.waterwheel.skip") return raw({ waterwheel });
+        if (iface === "gs.waterwheel.recv") {
+          waterDrops = 5;
+          waterwheel = { count: 3, advList: [3] };
+          currentSync = makeCurrentSync();
+          return raw({
+            $usrTot: { oi: { bd: { [ITEM_IDS.WATER_DROP]: waterDrops } } },
+            waterwheel,
+          });
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", currentSync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((item) => item.iface === "gs.waterwheel.skip" || item.iface === "gs.waterwheel.recv")
+        .map((item) => ({ iface: item.iface, args: item.args })),
+      [
+        { iface: "gs.waterwheel.skip", args: {} },
+        { iface: "gs.waterwheel.recv", args: {} },
+      ],
+    );
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.waterwheelActionCount, 1);
+    assert.equal(statusJson.summary.waterwheelReceivedCount, 1);
+    assert.equal(statusJson.summary.waterwheelNormalReceivedCount, 0);
+    assert.equal(statusJson.summary.waterwheelVideoBaseReceivedCount, 1);
+    assert.equal(statusJson.waterwheel.receivedCount, 1);
+    assert.equal(statusJson.waterwheel.normalReceivedCount, 0);
+    assert.equal(statusJson.waterwheel.videoBaseReceivedCount, 1);
+    const parsedLogs = logs.map((line) => {
+      try { return JSON.parse(line); } catch { return null; }
+    }).filter(Boolean);
+    const cycleSummary = parsedLogs.find((entry) => entry.step === "cycleSummary");
+    assert.deepEqual(
+      {
+        type: cycleSummary.waterwheelActions[0].type,
+        nextBucketWasVideo: cycleSummary.waterwheelActions[0].nextBucketWasVideo,
+        receivedWaterDropCount: cycleSummary.waterwheelActions[0].receivedWaterDropCount,
+      },
+      {
+        type: "receiveWaterwheelVideoBucketBase",
+        nextBucketWasVideo: true,
+        receivedWaterDropCount: 5,
+      },
+    );
+    assert.equal(
+      parsedLogs.some((entry) => entry.step === "waterwheelWaterDeltaOutOfExpectedRange"),
+      false,
+    );
+  } finally {
+    console.log = oldLog;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle does not recv when video bucket skip fails", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-video-skip-fail-"));
+  const settingsPath = path.join(outDir, "settings.json");
+  const oldEnv = { ...process.env };
+  const oldLog = console.log;
+  const logs = [];
+  console.log = (line = "") => { logs.push(String(line)); };
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoReceiveWaterwheelBuckets: true,
+    skipWaterwheelVideoBuckets: true,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_MAX_RECEIVES_PER_CYCLE: "8",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?waterwheel-video-skip-fail-cycle-test=${Date.now()}`
+    );
+    const requestLog = [];
+    const sync = makeSync(Object.fromEntries(makeLandEntries(1001, 16, {})), 100);
+    sync.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = 0;
+    sync.waterwheel = { count: 2, advList: [3] };
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw(sync);
+        if (iface === "gs.waterwheel.enter") return raw({ waterwheel: sync.waterwheel });
+        if (iface === "gs.waterwheel.skip") throw new Error("video bucket skip failed");
+        if (iface === "gs.waterwheel.recv") throw new Error("recv must not run after skip failure");
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((item) => item.iface === "gs.waterwheel.skip" || item.iface === "gs.waterwheel.recv")
+        .map((item) => item.iface),
+      ["gs.waterwheel.skip"],
+    );
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.waterwheelActionCount, 1);
+    assert.equal(statusJson.summary.waterwheelReceivedCount, 0);
+    assert.equal(statusJson.waterwheel.configuredSkipVideoBucketsEnabled, true);
+    assert.equal(statusJson.waterwheel.effectiveSkipVideoBucketsEnabled, true);
+    assert.equal(statusJson.waterwheel.skipVideoBucketsEnabled, true);
+    assert.deepEqual(statusJson.waterwheel.pendingWaterwheelActions, [{
+      type: "receiveWaterwheelVideoBucketBase",
+      nextBucketNo: 3,
+      steps: [
+        { stage: "skip-video-requirement", iface: "gs.waterwheel.skip", args: {} },
+        { stage: "receive-base-reward", iface: "gs.waterwheel.recv", args: {} },
+      ],
+    }]);
+    const waterwheelQueueRow = statusJson.automationQueue.rows.find((row) => row.area === "水车水桶");
+    assert.equal(waterwheelQueueRow?.pending, 1);
+    assert.match(waterwheelQueueRow?.status || "", /跳过视频并领取当前桶基础水滴/);
+    assert.match(waterwheelQueueRow?.rule || "", /跳过视频并领取基础水滴/);
+    const errorLog = logs
+      .map((line) => {
+        try { return JSON.parse(line); } catch { return null; }
+      })
+      .find((entry) => entry?.step === "waterwheelReceiveError");
+    assert.equal(errorLog?.failureStage, "skip-video-requirement");
+  } finally {
+    console.log = oldLog;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle stops the cycle action after video bucket recv fails without repeating skip", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-video-recv-fail-"));
+  const settingsPath = path.join(outDir, "settings.json");
+  const oldEnv = { ...process.env };
+  const oldLog = console.log;
+  const logs = [];
+  console.log = (line = "") => { logs.push(String(line)); };
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoReceiveWaterwheelBuckets: true,
+    skipWaterwheelVideoBuckets: true,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_MAX_RECEIVES_PER_CYCLE: "8",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?waterwheel-video-recv-fail-cycle-test=${Date.now()}`
+    );
+    const requestLog = [];
+    const sync = makeSync(Object.fromEntries(makeLandEntries(1001, 16, {})), 100);
+    sync.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = 0;
+    sync.waterwheel = { count: 2, advList: [3] };
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw(sync);
+        if (iface === "gs.waterwheel.enter") return raw({ waterwheel: sync.waterwheel });
+        if (iface === "gs.waterwheel.skip") return raw({ waterwheel: sync.waterwheel });
+        if (iface === "gs.waterwheel.recv") throw new Error("video bucket recv failed");
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((item) => item.iface === "gs.waterwheel.skip" || item.iface === "gs.waterwheel.recv")
+        .map((item) => item.iface),
+      ["gs.waterwheel.skip", "gs.waterwheel.recv"],
+    );
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.waterwheelActionCount, 1);
+    assert.equal(statusJson.summary.waterwheelReceivedCount, 0);
+    const errorLog = logs
+      .map((line) => {
+        try { return JSON.parse(line); } catch { return null; }
+      })
+      .find((entry) => entry?.step === "waterwheelReceiveError");
+    assert.equal(errorLog?.failureStage, "receive-base-reward");
+  } finally {
+    console.log = oldLog;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle rechecks the parent switch after waterwheel enter before sending skip or recv", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-parent-disabled-after-enter-"));
+  const settingsPath = path.join(outDir, "settings.json");
+  const oldEnv = { ...process.env };
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoReceiveWaterwheelBuckets: true,
+    skipWaterwheelVideoBuckets: true,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_MAX_RECEIVES_PER_CYCLE: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?waterwheel-parent-disabled-after-enter=${Date.now()}`
+    );
+    const requestLog = [];
+    let waterDrops = 0;
+    let waterwheel = { count: 2, advList: [3] };
+    const makeCurrentSync = () => {
+      const sync = makeSync(Object.fromEntries(makeLandEntries(1001, 16, {})), 100);
+      sync.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = waterDrops;
+      sync.waterwheel = waterwheel;
+      return sync;
+    };
+    let currentSync = makeCurrentSync();
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(currentSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw(currentSync);
+        if (iface === "gs.waterwheel.enter") {
+          fs.writeFileSync(settingsPath, JSON.stringify({
+            autoReceiveWaterwheelBuckets: false,
+            skipWaterwheelVideoBuckets: true,
+          }), "utf8");
+          return raw({ waterwheel });
+        }
+        if (iface === "gs.waterwheel.skip") return raw({ waterwheel });
+        if (iface === "gs.waterwheel.recv") {
+          waterDrops = 5;
+          waterwheel = { count: 3, advList: [3] };
+          currentSync = makeCurrentSync();
+          return raw({
+            $usrTot: { oi: { bd: { [ITEM_IDS.WATER_DROP]: waterDrops } } },
+            waterwheel,
+          });
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", currentSync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((item) => item.iface === "gs.waterwheel.skip" || item.iface === "gs.waterwheel.recv")
+        .map((item) => item.iface),
+      [],
+    );
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.waterwheelActionCount, 0);
+    assert.equal(statusJson.summary.waterwheelReceivedCount, 0);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle stops after video skip when the parent switch is disabled before recv", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-parent-disabled-after-skip-"));
+  const settingsPath = path.join(outDir, "settings.json");
+  const oldEnv = { ...process.env };
+  const oldLog = console.log;
+  const logs = [];
+  console.log = (line = "") => { logs.push(String(line)); };
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoReceiveWaterwheelBuckets: true,
+    skipWaterwheelVideoBuckets: true,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_MAX_RECEIVES_PER_CYCLE: "8",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?waterwheel-parent-disabled-after-skip=${Date.now()}`
+    );
+    const requestLog = [];
+    let waterDrops = 0;
+    let waterwheel = { count: 2, advList: [3] };
+    const makeCurrentSync = () => {
+      const sync = makeSync(Object.fromEntries(makeLandEntries(1001, 16, {})), 100);
+      sync.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = waterDrops;
+      sync.waterwheel = waterwheel;
+      return sync;
+    };
+    let currentSync = makeCurrentSync();
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(currentSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw(currentSync);
+        if (iface === "gs.waterwheel.enter") return raw({ waterwheel });
+        if (iface === "gs.waterwheel.skip") {
+          fs.writeFileSync(settingsPath, JSON.stringify({
+            autoReceiveWaterwheelBuckets: false,
+            skipWaterwheelVideoBuckets: true,
+          }), "utf8");
+          return raw({ waterwheel });
+        }
+        if (iface === "gs.waterwheel.recv") {
+          waterDrops = 5;
+          waterwheel = { count: 3, advList: [3] };
+          currentSync = makeCurrentSync();
+          return raw({
+            $usrTot: { oi: { bd: { [ITEM_IDS.WATER_DROP]: waterDrops } } },
+            waterwheel,
+          });
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", currentSync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((item) => item.iface === "gs.waterwheel.skip" || item.iface === "gs.waterwheel.recv")
+        .map((item) => item.iface),
+      ["gs.waterwheel.skip"],
+    );
+    const parsedLogs = logs.map((line) => {
+      try { return JSON.parse(line); } catch { return null; }
+    }).filter(Boolean);
+    const cycleSummary = parsedLogs.find((entry) => entry.step === "cycleSummary");
+    assert.equal(cycleSummary.waterwheelActionCount, 1);
+    assert.equal(cycleSummary.waterwheelReceivedCount, 0);
+    assert.deepEqual(
+      {
+        failed: cycleSummary.waterwheelActions[0].failed ?? false,
+        stoppedReason: cycleSummary.waterwheelActions[0].stoppedReason,
+        stoppedStage: cycleSummary.waterwheelActions[0].stoppedStage,
+      },
+      {
+        failed: false,
+        stoppedReason: "profile-setting-disabled",
+        stoppedStage: "receive-base-reward",
+      },
+    );
+  } finally {
+    console.log = oldLog;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
   }
 });
 
@@ -5468,7 +6300,7 @@ test("runGardenCycle generates customer orders before deciding there are no cust
         "gs.orderCustomer.finishOrder",
       ],
     );
-    assert.deepEqual(requestLog.find((item) => item.iface === "gs.orderCustomer.genOrder").args, { guestNpcIdList: [1, 4, 6] });
+    assert.deepEqual(requestLog.find((item) => item.iface === "gs.orderCustomer.genOrder").args, { guestNpcIdList: [4, 8] });
     assert.deepEqual(requestLog.find((item) => item.iface === "gs.orderCustomer.finishOrder").args, { npcId: 501 });
 
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
@@ -6487,6 +7319,94 @@ test("runGardenCycle submits decorate order even when satin order submission fai
       ],
     );
   } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle refreshes after special order 301 and does not retry stale ready stock next cycle", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-special-order-stock-rejection-"));
+  const oldEnv = { ...process.env };
+  const oldLog = console.log;
+  const logs = [];
+  console.log = (line = "") => logs.push(String(line));
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "1",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?special-order-stock-rejection=${Date.now()}`
+    );
+    const requestLog = [];
+    const staleSync = {
+      ...makeSync({}, 80),
+      orderFlowerTot: {
+        orderFlower: {
+          orderSatin: {
+            flowers: [[23001, 1]],
+            finishCnt: 63,
+            isVideo: 0,
+            cdTime: "2026-06-16T00:00:00.000Z",
+            cTime: "2026-06-16T00:00:00.000Z",
+          },
+          orderDecorate: {},
+        },
+      },
+    };
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(staleSync);
+        if (iface === "gs.orderFlower.enter") return raw(staleSync);
+        if (iface === "gs.orderFlower.finishSatinOrder") {
+          return { m: { code: 301, param: { iid: 23001 } } };
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    let result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", staleSync, 1);
+    result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", result, 2);
+
+    assert.equal(
+      requestLog.filter((entry) => entry.iface === "gs.orderFlower.finishSatinOrder").length,
+      1,
+    );
+    assert.equal(
+      requestLog.filter((entry) => entry.iface === "gs.orderFlower.enter").length >= 3,
+      true,
+    );
+    assert.equal(result.$specialOrderStockRejections.satin.itemId, 23001);
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.specialOrders.satin.status, "server-confirmed-out-of-stock");
+    assert.equal(statusJson.specialOrders.satin.canFinish, false);
+    assert.equal(statusJson.specialOrders.satin.stockRejection.itemId, 23001);
+    assert.equal(statusJson.specialOrders.satin.stockRejection.exactHaveKnown, false);
+
+    const parsedLogs = logs.map((line) => {
+      try { return JSON.parse(line); } catch { return null; }
+    }).filter(Boolean);
+    assert.equal(parsedLogs.some((entry) => (
+      entry.step === "specialOrderStockLazySyncAfterRejected"
+      && entry.iface === "gs.usr.lazySync"
+    )), true);
+    assert.equal(parsedLogs.some((entry) => (
+      entry.step === "specialOrderStockRejected"
+      && entry.kind === "satin"
+      && entry.itemId === 23001
+      && entry.code === 301
+    )), true);
+  } finally {
+    console.log = oldLog;
     process.env = oldEnv;
     fs.rmSync(outDir, { recursive: true, force: true });
   }
@@ -7905,8 +8825,21 @@ test("runAutomationSession creates one team runtime and reuses it across cycle c
   );
   assert.match(
     source,
-    /runGardenCycle\(ws,\s*gsToken,\s*syncValue,\s*cycle,\s*\{\s*teamOrderRuntime\s*\}\)/,
+    /runGardenCycle\(ws,\s*gsToken,\s*syncValue,\s*cycle,\s*\{\s*teamOrderRuntime,\s*accountScheduler\s*\}\)/,
   );
+});
+
+test("runAutomationSession always closes the active websocket when the loop exits", () => {
+  const source = fs.readFileSync(
+    path.join("work", "inspect-garden-dryrun.mjs"),
+    "utf8",
+  );
+  const loopBranch = source.match(
+    /if \(\["auto-loop", "loop", "watch"\]\.includes\(process\.env\.ACTION\)\) \{([\s\S]*?)\n  let land =/,
+  )?.[1] || "";
+
+  assert.match(loopBranch, /finally \{\s*ws\.close\(\);\s*\}/);
+  assert.equal(loopBranch.match(/ws\.close\(\)/g)?.length, 1);
 });
 
 test("runGardenCycle scans guild land every 15 minutes and harvests mature guild flowers", async () => {
@@ -9819,6 +10752,15 @@ test("runGardenCycle collects mature flower rack gold and shelves default Danqin
     }));
     const sync = {
       ...makeSync({}, 0),
+      $flowerRackRecommendations: [{
+        artId: EXPECTED_DEFAULT_RACK_ART_ID,
+        label: "301722(丹青瓷瓶+轻紫大花葱+蓝叶苏铁+粉鹤芋)",
+        vaseId: EXPECTED_DEFAULT_RACK_VASE_ID,
+        vaseName: "丹青瓷瓶",
+        flowerIds: EXPECTED_DEFAULT_RACK_FLOWER_IDS,
+        flowers: [],
+        salePrice: 872,
+      }],
       videoDouble: {
         eTime: new Date(nowMs + 10 * 60 * 1000).toISOString(),
       },
@@ -9914,6 +10856,7 @@ test("runGardenCycle collects mature flower rack gold and shelves default Danqin
     assert.equal(statusJson.summary.flowerRackGoldReceivedCount, 6);
     assert.equal(statusJson.summary.flowerRackShelvedCount, 6);
     assert.equal(statusJson.flowerRack.targetArt.artId, EXPECTED_DEFAULT_RACK_ART_ID);
+    assert.deepEqual(statusJson.flowerRack.recommendedArts, sync.$flowerRackRecommendations);
   } finally {
     Date.now = oldNow;
     process.env = oldEnv;
@@ -11092,7 +12035,7 @@ test("waitWithOnlineHeartTick syncs fresh status documents every five seconds wi
     const requestLog = [];
     const statusWrites = [];
     const sync = makeSync({}, 0);
-    const refreshedWaterDrops = [101, 1001, 102, 1002, 103, 1003];
+    const refreshedWaterDrops = [101, 102, 103];
     const refreshedFmlMatureCounts = [1, 2, 3];
     const ws = {
       async request(iface) {
@@ -11135,6 +12078,7 @@ test("waitWithOnlineHeartTick syncs fresh status documents every five seconds wi
       waitFn: async (ms) => {
         nowMs += ms;
       },
+      authoritativeSnapshotIntervalMs: 5_000,
       statusWriter: (syncValue, context) => {
         statusWrites.push({
           atMs: nowMs,
@@ -11204,11 +12148,13 @@ test("waitWithOnlineHeartTick syncs fresh status documents every five seconds wi
 
 test("waitWithOnlineHeartTick writes loop refresh snapshots without overwriting last action flow", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-loop-refresh-status-mode-"));
+  const settingsPath = path.join(outDir, "settings.json");
   const oldEnv = { ...process.env };
   const startMs = Date.parse("2026-06-17T07:00:00.000Z");
   let nowMs = startMs;
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     ONLINE_HEART_TICK_INTERVAL_SECONDS: "60",
     STATUS_REFRESH_INTERVAL_SECONDS: "5",
     AUTO_HANDLE_FML_LAND: "0",
@@ -11221,6 +12167,10 @@ test("waitWithOnlineHeartTick writes loop refresh snapshots without overwriting 
 
   try {
     fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      autoReceiveWaterwheelBuckets: true,
+      skipWaterwheelVideoBuckets: true,
+    }), "utf8");
     fs.writeFileSync(path.join(outDir, "garden-status.json"), `${JSON.stringify({
       statusMode: "cycle-action",
       resources: {
@@ -11234,6 +12184,7 @@ test("waitWithOnlineHeartTick writes loop refresh snapshots without overwriting 
     const { waitWithOnlineHeartTick } = await import(`./inspect-garden-dryrun.mjs?status-refresh-mode-test=${Date.now()}`);
     const sync = makeSync({}, 0);
     sync.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = 84;
+    sync.waterwheel = { count: 2, advList: [3] };
     const ws = {
       async request(iface) {
         if (iface === "gs.usr.heartTick") return raw({});
@@ -11259,6 +12210,7 @@ test("waitWithOnlineHeartTick writes loop refresh snapshots without overwriting 
       waitFn: async (ms) => {
         nowMs += ms;
       },
+      authoritativeSnapshotIntervalMs: 5_000,
     });
 
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
@@ -11268,6 +12220,21 @@ test("waitWithOnlineHeartTick writes loop refresh snapshots without overwriting 
     assert.equal(statusJson.lastActionWaterDropFlow.flowText, "ACTION FLOW 84 to 40");
     assert.equal(statusJson.summary.lastActionWaterDropFlowText, "ACTION FLOW 84 to 40");
     assert.equal(statusJson.summary.waterDropText, "2/65");
+    assert.equal(statusJson.summary.waterwheelActionCount, 0);
+    assert.equal(statusJson.summary.waterwheelReceivedCount, 0);
+    assert.equal(statusJson.summary.waterwheelNormalReceivedCount, 0);
+    assert.equal(statusJson.summary.waterwheelVideoBaseReceivedCount, 0);
+    assert.equal(statusJson.waterwheel.configuredAutoReceiveEnabled, true);
+    assert.equal(statusJson.waterwheel.effectiveAutoReceiveEnabled, false);
+    assert.equal(statusJson.waterwheel.configuredSkipVideoBucketsEnabled, true);
+    assert.equal(statusJson.waterwheel.effectiveSkipVideoBucketsEnabled, false);
+    assert.deepEqual(statusJson.waterwheel.pendingWaterwheelActions, []);
+    assert.equal(statusJson.waterwheel.waterDropText, "2/65");
+    assert.equal(statusJson.waterwheel.remainingBucketCount, 58);
+    assert.equal(statusJson.waterwheel.nextBucketNo, 3);
+    assert.equal(statusJson.waterwheel.nextBucketIsVideo, true);
+    const waterwheelQueueRow = statusJson.automationQueue.rows.find((row) => row.area === "水车水桶");
+    assert.equal(waterwheelQueueRow?.pending, 0);
   } finally {
     process.env = oldEnv;
     fs.rmSync(outDir, { recursive: true, force: true });
@@ -11316,6 +12283,7 @@ test("waitWithOnlineHeartTick logs waterwheel status refresh with plant refill t
       waitFn: async (ms) => {
         nowMs += ms;
       },
+      authoritativeSnapshotIntervalMs: 5_000,
       statusWriter: () => {},
     });
 
@@ -11335,7 +12303,7 @@ test("waitWithOnlineHeartTick logs waterwheel status refresh with plant refill t
       })
       .find((entry) => entry?.step === "waterwheelStatusRefresh");
     assert.equal(waterwheelLog.threshold, 16);
-    assert.equal(waterwheelLog.reason, "next-bucket-video");
+    assert.equal(waterwheelLog.reason, "next-bucket-video-retained");
     assert.match(waterwheelLog.reasonText, /视频桶/);
   } finally {
     console.log = oldLog;
@@ -11401,6 +12369,7 @@ test("waitWithOnlineHeartTick handles near-mature flowers during status refresh"
       waitFn: async (ms) => {
         nowMs += ms;
       },
+      authoritativeSnapshotIntervalMs: 5_000,
       statusWriter: (syncValue, context) => {
         statusWrites.push({
           atMs: nowMs,
@@ -11443,6 +12412,143 @@ test("waitWithOnlineHeartTick handles near-mature flowers during status refresh"
     console.log = oldLog;
     Date.now = oldNow;
     process.env = oldEnv;
+  }
+});
+
+test("waitWithOnlineHeartTick stops a partial mature harvest at the experience boundary", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-wait-experience-guard-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  fs.writeFileSync(settingsPath, `${JSON.stringify({ experienceGuardThresholdPercent: 0.5 })}\n`, "utf8");
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const oldLog = console.log;
+  const logs = [];
+  const startMs = Date.parse("2026-06-17T07:00:00.000Z");
+  let nowMs = startMs;
+  Date.now = () => nowMs;
+  console.log = (line = "") => {
+    logs.push(String(line));
+  };
+  assignCycleEnv({
+    PROFILE_SETTINGS_PATH: settingsPath,
+    ONLINE_HEART_TICK_INTERVAL_SECONDS: "60",
+    STATUS_REFRESH_INTERVAL_SECONDS: "5",
+    ASSET_SYNC_INTERVAL_SECONDS: "0",
+    AUTO_SPEEDUP_FREE: "0",
+    AUTO_HANDLE_FML_LAND: "0",
+    AUTO_HANDLE_WATERWHEEL: "0",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { waitWithOnlineHeartTick } = await import(
+      `./inspect-garden-dryrun.mjs?wait-experience-guard-test=${Date.now()}`
+    );
+    const matureLand = {
+      flowerId: 23001,
+      state: 3,
+      harvestCnt: 1,
+      nextTime: new Date(startMs).toISOString(),
+    };
+    let currentSync = makeSync({
+      1001: { landId: 1001, ...matureLand },
+      1002: { landId: 1002, ...matureLand },
+    }, 0);
+    currentSync.$usrTot.data.lvlExp = 9_949_989;
+    currentSync.$usrTot.data.nextExp = 10_000_000;
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") {
+          return raw({
+            $usrTot: {
+              data: {
+                lvl: 40,
+                lvlExp: currentSync.$usrTot.data.lvlExp,
+                nextExp: 10_000_000,
+              },
+            },
+          });
+        }
+        if (iface === "gs.usrLand.harvest") {
+          const nextExp = currentSync.$usrTot.data.lvlExp + 10;
+          const nextLandMap = {
+            ...currentSync.usrLandTot.usrLand.landMap,
+            [args.landId]: {},
+          };
+          currentSync = {
+            ...currentSync,
+            $usrTot: {
+              ...currentSync.$usrTot,
+              data: {
+                ...currentSync.$usrTot.data,
+                lvlExp: nextExp,
+              },
+            },
+            usrLandTot: {
+              usrLand: {
+                landMap: nextLandMap,
+              },
+            },
+          };
+          return raw({
+            $usrTot: {
+              data: {
+                lvl: 40,
+                lvlExp: nextExp,
+                nextExp: 10_000_000,
+              },
+              oi: {
+                bi: {
+                  [ITEM_IDS.EXPERIENCE]: 10,
+                },
+              },
+            },
+            usrLandTot: currentSync.usrLandTot,
+          });
+        }
+        if (iface === "gs.usrLand.refresh") return raw(currentSync);
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    const result = await waitWithOnlineHeartTick(ws, "test-token", currentSync, 6_000, {
+      cycle: 13,
+      nowFn: () => nowMs,
+      waitFn: async (ms) => {
+        nowMs += ms;
+      },
+      authoritativeSnapshotIntervalMs: 5_000,
+      statusRefresher: async (_ws, _token, next) => next,
+      statusWriter: () => {},
+    });
+
+    const harvestRequests = requestLog.filter((entry) => entry.iface === "gs.usrLand.harvest");
+    assert.deepEqual(harvestRequests.map((entry) => entry.args.landId), [1001]);
+    assert.equal(result.$usrTot.data.lvlExp, 9_949_999);
+    assert.deepEqual(result.usrLandTot.usrLand.landMap[1001], {});
+    assert.equal(result.usrLandTot.usrLand.landMap[1002].state, 3);
+    const skip = logs
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .find((entry) => entry?.step === "experienceGuardActionSkip");
+    assert.equal(skip?.iface, "gs.usrLand.harvest");
+    assert.equal(skip?.reason, "experience-protection-boundary");
+  } finally {
+    console.log = oldLog;
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
   }
 });
 
@@ -11529,7 +12635,7 @@ test("waitWithOnlineHeartTick generates customer orders during wait when next ge
         ["gs.orderCustomer.genOrder", 4001],
       ],
     );
-    assert.deepEqual(requestLog.find((item) => item.iface === "gs.orderCustomer.genOrder").args, { guestNpcIdList: [1, 4, 6] });
+    assert.deepEqual(requestLog.find((item) => item.iface === "gs.orderCustomer.genOrder").args, { guestNpcIdList: [4, 8] });
     assert.deepEqual(statusWrites.map((item) => item.orderCount), [1, 1, 1]);
     assert.equal(Object.keys(result.orderCustomerTot.orderCustomer.orderMap).length, 1);
 
@@ -12829,6 +13935,77 @@ test("runGardenCycle submits one ready cyclic story order and re-enters after su
   }
 });
 
+test("runGardenCycle highest experience strategy submits only the initial enter winner", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-story-highest-experience-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoSubmitCyclicStoryOrders: true,
+    cyclicStoryOnlyHighestExperienceOrder: true,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-story-highest-experience-cycle-test=${Date.now()}`);
+    const config = loadCyclicStoryConfig();
+    const flower = config.flowers.get(23001);
+    const orderInfo = {
+      0: { orderId: 1, flowerId: 23001, validTime: Date.now() - 1 },
+      1: { orderId: 2, flowerId: 23001, validTime: Date.now() - 1 },
+      2: { orderId: 3, flowerId: 23001, validTime: Date.now() - 1 },
+    };
+    const batchId = 99004;
+    const initialSync = {
+      ...makeSync({}, 1_000),
+      ...makeCyclicStorySync({ batchId, expOrderNum: 12, orderInfo }),
+    };
+    const afterSubmitSync = makeCyclicStorySync({
+      batchId,
+      expOrderNum: 13,
+      orderInfo: {
+        0: { orderId: 1, flowerId: 23001, validTime: Date.now() - 1 },
+        1: { orderId: 2, flowerId: 23001, validTime: Date.now() - 1 },
+      },
+    });
+    const expectedExperience = [1, 2, 3].map((orderId) => Math.ceil(
+      flower.exp * config.orders.get(orderId).cost * config.globals.expValue,
+    ));
+    const winnerOrderIdx = expectedExperience.indexOf(Math.max(...expectedExperience));
+    const { requestLog, ws } = makeCyclicStoryRequestFixture({
+      refreshSync: initialSync,
+      enterResponses: [initialSync, afterSubmitSync],
+      recvOrderRwdResponses: [{}],
+      lazySyncResponses: [{
+        $usrTot: { data: { lvl: 40, lvlExp: 1_000_000, nextExp: 10_000_000 } },
+      }],
+    });
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", initialSync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((entry) => entry.iface.startsWith("gs.actCyclicStory."))
+        .map((entry) => [entry.iface, entry.args]),
+      [
+        ["gs.actCyclicStory.enter", { batchId }],
+        ["gs.actCyclicStory.recvOrderRwd", { batchId, orderIdx: winnerOrderIdx }],
+        ["gs.actCyclicStory.enter", { batchId }],
+      ],
+    );
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
 test("runGardenCycle skips cyclic story submission when the profile switch is off", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-story-switch-off-"));
   const settingsPath = path.join(outDir, "profile-settings.json");
@@ -13560,7 +14737,11 @@ test("runGardenCycle skips an experience action with unknown account experience 
 
 function makeUpgradeLevelConfig() {
   return createFlowerLevelConfig({
-    flowerLvlRows: [{ id: -1, $lvlMax: 20 }],
+    flowerLvlRows: [
+      { id: -1, $lvlMax: 20 },
+      { id: 23001, gldCost: 100 },
+      { id: 23002, gldCost: 100 },
+    ],
     flowerLvlCfgRows: [
       { id: 1, gldCost: 100, lvlUpCost: 1 },
       { id: 2, gldCost: 200, lvlUpCost: 2 },

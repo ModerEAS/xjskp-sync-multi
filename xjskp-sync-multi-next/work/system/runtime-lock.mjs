@@ -7,6 +7,7 @@ const ACTIVE_TASK_FILE = "active-task.json";
 const LAST_TASK_EXIT_FILE = "last-task-exit.json";
 const ACTIVE_TASKS_DIR = "active-tasks";
 const LAST_TASK_EXITS_DIR = "last-task-exits";
+const SERVER_DISCOVERY_BACKUPS_DIR = "server-discovery-backups";
 const jsonWriteQueues = new Map();
 const DEFAULT_RETRY_DELAY_MS = 50;
 const DEFAULT_RETRY_ATTEMPTS = 5;
@@ -56,26 +57,74 @@ export async function writeServerLock({
   runtimeDir,
   rootDir,
   port,
+  instanceId,
+  canonicalRuntimeDir,
+  guardName,
+  lifecycle = "starting",
   pid = process.pid,
+  startedAt = null,
   now = () => new Date(),
 }) {
+  if (!instanceId || !canonicalRuntimeDir || !guardName) {
+    const error = new Error("Server discovery v2 requires instanceId, canonicalRuntimeDir, and guardName");
+    error.code = "INVALID_SERVER_DISCOVERY";
+    throw error;
+  }
   const record = {
-    version: 1,
+    version: 2,
+    instanceId,
     pid,
     port,
     rootDir,
-    startedAt: now().toISOString(),
+    runtimeDir,
+    canonicalRuntimeDir,
+    guardName,
+    lifecycle,
+    startedAt: startedAt || now().toISOString(),
   };
   await writeJsonAtomic(serverLockPath(runtimeDir), record);
   return record;
 }
 
 export async function readServerLock(runtimeDir) {
-  return await readJsonOrNull(serverLockPath(runtimeDir));
+  try {
+    return await readJsonOrNull(serverLockPath(runtimeDir));
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
 }
 
-export async function clearServerLock(runtimeDir) {
+export async function clearServerLock(runtimeDir, { instanceId } = {}) {
+  if (!instanceId) return { cleared: false, reason: "instance-id-required" };
+  const current = await readServerLock(runtimeDir);
+  if (!current) return { cleared: false, reason: "not-found-or-invalid" };
+  if (current.instanceId !== instanceId) {
+    return { cleared: false, reason: "owner-mismatch", ownerInstanceId: current.instanceId || null };
+  }
   await rmWithRetries(serverLockPath(runtimeDir), { force: true });
+  return { cleared: true, reason: "owner-match" };
+}
+
+export async function backupServerLock(runtimeDir, { instanceId, now = () => new Date() } = {}) {
+  if (!instanceId) {
+    const error = new Error("instanceId is required to back up server discovery");
+    error.code = "INVALID_SERVER_DISCOVERY_BACKUP";
+    throw error;
+  }
+  const source = serverLockPath(runtimeDir);
+  const backupDir = path.join(systemRuntimeDir(runtimeDir), SERVER_DISCOVERY_BACKUPS_DIR);
+  const timestamp = now().toISOString().replaceAll(":", "-");
+  const safeInstanceId = String(instanceId).replace(/[^A-Za-z0-9_-]/g, "_");
+  const target = path.join(backupDir, `${timestamp}-${safeInstanceId}.json`);
+  await fs.mkdir(backupDir, { recursive: true });
+  try {
+    await fs.rename(source, target);
+    return { backedUp: true, path: target };
+  } catch (error) {
+    if (error?.code === "ENOENT") return { backedUp: false, path: null };
+    throw error;
+  }
 }
 
 export function evaluateServerLock(lock, { processes = [] } = {}) {

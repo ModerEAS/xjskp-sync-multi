@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
 
 import {
+  OFFICIAL_QUERY_CREDENTIAL_FIELDS,
   fetchOfficialGameInfo,
   normalizeOfficialGameInfo,
   selectOfficialQueryProfile,
@@ -26,7 +27,7 @@ export async function loadOfficialQueryCredentials({
     await profileStore.listProfiles(),
     env.XJSKP_QUERY_PROFILE_ID || null,
   );
-  return profileStore.loadProfileEnv(selected.id);
+  return profileStore.loadProfileCredentialFields(selected.id, OFFICIAL_QUERY_CREDENTIAL_FIELDS);
 }
 
 export async function queryOfficialGameVersion(options = {}) {

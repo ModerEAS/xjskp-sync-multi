@@ -52,3 +52,47 @@ test("runtime settings store serializes one profile and drains the newest queued
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("runtime settings store keeps waterwheel switches isolated per profile", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runtime-waterwheel-settings-"));
+  const store = createRuntimeSettingsStore({ runtimeDir: dir });
+  try {
+    await Promise.all([
+      store.write("main", {
+        autoReceiveWaterwheelBuckets: false,
+        skipWaterwheelVideoBuckets: true,
+      }),
+      store.write("alt", {
+        autoReceiveWaterwheelBuckets: true,
+        skipWaterwheelVideoBuckets: false,
+      }),
+    ]);
+
+    const [main, alt] = await Promise.all([
+      fsPromises.readFile(store.settingsPath("main"), "utf8").then(JSON.parse),
+      fsPromises.readFile(store.settingsPath("alt"), "utf8").then(JSON.parse),
+    ]);
+    assert.deepEqual(
+      {
+        autoReceiveWaterwheelBuckets: main.autoReceiveWaterwheelBuckets,
+        skipWaterwheelVideoBuckets: main.skipWaterwheelVideoBuckets,
+      },
+      {
+        autoReceiveWaterwheelBuckets: false,
+        skipWaterwheelVideoBuckets: true,
+      },
+    );
+    assert.deepEqual(
+      {
+        autoReceiveWaterwheelBuckets: alt.autoReceiveWaterwheelBuckets,
+        skipWaterwheelVideoBuckets: alt.skipWaterwheelVideoBuckets,
+      },
+      {
+        autoReceiveWaterwheelBuckets: true,
+        skipWaterwheelVideoBuckets: false,
+      },
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

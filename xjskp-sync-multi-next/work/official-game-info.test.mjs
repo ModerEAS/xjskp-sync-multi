@@ -107,12 +107,18 @@ test("query command reads the selected local profile but only returns normalized
     async listProfiles() {
       return [{ id: "profile-1", hasCredentials: true }];
     },
-    async loadProfileEnv(id) {
+    async loadProfileCredentialFields(id, fields) {
       assert.equal(id, "profile-1");
-      return credentials;
+      assert.deepEqual(fields, ["CTOKEN", "PC_USER_ID", "PC_TOKEN"]);
+      return Object.fromEntries(fields.map((field) => [field, credentials[field]]));
     },
+    loadProfileEnv: async () => assert.fail("official query must not load full profile credentials"),
   };
-  assert.deepEqual(await loadOfficialQueryCredentials({ env: {}, profileStore }), credentials);
+  assert.deepEqual(await loadOfficialQueryCredentials({ env: {}, profileStore }), {
+    CTOKEN: credentials.CTOKEN,
+    PC_USER_ID: credentials.PC_USER_ID,
+    PC_TOKEN: credentials.PC_TOKEN,
+  });
 
   const result = await queryOfficialGameVersion({
     credentials,

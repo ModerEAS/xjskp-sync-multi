@@ -1,9 +1,9 @@
 import fs from "node:fs";
-import fsp from "node:fs/promises";
 import path from "node:path";
 import util from "node:util";
 import { parentPort, workerData } from "node:worker_threads";
 import { parseAutomationProgressLine } from "./automation-progress.mjs";
+import { createLatestAtomicWriter } from "./latest-atomic-writer.mjs";
 
 applyWorkerEnv(workerData?.env || {});
 const statusWriter = installAsyncStatusArtifactWriter(process.env);
@@ -133,12 +133,27 @@ function installAsyncStatusArtifactWriter(env) {
     env.STATUS_MD_PATH,
     env.ORDER_STATUS_JSON_PATH,
   ].filter(Boolean).map((item) => path.resolve(item));
-  const targetSet = new Set(targetPaths);
   const tmpToTarget = new Map(targetPaths.map((target) => [path.resolve(`${target}.tmp`), target]));
   const staged = new Map();
-  const queues = new Map();
   const originalWriteFileSync = fs.writeFileSync.bind(fs);
   const originalRenameSync = fs.renameSync.bind(fs);
+  const writer = createLatestAtomicWriter({
+    onError(err) {
+      try {
+        parentPort?.postMessage({
+          type: "log",
+          method: "warn",
+          text: `${JSON.stringify({
+            step: "asyncStatusWriteError",
+            path: err.path,
+            attempts: err.attempts,
+            code: err.code,
+            message: err.message,
+          })}\n`,
+        });
+      } catch {}
+    },
+  });
 
   fs.writeFileSync = (filePath, data, options) => {
     const normalized = path.resolve(String(filePath));
@@ -155,44 +170,15 @@ function installAsyncStatusArtifactWriter(env) {
     if (target && path.resolve(String(to)) === target && staged.has(normalizedFrom)) {
       const content = staged.get(normalizedFrom);
       staged.delete(normalizedFrom);
-      enqueueAtomicWrite(target, content);
+      writer.enqueue(target, content);
       return;
     }
     return originalRenameSync(from, to);
   };
 
-  function enqueueAtomicWrite(filePath, content) {
-    if (!targetSet.has(path.resolve(filePath))) return;
-    const key = path.resolve(filePath);
-    const previous = queues.get(key) || Promise.resolve();
-    const current = previous
-      .catch(() => {})
-      .then(async () => {
-        await fsp.mkdir(path.dirname(filePath), { recursive: true });
-        const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
-        await fsp.writeFile(tmpPath, content);
-        await fsp.rename(tmpPath, filePath);
-      })
-      .catch((err) => {
-        try {
-          parentPort?.postMessage({
-            type: "log",
-            method: "warn",
-            text: `${JSON.stringify({
-              step: "asyncStatusWriteError",
-              path: filePath,
-              code: err?.code || null,
-              message: err?.message || String(err),
-            })}\n`,
-          });
-        } catch {}
-      });
-    queues.set(key, current);
-  }
-
   return {
     async flush() {
-      await Promise.allSettled(Array.from(queues.values()));
+      await writer.flush();
     },
   };
 }

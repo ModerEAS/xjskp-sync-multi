@@ -29,6 +29,12 @@ $PruneLogsScript = Join-Path $ScriptDir "log-retention.mjs"
 $NameScript = Join-Path $ScriptDir "extract-flower-names.mjs"
 $FlowerNamePath = Join-Path $ScriptDir "flower-names.json"
 $OutputDir = Join-Path $RootDir "outputs"
+$GameDataSyncLockPath = Join-Path $RootDir "runtime/status/game-data-sync.lock"
+
+if (Test-Path -LiteralPath $GameDataSyncLockPath) {
+  Write-Host "Game data synchronization is in progress. Wait for it to finish before starting automation." -ForegroundColor Red
+  exit 44
+}
 
 function Get-AutoLoopInstances {
   $runScriptPattern = [regex]::Escape((Join-Path $ScriptDir "run-auto-plant.ps1"))

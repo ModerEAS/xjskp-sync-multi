@@ -9,7 +9,12 @@ import {
 
 function makeConfig() {
   return createFlowerLevelConfig({
-    flowerLvlRows: [{ id: -1, $lvlMax: 20 }],
+    flowerLvlRows: [
+      { id: -1, $lvlMax: 20 },
+      { id: 23001, gldCost: 100 },
+      { id: 23002, gldCost: 100 },
+      { id: 23003, gldCost: 100 },
+    ],
     flowerLvlCfgRows: [
       { id: 1, gldCost: 100, lvlUpCost: 1 },
       { id: 2, gldCost: 200, lvlUpCost: 2 },
@@ -63,6 +68,26 @@ test("getFlowerUpgradeCandidates skips flowers when gold is insufficient", () =>
   );
 
   assert.deepEqual(candidates, []);
+});
+
+test("getFlowerUpgradeCandidates does not use the lower generic cost when an exact flower cost exists", () => {
+  const config = createFlowerLevelConfig({
+    flowerLvlRows: [
+      { id: -1, $lvlMax: 20 },
+      { id: 2302010, gldCost: 105000, lvlUpCost: [22020, 180] },
+    ],
+    flowerLvlCfgRows: [
+      { id: 1, gldCost: 100, lvlUpCost: 1 },
+      { id: 10, gldCost: 10000, lvlUpCost: 180 },
+    ],
+    flowerRows: [{ id: 23020, seedId: 21020, eliteId: 22020 }],
+  });
+  const sync = {
+    $usrTot: { data: { gld: 13703, bag: { 22020: 217 } } },
+    cultivateTot: { cultivateMap: { 23020: { flowerId: 23020, lvl: 10 } } },
+  };
+
+  assert.deepEqual(getFlowerUpgradeCandidates(sync, config), []);
 });
 
 test("getFlowerUpgradeCandidates skips max level flowers", () => {
