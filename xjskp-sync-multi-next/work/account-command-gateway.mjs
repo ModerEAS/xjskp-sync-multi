@@ -1,5 +1,4 @@
 const ACCOUNT_COMMAND_GATEWAY = Symbol("xjskp.account-command-gateway");
-
 function assertTransport(transport) {
   if (!transport || typeof transport.request !== "function") {
     throw new TypeError("AccountCommandGateway requires a request-capable transport");
@@ -494,7 +493,10 @@ export function createExperienceCommandClient(
         requestId,
         eligibleRearmRequestId,
       );
-      if (persistentIntentStarted && merged?.evidence?.responseLevel == null) {
+      if (
+        persistentIntentStarted
+        && merged?.evidence?.responseLevel == null
+      ) {
         const verificationRequestId = nextRequestId();
         const verification = await refreshExperienceGuardSync(
           ws,

@@ -134,7 +134,7 @@ export function summarizeTeamOrder(syncValue, options = {}) {
   const expiresAtMs = startTimeMs != null && durationMs ? startTimeMs + durationMs : null;
   const expiredByServerTime = rawStatus === 2
     && expiresAtMs != null
-    && nowMs >= expiresAtMs;
+    && nowMs > expiresAtMs;
   const effectiveStatus = expiredByServerTime ? 3 : rawStatus;
   const orderNum = toNumber(order?.orderNum, null);
   const flowerId = toNumber(order?.flowerId, null);
