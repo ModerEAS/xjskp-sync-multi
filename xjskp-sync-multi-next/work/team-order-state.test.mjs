@@ -197,7 +197,7 @@ test("summarizeTeamOrder preserves Unix epoch zero as a valid start time", () =>
   assert.equal(status.expiredByServerTime, false);
 });
 
-test("summarizeTeamOrder treats the exact expiry instant as expired and not submittable", () => {
+test("summarizeTeamOrder keeps the exact expiry instant active like the official client", () => {
   const status = summarizeTeamOrder({
     orderTeamTot: { orderTeam: { status: 2, startTime: 0, orderNum: 1, flowerId: 23001 } },
     $usrTot: { data: { bag: { 23001: 15 } } },
@@ -206,9 +206,20 @@ test("summarizeTeamOrder treats the exact expiry instant as expired and not subm
     nowMs: 50_000,
   });
 
-  assert.equal(status.effectiveStatus, 3);
-  assert.equal(status.expiredByServerTime, true);
-  assert.equal(status.canSubmit, false);
+  assert.equal(status.effectiveStatus, 2);
+  assert.equal(status.expiredByServerTime, false);
+  assert.equal(status.canSubmit, true);
+
+  const expired = summarizeTeamOrder({
+    orderTeamTot: { orderTeam: { status: 2, startTime: 0, orderNum: 1, flowerId: 23001 } },
+    $usrTot: { data: { bag: { 23001: 15 } } },
+  }, {
+    config: fixtureTeamConfig(),
+    nowMs: 50_001,
+  });
+  assert.equal(expired.effectiveStatus, 3);
+  assert.equal(expired.expiredByServerTime, true);
+  assert.equal(expired.canSubmit, false);
 });
 
 test("selectEarliestStoredOrder ignores expired rows and selects the earliest expiry", () => {

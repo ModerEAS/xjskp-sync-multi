@@ -109,3 +109,32 @@ Status: Complete
 - 操作固定点击时的账号 ID；账号切换后旧请求不会作用于新账号。409 revision 冲突只刷新并要求重新确认，禁止自动换 revision 重试。
 - 运行中账号等待下一次权威刷新，停止账号保留 pending 到下次启动；UI 不会自动启停或重启账号，也不会直接删除 settlement sidecar。
 - 前端/服务端专项 105/105 通过；真实页面验证确认言若卡片显示按钮、遗留锁说明和 confirm，对话框取消后未提交状态变更，浏览器 console 无 error/warn。
+
+## 组团提交阶段经验复核优化（2026-08-15）
+
+Status: Complete（源码与离线回归；未部署）
+
+- 本地官方游戏包 `391.0.25` 的 `game.js` 将 `gs.orderTeam.submitOrder` 与 `gs.orderTeam.recvRwd` 作为两个独立请求；本地官方源码未显示提交请求之后自动调用 `gs.usr.lazySync`。当前运行截图显示 `401.0.7`，该版本源码不在本地，因此不把 391.0.25 的静态证据外推为 401.0.7 的完整结论。
+- 运行日志已确认当前每次 `submitOrder` 后都出现 `experienceGuardVerifyAfterAction`，而实际经验在最后 `recvRwd` 一次性结算；因此本次优化只取消组团过渡接口提交后的网络复核，不改变 `pending` 分类、持久动作意图和异常失败关闭逻辑。
+- `takeOrder`、`takeStoredOrder`、`submitOrder` 不再因响应缺少经验字段而追加 `gs.usr.lazySync`；`recvRwd` 仍保留执行前权威刷新，并在奖励响应缺少经验证据时追加一次后置权威确认。
+- 新增回归覆盖提交调用序列 `lazySync → submitOrder`，并保留奖励无证据时 `lazySync → recvRwd → lazySync` 的既有回归；网关定向测试 21/21 通过，目标模块语法检查通过。
+- 未启动、停止或重启正式服务，未调用真实账号接口；当前运行 worker 未加载本次源码改动。
+
+## 402.0.8 基准补充与组团复核边界修复（2026-08-15）
+
+Status: Complete（本地源码与离线回归；未部署）
+
+- 本节取代上一节“取消组团过渡接口提交后复核”的历史策略记录；上一节保留作为变更前证据，不代表当前实现。
+- 用户确认官方最新客户端为 `402.0.8`；当前工作树、本地官方包目录和源码索引均未找到 `402.0.8`，本地可审计官方源码仍为 `391.0.25`，不以旧包替代 `402.0.8` 对照。
+- 删除组团过渡接口的动作后复核豁免；`takeOrder`、`takeStoredOrder`、`submitOrder` 在响应没有权威等级时均执行 `experienceGuardVerifyAfterAction`，保留发送前持久意图和失败关闭语义。
+- 订单到期判断改为严格 `now > expiresAt`，与官方客户端 `getStatus` 的边界一致；增加精确到期时刻和越过 1ms 的回归断言。
+- 组团网关与订单状态定向测试共 35/35 通过；该时点正式服务尚未重启，当前运行 worker 尚未加载本次源码改动。
+
+## 402.0.8 运行时官方源码复核（2026-08-15）
+
+Status: Complete（运行时包与源码回归；未执行真实组团提交）
+
+- 运行时 `GET /api/system/game-version` 已确认本地/官方均为 `402.0.8`，代码 `reviewStatus=current`，数据 `a3da6` 为 `compatible/latest`。
+- 实际运行包为 `runtime/game-code/versions/402.0.8-2b4f309a9686`，`Manifest.xml` 标记 `402.0.8`，`tar/game.js` SHA-256 为 `2b4f309a9686634fe3a9524462615206bda150d2467943319ad64fb4c2c388c7`。
+- 402.0.8 官方 `OrderTeamCtrl` 仍使用 `takeOrder({isAgree,isCost})`、`submitOrder({})`、`refreshOrder({})`、`recvRwd({})`、`storeOrder({})`、`takeStoredOrder({npcId})`；`getStoredOrders` 只保留未过期项，`getStatus` 使用严格大于订单时长。修复后的本地接口参数、状态转换和过期边界与其一致。
+- 当前运行日志已证明 worker 从 402.0.8 包初始化，且源码修复写入时间早于 worker 启动；该日志窗口尚未出现 `submitOrder`，因此尚无本次修复在真实组团提交上的运行时调用序列证据；离线回归仍为 35/35、完整测试 1436/1436。

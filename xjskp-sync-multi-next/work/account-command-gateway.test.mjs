@@ -871,6 +871,61 @@ test("protected action intent write failure blocks the business command before s
   assert.deepEqual(calls, ["gs.usr.lazySync"]);
 });
 
+test("team-order transitions perform post-action authority refresh without response level", async (t) => {
+  const cases = [
+    ["gs.orderTeam.takeOrder", { isAgree: true, isCost: false }],
+    ["gs.orderTeam.takeStoredOrder", { npcId: 7 }],
+    ["gs.orderTeam.submitOrder", {}],
+  ];
+  for (const [iface, args] of cases) {
+    const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-team-transition-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const statePath = path.join(dir, "main.json");
+    const levelGuard = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+    levelGuard.observeAuthoritative({
+      level: 19,
+      currentExp: 79_000,
+      requiredExp: 81_400,
+      accountUid: "account-a",
+      serverIdx: 1,
+      enabled: true,
+    });
+    const { createAutomationAccountCommandGateway } = await import(
+      `./inspect-garden-dryrun.mjs?team-transition-post-refresh-${iface}-${Date.now()}`
+    );
+    const calls = [];
+    const gateway = createAutomationAccountCommandGateway({
+      async request(requestIface) {
+        calls.push(requestIface);
+        return { v: {} };
+      },
+    }, "token", {
+      $loginServerIdx: 1,
+      $usrTot: { data: { id: "account-a", lvl: 19, lvlExp: 79_000, nextExp: 81_400 } },
+    }, {
+      profileId: "main",
+      experienceLevelGuard: levelGuard,
+      getExperienceGuardThresholdPercent: () => 2,
+    });
+    createExperienceGuardRearmRequest({
+      profileId: "main",
+      statePath,
+      expectedStateRevision: levelGuard.getState().stateRevision,
+      confirmed: true,
+      requestId: `team-transition-post-refresh-${iface}`,
+    });
+
+    await gateway.request(iface, args);
+
+    assert.deepEqual(calls, [
+      "gs.usr.lazySync",
+      iface,
+      "gs.usr.lazySync",
+    ]);
+    assert.equal(fs.existsSync(`${statePath}.settlement-pending.json`), false);
+  }
+});
+
 test("an inconclusive reward response keeps its intent until post-action authority is persisted", async (t) => {
   const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-post-action-authority-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
