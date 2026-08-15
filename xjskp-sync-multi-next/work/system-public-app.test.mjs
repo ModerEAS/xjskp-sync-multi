@@ -483,7 +483,11 @@ test("system UI default polling uses the compact projection and does not fetch l
   assert.match(app, /gardenData: status\.projection\?\.garden \|\| null/);
   assert.match(app, /orderData: status\.projection\?\.order \|\| null/);
   assert.match(app, /logs: \[\]/);
-  assert.doesNotMatch(app, /status\.gardenStatus|status\.orderStatus|status\.logs/);
+  const liveRefresh = app.slice(
+    app.indexOf("async function refreshLive"),
+    app.indexOf("async function loadProfileStatus"),
+  );
+  assert.doesNotMatch(liveRefresh, /fetchProfileStatus|\/status/);
   assert.doesNotMatch(app, /api\(`\/api\/profiles\/\$\{encodeURIComponent\(profileId\)\}\/logs`\)/);
 });
 
@@ -845,7 +849,7 @@ test("experience guard rearm conflict refreshes state and never retries the muta
   ));
   assert.equal(posts.length, 1);
   assert.deepEqual(posts[0].body, { confirm: true, expectedStateRevision: 7 });
-  assert.equal(harness.guardGetCallCount(), 3);
+  assert.equal(harness.guardGetCallCount(), 2);
   assert.match(
     harness.document.getElementById("toast").textContent,
     /状态已更新，请查看最新状态后重新确认；系统没有自动重试/,
@@ -866,7 +870,7 @@ test("5000ms silent polling callback absorbs refresh promise rejection", async (
   await assert.doesNotReject(() => polling);
 });
 
-test("5000ms polling refreshes only runtime and selected compact status", async (t) => {
+test("5000ms polling refreshes only runtime", async (t) => {
   const harness = await createRefreshRaceHarness(t, {
     profiles: [refreshRaceProfile("p1")],
   });
@@ -875,8 +879,125 @@ test("5000ms polling refreshes only runtime and selected compact status", async 
   await harness.intervals[0].callback();
   const polled = harness.requests.slice(baselineCount).map((request) => request.pathname);
 
-  assert.deepEqual(polled, ["/api/runtime", "/api/profiles/p1/status"]);
-  assert.equal(harness.requests.at(-1).headers["if-none-match"], '"boot-etag"');
+  assert.deepEqual(polled, ["/api/runtime"]);
+});
+
+test("steady polling does not request selected profile status", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+  });
+  const baselineCount = harness.requests.length;
+
+  await harness.intervals[0].callback();
+
+  assert.deepEqual(
+    harness.requests.slice(baselineCount).map((request) => request.pathname),
+    ["/api/runtime"],
+  );
+});
+
+test("console keeps one global light timer and no profile-local status timer", async () => {
+  const app = await readFile("work/system/public/app.js", "utf8");
+
+  assert.equal((app.match(/\bsetInterval\(/g) || []).length, 1);
+  assert.match(app, /setInterval\(\(\) => guardedRefreshLive\(\{\s*silent:\s*true\s*\}\)\.catch\(\(\) => \{\}\),\s*5000\)/);
+  assert.doesNotMatch(app, /setInterval\([\s\S]{0,240}\bprofileId\b/);
+});
+
+test("first open and manual refresh carry distinct full-read triggers", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+  });
+  const firstOpen = harness.requests.find((request) => request.pathname === "/api/profiles/p1/status");
+  assert.match(firstOpen?.search || "", /full=1/);
+  assert.match(firstOpen?.search || "", /trigger=first-open/);
+
+  harness.document.getElementById("refreshButton").click();
+  await flushRefreshRaceTasks();
+  const manualRefresh = harness.requests
+    .filter((request) => request.pathname === "/api/profiles/p1/status")
+    .at(-1);
+  assert.match(manualRefresh?.search || "", /trigger=manual-refresh/);
+});
+
+test("account switch performs one full read with the account-switch trigger", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1"), refreshRaceProfile("p2")],
+  });
+  const p2Card = findRefreshRaceByProfileId(
+    harness.document.getElementById("profileItems"),
+    "p2",
+  );
+  assert.ok(p2Card);
+
+  p2Card.click();
+  await flushRefreshRaceTasks();
+
+  const p2Reads = harness.requests.filter((request) => (
+    request.pathname === "/api/profiles/p2/status"
+    && /full=1/.test(request.search)
+  ));
+  assert.equal(p2Reads.length, 1);
+  assert.match(p2Reads[0].search, /trigger=account-switch/);
+});
+
+test("runtime transport failure is visible and recovery performs one full read", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    failRuntimeCalls: [2],
+  });
+
+  await harness.intervals[0].callback();
+  assert.equal(harness.document.getElementById("riskStatusValue").textContent, "状态不再实时");
+
+  await harness.intervals[0].callback();
+  await flushRefreshRaceTasks();
+  const recoveredReads = harness.requests.filter((request) => (
+    request.pathname === "/api/profiles/p1/status"
+    && /trigger=browser-reconnect/.test(request.search)
+  ));
+  assert.equal(recoveredReads.length, 1);
+
+  await harness.intervals[0].callback();
+  await flushRefreshRaceTasks();
+  assert.equal(
+    harness.requests.filter((request) => /trigger=browser-reconnect/.test(request.search)).length,
+    1,
+  );
+});
+
+test("ordinary action refreshes runtime only and does not read profile status", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+  });
+  const baselineCount = harness.requests.length;
+
+  harness.document.getElementById("onceButton").click();
+  await flushRefreshRaceTasks();
+  await flushRefreshRaceTasks();
+
+  const actionRequests = harness.requests.slice(baselineCount).map((request) => request.pathname);
+  assert.equal(actionRequests.includes("/api/profiles/p1/status"), false);
+  assert.equal(actionRequests.includes("/api/runtime"), true);
+});
+
+test("start waits for first artifact completion before one first-complete full read", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    startArtifactReadyAfterRuntimeCalls: 4,
+    runTimersImmediately: true,
+  });
+  const baselineCount = harness.requests.length;
+
+  harness.document.getElementById("startButton").click();
+  for (let index = 0; index < 8; index += 1) await flushRefreshRaceTasks();
+
+  const statusReads = harness.requests.slice(baselineCount).filter((request) => (
+    request.pathname === "/api/profiles/p1/status"
+  ));
+  assert.equal(statusReads.length, 1);
+  assert.match(statusReads[0].search, /full=1/);
+  assert.match(statusReads[0].search, /trigger=first-complete/);
 });
 
 test("full refresh clears the previous account flower rack when the replacement account status fails", async (t) => {
@@ -989,6 +1110,7 @@ async function createRefreshRaceHarness(t, options = {}) {
   let runtimeCalls = 0;
   let profilesCalls = 0;
   let guardGetCalls = 0;
+  let startRequested = false;
 
   if (options.exposeQueueTabs) document.exposeQueueTabs();
   globalThis.document = document;
@@ -996,17 +1118,23 @@ async function createRefreshRaceHarness(t, options = {}) {
     intervals.push({ callback, delay });
     return intervals.length;
   };
-  globalThis.setTimeout = () => 0;
+  globalThis.setTimeout = (callback) => {
+    if (options.runTimersImmediately) callback();
+    return 0;
+  };
   globalThis.clearTimeout = () => {};
   globalThis.confirm = (message) => {
     confirmMessages.push(String(message));
     return confirmAnswers.length ? confirmAnswers.shift() : true;
   };
   globalThis.fetch = async (url, init = {}) => {
-    const pathname = String(url);
+    const rawUrl = String(url);
+    const [pathname, searchText = ""] = rawUrl.split("?", 2);
+    const search = searchText ? `?${searchText}` : "";
     const method = init.method || "GET";
     requests.push({
-      pathname,
+      pathname: pathname === "/api/profiles/p1/team-orders" ? rawUrl : pathname,
+      search,
       method,
       body: init.body ? JSON.parse(init.body) : null,
       headers: { ...(init.headers || {}) },
@@ -1019,8 +1147,15 @@ async function createRefreshRaceHarness(t, options = {}) {
       if (options.failRuntimeAfterBoot && runtimeCalls > 1) {
         throw new Error("runtime unavailable");
       }
+      if (options.failRuntimeCalls?.includes(runtimeCalls)) {
+        throw new Error("runtime unavailable");
+      }
       if (runtimeCalls === options.holdRuntimeCall) return heldRuntime.promise;
-      return refreshRaceJsonResponse(refreshRaceRuntime());
+      return refreshRaceJsonResponse(refreshRaceRuntime({
+        startRequested,
+        artifactComplete: startRequested
+          && runtimeCalls >= Number(options.startArtifactReadyAfterRuntimeCalls || Number.POSITIVE_INFINITY),
+      }));
     }
     if (pathname === "/api/profiles") {
       const responses = options.profilesResponses || [options.profiles || []];
@@ -1058,7 +1193,7 @@ async function createRefreshRaceHarness(t, options = {}) {
             revision: "p2-etag",
           }, 200, { etag: '"p2-etag"' });
     }
-    if (pathname === "/api/profiles/p1/team-orders?page=1&pageSize=50") {
+    if (pathname === "/api/profiles/p1/team-orders" && search === "?page=1&pageSize=50") {
       return refreshRaceJsonResponse({ page: 1, pageSize: 50, total: 0, items: [] });
     }
     if (pathname === "/api/profiles/p1/experience-guard" && method === "GET") {
@@ -1079,6 +1214,13 @@ async function createRefreshRaceHarness(t, options = {}) {
     if (pathname === "/api/profiles/p1/once" && method === "POST") {
       if (options.failOnceAction) throw new Error("once request failed");
       return refreshRaceJsonResponse({ exitCode: 0 });
+    }
+    if (pathname === "/api/profiles/p1/start" && method === "POST") {
+      startRequested = true;
+      return refreshRaceJsonResponse({
+        startedAt: "2026-08-14T12:00:00.000Z",
+        pid: 321,
+      });
     }
     return refreshRaceJsonResponse({ message: `unexpected request ${method} ${pathname}` }, 404);
   };
@@ -1271,10 +1413,20 @@ function refreshRaceProfile(id) {
   };
 }
 
-function refreshRaceRuntime() {
+function refreshRaceRuntime(options = {}) {
+  const run = options.startRequested
+    ? {
+        profileId: "p1",
+        pid: 321,
+        startedAt: "2026-08-14T12:00:00.000Z",
+        artifactCompletion: {
+          garden: { complete: Boolean(options.artifactComplete) },
+        },
+      }
+    : null;
   return {
     activeTasks: [],
-    activeByProfile: {},
+    activeByProfile: run ? { p1: run } : {},
     lastTaskExits: {},
     runningCount: 0,
     legacyProcesses: [],
@@ -1301,6 +1453,15 @@ function findRefreshRaceById(root, id) {
   if (root?.id === id) return root;
   for (const child of root?.children || []) {
     const match = findRefreshRaceById(child, id);
+    if (match) return match;
+  }
+  return null;
+}
+
+function findRefreshRaceByProfileId(root, profileId) {
+  if (root?.getAttribute?.("data-profile-id") === profileId) return root;
+  for (const child of root?.children || []) {
+    const match = findRefreshRaceByProfileId(child, profileId);
     if (match) return match;
   }
   return null;

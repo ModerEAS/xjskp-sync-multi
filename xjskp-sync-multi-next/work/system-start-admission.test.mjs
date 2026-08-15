@@ -38,3 +38,17 @@ test("start admission release is idempotent and permits a later start", async ()
   const next = await admission.reserve("alt", async () => []);
   next.release();
 });
+
+test("start admission permits any number of distinct profiles without a configured limit", async () => {
+  const admission = createStartAdmission({ maxParallelTasks: null });
+  const reservations = [];
+  const running = [];
+  const readRunning = async () => running;
+
+  for (const profileId of ["a", "b", "c", "d"]) {
+    reservations.push(await admission.reserve(profileId, readRunning));
+    running.push(profileId);
+  }
+
+  for (const reservation of reservations) reservation.release();
+});

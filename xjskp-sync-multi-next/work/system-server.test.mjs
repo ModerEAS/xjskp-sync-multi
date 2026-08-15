@@ -1203,6 +1203,9 @@ test("system API supports selected-profile bulk start and stop with multi-accoun
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-api-"));
   const calls = [];
   const active = new Map();
+  let concurrentStarts = 0;
+  let maxConcurrentStarts = 0;
+  let nextPid = 9000;
   try {
     const profileStore = createProfileStore({
       accountsDir: path.join(dir, "accounts"),
@@ -1210,7 +1213,7 @@ test("system API supports selected-profile bulk start and stop with multi-accoun
       unprotect: (value) => value.slice(2),
       now: () => new Date("2026-07-04T00:00:00.000Z"),
     });
-    for (const id of ["main", "alt", "third"]) {
+    for (const id of ["main", "alt", "third", "fourth"]) {
       await profileStore.importProfile({
         id,
         label: id,
@@ -1227,14 +1230,18 @@ test("system API supports selected-profile bulk start and stop with multi-accoun
           activeByProfile: Object.fromEntries(activeTasks.map((task) => [task.profileId, task])),
           lastTaskExits: {},
           runningCount: activeTasks.length,
-          maxParallelTasks: 3,
+          maxParallelTasks: null,
           legacyProcesses: [],
         };
       },
       startLoop: async (profile) => {
         calls.push(["startLoop", profile.id]);
-        const task = { pid: 9000 + active.size, profileId: profile.id, mode: "loop" };
+        concurrentStarts += 1;
+        maxConcurrentStarts = Math.max(maxConcurrentStarts, concurrentStarts);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const task = { pid: nextPid++, profileId: profile.id, mode: "loop" };
         active.set(profile.id, task);
+        concurrentStarts -= 1;
         return task;
       },
       stop: async (profileId = null) => {
@@ -1257,37 +1264,38 @@ test("system API supports selected-profile bulk start and stop with multi-accoun
       const base = `http://127.0.0.1:${server.port}`;
 
       const started = await postJson(`${base}/api/profiles/bulk/start`, {
-        profileIds: ["main", "alt"],
+        profileIds: ["main", "alt", "third", "fourth"],
       });
-      assert.deepEqual(started.started.map((task) => task.profileId).sort(), ["alt", "main"]);
+      assert.deepEqual(started.started.map((task) => task.profileId).sort(), ["alt", "fourth", "main", "third"]);
       assert.deepEqual(started.skipped, []);
-      assert.equal(started.runningCount, 2);
-      assert.equal(started.maxParallelTasks, 3);
+      assert.equal(started.runningCount, 4);
+      assert.equal(started.maxParallelTasks, null);
+      assert.equal(maxConcurrentStarts, 4);
 
       const runtime = await (await fetch(`${base}/api/runtime`)).json();
-      assert.equal(runtime.runningCount, 2);
-      assert.equal(runtime.maxParallelTasks, 3);
-      assert.equal(runtime.active.profileId, "main");
-      assert.deepEqual(Object.keys(runtime.activeByProfile).sort(), ["alt", "main"]);
-      assert.deepEqual(runtime.activeTasks.map((task) => task.profileId).sort(), ["alt", "main"]);
+      assert.equal(runtime.runningCount, 4);
+      assert.equal(runtime.maxParallelTasks, null);
+      assert.ok(["alt", "fourth", "main", "third"].includes(runtime.active?.profileId));
+      assert.deepEqual(Object.keys(runtime.activeByProfile).sort(), ["alt", "fourth", "main", "third"]);
+      assert.deepEqual(runtime.activeTasks.map((task) => task.profileId).sort(), ["alt", "fourth", "main", "third"]);
 
       const stopped = await postJson(`${base}/api/profiles/bulk/stop`, {
         profileIds: ["alt"],
       });
       assert.deepEqual(stopped.stopped.map((task) => task.profileId), ["alt"]);
-      assert.equal(stopped.runningCount, 1);
+      assert.equal(stopped.runningCount, 3);
       assert.equal(active.has("main"), true);
       assert.equal(active.has("alt"), false);
 
       const stoppedAll = await postJson(`${base}/api/profiles/bulk/stop`, {});
-      assert.equal(stoppedAll.stopped.length, 1);
+      assert.equal(stoppedAll.stopped.length, 3);
       assert.equal(stoppedAll.runningCount, 0);
-      assert.deepEqual(calls, [
-        ["startLoop", "main"],
-        ["startLoop", "alt"],
-        ["stop", "alt"],
-        ["stop", null],
-      ]);
+      assert.deepEqual(
+        calls.filter(([action]) => action === "startLoop").map(([, profileId]) => profileId).sort(),
+        ["alt", "fourth", "main", "third"],
+      );
+      assert.deepEqual(calls.filter(([action, profileId]) => action === "stop" && profileId === "alt"), [["stop", "alt"]]);
+      assert.ok(calls.some(([action, profileId]) => action === "stop" && profileId === null));
     } finally {
       await server.close();
     }
@@ -1816,9 +1824,17 @@ test("profile status defaults to a compact projection and supports full compatib
     assert.equal(unchangedRsp.status, 304);
     assert.equal(await unchangedRsp.text(), "");
 
-    const fullRsp = await fetch(`${fixture.base}/api/profiles/main/status?full=1`);
+    const fullRsp = await fetch(`${fixture.base}/api/profiles/main/status?full=1&trigger=manual-refresh&generation=7`);
     assert.equal(fullRsp.status, 200);
     const full = await fullRsp.json();
+    assert.equal(full.summary.land.total, 60);
+    assert.equal(full.projection.order.residentBoard.completedCount, 425);
+    assert.deepEqual(full.readMeta, {
+      full: true,
+      trigger: "manual-refresh",
+      generation: "7",
+      source: "local-runtime-artifacts",
+    });
     assert.equal(full.gardenStatus.data.inventorySorted.length, 1000);
     assert.equal(full.orderStatus.data.runHistory.length, 1000);
     assert.equal(full.logs[0].name, "auto-plant-20260811-183000.log");

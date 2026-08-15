@@ -270,9 +270,10 @@ test("console monitor uses queue data without inline detail tab rendering code",
 });
 
 test("console monitor maps queue aliases and shows waterwheel and satin material data", async () => {
-  const [script, queueView, styles] = await Promise.all([
+  const [script, queueView, specialOrderView, styles] = await Promise.all([
     readFile(path.join(publicDir, "app.js"), "utf8"),
     readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
+    readFile(path.join(publicDir, "special-order-view.js"), "utf8"),
     readFile(path.join(publicDir, "styles.css"), "utf8"),
   ]);
 
@@ -290,13 +291,16 @@ test("console monitor maps queue aliases and shows waterwheel and satin material
   assert.match(script, /completedCount/);
   assert.match(script, /dailyLimit/);
   assert.match(script, /getOrderCompletionParts/);
-  assert.match(script, /remainingText/);
-  assert.match(script, /formatOrderCooldown/);
-  assert.match(script, /function formatOrderCooldown\(order\)\s*{\s*if \(order\?\.isVideo\) return "视频订单";\s*if \(order\?\.dailyLimitReached/s);
+  assert.match(specialOrderView, /remainingText/);
+  assert.match(specialOrderView, /function formatStatus\(order, state\)/);
+  assert.match(
+    specialOrderView,
+    /state === "cooldown" && remaining && remaining !== "-"[\s\S]*return `\$\{base\}（\$\{remaining\}）`/,
+  );
   assert.match(queueView, /丝绸完成/);
   assert.match(queueView, /建材完成/);
-  assert.match(queueView, /丝绸冷却/);
-  assert.match(queueView, /建材冷却/);
+  assert.match(queueView, /丝绸状态/);
+  assert.match(queueView, /建材状态/);
   assert.match(queueView, /queue-stats/);
   assert.match(queueView, /queue-stat/);
   assert.match(styles, /\.queue-stats\s*{/);

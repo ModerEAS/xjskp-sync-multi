@@ -61,6 +61,8 @@ test("buildPackagePlan keeps the portable package focused on runtime files", () 
   assert(destinations.includes("work/flower-upgrade-state.mjs"));
   assert(destinations.includes("work/status-format-html.mjs"));
   assert(destinations.includes("work/status-artifact-writer.mjs"));
+  assert(destinations.includes("work/status-artifact-fingerprint.mjs"));
+  assert(destinations.includes("work/runtime-artifact-completion.mjs"));
   assert(destinations.includes("work/water-drop-status.mjs"));
   assert(destinations.includes("work/order-status-document.mjs"));
   assert(destinations.includes("work/automation-stop.mjs"));
@@ -152,7 +154,7 @@ test("createGreenPackage writes a portable marker and readable Chinese run guide
   assert.match(marker, /xjskp-sync-multi-next/);
   assert.match(readme, /鲜花小镇自动化控制台/);
   assert.match(readme, /多账号并行/);
-  assert.match(readme, /默认最多 3 个账号/);
+  assert.match(readme, /默认不限制同时运行的账号数/);
   assert.match(readme, /run-auto-plant\.cmd.*单账号/);
   assert.match(readme, /保留账号卡与设置/);
   assert.match(readme, /不要只复制 work/);

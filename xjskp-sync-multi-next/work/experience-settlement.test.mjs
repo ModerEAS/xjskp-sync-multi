@@ -100,7 +100,7 @@ test("loadExperienceSettlementConfig decodes the current experience contract", (
   assert.equal(config.compatible, true);
   assert.equal(config.flowers.size > 500, true);
   assert.equal(config.flowers.has(23_603), true);
-  assert.equal(config.flowerArts.size, 1_419);
+  assert.equal(config.flowerArts.size, 1_446);
   assert.equal(config.monthCardExpAdd, 0.25);
   assert.equal(config.flowerLevelCfg.get(1).harvestExp, 20);
   assert.equal(config.flowerLevelExact.get("2310801").harvestExp, 20);

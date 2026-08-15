@@ -7,6 +7,7 @@ import {
 } from "./order-state.mjs";
 import { describeCustomerOrderAction } from "./run-history.mjs";
 import { formatDateTime } from "./status-format.mjs";
+import { buildStatusArtifactFingerprint } from "./status-artifact-fingerprint.mjs";
 
 const ORDER_STATUS_MAPPING = Object.freeze({
   satin: "orderFlowerTot.orderFlower.orderSatin",
@@ -51,8 +52,9 @@ export function writeOrderStatusDocument(orderStatus, options = {}) {
   fsModule.mkdirSync(outDir, { recursive: true });
   const jsonPath = env.ORDER_STATUS_JSON_PATH || `${outDir}/order-status.json`;
   const payload = buildOrderStatusDocumentPayload(orderStatus, options);
+  const fingerprint = buildStatusArtifactFingerprint(payload);
   const [writeResult] = writeArtifacts([
-    { path: jsonPath, content: `${JSON.stringify(payload, null, 2)}\n` },
+    { path: jsonPath, content: `${JSON.stringify(payload, null, 2)}\n`, fingerprint },
   ]);
   const warn = options.warn || console.warn;
   const log = options.log || console.log;
@@ -68,4 +70,3 @@ export function writeOrderStatusDocument(orderStatus, options = {}) {
   log(JSON.stringify({ step: "orderStatusDocumentUpdated", jsonPath }));
   return { jsonPath, payload, writeResult };
 }
-

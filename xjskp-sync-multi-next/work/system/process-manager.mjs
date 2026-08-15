@@ -26,12 +26,13 @@ import {
   clearAutomationStopRequest,
   writeAutomationStopRequest,
 } from "../automation-stop.mjs";
+import { cleanupRuntimeArtifactTemps } from "../runtime-artifact-completion.mjs";
 
 const SESSION_EXPIRED_EXIT_CODE = 42;
 const EXPERIENCE_GUARD_EXIT_CODE = 43;
 const SESSION_EXPIRED_STOP_MESSAGE = "检测到账号在其他设备登录或会话已失效，自动化循环已自动停止。";
 const EXPERIENCE_GUARD_STOP_MESSAGE = "经验保护已停止收益任务。";
-const DEFAULT_MAX_PARALLEL_TASKS = 3;
+const DEFAULT_MAX_PARALLEL_TASKS = null;
 const DEFAULT_STARTUP_CONFIRM_MS = 0;
 const STARTUP_NOT_READY_MESSAGE = "启动失败：worker 未完成启动确认，请稍后刷新状态。";
 
@@ -44,6 +45,14 @@ export function getActionForMode(mode) {
 
 export function getMaxParallelTasks(env = process.env) {
   return normalizeMaxParallelTasks(env.XJSKP_MAX_PARALLEL_TASKS);
+}
+
+export function normalizeMaxParallelTasks(value) {
+  if (value == null || String(value).trim() === "") return DEFAULT_MAX_PARALLEL_TASKS;
+  if (String(value).trim().toLowerCase() === "unlimited") return DEFAULT_MAX_PARALLEL_TASKS;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 1) return DEFAULT_MAX_PARALLEL_TASKS;
+  return Math.floor(number);
 }
 
 export function buildAutomationEnv({
@@ -190,7 +199,10 @@ export function createAutomationRunner(options = {}) {
   });
   const loadProcessesFresh = () => processSnapshot.refresh();
   if (!options.processProvider) processSnapshot.prime();
-  const maxParallelTasks = normalizeMaxParallelTasks(options.maxParallelTasks ?? process.env.XJSKP_MAX_PARALLEL_TASKS);
+  const configuredMaxParallelTasks = Object.prototype.hasOwnProperty.call(options, "maxParallelTasks")
+    ? options.maxParallelTasks
+    : process.env.XJSKP_MAX_PARALLEL_TASKS;
+  const maxParallelTasks = normalizeMaxParallelTasks(configuredMaxParallelTasks);
   const startAdmission = createStartAdmission({ maxParallelTasks });
   const systemOperationCoordinator = options.systemOperationCoordinator || null;
   const activeRuns = new Map();
@@ -711,6 +723,7 @@ export function createAutomationRunner(options = {}) {
       handle: child,
       child,
       logWriter,
+      artifactCompletion: {},
     };
     attachRunReadyState(run);
     child.once("exit", (exitCode, signal) => {
@@ -744,16 +757,22 @@ export function createAutomationRunner(options = {}) {
       handle: worker,
       worker,
       logWriter,
+      artifactCompletion: {},
     };
     attachRunReadyState(run);
-    const parseReady = createAutomationReadyParser((payload) => markAutomationReady(run, payload));
     worker.on("message", (message) => {
       if (message?.type === "log") {
         logWriter.write(message.text || "");
-        parseReady(message.text || "");
       }
       if (message?.type === "automationReady") {
+        recordAutomationArtifactCompletion(run, message.artifactCompletion);
         markAutomationReady(run, message);
+      }
+      if (message?.type === "automationArtifactNotReady") {
+        markAutomationArtifactNotReady(run, message);
+      }
+      if (message?.type === "artifactCompletion") {
+        recordAutomationArtifactCompletion(run, message);
       }
       if (message?.type === "automationProgress") {
         queueAutomationProgress(run, message);
@@ -799,6 +818,9 @@ export function createAutomationRunner(options = {}) {
     await run.progressWritePromise?.catch(() => {});
     await run.coordinationWritePromise?.catch(() => {});
     await run.logWriter?.settle();
+    await cleanupRuntimeArtifactTemps(run.statusDir).catch((err) => (
+      reportRuntimePersistenceWarning("clean runtime artifact temp files", run.profileId, err, run)
+    ));
     const statusStopped = stopped
       || await readAutomationStopped(run.statusDir)
       || run.exitClassification;
@@ -1466,6 +1488,7 @@ export function createAutomationRunner(options = {}) {
 
   async function markAutomationReady(run, payload = {}) {
     if (!run || run.finalized) return;
+    recordAutomationArtifactCompletion(run, payload.artifactCompletion);
     let shouldResolve = false;
     if (!run.readyAt) {
       run.readyAt = payload.readyAt || now().toISOString();
@@ -1482,6 +1505,25 @@ export function createAutomationRunner(options = {}) {
       reportRuntimePersistenceWarning("write active task ready", run.profileId, err, run)
     ));
     if (shouldResolve) run.resolveReady?.();
+  }
+
+  async function markAutomationArtifactNotReady(run, payload = {}) {
+    if (!run || run.finalized) return;
+    recordAutomationArtifactCompletion(run, payload);
+    run.startupState = "not-ready";
+    run.startupNotReadyReason = payload.reason || payload.status || "artifact-incomplete";
+    await writeActiveTaskFn(runtimeDir, buildActiveTaskRecord(run)).catch((err) => (
+      reportRuntimePersistenceWarning("write active task artifact not ready", run.profileId, err, run)
+    ));
+  }
+
+  function recordAutomationArtifactCompletion(run, payload = {}) {
+    if (!run || !payload?.chain) return false;
+    run.artifactCompletion = {
+      ...(run.artifactCompletion || {}),
+      [payload.chain]: payload,
+    };
+    return true;
   }
 
   function applyAutomationProgress(run, payload = {}) {
@@ -1639,6 +1681,10 @@ export function createAutomationRunner(options = {}) {
       lastProgressStep: run.lastProgressStep || undefined,
       ...(run.lastProgressCycle != null ? { lastProgressCycle: run.lastProgressCycle } : {}),
       ...(run.coordinationToken !== undefined ? { coordinationToken: run.coordinationToken } : {}),
+      ...(run.artifactCompletion && Object.keys(run.artifactCompletion).length
+        ? { artifactCompletion: run.artifactCompletion }
+        : {}),
+      ...(run.startupNotReadyReason ? { startupNotReadyReason: run.startupNotReadyReason } : {}),
     };
   }
 
@@ -1823,8 +1869,12 @@ function summarizeActive(run) {
     ...(exit?.category ? { category: exit.category } : {}),
     ...(exit?.message ? { message: exit.message } : {}),
     ...(exit?.stoppedAt ? { stoppedAt: exit.stoppedAt } : {}),
-    ...(run.coordinationToken !== undefined ? { coordinationToken: run.coordinationToken } : {}),
-  };
+      ...(run.coordinationToken !== undefined ? { coordinationToken: run.coordinationToken } : {}),
+      ...(run.artifactCompletion && Object.keys(run.artifactCompletion).length
+        ? { artifactCompletion: run.artifactCompletion }
+        : {}),
+      ...(run.startupNotReadyReason ? { startupNotReadyReason: run.startupNotReadyReason } : {}),
+    };
 }
 
 function summarizePersistedTask(status) {
@@ -1850,6 +1900,8 @@ function summarizePersistedTask(status) {
     signal: null,
     lockStatus: status.reason,
     ...(task.coordinationToken !== undefined ? { coordinationToken: task.coordinationToken } : {}),
+    ...(task.artifactCompletion ? { artifactCompletion: task.artifactCompletion } : {}),
+    ...(task.startupNotReadyReason ? { startupNotReadyReason: task.startupNotReadyReason } : {}),
   };
 }
 
@@ -2043,12 +2095,6 @@ function classifyTaskExit(exitCode, signal) {
 function mostRecentExit(lastTaskExits = {}) {
   return Object.values(lastTaskExits)
     .sort((a, b) => String(b.updatedAt || b.exitedAt || "").localeCompare(String(a.updatedAt || a.exitedAt || "")))[0] || null;
-}
-
-function normalizeMaxParallelTasks(value) {
-  const number = Number(value);
-  if (!Number.isFinite(number) || number < 1) return DEFAULT_MAX_PARALLEL_TASKS;
-  return Math.floor(number);
 }
 
 function normalizeRuntimeMode(value) {

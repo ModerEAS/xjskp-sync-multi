@@ -3923,9 +3923,9 @@ test("waitWithOnlineHeartTick shares one authoritative snapshot and cuts idle ga
       requestLog.map((item) => item.iface),
       ["gs.usr.heartTick", "gs.usr.lazySync", "gs.usrLand.refresh"],
     );
-    assert.equal(statusWrites.length, 11);
+    assert.equal(statusWrites.length, 1);
     assert.equal(scheduler.snapshot().authority.refreshCount, 1);
-    assert.equal(scheduler.snapshot().modules.statusArtifact.runCount, 11);
+    assert.equal(scheduler.snapshot().modules.statusArtifact, undefined);
     assert.equal(scheduler.snapshot().modules.authoritativeSnapshot.nextRunAtMs, Date.parse("2026-08-11T10:01:00.000Z"));
   } finally {
     process.env = oldEnv;
@@ -12636,7 +12636,7 @@ test("waitWithOnlineHeartTick generates customer orders during wait when next ge
       ],
     );
     assert.deepEqual(requestLog.find((item) => item.iface === "gs.orderCustomer.genOrder").args, { guestNpcIdList: [4, 8] });
-    assert.deepEqual(statusWrites.map((item) => item.orderCount), [1, 1, 1]);
+    assert.deepEqual(statusWrites.map((item) => item.orderCount), [1, 1, 1, 1]);
     assert.equal(Object.keys(result.orderCustomerTot.orderCustomer.orderMap).length, 1);
 
     const customerLogs = logLines

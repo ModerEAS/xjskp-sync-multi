@@ -4,6 +4,8 @@ import util from "node:util";
 import { parentPort, workerData } from "node:worker_threads";
 import { parseAutomationProgressLine } from "./automation-progress.mjs";
 import { createLatestAtomicWriter } from "./latest-atomic-writer.mjs";
+import { takeStagedArtifactFingerprint } from "../status-artifact-fingerprint.mjs";
+import { summarizeArtifactSubmission } from "../runtime-artifact-completion.mjs";
 
 applyWorkerEnv(workerData?.env || {});
 const statusWriter = installAsyncStatusArtifactWriter(process.env);
@@ -68,6 +70,7 @@ try {
   }, null, 2));
   exitCode = 1;
 } finally {
+  statusWriter.close("worker-exited");
   await statusWriter.flush();
   parentPort?.close();
   process.exitCode = exitCode;
@@ -83,6 +86,7 @@ function applyWorkerEnv(env) {
   }
   delete process.env.AUTO_PLANT_LOG_PATH;
   process.env.XJSKP_MANAGED_LOGGING = "1";
+  process.env.XJSKP_ASYNC_STATUS_WRITER = "1";
 }
 
 function installParentLogBridge() {
@@ -111,7 +115,26 @@ function postAutomationProgressMessages(text) {
 function postAutomationReadyMessages(text) {
   for (const line of String(text || "").split(/\r?\n/)) {
     const payload = parseAutomationReadyLine(line);
-    if (payload) parentPort?.postMessage({ type: "automationReady", ...payload });
+    if (!payload) continue;
+    statusWriter.waitForFirstComplete("garden").then((artifactCompletion) => {
+      if (artifactCompletion.complete) {
+        parentPort?.postMessage({ type: "automationReady", ...payload, artifactCompletion });
+      } else {
+        parentPort?.postMessage({
+          type: "automationArtifactNotReady",
+          ...artifactCompletion,
+          readyPayload: payload,
+        });
+      }
+    }).catch((error) => {
+      parentPort?.postMessage({
+        type: "automationArtifactNotReady",
+        chain: "garden",
+        status: "unknown",
+        complete: false,
+        reason: error?.message || String(error),
+      });
+    });
   }
 }
 
@@ -135,6 +158,8 @@ function installAsyncStatusArtifactWriter(env) {
   ].filter(Boolean).map((item) => path.resolve(item));
   const tmpToTarget = new Map(targetPaths.map((target) => [path.resolve(`${target}.tmp`), target]));
   const staged = new Map();
+  let closed = false;
+  let closeReason = null;
   const originalWriteFileSync = fs.writeFileSync.bind(fs);
   const originalRenameSync = fs.renameSync.bind(fs);
   const writer = createLatestAtomicWriter({
@@ -158,7 +183,10 @@ function installAsyncStatusArtifactWriter(env) {
   fs.writeFileSync = (filePath, data, options) => {
     const normalized = path.resolve(String(filePath));
     if (tmpToTarget.has(normalized)) {
-      staged.set(normalized, Buffer.isBuffer(data) ? Buffer.from(data) : Buffer.from(String(data), getEncoding(options)));
+      staged.set(normalized, {
+        content: Buffer.isBuffer(data) ? Buffer.from(data) : Buffer.from(String(data), getEncoding(options)),
+        fingerprint: takeStagedArtifactFingerprint(normalized),
+      });
       return;
     }
     return originalWriteFileSync(filePath, data, options);
@@ -168,19 +196,49 @@ function installAsyncStatusArtifactWriter(env) {
     const normalizedFrom = path.resolve(String(from));
     const target = tmpToTarget.get(normalizedFrom);
     if (target && path.resolve(String(to)) === target && staged.has(normalizedFrom)) {
-      const content = staged.get(normalizedFrom);
+      const stagedArtifact = staged.get(normalizedFrom);
       staged.delete(normalizedFrom);
-      writer.enqueue(target, content);
-      return;
+      if (closed) return { status: "stopped", reason: closeReason || "worker-exited" };
+      writer.enqueue(target, stagedArtifact.content, { fingerprint: stagedArtifact.fingerprint });
+      return { status: "pending" };
     }
     return originalRenameSync(from, to);
   };
 
   return {
+    close(reason = "worker-exited") {
+      closed = true;
+      closeReason = String(reason || "worker-exited");
+    },
+    async waitForFirstComplete(chain) {
+      const results = await flushWriter();
+      return summarizeArtifactSubmission(chain, results, {
+        requiredTargets: targetPaths.filter((target) => artifactChainForTarget(target) === chain),
+      });
+    },
     async flush() {
-      await writer.flush();
+      return await flushWriter();
     },
   };
+
+  async function flushWriter() {
+    const results = await writer.flush();
+    for (const chain of ["garden", "order"]) {
+      const chainResults = results.filter((result) => artifactChainForTarget(result.path) === chain);
+      if (!chainResults.length) continue;
+      parentPort?.postMessage({
+        type: "artifactCompletion",
+        ...summarizeArtifactSubmission(chain, chainResults, {
+          requiredTargets: targetPaths.filter((target) => artifactChainForTarget(target) === chain),
+        }),
+      });
+    }
+    return results;
+  }
+}
+
+function artifactChainForTarget(target) {
+  return path.basename(target) === "order-status.json" ? "order" : "garden";
 }
 
 function getEncoding(options) {

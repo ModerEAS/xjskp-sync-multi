@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import fs from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,6 +11,7 @@ import {
   createAutomationRunner,
   detectLegacyAutomationProcesses,
   getActionForMode,
+  getMaxParallelTasks,
 } from "./system/process-manager.mjs";
 import {
   readActiveTask,
@@ -97,6 +99,12 @@ test("buildAutomationEnv routes one profile into isolated runtime paths", () => 
   );
   assert.equal(env.PC_USER_ID, "2088");
   assert.equal(env.PATH, "C:\\node");
+});
+
+test("parallel admission is unlimited unless explicitly configured", () => {
+  assert.equal(getMaxParallelTasks({}), null);
+  assert.equal(getMaxParallelTasks({ XJSKP_MAX_PARALLEL_TASKS: "4" }), 4);
+  assert.equal(getMaxParallelTasks({ XJSKP_MAX_PARALLEL_TASKS: "invalid" }), null);
 });
 
 test("system data-sync admission blocks every managed start before creating a worker", async () => {
@@ -801,7 +809,7 @@ test("createAutomationRunner can run multiple profile loops at the same time", a
 
     const runtime = await runner.runtime();
     assert.equal(runtime.runningCount, 2);
-    assert.equal(runtime.maxParallelTasks, 3);
+    assert.equal(runtime.maxParallelTasks, null);
     assert.deepEqual(Object.keys(runtime.activeByProfile).sort(), ["alt", "main"]);
     assert.deepEqual(runtime.activeTasks.map((task) => task.profileId).sort(), ["alt", "main"]);
     assert.equal((await readActiveTasks(runtimeDir)).length, 2);
@@ -820,7 +828,7 @@ test("createAutomationRunner can run multiple profile loops at the same time", a
   }
 });
 
-test("createAutomationRunner rejects a fourth simultaneous profile by default", async () => {
+test("createAutomationRunner rejects a fourth simultaneous profile when explicitly configured", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-"));
   try {
     const runtimeDir = path.join(dir, "runtime");
@@ -828,6 +836,7 @@ test("createAutomationRunner rejects a fourth simultaneous profile by default", 
     const runner = createAutomationRunner({
       rootDir: dir,
       runtimeDir,
+      maxParallelTasks: 3,
       nodeExe: "C:\\node\\node.exe",
       nodeScriptPath: path.join(dir, "work", "inspect-garden-dryrun.mjs"),
       processProvider: async () => Array.from(spawnedChildren.values()).map((child) => ({
@@ -1421,6 +1430,81 @@ test("createAutomationRunner waits for worker automationReady before confirming 
       (await runner.runtime()).activeByProfile.main.teamOrderStatus,
       null,
     );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("createAutomationRunner records incomplete artifact state without promoting worker to ready", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-artifact-not-ready-"));
+  try {
+    const runtimeDir = path.join(dir, "runtime");
+    const worker = new EventEmitter();
+    worker.threadId = 91;
+    worker.pid = process.pid;
+    worker.terminate = async () => {
+      worker.emit("exit", 1);
+      return 1;
+    };
+    const runner = createAutomationRunner({
+      rootDir: dir,
+      runtimeDir,
+      startupConfirmMs: 0,
+      processProvider: async () => [],
+      workerFactory: () => worker,
+    });
+
+    await runner.startLoop(makeProfile("main"));
+    worker.emit("message", {
+      type: "automationArtifactNotReady",
+      chain: "garden",
+      status: "incomplete",
+      complete: false,
+      reason: "rename-failed",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const active = await readActiveTask(runtimeDir);
+    assert.equal(active.startupState, "not-ready");
+    assert.equal(active.readyAt, undefined);
+    assert.equal(active.artifactCompletion.garden.status, "incomplete");
+    assert.equal(active.startupNotReadyReason, "rename-failed");
+
+    await runner.stop("main");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("process fallback removes only known runtime artifact temps after exit", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runner-process-artifact-temps-"));
+  try {
+    const child = new EventEmitter();
+    child.pid = 9901;
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    const runner = createAutomationRunner({
+      rootDir: dir,
+      runtimeDir: path.join(dir, "runtime"),
+      runtimeMode: "process",
+      startupConfirmMs: 0,
+      processProvider: async () => [],
+      spawnFn: () => child,
+    });
+
+    const started = await runner.startLoop(makeProfile("main"));
+    await Promise.all([
+      fs.writeFile(path.join(started.statusDir, "garden-status.json.9901.1.tmp"), "late"),
+      fs.writeFile(path.join(started.statusDir, "unrelated.tmp"), "keep"),
+    ]);
+    child.emit("exit", 0, null);
+    await waitForLastTaskExit(path.join(dir, "runtime"));
+
+    await assert.rejects(
+      () => fs.stat(path.join(started.statusDir, "garden-status.json.9901.1.tmp")),
+      (error) => error.code === "ENOENT",
+    );
+    assert.equal((await fs.stat(path.join(started.statusDir, "unrelated.tmp"))).isFile(), true);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

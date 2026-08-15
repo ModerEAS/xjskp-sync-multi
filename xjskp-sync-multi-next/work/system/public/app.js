@@ -77,9 +77,16 @@ const state = {
   queueTab: "common",
   profiles: [],
   runtime: null,
+  runtimeTransport: {
+    state: "unknown",
+    lastSuccessAt: null,
+    lastError: null,
+    recoveredAt: null,
+  },
   migration: null,
   status: null,
   statusEtag: null,
+  statusReadMeta: null,
   experienceGuardControl: null,
   experienceGuardControlLoadError: null,
   gardenData: null,
@@ -122,6 +129,13 @@ const START_CONFIRM_POLL_ATTEMPTS = 8;
 const START_CONFIRM_POLL_INTERVAL_MS = 500;
 const ORDINARY_RESIDENT_ORDER_SLOT_COUNT = 6;
 const TEAM_ORDER_FETCH_PAGE_SIZE = 50;
+const FULL_READ_TRIGGER_LABELS = Object.freeze({
+  "first-open": "首次打开",
+  "manual-refresh": "手动刷新",
+  "account-switch": "切换账号",
+  "first-complete": "首次完整落盘",
+  "browser-reconnect": "连接恢复",
+});
 let refreshInFlight = null;
 let refreshGeneration = 0;
 let gameVersionStateGeneration = 0;
@@ -161,10 +175,10 @@ const profileSettingsClient = createProfileSettingsClient({
   onNotice: handleProfileSettingsNotice,
 });
 
-on("refreshButton", "click", () => guardedRefreshAll());
+on("refreshButton", "click", () => guardedRefreshAll({ fullReadReason: "manual-refresh" }));
 on("remoteAccessButton", "click", toggleRemoteAccessPanel);
 on("saveAllowedHostsButton", "click", () => guarded(saveAllowedHosts));
-on("reloadProfilesButton", "click", () => guardedRefreshAll());
+on("reloadProfilesButton", "click", () => guardedRefreshAll({ fullReadReason: "manual-refresh" }));
 on("openImportButton", "click", () => $("importDialog").showModal());
 on("closeImportButton", "click", () => $("importDialog").close());
 on("importButton", "click", () => guarded(importProfile));
@@ -452,7 +466,7 @@ document.addEventListener("change", (event) => {
 });
 
 await initializeProfileSettingsProtocol();
-await guardedRefreshAll();
+await guardedRefreshAll({ fullReadReason: "first-open" });
 guarded(loadSystemSettings, { silent: true }).catch(() => {});
 setInterval(() => guardedRefreshLive({ silent: true }).catch(() => {}), 5000);
 
@@ -483,7 +497,8 @@ async function saveAllowedHosts() {
 
 function guardedRefreshAll(options = {}) {
   if (refreshInFlight) return refreshInFlight;
-  refreshInFlight = guarded(refreshAll, options)
+  const { silent = false, ...refreshOptions } = options;
+  refreshInFlight = guarded(() => refreshAll(refreshOptions), { silent })
     .finally(() => {
       refreshInFlight = null;
     });
@@ -499,9 +514,11 @@ function guardedRefreshLive(options = {}) {
   return refreshInFlight;
 }
 
-async function refreshAll() {
+async function refreshAll(options = {}) {
   const generation = beginRefreshGeneration();
   const gameVersionGeneration = gameVersionStateGeneration;
+  const fullReadReason = options.fullReadReason || null;
+  const previousTransportState = state.runtimeTransport?.state;
   const [runtime, profilesData, migration, gameVersionResult] = await Promise.all([
     api("/api/runtime"),
     api("/api/profiles"),
@@ -515,7 +532,15 @@ async function refreshAll() {
   const selectedProfileId = chooseProfileId(profiles, state.selectedProfileId);
   const selectedProfileChanged = selectedProfileId !== state.selectedProfileId;
   const profileStatus = selectedProfileId
-    ? await fetchProfileStatus(selectedProfileId)
+    ? fullReadReason
+      ? await fetchProfileStatus(selectedProfileId, {
+          full: true,
+          trigger: fullReadReason,
+          generation,
+        })
+      : selectedProfileChanged
+        ? emptySelectedProfileView()
+        : null
     : emptySelectedProfileView();
   const gameVersion = gameVersionResult.ok
     ? gameVersionResult.value
@@ -529,12 +554,20 @@ async function refreshAll() {
       };
   const snapshot = {
     runtime,
+    runtimeTransport: {
+      state: "healthy",
+      lastSuccessAt: new Date().toISOString(),
+      lastError: null,
+      recoveredAt: previousTransportState === "offline"
+        ? new Date().toISOString()
+        : state.runtimeTransport?.recoveredAt || null,
+    },
     profiles,
     selectedProfileId,
     migration,
     gameVersion,
-    ...(selectedProfileChanged ? emptySelectedProfileView() : {}),
-    ...profileStatus,
+    ...(selectedProfileChanged && !profileStatus ? emptySelectedProfileView() : {}),
+    ...(profileStatus || {}),
   };
   if (!isCurrentRefreshGeneration(generation)) return false;
   if (gameVersionGeneration !== gameVersionStateGeneration) {
@@ -552,30 +585,55 @@ async function refreshAll() {
 async function refreshLive() {
   const generation = beginRefreshGeneration();
   const profileId = state.selectedProfileId;
-  const [runtime, profileStatus] = await Promise.all([
-    api("/api/runtime"),
-    profileId
-      ? fetchProfileStatus(profileId, {
-          etag: state.statusEtag,
-          loadExperienceGuard: state.experienceGuardControl == null,
-        })
-      : Promise.resolve({ notModified: true }),
-  ]);
+  const wasOffline = state.runtimeTransport?.state === "offline";
+  let runtime;
+  try {
+    runtime = await api("/api/runtime");
+  } catch (error) {
+    if (!isCurrentRefreshGeneration(generation)) return false;
+    state.runtimeTransport = {
+      state: "offline",
+      lastSuccessAt: state.runtimeTransport?.lastSuccessAt || null,
+      lastError: errorMessage(error),
+      recoveredAt: state.runtimeTransport?.recoveredAt || null,
+    };
+    renderAll();
+    return false;
+  }
   if (!isCurrentRefreshGeneration(generation) || state.selectedProfileId !== profileId) return false;
   state.runtime = runtime;
-  if (profileStatus.notModified) {
-    renderRuntime();
-    renderProfiles();
-    renderTask();
-    return true;
-  }
-  Object.assign(state, profileStatus);
+  state.runtimeTransport = {
+    state: wasOffline ? "recovering" : "healthy",
+    lastSuccessAt: new Date().toISOString(),
+    lastError: null,
+    recoveredAt: wasOffline ? new Date().toISOString() : state.runtimeTransport?.recoveredAt || null,
+  };
   renderAll();
+  if (wasOffline && profileId) {
+    const loaded = await loadProfileStatus(profileId, {
+      generation,
+      trigger: "browser-reconnect",
+    });
+    if (!loaded) return false;
+    if (isCurrentRefreshGeneration(generation)) {
+      state.runtimeTransport = {
+        ...state.runtimeTransport,
+        state: "healthy",
+      };
+      renderAll();
+    }
+  }
   return true;
 }
 
-async function loadProfileStatus(profileId, generation = beginRefreshGeneration()) {
-  const profileStatus = await fetchProfileStatus(profileId);
+async function loadProfileStatus(profileId, options = {}) {
+  const generation = options.generation ?? beginRefreshGeneration();
+  const profileStatus = await fetchProfileStatus(profileId, {
+    full: true,
+    trigger: options.trigger || "account-switch",
+    generation,
+    loadExperienceGuard: options.loadExperienceGuard,
+  });
   if (!isCurrentRefreshGeneration(generation) || state.selectedProfileId !== profileId) return false;
   Object.assign(state, profileStatus);
   if (state.queueTab === "team-orders") {
@@ -586,10 +644,17 @@ async function loadProfileStatus(profileId, generation = beginRefreshGeneration(
 
 async function fetchProfileStatus(profileId, options = {}) {
   const encodedProfileId = encodeURIComponent(profileId);
+  const query = new URLSearchParams();
+  if (options.full) {
+    query.set("full", "1");
+    query.set("trigger", options.trigger || "unknown");
+    query.set("generation", String(options.generation ?? ""));
+  }
+  const statusPath = `/api/profiles/${encodedProfileId}/status${query.toString() ? `?${query}` : ""}`;
   let statusResponse;
   try {
-    statusResponse = await api(`/api/profiles/${encodedProfileId}/status`, {
-      headers: options.etag ? { "if-none-match": options.etag } : {},
+    statusResponse = await api(statusPath, {
+      headers: !options.full && options.etag ? { "if-none-match": options.etag } : {},
       allowNotModified: true,
       withResponseMetadata: true,
     });
@@ -597,13 +662,29 @@ async function fetchProfileStatus(profileId, options = {}) {
     return {
       notModified: false,
       statusEtag: options.etag || null,
+      statusReadMeta: options.full
+        ? {
+            full: true,
+            trigger: options.trigger || "unknown",
+            generation: String(options.generation ?? ""),
+            source: "local-runtime-artifacts",
+            status: "failed",
+          }
+        : state.statusReadMeta,
+      status: null,
+      gardenData: null,
+      orderData: null,
+      logs: [],
       statusLoadError: errorMessage(error),
+      experienceGuardControl: null,
+      experienceGuardControlLoadError: null,
     };
   }
   if (statusResponse.notModified) {
     return {
       notModified: true,
       statusEtag: statusResponse.etag || options.etag || null,
+      statusReadMeta: state.statusReadMeta,
     };
   }
   const status = statusResponse.data || {};
@@ -618,9 +699,18 @@ async function fetchProfileStatus(profileId, options = {}) {
     notModified: false,
     status: status.summary || null,
     statusEtag: statusResponse.etag || null,
+    statusReadMeta: status.readMeta || (options.full
+      ? {
+          full: true,
+          trigger: options.trigger || "unknown",
+          generation: String(options.generation ?? ""),
+          source: "local-runtime-artifacts",
+          status: "success",
+        }
+      : state.statusReadMeta),
     gardenData: status.projection?.garden || null,
     orderData: status.projection?.order || null,
-    logs: [],
+    logs: Array.isArray(status.logs) ? status.logs : [],
     statusLoadError: null,
     experienceGuardControl: needsExperienceGuardControl
       ? (experienceGuardResult?.ok ? experienceGuardResult.value : state.experienceGuardControl)
@@ -703,9 +793,15 @@ function isCurrentRefreshGeneration(generation) {
   return generation === refreshGeneration;
 }
 
-async function refreshAfterAction() {
+async function refreshAfterAction(options = {}) {
   try {
-    return await refreshAll();
+    if (options.fullReadReason) {
+      return await guardedRefreshAll({ fullReadReason: options.fullReadReason });
+    }
+    if (options.refreshProfiles) {
+      return await refreshAll({ fullReadReason: null });
+    }
+    return await refreshLive();
   } catch (err) {
     console.warn("操作已提交，但状态刷新失败", err);
     return false;
@@ -735,7 +831,7 @@ async function importProfile() {
   state.validationError = null;
   $("importDialog").close();
   clearImportForm();
-  await refreshAfterAction();
+  await refreshAfterAction({ refreshProfiles: true });
   showToast("账号已导入，凭据完整后可先验证账号。");
 }
 
@@ -743,7 +839,7 @@ async function migrateLegacyCredentials() {
   const data = await api("/api/migration/legacy-credentials", { method: "POST", body: {} });
   state.selectedProfileId = data.profile.id;
   state.validationError = null;
-  await refreshAfterAction();
+  await refreshAfterAction({ refreshProfiles: true });
   showToast("迁移完成，旧账号已写入绿色包账号档案。");
 }
 
@@ -783,7 +879,7 @@ async function resetCredentials() {
   if (!confirm(`请先停止 ${profile.label} 并等待状态收敛。确认重置凭据？账号卡和设置会保留，启动前需要重新导入。`)) return;
   await api(`/api/profiles/${encodeURIComponent(profile.id)}/reset`, { method: "POST", body: {} });
   state.validationError = null;
-  await refreshAfterAction();
+  await refreshAfterAction({ refreshProfiles: true });
   showToast("凭据已重置。");
 }
 
@@ -803,6 +899,10 @@ async function runProfileAction(action) {
     const refreshOk = await refreshAfterAction();
     if (action === "start") {
       const outcome = await waitForStartOutcome(actionProfileId, result);
+      if (outcome.state === "running" && state.selectedProfileId === actionProfileId) {
+        const loaded = await loadProfileStatus(actionProfileId, { trigger: "first-complete" });
+        if (loaded) renderAll();
+      }
       showToast(getStartOutcomeMessage(outcome, result, actionProfileId, refreshOk));
       return;
     }
@@ -872,7 +972,7 @@ async function rearmCurrentExperienceGuard() {
       };
       renderQueue();
     }
-    const refreshOk = await refreshAfterAction();
+    const refreshOk = await refreshAfterAction({ refreshProfiles: true });
     showToast(refreshOk
       ? `账号“${actionProfileLabel}”重新布防已提交，等待实时等级确认。`
       : `账号“${actionProfileLabel}”重新布防已提交，但状态刷新失败，请稍后刷新。`);
@@ -900,21 +1000,28 @@ function isExperienceGuardRearmRecoverable(guardState) {
 async function refreshAfterFailedAction() {
   const staleRefresh = refreshInFlight;
   if (staleRefresh) await staleRefresh.catch(() => {});
-  await guardedRefreshAll({ silent: true }).catch(() => {});
+  await refreshLive().catch(() => {});
 }
 
 async function waitForStartOutcome(profileId, result = {}) {
   for (let attempt = 0; attempt < START_CONFIRM_POLL_ATTEMPTS; attempt++) {
     const run = getProfileRun(profileId);
-    if (run?.pid) return { state: "running", run };
+    if (isRunReadyForFullRead(run)) return { state: "running", run };
     const lastExit = getProfileLastExit(profileId);
     if (lastExit?.startedAt === result?.startedAt) return { state: "exited", lastExit };
     if (attempt < START_CONFIRM_POLL_ATTEMPTS - 1) {
       await wait(START_CONFIRM_POLL_INTERVAL_MS);
-      await refreshAfterAction();
+    await refreshAfterAction({ refreshProfiles: true });
     }
   }
   return { state: "unknown" };
+}
+
+function isRunReadyForFullRead(run) {
+  if (!run?.pid) return false;
+  const garden = run.artifactCompletion?.garden;
+  if (garden) return garden.complete === true;
+  return run.startupState === "ready" || Boolean(run.readyAt);
 }
 
 function getStartOutcomeMessage(outcome, result, actionProfileId, refreshOk = true) {
@@ -1049,9 +1156,7 @@ function handleProfileSettingsNotice({ profileId, transaction, context }) {
   };
   if (transaction.status === "committed") {
     showToast(context.successMessage || "设置已保存。下一轮自动化循环生效。");
-    guarded(async () => {
-      if (await loadProfileStatus(profileId)) renderAll();
-    }, { silent: true }).catch(() => {});
+    renderQueue();
     return;
   }
   showToast(messages[transaction.status] || `设置事务已结束：${transaction.status}`);
@@ -1122,7 +1227,7 @@ async function closeSystem() {
 
 async function stopLegacy() {
   const result = await api("/api/system/stop-legacy", { method: "POST", body: {} });
-  await refreshAll();
+  await refreshAll({ fullReadReason: null });
   showToast(result.stopped ? `已停止 ${result.count || 0} 个旧进程。` : "未发现需要停止的旧进程。");
 }
 
@@ -1334,7 +1439,10 @@ function selectProfileFromCard(profileId) {
     guarded(loadCurrentProfileTeamOrders, { silent: true }).catch(() => {});
   }
   guarded(async () => {
-    const loaded = await loadProfileStatus(profileId, generation);
+    const loaded = await loadProfileStatus(profileId, {
+      generation,
+      trigger: "account-switch",
+    });
     if (!loaded) return;
     renderAll();
   });
@@ -1432,11 +1540,22 @@ function renderSummary() {
   const staleStatus = getCurrentStatusStaleInfo();
   const loginStopInfo = getLoginStopInfo();
   const hasCredentials = Boolean(currentProfile()?.hasCredentials);
+  const transportState = state.runtimeTransport?.state;
+  const transportUnavailable = transportState === "offline";
+  const transportRecovering = transportState === "recovering";
+  const readLabel = formatFullReadTrigger(state.statusReadMeta?.trigger);
+  const loadedLabel = summary?.updatedAt
+    ? `已刷新${readLabel ? `（${readLabel}）` : ""}`
+    : "暂无状态";
   upperDashboard.renderSummary({
-    statusLabel: staleStatus
+    statusLabel: transportUnavailable
+      ? "状态不再实时"
+      : staleStatus
       ? "最近状态早于本次启动/退出，查看日志"
-      : summary?.updatedAt ? "已刷新" : "暂无状态",
-    statusValue: !staleStatus && summary?.updatedAt ? formatDateTime(summary.updatedAt) : "",
+      : loadedLabel,
+    statusValue: transportUnavailable
+      ? (state.runtimeTransport?.lastError || "轻量状态读取失败")
+      : !staleStatus && summary?.updatedAt ? formatDateTime(summary.updatedAt) : "",
     landTotal: valueOrDash(summary?.land?.total),
     landEmpty: valueOrDash(summary?.land?.empty),
     landGrowing: valueOrDash(summary?.land?.growing),
@@ -1460,8 +1579,14 @@ function renderSummary() {
         state: Number(summary?.risk?.cycleErrorCount || 0) > 0 ? "danger" : "ok",
       },
       status: {
-        value: staleStatus ? "状态过期" : summary?.updatedAt ? "已刷新" : "暂无状态",
-        state: staleStatus ? "warn" : summary?.updatedAt ? "ok" : "warn",
+        value: transportUnavailable
+          ? "状态不再实时"
+          : transportRecovering
+            ? "状态已恢复，校正中"
+            : staleStatus ? "状态过期" : summary?.updatedAt ? "已刷新" : "暂无状态",
+        state: transportUnavailable || transportRecovering
+          ? "warn"
+          : staleStatus ? "warn" : summary?.updatedAt ? "ok" : "warn",
       },
       login: {
         value: loginStopInfo ? "已失效" : (summary?.risk?.loginStateText || "待验证"),
@@ -2337,6 +2462,7 @@ function emptySelectedProfileView() {
   return {
     status: null,
     statusEtag: null,
+    statusReadMeta: null,
     gardenData: null,
     orderData: null,
     logs: [],
@@ -2570,6 +2696,10 @@ function modeText(mode) {
 function valueOrDash(value) {
   if (value === null || value === undefined || value === "") return "-";
   return String(value);
+}
+
+function formatFullReadTrigger(trigger) {
+  return FULL_READ_TRIGGER_LABELS[String(trigger || "")] || "";
 }
 
 function formatWanNumber(value, emptyText = "-") {

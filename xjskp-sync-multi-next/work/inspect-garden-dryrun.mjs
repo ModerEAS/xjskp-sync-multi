@@ -6,6 +6,8 @@ import { assertGameDataSyncStartAllowed } from "./system/game-data-sync-lock.mjs
 import { getDefaultStaticConfigPath } from "./static-config-path.mjs";
 import { loadAccountLevelConfig } from "./account-level-config.mjs";
 import { writeStatusArtifacts } from "./status-artifact-writer.mjs";
+import { buildStatusArtifactFingerprint } from "./status-artifact-fingerprint.mjs";
+import { summarizeArtifactSubmission } from "./runtime-artifact-completion.mjs";
 import {
   loadFlowerLevelConfig,
 } from "./flower-level-config.mjs";
@@ -210,6 +212,7 @@ const ACCOUNT_MODULE_INTERVAL_MS = Object.freeze({
   cyclicNote: 2 * 60 * 1000,
 });
 let activeAutomationModuleHealth = null;
+let lastGardenArtifactCompletion = null;
 
 function formatConsoleArgForLog(arg) {
   if (typeof arg === "string") return arg;
@@ -1128,6 +1131,13 @@ function buildAutomationStoppedSummary(err, options = {}) {
 }
 
 function emitAutomationReady(syncValue, context = {}) {
+  if (
+    lastGardenArtifactCompletion
+    && !lastGardenArtifactCompletion.complete
+    && process.env.XJSKP_ASYNC_STATUS_WRITER !== "1"
+  ) {
+    return false;
+  }
   const waterDrop = getWaterDropStatus(syncValue);
   const experienceGuard = summarizeExperienceGuard(syncValue);
   console.log(JSON.stringify({
@@ -1142,6 +1152,7 @@ function emitAutomationReady(syncValue, context = {}) {
     waterDropText: `${waterDrop.count}/${waterDrop.displayLimit}`,
     experienceGuardBlocked: experienceGuard.blocked,
   }));
+  return true;
 }
 
 function isWsRequestTimeoutError(err) {
@@ -2410,10 +2421,17 @@ function logOrderStatusParsed(syncValue, context = {}) {
       doubleGoldReason: palaceStatus.doubleGoldGate?.reasonText ?? null,
     },
   });
-  writeOrderStatusDocument(orderStatus, {
+  const orderDocument = writeOrderStatusDocument(orderStatus, {
     fsModule: fs,
     runHistory,
     writeStatusArtifacts,
+  });
+  Object.defineProperty(orderStatus, "artifactCompletion", {
+    configurable: true,
+    enumerable: false,
+    value: summarizeArtifactSubmission("order", [orderDocument.writeResult], {
+      requiredTargets: [orderDocument.jsonPath],
+    }),
   });
   return orderStatus;
 }
@@ -4950,7 +4968,6 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
   const assetSyncRefresher = options.assetSyncRefresher || refreshAssetSync;
   const growthHandler = options.growthHandler || handleTimeCriticalGrowth;
   const customerOrderRefresher = options.customerOrderRefresher || refreshCustomerOrders;
-  const statusRefreshIntervalMs = options.statusRefreshIntervalMs ?? getStatusRefreshIntervalMs();
   const authoritativeSnapshotIntervalMs = options.authoritativeSnapshotIntervalMs
     ?? (options.statusRefreshIntervalMs != null
       ? options.statusRefreshIntervalMs
@@ -4963,12 +4980,6 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
   });
   const startMs = nowFn();
   const endMs = startMs + Math.max(0, totalMs);
-  if (statusRefreshIntervalMs > 0 && !scheduler.hasModule("statusArtifact")) {
-    scheduler.defer("statusArtifact", statusRefreshIntervalMs, {
-      nowMs: startMs,
-      intervalMs: statusRefreshIntervalMs,
-    });
-  }
   if (authoritativeSnapshotIntervalMs > 0 && !scheduler.hasModule("authoritativeSnapshot")) {
     scheduler.defer("authoritativeSnapshot", authoritativeSnapshotIntervalMs, {
       nowMs: startMs,
@@ -4997,9 +5008,6 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
       intervalMs: onlineHeartTickIntervalMs,
       nowMs,
     });
-    const statusDueInMs = statusRefreshIntervalMs > 0
-      ? scheduler.dueInMs("statusArtifact", { intervalMs: statusRefreshIntervalMs, nowMs })
-      : Infinity;
     const authorityDueInMs = authoritativeSnapshotIntervalMs > 0
       ? scheduler.dueInMs("authoritativeSnapshot", { intervalMs: authoritativeSnapshotIntervalMs, nowMs })
       : Infinity;
@@ -5010,7 +5018,6 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
     const waitMs = Math.min(
       remainingMs,
       heartDueInMs,
-      statusDueInMs,
       authorityDueInMs,
       assetSyncDueInMs,
       customerOrderDueInMs,
@@ -5041,10 +5048,12 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
       if (heart.ran) next = heart.value;
     }
 
+    let businessRefreshRan = false;
     if (shouldGenerateCustomerOrdersDuringWait(next, afterWaitMs, lastCustomerOrderGenerationAttemptAtMs, customerOrderRetryIntervalMs)) {
       lastCustomerOrderGenerationAttemptAtMs = afterWaitMs;
       try {
         next = await customerOrderRefresher(ws, gsToken, next, "customerOrderGenDuringWait");
+        businessRefreshRan = true;
       } catch (err) {
         if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isUserStoppedError(err)) throw err;
         console.log(JSON.stringify({
@@ -5076,6 +5085,7 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
           ),
         });
         authoritativeSnapshotRan = true;
+        businessRefreshRan = true;
         ws.observeSync(next, { cycle: options.cycle ?? null });
         const growth = await growthHandler(
           ws,
@@ -5122,7 +5132,10 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
             nowMs: afterWaitMs,
             task: () => assetSyncRefresher(ws, gsToken, next, "assetSync"),
           });
-          if (assetSync.ran) next = assetSync.value;
+          if (assetSync.ran) {
+            next = assetSync.value;
+            businessRefreshRan = true;
+          }
         } catch (err) {
           if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isUserStoppedError(err)) throw err;
           console.log(JSON.stringify({
@@ -5134,27 +5147,17 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
       }
     }
 
-    if (
-      statusRefreshIntervalMs > 0
-      && scheduler.isDue("statusArtifact", {
-        intervalMs: statusRefreshIntervalMs,
-        nowMs: afterWaitMs,
-      })
-    ) {
+    if (businessRefreshRan) {
       try {
-        await scheduler.runDue("statusArtifact", {
-          intervalMs: statusRefreshIntervalMs,
-          nowMs: afterWaitMs,
-          task: async () => statusWriter(next, {
-            step: authoritativeSnapshotRan ? "loopStatusRefresh" : "loopStatusProjection",
-            cycle: options.cycle ?? null,
-            statusMode: authoritativeSnapshotRan ? "loop-refresh" : "loop-cached",
-            summary: {
-              ...(options.summary || {}),
-              accountScheduler: scheduler.snapshot(),
-            },
-            log: false,
-          }),
+        await statusWriter(next, {
+          step: authoritativeSnapshotRan ? "loopStatusRefresh" : "loopStatusProjection",
+          cycle: options.cycle ?? null,
+          statusMode: "loop-refresh",
+          summary: {
+            ...(options.summary || {}),
+            accountScheduler: scheduler.snapshot(),
+          },
+          log: false,
         });
       } catch (err) {
         rethrowGlobalAutomationError(err);
@@ -8843,6 +8846,16 @@ function getStatusMode(context = {}) {
   return "cycle-action";
 }
 
+function getStatusPageLifecycle(context = {}) {
+  const stopped = context.summary?.automationStopped?.stopped === true
+    || Boolean(context.summary?.automationStopped?.reason);
+  return {
+    stopped,
+    refreshEnabled: !stopped,
+    countdownEnabled: !stopped,
+  };
+}
+
 function readStatusDocument(jsonPath) {
   try {
     if (!fs.existsSync(jsonPath)) return null;
@@ -9071,7 +9084,75 @@ function writeStatusDocuments(syncValue, context = {}) {
   const mainTaskDetailText = mainTaskStatus.exists
     ? `当前任务详情：任务 ${mainTaskStatus.taskId ?? "-"}，${mainTaskStatus.desc || "配置中没有任务说明"}；进度 ${mainTaskStatus.progressText}；状态 ${mainTaskStatus.statusText}；自动处理：${mainTaskStatus.actionText}。`
     : `当前任务详情：${mainTaskStatus.statusText || "暂无主线任务状态"}；当前值 ${mainTaskStatus.curValue ?? "-"}；数据来源 ${mainTaskStatus.sourcePath || "-"}${mainTaskStatus.rawFieldText ? `；原始字段 ${mainTaskStatus.rawFieldText}` : ""}。`;
-  const htmlRefreshSeconds = Math.max(1, Math.ceil((getStatusRefreshIntervalMs() || 60_000) / 1000));
+  const statusPageLifecycle = getStatusPageLifecycle(context);
+  const statusLifecycleProfileId = String(process.env.PROFILE_ID || "");
+  const htmlRefreshSeconds = statusPageLifecycle.refreshEnabled
+    ? Math.max(1, Math.ceil((getStatusRefreshIntervalMs() || 60_000) / 1000))
+    : null;
+  const htmlRefreshMeta = htmlRefreshSeconds == null
+    ? ""
+    : `  <meta http-equiv="refresh" content="${htmlRefreshSeconds}">`;
+  const countdownScript = statusPageLifecycle.countdownEnabled
+    ? `
+  <script>
+    function fmt(ms) {
+      if (!Number.isFinite(ms)) return "-";
+      if (ms <= 0) return "可收获";
+      const total = Math.ceil(ms / 1000);
+      const d = Math.floor(total / 86400);
+      const h = Math.floor((total % 86400) / 3600);
+      const m = Math.floor((total % 3600) / 60);
+      const s = total % 60;
+      if (d) return d + "天" + String(h).padStart(2, "0") + "小时" + String(m).padStart(2, "0") + "分" + String(s).padStart(2, "0") + "秒";
+      return h ? h + "小时" + String(m).padStart(2, "0") + "分" + String(s).padStart(2, "0") + "秒" : m + "分" + String(s).padStart(2, "0") + "秒";
+    }
+    function tick() {
+      const now = Date.now();
+      document.querySelectorAll(".countdown").forEach((el) => {
+        if (el.dataset.mature === "1") {
+          el.textContent = "可收获";
+          return;
+        }
+        const next = Number(el.dataset.nextMs || 0);
+        el.textContent = next ? fmt(next - now) : "-";
+      });
+    }
+    tick();
+    let countdownTimer = setInterval(tick, 1000);
+    let lifecycleTimer = null;
+    let pageStopped = false;
+    const profileId = ${JSON.stringify(statusLifecycleProfileId)};
+    function stopPageLifecycle() {
+      if (pageStopped) return;
+      pageStopped = true;
+      clearInterval(countdownTimer);
+      if (lifecycleTimer) clearInterval(lifecycleTimer);
+      document.querySelector('meta[http-equiv="refresh"]')?.remove();
+      document.documentElement.dataset.statusLifecycle = "stopped";
+    }
+    async function pollPageLifecycle() {
+      if (pageStopped || !profileId) return;
+      try {
+        const lifecycleUrl = "/api/profiles/"
+          + encodeURIComponent(profileId)
+          + "/status?full=0";
+        const response = await fetch(lifecycleUrl, {
+          cache: "no-store",
+        });
+        if (!response.ok) return;
+        const status = await response.json();
+        const stopped = status?.summary?.risk?.automationStopped
+          || status?.projection?.garden?.summary?.automationStopped
+          || status?.summary?.automationStopped;
+        if (stopped?.stopped === true || stopped?.reason) stopPageLifecycle();
+      } catch {}
+    }
+    if (profileId) {
+      lifecycleTimer = setInterval(pollPageLifecycle, 5000);
+      pollPageLifecycle();
+    }
+  </script>`
+    : "";
   const recommendedFlower = state.recommendation.plantFlower?.flowerId;
   const recommendedFlowerLabel = formatFlowerLabel(recommendedFlower, flowerNames);
   const selectedPlantInventory = recommendedFlower
@@ -9489,7 +9570,7 @@ function writeStatusDocuments(syncValue, context = {}) {
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="refresh" content="${htmlRefreshSeconds}">
+${htmlRefreshMeta}
   <title>花园自动化状态</title>
   <style>
     body { font-family: "Microsoft YaHei", Arial, sans-serif; margin: 24px; color: #1f2933; background: #f6f8fa; }
@@ -9561,7 +9642,7 @@ function writeStatusDocuments(syncValue, context = {}) {
 
   <div class="panel">
     <h2>公会土地状态</h2>
-    <p class="hint">明细每 ${htmlRefreshSeconds} 秒随状态页刷新；自动收获每 ${Math.floor(fmlLandScanIntervalMs / 1000)} 秒主动扫描一次，若刷新状态已可收获则立即复核并收获。成熟判断按 c_fmlLandLvl[lvl].time/stock 和 lastCalcTime/startTime，不按花朵自身成熟时间。</p>
+    <p class="hint">${statusPageLifecycle.refreshEnabled ? `明细每 ${htmlRefreshSeconds} 秒随状态页刷新；` : "页面已终止，不再刷新；"}自动收获每 ${Math.floor(fmlLandScanIntervalMs / 1000)} 秒主动扫描一次，若刷新状态已可收获则立即复核并收获。成熟判断按 c_fmlLandLvl[lvl].time/stock 和 lastCalcTime/startTime，不按花朵自身成熟时间。</p>
     <div class="section">
     <table>
       <thead><tr><th>土地ID</th><th>花名</th><th>flowerId</th><th>等级</th><th>成熟数量</th><th>stock</th><th>状态</th><th>开始时间</th><th>预计成熟</th><th>lastCalcTime</th><th>判定来源</th></tr></thead>
@@ -9714,32 +9795,7 @@ function writeStatusDocuments(syncValue, context = {}) {
     </div>
   </div>
 
-  <script>
-    function fmt(ms) {
-      if (!Number.isFinite(ms)) return "-";
-      if (ms <= 0) return "可收获";
-      const total = Math.ceil(ms / 1000);
-      const d = Math.floor(total / 86400);
-      const h = Math.floor((total % 86400) / 3600);
-      const m = Math.floor((total % 3600) / 60);
-      const s = total % 60;
-      if (d) return d + "天" + String(h).padStart(2, "0") + "小时" + String(m).padStart(2, "0") + "分" + String(s).padStart(2, "0") + "秒";
-      return h ? h + "小时" + String(m).padStart(2, "0") + "分" + String(s).padStart(2, "0") + "秒" : m + "分" + String(s).padStart(2, "0") + "秒";
-    }
-    function tick() {
-      const now = Date.now();
-      document.querySelectorAll(".countdown").forEach((el) => {
-        if (el.dataset.mature === "1") {
-          el.textContent = "可收获";
-          return;
-        }
-        const next = Number(el.dataset.nextMs || 0);
-        el.textContent = next ? fmt(next - now) : "-";
-      });
-    }
-    tick();
-    setInterval(tick, 1000);
-  </script>
+${countdownScript}
 </body>
 </html>`;
 
@@ -10218,11 +10274,20 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
     },
   };
 
+  const fingerprint = buildStatusArtifactFingerprint(statusJson);
   const writeResults = writeStatusArtifacts([
-    { path: htmlPath, content: html },
-    { path: mdPath, content: md },
-    { path: jsonPath, content: `${JSON.stringify(statusJson, null, 2)}\n` },
+    { path: htmlPath, content: html, fingerprint },
+    { path: mdPath, content: md, fingerprint },
+    {
+      path: jsonPath,
+      content: `${JSON.stringify(statusJson, null, 2)}\n`,
+      fingerprint,
+    },
   ]);
+  const artifactCompletion = summarizeArtifactSubmission("garden", writeResults, {
+    requiredTargets: [jsonPath, htmlPath, mdPath],
+  });
+  lastGardenArtifactCompletion = artifactCompletion;
   for (const result of writeResults) {
     if (!result.ok) {
       console.warn(JSON.stringify({
@@ -10237,6 +10302,12 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
   if (context.log !== false) {
     console.log(JSON.stringify({ step: "statusDocumentUpdated", htmlPath, mdPath, jsonPath }));
   }
+  return {
+    chain: "garden",
+    fingerprint,
+    writeResults,
+    artifactCompletion,
+  };
 }
 
 async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
@@ -12139,6 +12210,7 @@ export {
   getCyclicStoryAutoSubmitSetting,
   getCyclicStoryOnlyHighestExperienceSetting,
   getMaterialShopMidnightRefreshOptions,
+  writeStatusDocuments,
   writeStatusArtifacts,
   GameWs,
 };

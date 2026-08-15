@@ -13,7 +13,7 @@ import { readGameCodeStatus } from "./game-code-status.mjs";
 import { createGameDataOperationCoordinator } from "./game-data-operation-coordinator.mjs";
 import { createGameDataSyncService } from "./game-data-sync-service.mjs";
 import { createLocalRequestGuard } from "./local-request-guard.mjs";
-import { createAutomationRunner } from "./process-manager.mjs";
+import { createAutomationRunner, normalizeMaxParallelTasks } from "./process-manager.mjs";
 import { createProfileOperationCoordinator } from "./profile-operation-coordinator.mjs";
 import { createDesiredRunStore } from "./automation-recovery.mjs";
 import { createAccountResetService } from "./account-reset-service.mjs";
@@ -684,7 +684,26 @@ export function createSystemServer(options = {}) {
         orderStatus,
         logs,
       });
-      sendJson(res, 200, { summary, gardenStatus, orderStatus, logs });
+      const projection = buildProfileStatusProjection({ gardenStatus, orderStatus });
+      const revision = await buildProfileStatusRevision({
+        profileId,
+        gardenStatusPath,
+        orderStatusPath,
+      });
+      sendJson(res, 200, {
+        summary,
+        projection,
+        revision,
+        gardenStatus,
+        orderStatus,
+        logs,
+        readMeta: {
+          full: true,
+          trigger: url.searchParams.get("trigger") || "unknown",
+          generation: url.searchParams.get("generation") || null,
+          source: "local-runtime-artifacts",
+        },
+      });
       return;
     }
 
@@ -786,8 +805,8 @@ export function createSystemServer(options = {}) {
     }
 
     const runningCount = Number(runtimeBefore.runningCount ?? Object.keys(activeByProfile).length);
-    const maxParallelTasks = Number(runtimeBefore.maxParallelTasks || 3);
-    if (runningCount + candidates.length > maxParallelTasks) {
+    const maxParallelTasks = normalizeMaxParallelTasks(runtimeBefore.maxParallelTasks);
+    if (maxParallelTasks !== null && runningCount + candidates.length > maxParallelTasks) {
       return {
         error: "MAX_PARALLEL_TASKS_REACHED",
         message: `最多只能同时运行 ${maxParallelTasks} 个账号`,
@@ -798,16 +817,25 @@ export function createSystemServer(options = {}) {
       };
     }
 
-    const started = [];
-    for (const profileId of candidates) {
+    const startResults = await Promise.all(candidates.map(async (profileId) => {
       try {
-        started.push(await runProfileAutomation(profileId, "loop"));
+        return { profileId, task: await runProfileAutomation(profileId, "loop") };
       } catch (err) {
-        skipped.push({
+        return {
           profileId,
-          reason: err.code || "start-failed",
-          message: err.message || "启动失败",
-        });
+          error: {
+            reason: err.code || "start-failed",
+            message: err.message || "启动失败",
+          },
+        };
+      }
+    }));
+    const started = [];
+    for (const result of startResults) {
+      if (result.task) {
+        started.push(result.task);
+      } else {
+        skipped.push({ profileId: result.profileId, ...result.error });
       }
     }
     const runtimeAfter = await runner.runtime();
@@ -830,7 +858,7 @@ export function createSystemServer(options = {}) {
         stopped: result.stoppedTasks || (result.stopped ? activeTasks : []),
         skipped: [],
         runningCount: runtimeAfter.runningCount ?? 0,
-        maxParallelTasks: runtimeAfter.maxParallelTasks ?? runtimeBefore.maxParallelTasks ?? 3,
+        maxParallelTasks: runtimeAfter.maxParallelTasks ?? runtimeBefore.maxParallelTasks ?? null,
       };
     }
 
@@ -849,7 +877,7 @@ export function createSystemServer(options = {}) {
       stopped,
       skipped,
       runningCount: runtimeAfter.runningCount ?? 0,
-      maxParallelTasks: runtimeAfter.maxParallelTasks ?? runtimeBefore.maxParallelTasks ?? 3,
+      maxParallelTasks: runtimeAfter.maxParallelTasks ?? runtimeBefore.maxParallelTasks ?? null,
     };
   }
 

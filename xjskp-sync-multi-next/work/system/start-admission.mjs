@@ -1,5 +1,8 @@
 export function createStartAdmission(options = {}) {
-  const maxParallelTasks = Math.max(1, Number(options.maxParallelTasks) || 1);
+  const configuredMaxParallelTasks = Number(options.maxParallelTasks);
+  const maxParallelTasks = Number.isFinite(configuredMaxParallelTasks) && configuredMaxParallelTasks >= 1
+    ? Math.floor(configuredMaxParallelTasks)
+    : null;
   const startingProfiles = new Set();
   let tail = Promise.resolve();
 
@@ -20,7 +23,7 @@ export function createStartAdmission(options = {}) {
       }
 
       const occupiedProfiles = new Set([...runningProfiles, ...startingProfiles]);
-      if (occupiedProfiles.size >= maxParallelTasks) {
+      if (maxParallelTasks !== null && occupiedProfiles.size >= maxParallelTasks) {
         const err = new Error(`Maximum parallel automation tasks reached (${maxParallelTasks})`);
         err.code = "MAX_PARALLEL_TASKS_REACHED";
         err.runningCount = occupiedProfiles.size;
