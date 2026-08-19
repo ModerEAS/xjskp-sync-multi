@@ -13,3 +13,7 @@ release/
 *.log
 docs/process-dialogue/raw/
 .worktrees/
+
+# 账号凭据文件（含 CTOKEN/PC_TOKEN 等敏感信息，不提交）
+/*.txt
+
