@@ -1618,12 +1618,10 @@ export function getAutoSubmitOrderActions(orderStatus, options = {}) {
   }));
 }
 
-export function getAutoSubmitOrdinaryResidentOrderActions(orderStatus, mainTaskStatus, options = {}) {
-  const canProgressResidentOrderMainTask = Boolean(mainTaskStatus?.canProgressResidentOrderMainTask);
-  const allowLevelUp = Boolean(options.allowLevelUpOrdinaryResidentOrders || options.allowLevelUp);
-  const canProgressLevelUpMainTask = Boolean(mainTaskStatus?.canProgressLevelUpMainTask && allowLevelUp);
-  const canSubmitForMainTask = canProgressResidentOrderMainTask || canProgressLevelUpMainTask;
-  if (!canSubmitForMainTask) return [];
+export function getAutoSubmitOrdinaryResidentOrderActions(orderStatus, _mainTaskStatus, options = {}) {
+  const autoSubmitEnabled = options.autoSubmitEnabled === true
+    || options.ordinaryAutoSubmitEnabled === true;
+  if (!autoSubmitEnabled) return [];
   if (
     options.bypassSpecialOrderDailyLimit !== true
     && (!orderStatus?.satin?.dailyLimitReached || !orderStatus?.decorate?.dailyLimitReached)
@@ -1631,51 +1629,14 @@ export function getAutoSubmitOrdinaryResidentOrderActions(orderStatus, mainTaskS
 
   const readyOrders = (orderStatus?.ordinary?.orders || [])
     .filter((order) => order.canFinish && !order.isVideo && order.boxId);
-  const gateReason = mainTaskStatus.ordinaryResidentOrderGateReason || (
-    canProgressResidentOrderMainTask
-      ? "resident-order-main-task"
-      : canProgressLevelUpMainTask
-        ? "level-up-main-task"
-        : null
-  );
-
-  if (gateReason === "resident-order-main-task") {
-    const remaining = Math.max(0, Math.floor(Number(mainTaskStatus.remainingValue) || 0));
-    if (remaining <= 0) return [];
-
-    return readyOrders
-      .slice(0, remaining)
-      .map((order, index) => ({
-        kind: "ordinary",
-        kindText: "普通居民订单",
-        iface: ORDER_FLOWER_IFACES.finishOrder,
-        args: { boxId: order.boxId },
-        reason: "resident-main-task-ready-non-video",
-        boxId: order.boxId,
-        taskId: mainTaskStatus.taskId,
-        curValue: mainTaskStatus.curValue + index,
-        targetValue: mainTaskStatus.targetValue,
-        residentMainTaskRemainingBefore: remaining - index,
-        residentMainTaskRemainingAfter: remaining - index - 1,
-      }));
-  }
-
-  if (gateReason === "level-up-main-task") {
-    return readyOrders.map((order) => ({
-      kind: "ordinary",
-      kindText: "普通居民订单",
-      iface: ORDER_FLOWER_IFACES.finishOrder,
-      args: { boxId: order.boxId },
-      reason: "level-up-main-task-ready-non-video",
-      boxId: order.boxId,
-      taskId: mainTaskStatus.taskId,
-      taskType: mainTaskStatus.taskType,
-      curValue: mainTaskStatus.curValue,
-      targetValue: mainTaskStatus.targetValue,
-    }));
-  }
-
-  return [];
+  return readyOrders.map((order) => ({
+    kind: "ordinary",
+    kindText: "普通居民订单",
+    iface: ORDER_FLOWER_IFACES.finishOrder,
+    args: { boxId: order.boxId },
+    reason: "ordinary-resident-order-ready-non-video",
+    boxId: order.boxId,
+  }));
 }
 
 export function getAutoSubmitCustomerOrderActions(customerStatus) {

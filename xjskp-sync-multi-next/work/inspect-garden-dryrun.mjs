@@ -211,8 +211,10 @@ const ACCOUNT_MODULE_INTERVAL_MS = Object.freeze({
   cyclicStory: 2 * 60 * 1000,
   cyclicNote: 2 * 60 * 1000,
 });
+const STATUS_DOCUMENT_CONTEXT_CACHE_TTL_MS = 5 * 60 * 1000;
 let activeAutomationModuleHealth = null;
 let lastGardenArtifactCompletion = null;
+const statusDocumentContextCache = new Map();
 
 function formatConsoleArgForLog(arg) {
   if (typeof arg === "string") return arg;
@@ -427,6 +429,7 @@ function getOrdinaryResidentAutoSubmitSetting() {
   const singleSampleValidation = resolveOrdinaryResidentSingleSampleValidation();
   if (singleSampleValidation.enabled) {
     return {
+      ordinaryAutoSubmitEnabled: true,
       levelUpEnabled: true,
       reason: null,
       source: "single-sample-validation",
@@ -436,6 +439,7 @@ function getOrdinaryResidentAutoSubmitSetting() {
   }
   if (process.env.AUTO_SUBMIT_SPECIAL_ORDERS === "0") {
     return {
+      ordinaryAutoSubmitEnabled: false,
       levelUpEnabled: false,
       reason: "disabled",
       source: "runtime-disabled",
@@ -445,8 +449,9 @@ function getOrdinaryResidentAutoSubmitSetting() {
   }
   if (process.env.AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS === "0") {
     return {
+      ordinaryAutoSubmitEnabled: false,
       levelUpEnabled: false,
-      reason: "level-up-auto-submit-disabled-by-profile-setting",
+      reason: "ordinary-auto-submit-disabled-by-runtime-setting",
       source: "runtime-disabled",
       singleSampleValidationEnabled: false,
       bypassSpecialOrderDailyLimit: false,
@@ -454,7 +459,8 @@ function getOrdinaryResidentAutoSubmitSetting() {
   }
   const settings = readProfileAutomationSettings();
   return settings.autoSubmitOrdinaryResidentOrdersForLevelUp === true
-    ? {
+      ? {
+        ordinaryAutoSubmitEnabled: true,
         levelUpEnabled: true,
         reason: null,
         source: "profile-setting",
@@ -462,8 +468,9 @@ function getOrdinaryResidentAutoSubmitSetting() {
         bypassSpecialOrderDailyLimit: false,
       }
     : {
+        ordinaryAutoSubmitEnabled: false,
         levelUpEnabled: false,
-        reason: "level-up-auto-submit-disabled-by-profile-setting",
+        reason: "ordinary-auto-submit-disabled-by-profile-setting",
         source: "profile-setting",
         singleSampleValidationEnabled: false,
         bypassSpecialOrderDailyLimit: false,
@@ -581,6 +588,8 @@ function summarizeExperienceGuard(syncValue, options = {}) {
     && known
     && remainingExp <= threshold.thresholdRemainingExp;
   const persistentState = syncValue?.$experienceGuardState || null;
+  const settlementUncertain = persistentState?.invalid === true
+    && persistentState?.invalidReason === "experience-guard-settlement-unresolved";
   const persistentBlocked = thresholdPercent > 0 && (
     persistentState?.breached === true
     || persistentState?.invalid === true
@@ -618,6 +627,10 @@ function summarizeExperienceGuard(syncValue, options = {}) {
     breached: persistentState?.breached === true,
     breachEvidence: persistentState?.breachEvidence ?? null,
     stateRevision: persistentState?.stateRevision ?? null,
+    settlementUncertain,
+    experienceProtectionBlocked: thresholdPercent > 0 && (
+      thresholdReached || persistentState?.breached === true
+    ),
     thresholdReached,
     legacyThresholdReached: thresholdReached,
     remainingToProtectionExp,
@@ -630,9 +643,11 @@ function summarizeExperienceGuard(syncValue, options = {}) {
     progressPercent,
     reason,
     reasonText: persistentBlocked
-      ? (persistentState.invalid
-          ? `经验等级保护状态不可用（${persistentState.invalidReason || "状态损坏"}），有经验动作暂停，无经验动作继续`
-          : `经验等级上限已越过：布防等级 ${persistentState.armedLevel ?? "未知"}，上限等级 ${persistentState.ceilingLevel ?? "未知"}，当前权威等级 ${persistentState.lastAuthoritativeLevel ?? "未知"}；需明确重新布防后恢复收益动作`)
+      ? (settlementUncertain
+          ? "收益请求未确认（网络中断或任务停止），当前仅等待权威核对；未判定为经验保护线命中"
+          : persistentState.invalid
+            ? `经验等级保护状态不可用（${persistentState.invalidReason || "状态损坏"}），有经验动作暂停，无经验动作继续`
+            : `经验等级上限已越过：布防等级 ${persistentState.armedLevel ?? "未知"}，上限等级 ${persistentState.ceilingLevel ?? "未知"}，当前权威等级 ${persistentState.lastAuthoritativeLevel ?? "未知"}；需明确重新布防后恢复收益动作`)
       : known
       ? `经验保护（${thresholdLabel}）：当前 ${progressText}，距离升级 ${remainingText}，距保护线 ${remainingToProtectionText}，${blockedText}`
       : `经验保护（${thresholdLabel}）：经验值未知，等待刷新后判定`,
@@ -2293,7 +2308,8 @@ function compactFlowerOrderStatus(order) {
 }
 
 function logPlantSelectionParsed(syncValue, context = {}) {
-  const flowerNames = loadFlowerNameMap();
+  const { flowerNames: providedFlowerNames, ...logContext } = context;
+  const flowerNames = providedFlowerNames || loadFlowerNameMap();
   const inventory = getCultivatedFlowerInventory(syncValue);
   const state = getState(syncValue);
   const selected = state.recommendation.plantFlower;
@@ -2305,7 +2321,7 @@ function logPlantSelectionParsed(syncValue, context = {}) {
     rule: PLANT_SELECTION_RULE_TEXT,
     inventoryScope: "cultivation level > 1 only",
     inventorySource: "$usrTot.data.bag merged with $usrTot.itemAddChg.itemMap",
-    ...context,
+    ...logContext,
     selected: selected ? {
       flowerId: selected.flowerId,
       flowerName: flowerName(selected.flowerId, flowerNames),
@@ -2366,7 +2382,8 @@ function logPlantSelectionParsed(syncValue, context = {}) {
 }
 
 function logOrderStatusParsed(syncValue, context = {}) {
-  const flowerNames = loadFlowerNameMap();
+  const { flowerNames: providedFlowerNames, ...logContext } = context;
+  const flowerNames = providedFlowerNames || loadFlowerNameMap();
   const flowerOrderStatus = summarizeOrderFlowerStatus(syncValue, {
     nameMap: flowerNames,
     teamOrderCapability: context.teamOrderCapability,
@@ -2387,7 +2404,7 @@ function logOrderStatusParsed(syncValue, context = {}) {
       palace: "orderPalaceTot.orderPalace",
     },
     runHistory,
-    ...context,
+    ...logContext,
     ...orderStatus,
   };
   logStructured(parsed, {
@@ -2550,8 +2567,14 @@ async function refreshCyclicNoteStatus(
   return next;
 }
 
-async function refreshFlowerArtActivation(ws, gsToken, syncValue, label = "flowerArtActivationRefresh") {
-  const flowerNames = loadFlowerNameMap();
+async function refreshFlowerArtActivation(
+  ws,
+  gsToken,
+  syncValue,
+  label = "flowerArtActivationRefresh",
+  options = {},
+) {
+  const flowerNames = options.flowerNames || loadFlowerNameMap();
   const before = summarizeOrderCustomerStatus(syncValue, { nameMap: flowerNames }).config;
   const lazyRaw = await ws.request("gs.usr.lazySync", {}, gsToken);
   const lazy = washResponse(lazyRaw);
@@ -2687,6 +2710,15 @@ function createAutomationAccountCommandGateway(
       sharedContextRef,
     ),
     runAtRequestBoundary: runAtAutomationRequestBoundary,
+    onRateLimited: ({ iface, backoffMs, message }) => {
+      console.log(JSON.stringify({
+        step: "requestRateLimited",
+        profileId,
+        iface,
+        backoffMs,
+        message: String(message).slice(0, 500),
+      }));
+    },
   });
 }
 
@@ -4968,6 +5000,7 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
   const assetSyncRefresher = options.assetSyncRefresher || refreshAssetSync;
   const growthHandler = options.growthHandler || handleTimeCriticalGrowth;
   const customerOrderRefresher = options.customerOrderRefresher || refreshCustomerOrders;
+  const flowerNames = options.flowerNames || loadFlowerNameMap();
   const authoritativeSnapshotIntervalMs = options.authoritativeSnapshotIntervalMs
     ?? (options.statusRefreshIntervalMs != null
       ? options.statusRefreshIntervalMs
@@ -5052,7 +5085,7 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
     if (shouldGenerateCustomerOrdersDuringWait(next, afterWaitMs, lastCustomerOrderGenerationAttemptAtMs, customerOrderRetryIntervalMs)) {
       lastCustomerOrderGenerationAttemptAtMs = afterWaitMs;
       try {
-        next = await customerOrderRefresher(ws, gsToken, next, "customerOrderGenDuringWait");
+        next = await customerOrderRefresher(ws, gsToken, next, "customerOrderGenDuringWait", { flowerNames });
         businessRefreshRan = true;
       } catch (err) {
         if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isUserStoppedError(err)) throw err;
@@ -5111,6 +5144,7 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
           step: "loopStatusRefreshError",
           cycle: options.cycle ?? null,
           summary,
+          flowerNames,
           log: false,
         });
       }
@@ -5157,6 +5191,7 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
             ...(options.summary || {}),
             accountScheduler: scheduler.snapshot(),
           },
+          flowerNames,
           log: false,
         });
       } catch (err) {
@@ -5175,6 +5210,7 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
           step: "loopStatusRefreshError",
           cycle: options.cycle ?? null,
           summary,
+          flowerNames,
           log: false,
         });
       }
@@ -5222,6 +5258,10 @@ async function finalizeUserStopped(syncValue, teamOrderRuntime, options = {}) {
       step: "userStopped",
     }),
   });
+  clearStatusDocumentContextCache(process.env.STATUS_JSON_PATH || path.join(
+    process.env.STATUS_DOC_DIR || "outputs",
+    "garden-status.json",
+  ));
 }
 
 function getTeamOrderUserId(syncValue) {
@@ -5890,6 +5930,9 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
     bind(ws, gsToken) {
       connection.ws = ws;
       connection.gsToken = gsToken;
+      runner.setOfficialTeamOrderActionLockHandled?.(
+        isAccountCommandGateway(ws),
+      );
     },
     capability(currentSync) {
       const teamOrderTriggerProtectionEnabled =
@@ -6124,12 +6167,14 @@ async function autoSubmitSpecialOrders(
   cycle = null,
   teamOrderRuntime = null,
   recordCycleError = null,
+  options = {},
 ) {
   if (process.env.AUTO_SUBMIT_SPECIAL_ORDERS === "0") {
     console.log(JSON.stringify({ step: "specialOrderSubmitSkip", reason: "disabled" }));
     return { syncValue, submittedCount: 0, submittedActions: [], failedActions: [] };
   }
 
+  const flowerNames = options.flowerNames || loadFlowerNameMap();
   let next = await refreshSpecialOrders(ws, gsToken, syncValue, "specialOrderRefreshBeforeSubmit");
   const teamOrderCapability = teamOrderRuntime?.capability(next) || {
     ready: false,
@@ -6140,6 +6185,7 @@ async function autoSubmitSpecialOrders(
     mode: process.env.ACTION || "once",
     phase: "beforeSubmit",
     teamOrderCapability,
+    flowerNames,
   });
   const actions = getAutoSubmitOrderActions(orderStatus, {
     teamOrderCapability,
@@ -6170,7 +6216,7 @@ async function autoSubmitSpecialOrders(
   const currentActionPlan = (excludeKinds = []) => {
     const capability = teamOrderRuntime?.capability(next) || teamOrderCapability;
     const status = summarizeOrderFlowerStatus(next, {
-      nameMap: loadFlowerNameMap(),
+      nameMap: flowerNames,
       teamOrderCapability: capability,
     });
     return {
@@ -6222,6 +6268,7 @@ async function autoSubmitSpecialOrders(
         sourceKind: action.kind,
         teamOrderRuntime,
         recordCycleError,
+        flowerNames,
       });
       next = checkpoint.syncValue;
       submittedActions.push(action);
@@ -6261,7 +6308,7 @@ async function autoSubmitSpecialOrders(
           );
           next = refreshed.syncValue;
           const rejectedStatus = summarizeOrderFlowerStatus(next, {
-            nameMap: loadFlowerNameMap(),
+            nameMap: flowerNames,
             teamOrderCapability: teamOrderRuntime?.capability(next) || teamOrderCapability,
           })[action.kind];
           failedAction = {
@@ -6289,6 +6336,7 @@ async function autoSubmitSpecialOrders(
             mode: process.env.ACTION || "once",
             phase: "afterStockRejection",
             teamOrderCapability: teamOrderRuntime?.capability(next) || teamOrderCapability,
+            flowerNames,
           });
         }
       }
@@ -6326,6 +6374,7 @@ async function autoSubmitSpecialOrders(
       mode: process.env.ACTION || "once",
       phase: "afterSubmit",
       teamOrderCapability: teamOrderRuntime?.capability(next) || teamOrderCapability,
+      flowerNames,
     });
   }
 
@@ -6347,11 +6396,21 @@ function getOrdinaryResidentPreflightActions(
   return getAutoSubmitOrderActions(orderStatus, {
     mainTaskStatus,
     teamOrderCapability,
-    allowLevelUpOrdinaryResidentOrders:
-      autoSubmitSetting?.levelUpEnabled === true,
+    autoSubmitEnabled: autoSubmitSetting?.ordinaryAutoSubmitEnabled === true,
     bypassSpecialOrderDailyLimit:
       autoSubmitSetting?.bypassSpecialOrderDailyLimit === true,
   }).filter((action) => action.kind === "ordinary");
+}
+
+function getOrdinaryResidentOrderGateReason(orderStatus, actions, autoSubmitSetting) {
+  if (autoSubmitSetting?.ordinaryAutoSubmitEnabled !== true) return "ordinary-auto-submit-disabled";
+  if (actions.length > 0) return "ordinary-order-ready";
+  if (orderStatus?.residentBoard?.pauseSpecialOrders) return "resident-board-team-trigger-protection";
+  if (!orderStatus?.satin?.dailyLimitReached || !orderStatus?.decorate?.dailyLimitReached) {
+    return "special-order-daily-limit-not-reached";
+  }
+  if ((orderStatus?.ordinary?.readyCount || 0) > 0) return "ordinary-order-conditions-blocked";
+  return "ordinary-no-ready-order";
 }
 
 async function autoSubmitOrdinaryResidentOrders(
@@ -6361,53 +6420,34 @@ async function autoSubmitOrdinaryResidentOrders(
   cycle = null,
   teamOrderRuntime = null,
   recordCycleError = null,
+  options = {},
 ) {
+  const flowerNames = options.flowerNames || loadFlowerNameMap();
   const autoSubmitSetting = getOrdinaryResidentAutoSubmitSetting();
   let next = syncValue;
   let mainTaskStatus = summarizeMainTaskStatus(next);
   const mainTaskStatusBefore = mainTaskStatus;
-  if (!mainTaskStatus.canSubmitOrdinaryResidentOrderForMainTask) {
+  if (autoSubmitSetting.ordinaryAutoSubmitEnabled !== true) {
     console.log(JSON.stringify({
       step: "ordinaryResidentOrderSubmitSkip",
-      reason: "main-task-gate-closed",
+      reason: autoSubmitSetting.reason || "ordinary-auto-submit-disabled",
       taskId: mainTaskStatus.taskId,
       taskType: mainTaskStatus.taskType,
       status: mainTaskStatus.status,
       progressText: mainTaskStatus.progressText,
-      gateReason: mainTaskStatus.ordinaryResidentOrderGateReason,
+      gateReason: "ordinary-auto-submit-disabled",
     }));
     return {
       syncValue: next,
       submittedCount: 0,
       submittedActions: [],
       failedActions: [],
-      autoSubmitEnabled: true,
+      autoSubmitEnabled: false,
+      ordinaryAutoSubmitEnabled: false,
       levelUpAutoSubmitEnabled: autoSubmitSetting.levelUpEnabled,
       mainTaskStatusBefore,
       mainTaskStatusAfter: mainTaskStatus,
-    };
-  }
-
-  if (mainTaskStatus.canProgressLevelUpMainTask && !mainTaskStatus.canProgressResidentOrderMainTask && !autoSubmitSetting.levelUpEnabled) {
-    console.log(JSON.stringify({
-      step: "ordinaryResidentOrderSubmitSkip",
-      reason: autoSubmitSetting.reason,
-      taskId: mainTaskStatus.taskId,
-      taskType: mainTaskStatus.taskType,
-      status: mainTaskStatus.status,
-      progressText: mainTaskStatus.progressText,
-      gateReason: mainTaskStatus.ordinaryResidentOrderGateReason,
-    }));
-    return {
-      syncValue: next,
-      submittedCount: 0,
-      submittedActions: [],
-      failedActions: [],
-      autoSubmitEnabled: true,
-      levelUpAutoSubmitEnabled: autoSubmitSetting.levelUpEnabled,
-      mainTaskStatusBefore,
-      mainTaskStatusAfter: mainTaskStatus,
-      orderStatus: summarizeOrderFlowerStatus(next, { nameMap: loadFlowerNameMap() }),
+      orderStatus: summarizeOrderFlowerStatus(next, { nameMap: flowerNames }),
     };
   }
 
@@ -6421,6 +6461,7 @@ async function autoSubmitOrdinaryResidentOrders(
     mode: process.env.ACTION || "once",
     phase: "ordinaryResidentBeforeSubmit",
     teamOrderCapability,
+    flowerNames,
   });
   mainTaskStatus = summarizeMainTaskStatus(next);
   const submittedActions = [];
@@ -6433,7 +6474,7 @@ async function autoSubmitOrdinaryResidentOrders(
       teamOrderTriggerProtectionEnabled: true,
     };
     orderStatus = summarizeOrderFlowerStatus(next, {
-      nameMap: loadFlowerNameMap(),
+      nameMap: flowerNames,
       teamOrderCapability,
     });
     const actions = getOrdinaryResidentPreflightActions(
@@ -6448,8 +6489,9 @@ async function autoSubmitOrdinaryResidentOrders(
       ordinaryResidentStep: stepIndex,
       rule: autoSubmitSetting.singleSampleValidationEnabled
         ? "single-sample validation: one auto-loop cycle, one ordinary resident step, special/customer/palace/main-task/team and other configured handlers disabled; special daily-limit automation gate is explicitly bypassed"
-        : "submit ready non-video ordinary resident orders when current main task is unfinished type 1009/3006 resident-order; when level-up auto-submit is enabled, type 2 level-up can also submit until the level target is reached; satin/decorate daily limits must both be reached",
-      gateReason: mainTaskStatus.ordinaryResidentOrderGateReason,
+        : "when the ordinary resident order auto-submit switch is enabled, submit ready non-video orders independent of main-task type, progress, and receive status; satin/decorate daily limits must both be reached",
+      gateReason: getOrdinaryResidentOrderGateReason(orderStatus, actions, autoSubmitSetting),
+      ordinaryAutoSubmitEnabled: autoSubmitSetting.ordinaryAutoSubmitEnabled,
       levelUpAutoSubmitEnabled: autoSubmitSetting.levelUpEnabled,
       singleSampleValidationEnabled:
         autoSubmitSetting.singleSampleValidationEnabled === true,
@@ -6464,7 +6506,7 @@ async function autoSubmitOrdinaryResidentOrders(
         canProgressResidentOrderMainTask: mainTaskStatus.canProgressResidentOrderMainTask,
         canProgressLevelUpMainTask: mainTaskStatus.canProgressLevelUpMainTask,
         canSubmitOrdinaryResidentOrderForMainTask: mainTaskStatus.canSubmitOrdinaryResidentOrderForMainTask,
-        ordinaryResidentOrderGateReason: mainTaskStatus.ordinaryResidentOrderGateReason,
+        legacyMainTaskOrderGateReason: mainTaskStatus.ordinaryResidentOrderGateReason,
       },
       satinDailyLimitReached: orderStatus.satin?.dailyLimitReached ?? false,
       decorateDailyLimitReached: orderStatus.decorate?.dailyLimitReached ?? false,
@@ -6497,6 +6539,7 @@ async function autoSubmitOrdinaryResidentOrders(
         sourceKind: action.kind,
         teamOrderRuntime,
         recordCycleError,
+        flowerNames,
       });
       next = checkpoint.syncValue;
       submittedActions.push(action);
@@ -6509,7 +6552,7 @@ async function autoSubmitOrdinaryResidentOrders(
         boxId: action.boxId,
         taskId: action.taskId,
         reason: action.reason,
-        gateReason: mainTaskStatus.ordinaryResidentOrderGateReason,
+        gateReason: getOrdinaryResidentOrderGateReason(orderStatus, actions, autoSubmitSetting),
         dsName: rsp.dsName,
         err: null,
       }));
@@ -6526,9 +6569,9 @@ async function autoSubmitOrdinaryResidentOrders(
         ordinaryResidentStep: stepIndex,
         lastOrdinaryResidentAction: action,
         teamOrderCapability,
+        flowerNames,
       });
       mainTaskStatus = summarizeMainTaskStatus(next);
-      if (!mainTaskStatus.canSubmitOrdinaryResidentOrderForMainTask) break;
     } catch (err) {
       if (!residentOrderRequestSucceeded) {
         teamOrderRuntime?.cancelTriggerReservation?.(
@@ -6565,7 +6608,8 @@ async function autoSubmitOrdinaryResidentOrders(
     submittedCount: submittedActions.length,
     submittedActions,
     failedActions,
-    autoSubmitEnabled: true,
+    autoSubmitEnabled: autoSubmitSetting.ordinaryAutoSubmitEnabled === true,
+    ordinaryAutoSubmitEnabled: autoSubmitSetting.ordinaryAutoSubmitEnabled === true,
     levelUpAutoSubmitEnabled: autoSubmitSetting.levelUpEnabled,
     orderStatus,
     mainTaskStatusBefore,
@@ -6610,13 +6654,13 @@ function markPalaceOrderFinished(syncValue) {
   return out;
 }
 
-async function autoSubmitPalaceOrders(ws, gsToken, syncValue, cycle = null) {
+async function autoSubmitPalaceOrders(ws, gsToken, syncValue, cycle = null, options = {}) {
   if (process.env.AUTO_SUBMIT_PALACE_ORDERS === "0") {
     console.log(JSON.stringify({ step: "palaceOrderSubmitSkip", reason: "disabled" }));
     return { syncValue, submittedCount: 0, submittedActions: [], failedActions: [] };
   }
 
-  const flowerNames = loadFlowerNameMap();
+  const flowerNames = options.flowerNames || loadFlowerNameMap();
   let next = await refreshPalaceOrder(ws, gsToken, syncValue, "palaceOrderRefreshBeforeSubmit");
   let palaceStatus = summarizeOrderPalaceStatus(next, { nameMap: flowerNames });
   const actions = getAutoSubmitPalaceOrderActions(palaceStatus);
@@ -7161,13 +7205,13 @@ function getCustomerGuestNpcPlan(syncValue, beforeStatus = {}) {
   return getConfiguredCustomerGuestNpcPlan(syncValue, beforeStatus);
 }
 
-async function refreshCustomerOrders(ws, gsToken, syncValue, label = "customerOrderGen") {
+async function refreshCustomerOrders(ws, gsToken, syncValue, label = "customerOrderGen", options = {}) {
   if (process.env.CUSTOMER_ORDER_GEN_BEFORE_ACTION === "0") {
     console.log(JSON.stringify({ step: label, iface: ORDER_CUSTOMER_IFACES.genOrder, skipped: true, reason: "disabled" }));
     return syncValue;
   }
 
-  const flowerNames = loadFlowerNameMap();
+  const flowerNames = options.flowerNames || loadFlowerNameMap();
   const beforeStatus = summarizeOrderCustomerStatus(syncValue, { nameMap: flowerNames });
   const force = process.env.CUSTOMER_ORDER_FORCE_GEN === "1";
 
@@ -7244,6 +7288,7 @@ async function autoSubmitCustomerOrders(
   syncValue,
   cycle = null,
   teamOrderRuntime = null,
+  options = {},
 ) {
   if (process.env.AUTO_SUBMIT_CUSTOMER_ORDERS === "0") {
     console.log(JSON.stringify({ step: "customerOrderSubmitSkip", reason: "disabled" }));
@@ -7251,13 +7296,21 @@ async function autoSubmitCustomerOrders(
   }
 
   const maxSteps = Math.max(1, Number(process.env.CUSTOMER_ORDER_MAX_STEPS_PER_CYCLE || 20));
-  let next = await refreshFlowerArtActivation(ws, gsToken, syncValue, "customerFlowerArtActivationRefreshBeforeAction");
-  next = await refreshCustomerOrders(ws, gsToken, next, "customerOrderGenBeforeAction");
+  const flowerNames = options.flowerNames || loadFlowerNameMap();
+  let next = await refreshFlowerArtActivation(
+    ws,
+    gsToken,
+    syncValue,
+    "customerFlowerArtActivationRefreshBeforeAction",
+    { flowerNames },
+  );
+  next = await refreshCustomerOrders(ws, gsToken, next, "customerOrderGenBeforeAction", { flowerNames });
   let orderStatus = logOrderStatusParsed(next, {
     cycle,
     mode: process.env.ACTION || "once",
     phase: "customerBeforeAction",
     teamOrderCapability: teamOrderRuntime?.capability(next),
+    flowerNames,
   });
   const handledActions = [];
   const skippedCustomerNpcIds = new Set();
@@ -7360,6 +7413,7 @@ async function autoSubmitCustomerOrders(
           customerStep: stepIndex,
           lastCustomerAction: failedAction,
           teamOrderCapability: teamOrderRuntime?.capability(next),
+          flowerNames,
         });
         actionFailed = true;
         break;
@@ -7500,6 +7554,7 @@ async function autoSubmitCustomerOrders(
       customerStep: stepIndex,
       lastCustomerAction: handledAction,
       teamOrderCapability: teamOrderRuntime?.capability(next),
+      flowerNames,
     });
     if (!finalizesOrder) {
       return { syncValue: next, actionCount: handledActions.length, actions: handledActions, orderStatus };
@@ -8720,13 +8775,14 @@ async function handleTimeCriticalGrowth(ws, gsToken, syncValue, label = "timeCri
 }
 
 function printSummary(step, cycle, syncValue, extra = {}) {
+  const { flowerNames: providedFlowerNames, ...summaryExtra } = extra;
   const state = getState(syncValue);
   const waterDrop = decorateWaterDropStatus(getWaterDropStatus(syncValue));
   const doubleGold = decorateDoubleGoldStatus(getDoubleGoldStatus(syncValue));
   const resourceItems = getGardenResourceStatus(syncValue);
-  const flowerNames = loadFlowerNameMap();
+  const flowerNames = providedFlowerNames || loadFlowerNameMap();
   const plantingRule = getPlantingRuleStatus();
-  const plantingBlockers = getPlantingBlockersFromSummary(extra);
+  const plantingBlockers = getPlantingBlockersFromSummary(summaryExtra);
   const decorateCandidate = (item) => item ? {
     ...item,
     flowerName: flowerName(item.flowerId, flowerNames),
@@ -8758,7 +8814,7 @@ function printSummary(step, cycle, syncValue, extra = {}) {
       items: resourceItems,
       doubleGold,
     },
-    ...extra,
+    ...summaryExtra,
   };
   logStructured(summary, {
     step,
@@ -8836,7 +8892,7 @@ function printSummary(step, cycle, syncValue, extra = {}) {
     speedUpFree: extra.speedUpFree ?? false,
     postWaterSpeedUpFree: extra.postWaterSpeedUpFree ?? false,
   });
-  writeStatusDocuments(syncValue, { step, cycle, summary });
+  writeStatusDocuments(syncValue, { step, cycle, summary, flowerNames });
 }
 
 function getStatusMode(context = {}) {
@@ -8864,9 +8920,70 @@ function readStatusDocument(jsonPath) {
   return null;
 }
 
+function cloneStatusContextValue(value) {
+  if (value == null) return value;
+  try {
+    return structuredClone(value);
+  } catch {
+    return value;
+  }
+}
+
+function projectStatusDocumentContext(status = {}) {
+  const summary = status?.summary && typeof status.summary === "object"
+    ? status.summary
+    : {};
+  return {
+    statusMode: status?.statusMode ?? null,
+    lastActionWaterDropFlow: cloneStatusContextValue(status?.lastActionWaterDropFlow ?? null),
+    resources: {
+      waterDropFlow: cloneStatusContextValue(status?.resources?.waterDropFlow ?? null),
+    },
+    moduleHealth: cloneStatusContextValue(status?.moduleHealth ?? null),
+    accountScheduler: cloneStatusContextValue(status?.accountScheduler ?? null),
+    summary: {
+      cycleErrors: cloneStatusContextValue(summary.cycleErrors ?? null),
+      accountScheduler: cloneStatusContextValue(summary.accountScheduler ?? null),
+    },
+  };
+}
+
+function getStatusDocumentContextCacheKey(jsonPath) {
+  return path.resolve(String(jsonPath));
+}
+
+function readStatusDocumentContext(jsonPath) {
+  const cacheKey = getStatusDocumentContextCacheKey(jsonPath);
+  const cached = statusDocumentContextCache.get(cacheKey);
+  if (cached && Date.now() - cached.cachedAt <= STATUS_DOCUMENT_CONTEXT_CACHE_TTL_MS) {
+    return cached.context;
+  }
+  if (cached) statusDocumentContextCache.delete(cacheKey);
+  const previous = readStatusDocument(jsonPath);
+  if (!previous) return null;
+  const context = projectStatusDocumentContext(previous);
+  statusDocumentContextCache.set(cacheKey, { cachedAt: Date.now(), context });
+  return context;
+}
+
+function rememberStatusDocumentContext(jsonPath, status) {
+  statusDocumentContextCache.set(getStatusDocumentContextCacheKey(jsonPath), {
+    cachedAt: Date.now(),
+    context: projectStatusDocumentContext(status),
+  });
+}
+
+function clearStatusDocumentContextCache(jsonPath = null) {
+  if (jsonPath == null) {
+    statusDocumentContextCache.clear();
+    return;
+  }
+  statusDocumentContextCache.delete(getStatusDocumentContextCacheKey(jsonPath));
+}
+
 function readLastActionWaterDropFlow(jsonPath, previousStatus = null) {
   try {
-    const previous = previousStatus || readStatusDocument(jsonPath);
+    const previous = previousStatus || readStatusDocumentContext(jsonPath);
     if (previous?.lastActionWaterDropFlow) return previous.lastActionWaterDropFlow;
     const previousFlow = previous?.resources?.waterDropFlow || null;
     if (previous?.statusMode === "cycle-action" && previousFlow?.mode !== "loop-refresh-snapshot") {
@@ -8970,7 +9087,7 @@ function writeStatusDocuments(syncValue, context = {}) {
   const mdPath = process.env.STATUS_MD_PATH || `${outDir}/garden-status.md`;
   const jsonPath = process.env.STATUS_JSON_PATH || `${outDir}/garden-status.json`;
   const statusMode = getStatusMode(context);
-  const previousStatus = statusMode === "loop-refresh" ? readStatusDocument(jsonPath) : null;
+  const previousStatus = statusMode === "loop-refresh" ? readStatusDocumentContext(jsonPath) : null;
   const state = getState(syncValue);
   const plantInventory = getCultivatedFlowerInventory(syncValue);
   const inventory = getFlowerInventory(syncValue);
@@ -8992,7 +9109,7 @@ function writeStatusDocuments(syncValue, context = {}) {
   const doubleGold = decorateDoubleGoldStatus(getDoubleGoldStatus(syncValue, now.getTime()));
   const resourceItems = getGardenResourceStatus(syncValue);
   const resourceList = Object.values(resourceItems);
-  const flowerNames = loadFlowerNameMap();
+  const flowerNames = context.flowerNames || loadFlowerNameMap();
   const decoratedInventory = sortStatusFlowerInventory(decorateFlowerRows(inventory, flowerNames, getBag(syncValue)));
   const flowerArtInventory = summarizeFlowerArtInventory(syncValue, { nameMap: flowerNames });
   const flowerRackStatus = summarizeFlowerRackStatus(syncValue, { nowMs: now.getTime(), flowerArtInventory, nameMap: flowerNames });
@@ -9048,10 +9165,15 @@ function writeStatusDocuments(syncValue, context = {}) {
   const cyclicStoryOnlyHighestExperienceSetting = getCyclicStoryOnlyHighestExperienceSetting();
   const orderActions = getAutoSubmitOrderActions(orderStatus);
   const ordinaryResidentOrderActions = getAutoSubmitOrdinaryResidentOrderActions(orderStatus, mainTaskStatus, {
-    allowLevelUpOrdinaryResidentOrders: ordinaryResidentAutoSubmitSetting.levelUpEnabled,
+    autoSubmitEnabled: ordinaryResidentAutoSubmitSetting.ordinaryAutoSubmitEnabled,
     bypassSpecialOrderDailyLimit:
       ordinaryResidentAutoSubmitSetting.bypassSpecialOrderDailyLimit === true,
   });
+  const ordinaryResidentOrderGateReason = getOrdinaryResidentOrderGateReason(
+    orderStatus,
+    ordinaryResidentOrderActions,
+    ordinaryResidentAutoSubmitSetting,
+  );
   const customerOrderActions = getAutoSubmitCustomerOrderActions(customerStatus);
   const palaceOrderActions = getAutoSubmitPalaceOrderActions(palaceStatus);
   const mainTaskActions = getAutoSubmitMainTaskActions(mainTaskStatus);
@@ -9250,7 +9372,9 @@ function writeStatusDocuments(syncValue, context = {}) {
     {
       area: "普通居民订单",
       pending: ordinaryResidentOrderActions.length,
-      gateReason: mainTaskStatus.ordinaryResidentOrderGateReason,
+      gateReason: ordinaryResidentOrderGateReason,
+      ordinaryResidentOrderGateReason,
+      ordinaryAutoSubmitEnabled: ordinaryResidentAutoSubmitSetting.ordinaryAutoSubmitEnabled,
       levelUpAutoSubmitEnabled: ordinaryResidentAutoSubmitSetting.levelUpEnabled,
       singleSampleValidationEnabled:
         ordinaryResidentAutoSubmitSetting.singleSampleValidationEnabled === true,
@@ -9258,14 +9382,12 @@ function writeStatusDocuments(syncValue, context = {}) {
         ordinaryResidentAutoSubmitSetting.bypassSpecialOrderDailyLimit === true,
       status: ordinaryResidentAutoSubmitSetting.singleSampleValidationEnabled
         ? `单次验证；可提交 ${orderStatus.ordinary?.readyCount ?? 0}/${orderStatus.ordinary?.total ?? 0}；本进程最多 1 轮、普通订单最多 1 笔`
-        : mainTaskStatus.canProgressLevelUpMainTask && !mainTaskStatus.canProgressResidentOrderMainTask && !ordinaryResidentAutoSubmitSetting.levelUpEnabled
-        ? "已关闭：等级提升自动提交普通居民订单开关关闭"
-        : mainTaskStatus.canSubmitOrdinaryResidentOrderForMainTask
-        ? `主线 ${mainTaskStatus.taskId ?? "-"}；进度 ${mainTaskStatus.progressText}；可提交 ${orderStatus.ordinary?.readyCount ?? 0}/${orderStatus.ordinary?.total ?? 0}；丝绸上限 ${orderStatus.satin?.dailyLimitReached ? "是" : "否"}；建材上限 ${orderStatus.decorate?.dailyLimitReached ? "是" : "否"}`
-        : `未触发；主线 ${mainTaskStatus.taskId ?? "-"}；类型 ${mainTaskStatus.taskType ?? "-"}；进度 ${mainTaskStatus.progressText}`,
+        : !ordinaryResidentAutoSubmitSetting.ordinaryAutoSubmitEnabled
+          ? "已关闭：自动提交普通居民订单开关关闭"
+          : `开关已开启；主线仅作观测；可提交 ${orderStatus.ordinary?.readyCount ?? 0}/${orderStatus.ordinary?.total ?? 0}；丝绸上限 ${orderStatus.satin?.dailyLimitReached ? "是" : "否"}；建材上限 ${orderStatus.decorate?.dailyLimitReached ? "是" : "否"}`,
       rule: ordinaryResidentAutoSubmitSetting.singleSampleValidationEnabled
         ? "仅显式单次样本环境可旁路项目内部的丝绸/建材日上限门槛；必须同时满足单轮、单步和其他收益处理器关闭"
-        : "type=1009/3006 居民订单主线未完成时按原逻辑补进度；等级提升自动提交开关开启时，type=2 等级提升主线可提交普通居民订单直到升级；两种情况都要求丝绸和建材订单达到每日上限",
+        : "开关开启后仅按普通居民订单自身的库存、视频、冷却、补位、每日上限、49/99及团队经验保护判断；主线任务状态只展示不设门禁",
     },
     {
       area: "宫廷订单",
@@ -10070,8 +10192,9 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
     ordinaryResidentOrders: {
       autoSubmitRule: ordinaryResidentAutoSubmitSetting.singleSampleValidationEnabled
         ? "explicit single-sample validation only: one auto-loop cycle, one ordinary step, other configured reward handlers disabled, special daily-limit automation gate bypassed"
-        : "type=1009/3006 resident-order main tasks keep the original progress-fill behavior; type=2 level-up ordinary submissions run only when the account setting is enabled; satin/decorate daily limits must both be reached",
-      autoSubmitEnabled: true,
+        : "ordinary resident order auto-submit switch is independent of main-task type, progress, and receive status; submit only when ordinary order conditions and satin/decorate daily limits pass",
+      autoSubmitEnabled: ordinaryResidentAutoSubmitSetting.ordinaryAutoSubmitEnabled,
+      ordinaryAutoSubmitEnabled: ordinaryResidentAutoSubmitSetting.ordinaryAutoSubmitEnabled,
       levelUpAutoSubmitEnabled: ordinaryResidentAutoSubmitSetting.levelUpEnabled,
       autoSubmitSource: ordinaryResidentAutoSubmitSetting.source,
       singleSampleValidationEnabled:
@@ -10079,8 +10202,10 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       specialDailyLimitBypassed:
         ordinaryResidentAutoSubmitSetting.bypassSpecialOrderDailyLimit === true,
       pendingAutoSubmitActions: ordinaryResidentOrderActions,
+      ordinaryResidentOrderGateReason,
       submittedCount: context.summary?.ordinaryResidentOrderSubmittedCount ?? 0,
       submittedActions: context.summary?.ordinaryResidentOrderSubmittedActions ?? [],
+      failedActions: context.summary?.ordinaryResidentOrderFailedActions ?? [],
       mainTaskStatusAfter: mainTaskStatus,
       satinDailyLimitReached: orderStatus.satin?.dailyLimitReached ?? false,
       decorateDailyLimitReached: orderStatus.decorate?.dailyLimitReached ?? false,
@@ -10288,6 +10413,7 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
     requiredTargets: [jsonPath, htmlPath, mdPath],
   });
   lastGardenArtifactCompletion = artifactCompletion;
+  if (artifactCompletion.complete) rememberStatusDocumentContext(jsonPath, statusJson);
   for (const result of writeResults) {
     if (!result.ok) {
       console.warn(JSON.stringify({
@@ -10315,6 +10441,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     ...options,
     signal: options.signal || options.teamOrderRuntime?.signal || null,
   };
+  const flowerNames = options.flowerNames || loadFlowerNameMap();
   await throwIfAutomationStopped(options);
   if (!isAccountCommandGateway(ws)) {
     ws = createAutomationAccountCommandGateway(ws, gsToken, syncValue, options);
@@ -10409,6 +10536,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     stopPath: options.stopPath,
     waitFn: options.waitFn,
     delayNowFn: options.delayNowFn,
+    flowerNames,
   });
   syncValue = startupTeamOrder.syncValue;
   ws.observeSync(syncValue, { cycle });
@@ -10481,6 +10609,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       cycle,
       teamOrderRuntime,
       recordCycleError,
+      { flowerNames },
     );
     syncValue = specialOrders.syncValue;
     return specialOrders;
@@ -10495,6 +10624,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       cycle,
       teamOrderRuntime,
       recordCycleError,
+      { flowerNames },
     );
     syncValue = ordinaryResidentOrders.syncValue;
     return ordinaryResidentOrders;
@@ -10513,6 +10643,8 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
         ordinaryResidentOrders.submittedCount || 0,
       ordinaryResidentOrderSubmittedActions:
         ordinaryResidentOrders.submittedActions || [],
+      ordinaryResidentOrderFailedActions:
+        ordinaryResidentOrders.failedActions || [],
       palaceOrderSubmittedCount: 0,
       customerOrderActionCount: 0,
       mainTaskSubmittedCount: 0,
@@ -10535,13 +10667,14 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       step: "ordinaryResidentSingleSampleComplete",
       cycle,
       summary,
+      flowerNames,
     });
     return syncValue;
   }
 
   let palaceOrders = { submittedCount: 0, submittedActions: [] };
   palaceOrders = await runCycleStep("palaceOrderSubmitError", palaceOrders, async () => {
-    palaceOrders = await autoSubmitPalaceOrders(ws, gsToken, syncValue, cycle);
+    palaceOrders = await autoSubmitPalaceOrders(ws, gsToken, syncValue, cycle, { flowerNames });
     syncValue = palaceOrders.syncValue;
     return palaceOrders;
   });
@@ -10554,6 +10687,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       syncValue,
       cycle,
       teamOrderRuntime,
+      { flowerNames },
     );
     syncValue = customerOrders.syncValue;
     return customerOrders;
@@ -10881,6 +11015,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       cycle,
       mode: "auto-loop",
       emptyLandCount: state.recommendation.emptyLandIds.length,
+      flowerNames,
     });
   }
   seededBacklogCount = getState(syncValue).land.rows.filter((row) => row.state === 1).length;
@@ -11238,7 +11373,9 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     });
   }
   printSummary("cycleSummary", cycle, syncValue, {
+    flowerNames,
     cycleErrors,
+    rateLimit: ws.getRateLimitState?.() || null,
     moduleHealth: moduleHealth?.snapshot?.() || null,
     accountScheduler: accountScheduler?.snapshot?.() || null,
     speedUpFree: speed.speedUp || postWaterSpeed.speedUp,
@@ -11260,6 +11397,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     specialOrderSubmittedActions: specialOrders.submittedActions,
     ordinaryResidentOrderSubmittedCount: ordinaryResidentOrders.submittedCount,
     ordinaryResidentOrderSubmittedActions: ordinaryResidentOrders.submittedActions,
+    ordinaryResidentOrderFailedActions: ordinaryResidentOrders.failedActions,
     palaceOrderSubmittedCount: palaceOrders.submittedCount,
     palaceOrderSubmittedActions: palaceOrders.submittedActions,
     mainTaskSubmittedCount: mainTasks.submittedCount,
@@ -12211,6 +12349,7 @@ export {
   getCyclicStoryOnlyHighestExperienceSetting,
   getMaterialShopMidnightRefreshOptions,
   writeStatusDocuments,
+  clearStatusDocumentContextCache,
   writeStatusArtifacts,
   GameWs,
 };

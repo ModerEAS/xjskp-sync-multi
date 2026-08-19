@@ -95,11 +95,10 @@ export const CONDITIONAL_EXPERIENCE_IFACES = new Set([
   "gs.actCyclicStory.recvOrderRwd",
 ]);
 
-export const PENDING_EXPERIENCE_IFACES = new Set([
-  "gs.orderTeam.takeOrder",
-  "gs.orderTeam.takeStoredOrder",
-  "gs.orderTeam.submitOrder",
-]);
+// Kept as a compatibility export for callers that inspect the old contract.
+// Team-order admission/submission are state-machine requests, not experience
+// settlement points; only recvRwd is a direct experience reward interface.
+export const PENDING_EXPERIENCE_IFACES = new Set();
 
 export const NO_DIRECT_EXPERIENCE_IFACES = new Set([
   "gs.index.login",
@@ -117,8 +116,11 @@ export const NO_DIRECT_EXPERIENCE_IFACES = new Set([
   "gs.flowerArt.makeFlowerArt",
   "gs.orderPalace.enter",
   "gs.orderPalace.refreshOrder",
+  "gs.orderTeam.takeOrder",
+  "gs.orderTeam.takeStoredOrder",
   "gs.orderTeam.refreshOrder",
   "gs.orderTeam.storeOrder",
+  "gs.orderTeam.submitOrder",
   "gs.flowerRack.sell",
   "gs.flowerRack.recvSellMoney",
   "gs.flowerRack.recvOneKey",

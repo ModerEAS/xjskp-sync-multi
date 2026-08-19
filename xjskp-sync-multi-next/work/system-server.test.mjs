@@ -281,7 +281,8 @@ test("system server rejects invalid Host before API, artifact, and static dispat
     assert.equal(publicIp.status, 403);
     const lan = await rawGet(server.port, "/api/health", { host: `192.168.1.50:${server.port}` });
     assert.equal(lan.status, 200);
-    assert.equal(server.host, "0.0.0.0");
+    // 双栈监听（::）同时接受 IPv4 与 IPv6，满足局域网与代理访问。
+    assert.equal(server.host, "::");
     const legal = await fetch(`${base}/artifacts/main/garden-status.json`);
     assert.equal(legal.status, 200);
     assert.equal(await legal.text(), "artifact-secret");

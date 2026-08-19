@@ -8,6 +8,9 @@ import {
   isAccountCommandGateway,
 } from "./account-command-gateway.mjs";
 import {
+  isRequestRateLimitedError,
+} from "./rate-limit-guard.mjs";
+import {
   createExperienceGuardRearmRequest,
   createPersistentExperienceLevelGuard,
 } from "./experience-guard-state.mjs";
@@ -24,6 +27,7 @@ function createGateway(transport, options = {}) {
       || (async (_context, operation) => operation()),
     createExperienceClient: options.createExperienceClient
       || ((safeTransport) => safeTransport),
+    ...options,
   });
 }
 
@@ -306,7 +310,7 @@ test("persistent level breach is durable before the reward resolves and blocks l
   assert.equal(calls.some(([iface]) => iface === "gs.usrLand.refresh"), true);
 });
 
-test("sticky level breach blocks pending and team bypass paths but allows no-experience commands", async (t) => {
+test("sticky level breach does not interrupt an already-started team-order flow", async (t) => {
   const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-sticky-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const levelGuard = createPersistentExperienceLevelGuard({
@@ -333,22 +337,14 @@ test("sticky level breach blocks pending and team bypass paths but allows no-exp
     getExperienceGuardThresholdPercent: () => 2,
   });
 
-  await assert.rejects(
-    gateway.request("gs.orderTeam.takeOrder", {}),
-    (error) => error?.experienceGuard?.reason === "experience-level-ceiling-breached",
-  );
-  await assert.rejects(
-    gateway.request("gs.orderTeam.recvRwd", {}, "token", {
-      teamTriggerDecision: {
-        authorized: true,
-        reason: "cold-start-authorized",
-        teamOrderReservationId: "reservation-1",
-      },
-    }),
-    (error) => error?.experienceGuard?.reason === "experience-level-ceiling-breached",
-  );
+  await gateway.request("gs.orderTeam.takeOrder", {});
+  await gateway.request("gs.orderTeam.recvRwd", {});
   await gateway.request("gs.usrLand.refresh", {});
-  assert.deepEqual(calls, ["gs.usrLand.refresh"]);
+  assert.deepEqual(calls, [
+    "gs.orderTeam.takeOrder",
+    "gs.orderTeam.recvRwd",
+    "gs.usrLand.refresh",
+  ]);
 });
 
 test("external-session level-up is reported as a ceiling breach and never as refresh failure", async (t) => {
@@ -404,7 +400,7 @@ test("external-session level-up is reported as a ceiling breach and never as ref
   assert.deepEqual(calls, ["gs.usr.lazySync"]);
 });
 
-test("active team reward refreshes authority and cannot send after an external-session level-up", async (t) => {
+test("active team reward bypasses an external-session level-up guard", async (t) => {
   const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-team-authority-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const levelGuard = createPersistentExperienceLevelGuard({
@@ -433,11 +429,8 @@ test("active team reward refreshes authority and cannot send after an external-s
     getExperienceGuardThresholdPercent: () => 2,
   });
 
-  await assert.rejects(
-    gateway.request("gs.orderTeam.recvRwd", {}),
-    (error) => error?.experienceGuard?.reason === "experience-level-ceiling-breached",
-  );
-  assert.deepEqual(calls, ["gs.usr.lazySync"]);
+  await gateway.request("gs.orderTeam.recvRwd", {});
+  assert.deepEqual(calls, ["gs.orderTeam.recvRwd"]);
 });
 
 test("a successful post-request authority no-change response consumes pending rearm from cached authority", async (t) => {
@@ -645,7 +638,7 @@ test("reward response cannot resolve when durable breach write fails and restart
   assert.equal(restarted.getDecision({ enabled: true }).reason, "experience-guard-settlement-unresolved");
 });
 
-test("a protected request performs fresh authority refresh to consume explicit rearm before sending", async (t) => {
+test("an active team reward bypasses explicit rearm and does not interrupt the flow", async (t) => {
   const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-rearm-recovery-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const statePath = path.join(dir, "main.json");
@@ -697,14 +690,10 @@ test("a protected request performs fresh authority refresh to consume explicit r
 
   await gateway.request("gs.orderTeam.recvRwd", {});
 
-  assert.deepEqual(calls, [
-    "gs.usr.lazySync",
-    "gs.orderTeam.recvRwd",
-    "gs.usr.lazySync",
-  ]);
-  assert.equal(levelGuard.getDecision({ enabled: true }).blocked, false);
-  assert.equal(levelGuard.getState().lastAppliedRearmRequestId, "rearm-via-protected-request");
-  assert.equal(levelGuard.getPendingRearm(), null);
+  assert.deepEqual(calls, ["gs.orderTeam.recvRwd"]);
+  assert.equal(levelGuard.getDecision({ enabled: true }).blocked, true);
+  assert.equal(levelGuard.getState().lastAppliedRearmRequestId ?? null, null);
+  assert.equal(levelGuard.getPendingRearm().requestId, "rearm-via-protected-request");
 });
 
 test("startup authority evidence applies an already pending rearm before the gateway becomes usable", async (t) => {
@@ -759,7 +748,7 @@ test("startup authority evidence applies an already pending rearm before the gat
   assert.equal(gateway.getSyncValue().$experienceGuardState.breached, false);
 });
 
-test("unexpected experience on a none command blocks the next pending command before send", async () => {
+test("unexpected experience does not interrupt an already-started team-order command", async () => {
   const { createAutomationAccountCommandGateway } = await import(
     `./inspect-garden-dryrun.mjs?none-unexpected-pending=${Date.now()}`
   );
@@ -780,14 +769,11 @@ test("unexpected experience on a none command blocks the next pending command be
   });
 
   await gateway.request("gs.usrLand.water", { landId: 1001 });
-  await assert.rejects(
-    gateway.request("gs.orderTeam.takeOrder", {}),
-    (error) => error?.experienceGuard?.reason === "experience-unexpected-settlement",
-  );
-  assert.deepEqual(calls, ["gs.usrLand.water"]);
+  await gateway.request("gs.orderTeam.takeOrder", {});
+  assert.deepEqual(calls, ["gs.usrLand.water", "gs.orderTeam.takeOrder"]);
 });
 
-test("a corrupt rearm marker fails closed for pending commands before transport send", async (t) => {
+test("a corrupt rearm marker does not interrupt a team-order command", async (t) => {
   const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-corrupt-rearm-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const statePath = path.join(dir, "main.json");
@@ -811,15 +797,11 @@ test("a corrupt rearm marker fails closed for pending commands before transport 
   });
   fs.writeFileSync(path.join(dir, "main.rearm.json"), "{broken", "utf8");
 
-  await assert.rejects(
-    gateway.request("gs.orderTeam.takeOrder", {}),
-    (error) => error?.experienceGuard?.reason === "experience-guard-rearm-read-failed:Unexpected end of JSON input"
-      || String(error?.experienceGuard?.reason || "").startsWith("experience-guard-rearm-read-failed:"),
-  );
-  assert.deepEqual(calls, []);
+  await gateway.request("gs.orderTeam.takeOrder", {});
+  assert.deepEqual(calls, ["gs.orderTeam.takeOrder"]);
 });
 
-test("protected action intent write failure blocks the business command before send", async (t) => {
+test("active team reward does not depend on persistent intent writes", async (t) => {
   const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-intent-write-failure-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const statePath = path.join(dir, "main.json");
@@ -862,16 +844,12 @@ test("protected action intent write failure blocks the business command before s
     getExperienceGuardThresholdPercent: () => 2,
   });
 
-  await assert.rejects(
-    gateway.request("gs.orderTeam.recvRwd", {}),
-    (error) => String(error?.experienceGuard?.reason || "").startsWith(
-      "experience-guard-settlement-intent-write-failed:",
-    ),
-  );
-  assert.deepEqual(calls, ["gs.usr.lazySync"]);
+  await gateway.request("gs.orderTeam.recvRwd", {});
+  assert.deepEqual(calls, ["gs.orderTeam.recvRwd"]);
+  assert.equal(fs.existsSync(settlementPath), false);
 });
 
-test("team-order transitions perform post-action authority refresh without response level", async (t) => {
+test("team-order transitions are not interrupted by experience rearm state", async (t) => {
   const cases = [
     ["gs.orderTeam.takeOrder", { isAgree: true, isCost: false }],
     ["gs.orderTeam.takeStoredOrder", { npcId: 7 }],
@@ -917,16 +895,12 @@ test("team-order transitions perform post-action authority refresh without respo
 
     await gateway.request(iface, args);
 
-    assert.deepEqual(calls, [
-      "gs.usr.lazySync",
-      iface,
-      "gs.usr.lazySync",
-    ]);
+    assert.deepEqual(calls, [iface]);
     assert.equal(fs.existsSync(`${statePath}.settlement-pending.json`), false);
   }
 });
 
-test("an inconclusive reward response keeps its intent until post-action authority is persisted", async (t) => {
+test("an inconclusive team reward response does not interrupt the team-order flow", async (t) => {
   const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-post-action-authority-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const statePath = path.join(dir, "main.json");
@@ -977,12 +951,215 @@ test("an inconclusive reward response keeps its intent until post-action authori
 
   await gateway.request("gs.orderTeam.recvRwd", {});
 
-  assert.deepEqual(calls, [
-    "gs.usr.lazySync",
-    "gs.orderTeam.recvRwd",
-    "gs.usr.lazySync",
-  ]);
-  assert.equal(levelGuard.getState().breached, true);
-  assert.equal(levelGuard.getState().lastAuthoritativeLevel, 20);
+  assert.deepEqual(calls, ["gs.orderTeam.recvRwd"]);
+  assert.equal(levelGuard.getState().breached, false);
+  assert.equal(levelGuard.getState().lastAuthoritativeLevel, 19);
   assert.equal(fs.existsSync(`${statePath}.settlement-pending.json`), false);
+});
+
+test("team-order submit uses action spacing without a persistent settlement intent", async (t) => {
+  const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-team-action-lock-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const statePath = path.join(dir, "main.json");
+  const levelGuard = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+  levelGuard.observeAuthoritative({
+    level: 19,
+    currentExp: 79_000,
+    requiredExp: 81_400,
+    accountUid: "account-a",
+    serverIdx: 1,
+    enabled: true,
+  });
+  createExperienceGuardRearmRequest({
+    profileId: "main",
+    statePath,
+    expectedStateRevision: levelGuard.getState().stateRevision,
+    confirmed: true,
+    requestId: "team-action-lock",
+  });
+
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?team-action-lock=${Date.now()}`
+  );
+  const calls = [];
+  let releaseActionLock;
+  let actionLockStartedResolve;
+  const actionLockReleased = new Promise((resolve) => {
+    releaseActionLock = resolve;
+  });
+  const actionLockStarted = new Promise((resolve) => {
+    actionLockStartedResolve = resolve;
+  });
+  const gateway = createAutomationAccountCommandGateway({
+    async request(iface) {
+      calls.push(iface);
+      return { v: {} };
+    },
+  }, "token", {
+    $loginServerIdx: 1,
+    $usrTot: { data: { id: "account-a", lvl: 19, lvlExp: 79_000, nextExp: 81_400 } },
+  }, {
+    profileId: "main",
+    experienceLevelGuard: levelGuard,
+    getExperienceGuardThresholdPercent: () => 2,
+    teamOrderActionSleep: async (milliseconds) => {
+      assert.equal(milliseconds, 300);
+      actionLockStartedResolve();
+      await actionLockReleased;
+    },
+  });
+
+  const request = gateway.request("gs.orderTeam.submitOrder", {});
+  await Promise.race([
+    actionLockStarted,
+    new Promise((_, reject) => setTimeout(
+      () => reject(new Error("team-order action lock did not start")),
+      500,
+    )),
+  ]);
+  assert.deepEqual(calls, [
+    "gs.orderTeam.submitOrder",
+  ]);
+  assert.equal(fs.existsSync(`${statePath}.settlement-pending.json`), false);
+  releaseActionLock();
+  await request;
+});
+
+test("team-order submit transport uncertainty is left to team-order truth reconciliation", async (t) => {
+  const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-team-submit-uncertain-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const statePath = path.join(dir, "main.json");
+  const levelGuard = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+  levelGuard.observeAuthoritative({
+    level: 31,
+    currentExp: 103_931,
+    requiredExp: 2_204_000,
+    accountUid: "account-a",
+    serverIdx: 726,
+    enabled: true,
+  });
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?team-submit-uncertain=${Date.now()}`
+  );
+  const gateway = createAutomationAccountCommandGateway({
+    async request(iface) {
+      if (iface === "gs.usr.lazySync") return { v: {} };
+      throw new Error("WS closed while waiting for gs.orderTeam.submitOrder");
+    },
+  }, "token", {
+    $loginServerIdx: 726,
+    $usrTot: { data: { id: "account-a", lvl: 31, lvlExp: 103_931, nextExp: 2_204_000 } },
+  }, {
+    profileId: "main",
+    experienceLevelGuard: levelGuard,
+    getExperienceGuardThresholdPercent: () => 0.2,
+  });
+
+  await assert.rejects(
+    gateway.request("gs.orderTeam.submitOrder", {}),
+    /WS closed while waiting for gs\.orderTeam\.submitOrder/,
+  );
+  assert.equal(fs.existsSync(`${statePath}.settlement-pending.json`), false);
+  assert.equal(levelGuard.getDecision({ enabled: true }).blocked, false);
+});
+
+test("gateway rate limit guard observes a server rate-limit error and backoff", async () => {
+  const rateLimitedError = new Error("submit failed");
+  rateLimitedError.errMsg = { code: 263, msg: "操作过于频繁" };
+  const transportCalls = [];
+  const gateway = createGateway({
+    async request(iface, args) {
+      transportCalls.push(iface);
+      throw rateLimitedError;
+    },
+  });
+
+  await assert.rejects(
+    gateway.request("gs.orderTeam.submitOrder", {}),
+    (error) => error === rateLimitedError,
+  );
+  assert.deepEqual(transportCalls, ["gs.orderTeam.submitOrder"]);
+
+  const state = gateway.getRateLimitState();
+  assert.ok(state["gs.orderTeam.submitOrder"], "rate limit state should track the iface");
+  assert.equal(state["gs.orderTeam.submitOrder"].rateLimitedCount, 1);
+  assert.equal(state["gs.orderTeam.submitOrder"].backoffCount, 1);
+  assert.ok(state["gs.orderTeam.submitOrder"].backoffRemainingMs > 0);
+});
+
+test("gateway rate limit guard does not backoff unrelated errors", async () => {
+  const transportError = new Error("water drop shortage");
+  transportError.errMsg = { code: 301, param: { iid: 7 } };
+  let calls = 0;
+  const gateway = createGateway({
+    async request() {
+      calls += 1;
+      throw transportError;
+    },
+  });
+
+  await assert.rejects(gateway.request("gs.usrLand.water", {}), transportError);
+  assert.equal(calls, 1);
+  const state = gateway.getRateLimitState();
+  assert.deepEqual(state, {}, "unrelated errors must not create rate limit state");
+});
+
+test("gateway rate limit guard is per-interface", async () => {
+  let submitCalls = 0;
+  let harvestCalls = 0;
+  const gateway = createGateway({
+    async request(iface) {
+      if (iface === "gs.orderTeam.submitOrder") {
+        submitCalls += 1;
+        const err = new Error("submit rate limited");
+        err.errMsg = { type: 263 };
+        throw err;
+      }
+      harvestCalls += 1;
+      return { v: {} };
+    },
+  });
+
+  await assert.rejects(gateway.request("gs.orderTeam.submitOrder", {}), /submit rate limited/);
+  await gateway.request("gs.usrLand.harvest", {});
+  assert.equal(submitCalls, 1);
+  assert.equal(harvestCalls, 1);
+
+  const state = gateway.getRateLimitState();
+  assert.ok(state["gs.orderTeam.submitOrder"]);
+  assert.equal(state["gs.usrLand.harvest"], undefined, "harvest must not be rate limited");
+});
+
+test("gateway rate limit guard can be overridden with injected options", async () => {
+  let rateLimitedCallbackCalls = 0;
+  const rateLimitedError = new Error("rate limited");
+  rateLimitedError.errMsg = { code: 263 };
+  const gateway = createGateway(
+    {
+      async request() {
+        throw rateLimitedError;
+      },
+    },
+    {
+      rateLimitWindowMs: 500,
+      rateLimitMaxRequestsPerWindow: 1,
+      rateLimitMinBackoffMs: 100,
+      rateLimitMaxBackoffMs: 1_000,
+      onRateLimited: () => {
+        rateLimitedCallbackCalls += 1;
+      },
+    },
+  );
+
+  await assert.rejects(gateway.request("gs.orderTeam.submitOrder", {}), rateLimitedError);
+  assert.equal(rateLimitedCallbackCalls, 1);
+  const state = gateway.getRateLimitState();
+  assert.equal(state["gs.orderTeam.submitOrder"].backoffCount, 1);
+});
+
+test("isRequestRateLimitedError is exported from the rate limit guard module", () => {
+  const err = new Error("x");
+  err.errMsg = { code: 263 };
+  assert.equal(isRequestRateLimitedError(err), true);
+  assert.equal(isRequestRateLimitedError(new Error("nope")), false);
 });

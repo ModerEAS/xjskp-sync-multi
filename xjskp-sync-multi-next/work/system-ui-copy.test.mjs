@@ -373,6 +373,8 @@ test("console monitor renders six compact ordinary resident order slots", async 
   assert.match(queueView, /function createOrdinaryCard\(/);
   assert.match(queueView, /function patchOrdinaryCard\(/);
   assert.match(script, /ordinaryResidentOrders/);
+  assert.match(queueView, /自动提交普通居民订单/);
+  assert.doesNotMatch(queueView, /等级提升自动提交普通居民订单/);
   assert.match(script, /readyCount/);
   assert.match(script, /pendingAutoSubmitActions/);
   assert.match(script, /updateProfileSettings/);
@@ -402,10 +404,11 @@ test("console monitor renders six compact ordinary resident order slots", async 
   assert.match(script, /function buildOrdinaryResidentQueueView\(/);
   assert.match(script, /autoSubmitOrdinaryResidentOrdersForLevelUp/);
   assert.match(script, /levelUpAutoSubmitEnabled/);
+  assert.match(script, /ordinaryAutoSubmitEnabled/);
   assert.match(queueView, /今日完成/);
   assert.match(queueView, /可完成/);
   assert.match(queueView, /放行原因/);
-  assert.match(script, /等级提升主线未完成/);
+  assert.match(script, /自动提交普通居民订单开关关闭/);
   assert.match(script, /queueCollections\.renderOrdinary\(/);
   assert.doesNotMatch(queueView, /renderOrdinaryResidentOrderSlots/);
   assert.doesNotMatch(queueView, /requirements/);

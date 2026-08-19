@@ -1006,7 +1006,7 @@ test("summarizeOrderFlowerStatus parses ordinary resident orderMap entries", () 
   ]);
 });
 
-test("getAutoSubmitOrderActions submits ordinary resident orders only under resident main task gate", () => {
+test("getAutoSubmitOrderActions keeps ordinary resident order protections without a main-task gate", () => {
   const status = summarizeOrderFlowerStatus({
     $usrTot: {
       data: {
@@ -1046,34 +1046,15 @@ test("getAutoSubmitOrderActions submits ordinary resident orders only under resi
   assert.equal(status.satin.dailyLimitReached, true);
   assert.equal(status.decorate.dailyLimitReached, true);
 
-  assert.deepEqual(getAutoSubmitOrderActions(status, { mainTaskStatus }), [
-    {
-      kind: "ordinary",
-      kindText: "普通居民订单",
-      iface: ORDER_FLOWER_IFACES.finishOrder,
-      args: { boxId: 201 },
-      reason: "resident-main-task-ready-non-video",
-      boxId: 201,
-      taskId: 12,
-      curValue: 70,
-      targetValue: 72,
-      residentMainTaskRemainingBefore: 2,
-      residentMainTaskRemainingAfter: 1,
-    },
-    {
-      kind: "ordinary",
-      kindText: "普通居民订单",
-      iface: ORDER_FLOWER_IFACES.finishOrder,
-      args: { boxId: 204 },
-      reason: "resident-main-task-ready-non-video",
-      boxId: 204,
-      taskId: 12,
-      curValue: 71,
-      targetValue: 72,
-      residentMainTaskRemainingBefore: 1,
-      residentMainTaskRemainingAfter: 0,
-    },
-  ]);
+  assert.deepEqual(
+    getAutoSubmitOrderActions(status, { mainTaskStatus, autoSubmitEnabled: true })
+      .map((action) => [action.boxId, action.reason]),
+    [
+      [201, "ordinary-resident-order-ready-non-video"],
+      [204, "ordinary-resident-order-ready-non-video"],
+      [205, "ordinary-resident-order-ready-non-video"],
+    ],
+  );
 
   assert.deepEqual(getAutoSubmitOrderActions({
     ...status,
@@ -1081,14 +1062,18 @@ test("getAutoSubmitOrderActions submits ordinary resident orders only under resi
       ...status.decorate,
       dailyLimitReached: false,
     },
-  }, { mainTaskStatus }), []);
+  }, { mainTaskStatus, autoSubmitEnabled: true }), []);
 
-  assert.deepEqual(getAutoSubmitOrderActions(status, {
-    mainTaskStatus: {
-      ...mainTaskStatus,
-      canProgressResidentOrderMainTask: false,
-    },
-  }), []);
+  assert.deepEqual(
+    getAutoSubmitOrderActions(status, {
+      mainTaskStatus: {
+        ...mainTaskStatus,
+        canProgressResidentOrderMainTask: false,
+      },
+      autoSubmitEnabled: true,
+    }).map((action) => action.boxId),
+    [201, 204, 205],
+  );
 
   const protectedStatus = {
     ...status,
@@ -1100,6 +1085,7 @@ test("getAutoSubmitOrderActions submits ordinary resident orders only under resi
   };
   assert.deepEqual(getAutoSubmitOrderActions(protectedStatus, {
     mainTaskStatus,
+    autoSubmitEnabled: true,
     teamOrderCapability: {
       ready: true,
       teamOrderTriggerProtectionEnabled: true,
@@ -1107,6 +1093,7 @@ test("getAutoSubmitOrderActions submits ordinary resident orders only under resi
   }), []);
   assert.equal(getAutoSubmitOrderActions(protectedStatus, {
     mainTaskStatus,
+    autoSubmitEnabled: true,
     teamOrderCapability: {
       ready: true,
       teamOrderTriggerProtectionEnabled: false,
@@ -1120,11 +1107,12 @@ test("getAutoSubmitOrderActions submits ordinary resident orders only under resi
     },
   }, {
     mainTaskStatus,
+    autoSubmitEnabled: true,
     teamOrderCapability: {
       ready: true,
       teamOrderTriggerProtectionEnabled: false,
     },
-  }).filter((action) => action.kind === "ordinary").length, 2);
+  }).filter((action) => action.kind === "ordinary").length, 3);
 });
 
 test("historical team experience decision can allow exactly one 49/99 crossing action", () => {
@@ -1356,7 +1344,7 @@ test("historical team experience decision forces the 49/99 stop when space is in
   }), []);
 });
 
-test("getAutoSubmitOrderActions submits ordinary resident orders under unfinished level-up main task gate only when enabled", () => {
+test("getAutoSubmitOrderActions submits ordinary resident orders only when the total switch is enabled", () => {
   const status = summarizeOrderFlowerStatus({
     $usrTot: {
       data: {
@@ -1401,43 +1389,31 @@ test("getAutoSubmitOrderActions submits ordinary resident orders under unfinishe
 
   assert.deepEqual(getAutoSubmitOrderActions(status, {
     mainTaskStatus,
-    allowLevelUpOrdinaryResidentOrders: true,
+    autoSubmitEnabled: true,
   }), [
     {
       kind: "ordinary",
       kindText: "普通居民订单",
       iface: ORDER_FLOWER_IFACES.finishOrder,
       args: { boxId: 201 },
-      reason: "level-up-main-task-ready-non-video",
-      boxId: 201,
-      taskId: 15,
-      taskType: 2,
-      curValue: 9,
-      targetValue: 10,
+       reason: "ordinary-resident-order-ready-non-video",
+       boxId: 201,
     },
     {
       kind: "ordinary",
       kindText: "普通居民订单",
       iface: ORDER_FLOWER_IFACES.finishOrder,
       args: { boxId: 204 },
-      reason: "level-up-main-task-ready-non-video",
-      boxId: 204,
-      taskId: 15,
-      taskType: 2,
-      curValue: 9,
-      targetValue: 10,
+       reason: "ordinary-resident-order-ready-non-video",
+       boxId: 204,
     },
     {
       kind: "ordinary",
       kindText: "普通居民订单",
       iface: ORDER_FLOWER_IFACES.finishOrder,
       args: { boxId: 205 },
-      reason: "level-up-main-task-ready-non-video",
-      boxId: 205,
-      taskId: 15,
-      taskType: 2,
-      curValue: 9,
-      targetValue: 10,
+       reason: "ordinary-resident-order-ready-non-video",
+       boxId: 205,
     },
   ]);
 
@@ -1461,7 +1437,7 @@ test("getAutoSubmitOrderActions submits ordinary resident orders under unfinishe
     },
   }, {
     mainTaskStatus,
-    allowLevelUpOrdinaryResidentOrders: true,
+    autoSubmitEnabled: true,
     bypassSpecialOrderDailyLimit: true,
   }).map((action) => action.boxId), [201, 204, 205]);
 
@@ -1472,7 +1448,78 @@ test("getAutoSubmitOrderActions submits ordinary resident orders under unfinishe
       canSubmitOrdinaryResidentOrderForMainTask: false,
       ordinaryResidentOrderGateReason: null,
     },
+    autoSubmitEnabled: false,
   }), []);
+});
+
+test("ordinary resident auto-submit uses its total switch independently of main-task status", () => {
+  const orderStatus = {
+    satin: { dailyLimitReached: true },
+    decorate: { dailyLimitReached: true },
+    ordinary: {
+      orders: [
+        { boxId: 901, canFinish: true, isVideo: false },
+        { boxId: 902, canFinish: true, isVideo: true },
+        { boxId: 903, canFinish: false, isVideo: false },
+      ],
+    },
+  };
+  const mainTaskStatuses = [
+    undefined,
+    { exists: false, status: "no-current-task" },
+    { exists: true, taskType: 1, status: "in-progress" },
+    { exists: true, taskType: 2, status: "received" },
+  ];
+
+  for (const mainTaskStatus of mainTaskStatuses) {
+    assert.deepEqual(
+      getAutoSubmitOrderActions(orderStatus, {
+        mainTaskStatus,
+        autoSubmitEnabled: true,
+      }).map((action) => action.boxId),
+      [901],
+    );
+  }
+  assert.deepEqual(
+    getAutoSubmitOrderActions(orderStatus, { autoSubmitEnabled: false }),
+    [],
+  );
+});
+
+test("ordinary resident total switch preserves stock, video, cooldown, refill, and daily-limit gates", () => {
+  const orderStatus = {
+    satin: { dailyLimitReached: true },
+    decorate: { dailyLimitReached: true },
+    ordinary: {
+      orders: [
+        { boxId: 911, canFinish: false, isVideo: false, status: "out-of-stock" },
+        { boxId: 912, canFinish: true, isVideo: true, status: "video" },
+        { boxId: 913, canFinish: false, isVideo: false, status: "cooldown" },
+        { boxId: 914, canFinish: false, isVideo: false, refillPending: true, status: "refill-pending" },
+        { boxId: 915, canFinish: true, isVideo: false, status: "ready" },
+      ],
+    },
+  };
+
+  assert.deepEqual(
+    getAutoSubmitOrderActions(orderStatus, { autoSubmitEnabled: true })
+      .map((action) => action.boxId),
+    [915],
+  );
+  assert.deepEqual(
+    getAutoSubmitOrderActions({
+      ...orderStatus,
+      satin: { dailyLimitReached: false },
+    }, { autoSubmitEnabled: true }),
+    [],
+  );
+  assert.deepEqual(
+    getAutoSubmitOrderActions({
+      ...orderStatus,
+      decorate: { dailyLimitReached: false },
+    }, { autoSubmitEnabled: true }),
+    [],
+  );
 });
 
 test("summarizeOrderCustomerStatus submits stocked customer art without double gold gate", () => {

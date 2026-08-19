@@ -4,7 +4,7 @@ import { Readable } from "node:stream";
 
 import { createLocalRequestGuard } from "./system/local-request-guard.mjs";
 
-function request({ host = "127.0.0.1:43722", origin, fetchSite, contentType = "application/json", token, body = "{}" } = {}) {
+function request({ host = "127.0.0.1:43722", origin, fetchSite, contentType = "application/json", token, body = "{}", forwardedHost } = {}) {
   const req = Readable.from([Buffer.from(body)]);
   req.headers = {
     host,
@@ -12,6 +12,7 @@ function request({ host = "127.0.0.1:43722", origin, fetchSite, contentType = "a
     ...(fetchSite ? { "sec-fetch-site": fetchSite } : {}),
     ...(contentType ? { "content-type": contentType } : {}),
     ...(token ? { "x-xjskp-session-token": token } : {}),
+    ...(forwardedHost ? { "x-forwarded-host": forwardedHost } : {}),
   };
   return req;
 }
@@ -189,6 +190,100 @@ test("local request guard setAllowedHosts with an empty list restores rejection"
   guard.setAllowedHosts([]);
   assert.throws(
     () => guard.assertLocalHost(request({ host: "100.110.1.2:43722" }), 43722),
+    (err) => err.statusCode === 403 && err.code === "LOCAL_REQUEST_FORBIDDEN",
+  );
+});
+
+test("local request guard allows a whitelisted domain mutation via forwarded host (reverse proxy)", () => {
+  // Cloudflare/nginx 代理场景：源站 Host 是 IP，X-Forwarded-Host 携带原始域名。
+  // 域名在白名单内、Origin hostname 与转发域名一致时放行写操作。
+  const guard = createLocalRequestGuard({ token: "fixed-token", allowedHosts: ["console.example.com"] });
+  const req = request({
+    host: "127.0.0.1:43722",
+    origin: "https://console.example.com",
+    token: "fixed-token",
+    forwardedHost: "console.example.com",
+  });
+  assert.doesNotThrow(() => guard.assertMutation(req, 43722));
+});
+
+test("local request guard allows a whitelisted domain host with https origin", () => {
+  // 源站 Host 直接是白名单域名（代理保留 Host），Origin 是 https。
+  const guard = createLocalRequestGuard({ token: "fixed-token", allowedHosts: ["console.example.com"] });
+  const req = request({
+    host: "console.example.com",
+    origin: "https://console.example.com",
+    token: "fixed-token",
+  });
+  assert.doesNotThrow(() => guard.assertMutation(req, 43722));
+});
+
+test("local request guard rejects a forwarded host not on the whitelist", () => {
+  // 域名未配置白名单：即使 X-Forwarded-Host 与 Origin hostname 一致也拒绝。
+  const guard = createLocalRequestGuard({ token: "fixed-token" });
+  const req = request({
+    host: "127.0.0.1:43722",
+    origin: "https://console.example.com",
+    token: "fixed-token",
+    forwardedHost: "console.example.com",
+  });
+  assert.throws(
+    () => guard.assertMutation(req, 43722),
+    (err) => err.statusCode === 403 && err.code === "LOCAL_REQUEST_FORBIDDEN",
+  );
+});
+
+test("local request guard rejects a whitelisted forwarded host with a mismatched origin hostname", () => {
+  // 白名单域名命中，但 Origin 是攻击者域名：hostname 不一致，拒绝。
+  const guard = createLocalRequestGuard({ token: "fixed-token", allowedHosts: ["console.example.com"] });
+  const req = request({
+    host: "127.0.0.1:43722",
+    origin: "https://evil.example",
+    token: "fixed-token",
+    forwardedHost: "console.example.com",
+  });
+  assert.throws(
+    () => guard.assertMutation(req, 43722),
+    (err) => err.statusCode === 403 && err.code === "LOCAL_REQUEST_FORBIDDEN",
+  );
+});
+
+test("local request guard allows a whitelisted public-IP host with https origin (cloudflare origin)", () => {
+  // Cloudflare 源站形态：Host 头是公网源站 IP:端口（非回环），浏览器 Origin 是 https。
+  // 白名单配公网源站 IP:端口，Origin hostname 与 Host hostname 一致时放行。
+  const guard = createLocalRequestGuard({ token: "fixed-token", allowedHosts: ["203.0.113.10:43722"] });
+  const req = request({
+    host: "203.0.113.10:43722",
+    origin: "https://203.0.113.10:43722",
+    token: "fixed-token",
+  });
+  assert.doesNotThrow(() => guard.assertMutation(req, 43722));
+});
+
+test("local request guard allows a whitelisted public-IP host with https domain origin via forwarded host", () => {
+  // Cloudflare 源站形态：Host 是公网源站 IP:端口，X-Forwarded-Host 是浏览器域名，
+  // Origin 是 https://域名。域名在白名单内、Origin hostname 与转发域名一致时放行。
+  const guard = createLocalRequestGuard({ token: "fixed-token", allowedHosts: ["console.example.com"] });
+  const req = request({
+    host: "203.0.113.10:43722",
+    origin: "https://console.example.com",
+    token: "fixed-token",
+    forwardedHost: "console.example.com",
+  });
+  assert.doesNotThrow(() => guard.assertMutation(req, 43722));
+});
+
+test("local request guard rejects a whitelisted public-IP host with https domain origin and no forwarded host", () => {
+  // 白名单配的是源站 IP:端口，但 Origin 是 https://域名（Cloudflare 未发 X-Forwarded-Host）：
+  // hostname 不匹配，拒绝 —— 必须靠 X-Forwarded-Host 或把域名加入白名单。
+  const guard = createLocalRequestGuard({ token: "fixed-token", allowedHosts: ["203.0.113.10:43722"] });
+  const req = request({
+    host: "203.0.113.10:43722",
+    origin: "https://console.example.com",
+    token: "fixed-token",
+  });
+  assert.throws(
+    () => guard.assertMutation(req, 43722),
     (err) => err.statusCode === 403 && err.code === "LOCAL_REQUEST_FORBIDDEN",
   );
 });

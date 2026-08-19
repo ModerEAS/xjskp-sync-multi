@@ -65,16 +65,26 @@ export function buildExperienceGuardView({
   const remainingExp = requiredExp - currentExp;
   const matchingGuardThreshold = Number(experienceGuard?.thresholdPercent)
     === normalizedThresholdPercent;
+  const settlementUncertain = experienceGuard?.settlementUncertain === true;
+  const persistentExperienceBlocked = experienceGuard?.experienceProtectionBlocked === true
+    || (
+      experienceGuard?.experienceProtectionBlocked === undefined
+      && experienceGuard?.blocked === true
+      && !settlementUncertain
+    );
   const blocked = !noThreshold
     && (remainingExp <= thresholdRemainingExp
-      || (matchingGuardThreshold && experienceGuard?.blocked === true));
+      || (matchingGuardThreshold && persistentExperienceBlocked));
 
   return {
     thresholdPercent: normalizedThresholdPercent,
     thresholdPercentText: formatExperienceGuardThresholdPercent(normalizedThresholdPercent),
     known: true,
     blocked,
-    statusText: noThreshold
+    settlementUncertain,
+    statusText: settlementUncertain
+      ? "收益请求待权威核对，未判定为经验保护线命中"
+      : noThreshold
       ? "不设门槛"
       : blocked ? "有经验动作暂停，无经验动作继续" : "正常",
     thresholdRemainingExp,

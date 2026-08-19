@@ -857,6 +857,42 @@ test("experience guard rearm conflict refreshes state and never retries the muta
   assert.equal(button.disabled, false);
 });
 
+test("full refresh replaces a stale guard control before rendering the rearm button", async (t) => {
+  const normalGuard = refreshRaceExperienceGuard(8, { breached: false });
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    guardControls: [refreshRaceExperienceGuard(7), normalGuard],
+  });
+  const button = findRefreshRaceById(
+    harness.document.getElementById("queueMatrix"),
+    "experienceGuardRearmButton",
+  );
+  assert.equal(button.hidden, false);
+
+  harness.document.getElementById("refreshButton").click();
+  await flushRefreshRaceTasks();
+
+  assert.equal(button.hidden, true);
+});
+
+test("unresolved settlement is shown as pending reconciliation, not experience defense", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    guardControls: [refreshRaceExperienceGuard(7, {
+      invalid: true,
+      invalidReason: "experience-guard-settlement-unresolved",
+    })],
+  });
+  const button = findRefreshRaceById(
+    harness.document.getElementById("queueMatrix"),
+    "experienceGuardRearmButton",
+  );
+
+  assert.equal(button.hidden, false);
+  assert.equal(button.disabled, true);
+  assert.equal(button.textContent, "待核对未决请求");
+});
+
 test("5000ms silent polling callback absorbs refresh promise rejection", async (t) => {
   const harness = await createRefreshRaceHarness(t, {
     profiles: [],
@@ -1442,8 +1478,9 @@ function refreshRaceExperienceGuard(stateRevision = 7, options = {}) {
       armedLevel: 19,
       ceilingLevel: 19,
       lastAuthoritativeLevel: 20,
-      breached: true,
-      invalid: false,
+      breached: options.breached ?? true,
+      invalid: options.invalid ?? false,
+      ...(options.invalidReason ? { invalidReason: options.invalidReason } : {}),
     },
     pendingRearm: options.pending ? { requestId: "rearm-p1" } : null,
   };

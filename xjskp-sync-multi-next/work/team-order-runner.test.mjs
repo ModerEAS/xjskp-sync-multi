@@ -2030,6 +2030,32 @@ test("submit and reward settlement follow the real UI interaction delays", async
   assert.deepEqual(clock.sleeps, [200, 300, 1_300]);
 });
 
+test("official gateway action lock is not duplicated by the runner", async () => {
+  const { runner, clock } = createFixtureRunner({
+    officialTeamOrderActionLockHandled: true,
+    uiTimings: TEAM_ORDER_UI_TIMINGS,
+    request: async (iface) => {
+      if (iface === TEAM_ORDER_IFACES.submitOrder) {
+        return response(activeOrder({
+          status: 3,
+          orderNum: 2,
+          bag: { 23_001: 0 },
+        }));
+      }
+      assert.equal(iface, TEAM_ORDER_IFACES.recvRwd);
+      return response(syncWithTeam({ status: 0 }));
+    },
+  });
+
+  const result = await runner.handle(activeOrder(), {
+    trigger: "official-action-lock",
+    config: fixtureRunnerConfig(),
+  });
+
+  assert.equal(result.finalReason, "server-ended");
+  assert.deepEqual(clock.sleeps, [200, 1_300]);
+});
+
 test("one-shot archive buffers challenge events and commits only after settlement", async () => {
   const archiveFixture = createRecordingOneShotArchive();
   const { runner, archive } = createFixtureRunner({

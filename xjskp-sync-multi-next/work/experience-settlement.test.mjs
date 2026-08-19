@@ -62,14 +62,6 @@ test("classifyExperienceInterface matches the current client settlement points",
   }
 
   for (const iface of [
-    "gs.orderTeam.takeOrder",
-    "gs.orderTeam.takeStoredOrder",
-    "gs.orderTeam.submitOrder",
-  ]) {
-    assert.equal(classifyExperienceInterface(iface).kind, "pending");
-  }
-
-  for (const iface of [
     "gs.usrLand.plant",
     "gs.usrLand.water",
     "gs.orderCustomer.genOrder",
@@ -82,8 +74,11 @@ test("classifyExperienceInterface matches the current client settlement points",
     "gs.cultivate.upgrade",
     "gs.waterwheel.recv",
     "gs.usr.lazySync",
+    "gs.orderTeam.takeOrder",
+    "gs.orderTeam.takeStoredOrder",
     "gs.orderTeam.refreshOrder",
     "gs.orderTeam.storeOrder",
+    "gs.orderTeam.submitOrder",
     "gs.actCyclicStory.enter",
   ]) {
     assert.equal(classifyExperienceInterface(iface).kind, "none");

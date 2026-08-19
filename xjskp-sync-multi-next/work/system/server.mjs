@@ -69,7 +69,7 @@ export function createSystemServer(options = {}) {
   const rootDir = options.rootDir || path.resolve(__dirname, "..", "..");
   const runtimeDir = options.runtimeDir || path.join(rootDir, "runtime");
   const publicDir = options.publicDir || path.join(__dirname, "public");
-  const listenHost = options.listenHost || "0.0.0.0";
+  const listenHost = options.listenHost || "::";
   const profileStore = options.profileStore || createProfileStore({
     accountsDir: path.join(runtimeDir, "accounts"),
   });
@@ -1485,13 +1485,15 @@ function invalidPathParameter(message) {
   return err;
 }
 
-function listenWithFallback(server, preferredPort, listenHost = "0.0.0.0") {
+function listenWithFallback(server, preferredPort, listenHost = "::") {
   return new Promise((resolve, reject) => {
     let candidate = Number(preferredPort);
     if (!Number.isInteger(candidate) || candidate < 0) candidate = DEFAULT_PORT;
     const maxPort = candidate + 30;
     const tryListen = () => {
       server.once("error", onError);
+      // 双栈监听（:: + ipv6Only=false）：同时接受 IPv4 与 IPv6 回环/局域网连接。
+      // 解决 cloudflared 把 localhost 解析为 ::1（IPv6）时连不上仅监听 0.0.0.0 的服务。
       server.listen(candidate, listenHost, () => {
         server.off("error", onError);
         resolve(server.address().port);

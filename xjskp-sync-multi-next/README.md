@@ -21,6 +21,16 @@
 - 每个账号的状态和日志仍分别写入 `runtime/status/<profileId>` 和 `runtime/logs/<profileId>`。
 - `run-auto-plant.cmd` 继续保持单账号兼容行为，不作为多账号入口。
 
+## 远程访问（Cloudflare / 反向代理）
+
+- 控制台默认监听 `0.0.0.0`，本机用 `http://127.0.0.1:端口/` 访问；局域网设备用 `http://<本机局域网IP>:端口/` 访问。
+- 通过 Cloudflare / nginx 等反向代理从外网访问时，需在控制台「远程访问」面板的 Host 白名单填入代理域名（如 `console.example.com`），保存后外网可完整操作（导入凭据、启停账号、修改设置）。
+- 也可用环境变量 `XJSKP_ALLOWED_HOSTS`（逗号分隔，如 `console.example.com`）注入白名单。
+- Cloudflare 源站无论配 IP 还是域名，都会发送 `X-Forwarded-Host`（浏览器域名），因此只要域名在白名单即可放行；白名单只配源站 IP、Origin 是域名且无 `X-Forwarded-Host` 时会被拒绝（安全兜底）。
+- 节点小宝等内网穿透（`100.x.x.x` CGN 段）的 Host 与 Origin 一致，白名单配 IP 或域名均可。
+- 白名单域名支持 https Origin（代理 TLS 终结）；未配置白名单时，仅本机/局域网私网段可访问，其余一律 403。
+- 安全提示：控制台无用户认证层，任何能访问到白名单域名/IP 的设备都能获取会话 token 并执行全部操作；请自行通过 Cloudflare Access / 防火墙限制访问范围。
+
 ## 命令启动
 
 ```powershell

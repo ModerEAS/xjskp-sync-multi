@@ -431,6 +431,7 @@ export function createTeamOrderRunner(deps = {}) {
     ),
     archiveCallTimeoutMs = ARCHIVE_CALL_TIMEOUT_MS,
     uiTimings = TEAM_ORDER_UI_TIMINGS,
+    officialTeamOrderActionLockHandled = false,
     signal = null,
     shouldStop,
     onStatus,
@@ -446,6 +447,7 @@ export function createTeamOrderRunner(deps = {}) {
   let oneShotArchiveSession = null;
   let provisionalArchiveSession = null;
   let paidRenewArchiveHandoff = null;
+  let officialActionLockHandled = officialTeamOrderActionLockHandled === true;
 
   function createChallengeSafety(identityKey = null) {
     return {
@@ -1002,10 +1004,14 @@ export function createTeamOrderRunner(deps = {}) {
       return stop;
     }
 
-    async function waitForNextAction(after = null) {
-      const waitMs = after?.effectiveStatus === 3
-        && after?.orderNum === config.maxOrderNum
-          ? uiTimings.maxCompleteMs
+    async function waitForNextAction(after = null, action = null) {
+      const isMaxCompletion = after?.effectiveStatus === 3
+        && after?.orderNum === config.maxOrderNum;
+      const waitMs = isMaxCompletion
+        ? uiTimings.maxCompleteMs
+        : officialActionLockHandled
+          && ["submit", "refresh"].includes(action)
+          ? 0
           : uiTimings.nextActionMs;
       return waitForUi(waitMs);
     }
@@ -2453,7 +2459,7 @@ export function createTeamOrderRunner(deps = {}) {
         }
         if (action === "submit") result.submittedCount += 1;
         if (action === "refresh") result.refreshedCount += 1;
-        const uiStop = await waitForNextAction(outcome.after);
+        const uiStop = await waitForNextAction(outcome.after, action);
         if (uiStop) {
           recordStop(uiStop, outcome.after);
           return finishWith(uiStop);
@@ -2576,6 +2582,9 @@ export function createTeamOrderRunner(deps = {}) {
       stopReason = reason;
       transportLane?.controller.abort(reason);
       settlementLane?.controller.abort(reason);
+    },
+    setOfficialTeamOrderActionLockHandled(value) {
+      officialActionLockHandled = value === true;
     },
     async flush() {
       await inFlight?.catch(() => {});

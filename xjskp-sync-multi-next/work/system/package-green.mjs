@@ -56,6 +56,7 @@ const WORK_FILES = [
   "pearl-state.mjs",
   "package-system.ps1",
   "query-official-game-version.mjs",
+  "rate-limit-guard.mjs",
   "reset-system-accounts.ps1",
   "run-auto-plant.ps1",
   "run-history.mjs",

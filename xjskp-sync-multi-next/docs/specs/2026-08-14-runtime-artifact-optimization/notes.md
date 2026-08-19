@@ -332,3 +332,126 @@ Task 6 已完成离线测量、临时文件 dry-run 和同类入口清单，但�
 - 定向回归 106/106 通过；串行全量 `npm test -- --test-concurrency=1 --test-reporter=dot` 退出码 0。
 - 正式现场实例 `804aefc1-f8ff-4c39-9f53-1abd75ad8ea1`、PID `23900`：两个已验证账号连续约 4 分钟均保持 `ready/running`，进度步骤和 `lastProgressAt` 持续变化；无退出、无 recovery、无运行数下降。
 - 最终代码批量启动响应约 17.3 秒，批量停止响应约 2.5 秒；停止后两个账号 desired state 均为 stopped，服务保持运行。17.3 秒是否满足“迅速”保留给用户最终判定，不自设阈值。
+
+## 14.9 2026-08-15 五账号现场采样补充
+
+- 当前实际运行态：`instanceId=b6113d38-ddf0-4e28-8539-a0a94110aff1`、PID `20136`、端口 `43722`；批量启动五账号后 `runningCount=3`。
+- 阻断证据：账号 `2088612249017721`、`2088802404219277` 均有凭据但 `serverIdx=null`，服务端 `bulkStartProfiles()` 在启动前按 `missing-account-server` 跳过；这不是性能卡顿，应按账号验证/凭据流程处理后再做五账号样本。
+- 性能证据：启动接口约 16.9 秒；约 100 秒内三个活动账号均 `ready/running`，`lastProgressAt` 持续更新；`/api/runtime` 热响应约 25～48 ms；RSS 约 337～370 MiB 波动，不能据短样本判定泄漏。
+- 产物证据：日志 512 个、约 1.85 GiB，状态文件 106 个、约 10.8 MiB；活动日志尾部无错误/失败/超时/会话失效，`cycleErrorCount=0`。日志历史体量是外围存储热点，但 R-03 日志行为不应在本轮擅自改写。
+- 临时文件证据：仍有 2 个 `.tmp`、253 B；一个为空，另一个为 2026-08-04 的 stopped desired-run 快照，而当前目标为 2026-08-15 running。两者均只列为人工复核候选，未删除。
+- 验证：`precheck`、`check`、Task 6、批量启动/区服缺失/状态兼容、并发准入和临时文件清理定向测试均通过。
+- 运行边界：未停止、重启或恢复服务/账号，未执行第 3、4 账号真实验证，未删除日志、状态或临时文件；第 1、2、5 账号保持运行。
+- 证据边界：当前仓库实际分支为 `master`，不是历史验收条目中写的隔离分支；根仓库和 `xjskp-sync-multi-next` 有既有脏/未跟踪状态，本轮未调整。五账号性能 Gate 继续保持 Pending。
+
+## 14.10 五账号完整运行样本与 I/O 结论
+
+- 时间线修正：上一条三账号采样后，状态显示账号 `2088612249017721`、`2088802404219277` 分别在约 16:57:50、16:58:14 完成验证，随后约 16:58:40、16:58:50 启动；本轮没有发出对应验证/启动请求，操作者未知，不做推断。
+- 五账号样本窗口 17:06:52～17:08:33（约 100 秒）：5/5 `ready/running`，`lastTaskExits={}`，5 个日志尾部都有 `cycleSummary`，`cycleErrorCount` 非零为 0，错误/异常/失败/超时/会话失效为 0。
+- `/api/runtime` 热响应约 39～97 ms；RSS 512～584 MiB、私有内存 571～625 MiB。相对三账号窗口的内存差异只能说明账号数增加后的当前占用，不能作为优化前后降幅。
+- 产物增长：status 约 +113 KiB、logs 约 +477 KiB，`.tmp` 2 个/253 B 不变。进程 I/O 计数器大部分为 0，出现一次约 426 MB/s 读和一次约 11.2 MB/s 读；由于没有同口径优化前基线，不能将其转换为收益百分比。
+- 效率判定：当前可确认“所有账号循环正常、没有现场卡顿/退出/恢复失败、固定临时文件没有继续膨胀”；不能确认“已达到预期效率提升”，因为启动完整五账号耗时、优化前五账号物理 I/O、优化前五账号 RSS/heap 和业务吞吐对照尚未取得。
+- 继续边界：五个账号保持运行；不停止/重启服务，不清理 1.85 GiB 历史日志和 2 个旧 `.tmp`，不修改游戏交互或业务循环逻辑。
+
+## 2026-08-15 言若组团触发专项与五账号延续监控
+
+- 只读监控窗口为 17:24:57～17:32:08，共 8 轮、约 7 分钟；五个账号始终为 `ready/running/running`，`runningCount=5`，`lastTaskExits={}`，循环步骤持续变化，采样到的 `cycleErrorCount=0`。
+- 言若 `2088412652822060` 的居民订单权威计数始终为 91，来源为 `home-popup`；`teamOrderTriggerDecisionReady=true`、`teamOrderReady=false`、`pauseSpecialOrders=false`，没有新增组团触发、`takeOrder`、提交或领奖事件，因此本窗口没有复现“到 100 未组团”。
+- 其余账号当前居民计数为：冯安雁 1421、肖寻菡 247；诸葛逸萱和叶赫那敏婷的 `order-status.json` 持续更新但计数来源为 `panel-missing`。这属于居民计数可观测性问题，当前没有证据表明对应循环停止。
+- 本窗口服务 RSS 约 517.6～578.1 MiB、私有内存约 550.0～613.7 MiB，呈波动；没有短窗口单调增长证据。没有据此宣称内存优化达标。
+- 历史可复核证据：2026-08-12、13、14 的言若日志在 99→100 过渡后均出现 `teamOrderExperienceReservationReleased(reason=team-order-completed)`；2026-08-11 曾出现 `experienceGuardActionSkip(iface=gs.orderTeam.takeOrder, reason=experience-guard-settlement-unresolved)`，这是当前最接近用户描述的已证实异常链路。
+- `realValidated=false` 在 `work/team-order-state.mjs` 的能力返回值中为固定字段，但当前 `order-state.mjs` 的 `teamOrderReady`/触发判定不读取该字段；目前只能记为状态字段缺陷线索，不能单独认定为本次未组团根因。
+- 本次未修改生产代码，未发送游戏业务请求，未停止/重启服务或账号，未清理日志、状态和临时文件。
+
+## 2026-08-15 I/O、内存与循环专项监控
+
+- 监控窗口约 17:49:55～17:53:41，共 8 轮；五个账号始终 `ready/running/running`，`runningCount=5`，`lastTaskExits={}`，进度时间持续更新。
+- Windows 进程计数器确认存在间歇性高读峰值：约 586、209、94、64 MiB/s，其他采样接近 0；5 秒独立复测中 4 秒接近 0、1 秒约 94 MiB/s 读。因此结论是“有高 I/O 读突发、不是持续满载”，不能用单点换算平均吞吐。
+- 五账号状态/日志实际增量每轮为数 KiB～百余 KiB，和 I/O 峰值不匹配；高读峰值更可能来自运行时读取活动，当前没有证据证明是状态文件固定重写。
+- 服务进程 RSS 约 515～575 MiB、私有内存约 566.5～626.7 MiB；整机内存约 31.4 GiB，收口时 RSS 593.9 MiB（1.85%）、私有内存 638.3 MiB（1.98%）。绝对占用需要持续优化，但当前未见单调增长或整机高内存压力证据。
+- 肖寻菡在第 69 周期出现一次明确业务错误：`flowerUpgradeError`，`code=301`、`iid=22028`，该周期 `cycleErrorCount=1`；第 70 周期恢复为 0，账号未退出，属于一次业务动作失败后循环继续。
+- 本次仍未停止/重启服务或账号，未清理文件，未修改业务代码。
+
+## 2026-08-15 延续监控补充
+
+- 18:03:01～18:05:43 共 6 轮，五账号持续 `ready/running/running`，`runningCount=5`，`lastTaskExits={}`。
+- I/O 本窗口仅第 2 轮出现约 267 MiB/s 读峰值，其余采样接近 0；继续确认是间歇性突发而非持续高负载。
+- RSS 约 524～563 MiB、私有内存约 578～617 MiB，未见单调增长。
+- 肖寻菡第 81 周期再次出现 `flowerUpgradeError(code=301,iid=22028)`，第 82 周期恢复 `cycleErrorCount=0`；该问题已从偶发记录升级为可重复的业务动作失败线索，仍未导致循环退出。
+- 言若居民计数仍为 91，未进入 99→100 组团触发条件。
+
+## 2026-08-15 第二轮 20 分钟持续监控与高 I/O 根因定位
+
+- 只读监控窗口为 `18:34:24～18:54:09`，40 个约 30 秒采样，实际耗时约 19.8 分钟；服务实例仍为 `b6113d38-ddf0-4e28-8539-a0a94110aff1`、PID `20136`、端口 `43722`。
+- 本轮 `runningCount=5` 全程保持；肖寻菡在上一窗口因会话失效退出后，于本轮开始前已重新出现在 `activeTasks`，本轮未再次退出。收口时五个账号均有持续变化的 `lastProgressStep`，未出现新的 `last-task-exits`。
+- 收口复核五个 `garden-status.json` 的 `cycleErrorCount` 均为 `0`，最近 `cycleSummary` 均为零错误；言若居民计数 `91/home-popup`，诸葛逸萱和叶赫那敏婷仍为 `panel-missing`，冯安雁 `1421/home-popup`，肖寻菡 `270/home-popup`。言若仍为 `teamOrderTriggerDecisionReady=true`、`teamOrderReady=false`、`pauseSpecialOrders=false`，本轮未进入 99→100，未复现未组团。
+
+### 资源与 I/O 结果
+
+| 指标 | 本轮结果 | 解释 |
+| --- | ---: | --- |
+| 进程 RSS | 525.0～632.5 MiB | 波动后回落，无单调增长 |
+| Private Memory | 570.7～677.0 MiB | 波动后回落，无短时泄漏证据 |
+| 进程 I/O 最大值 | 1,052.4 MiB/s | 读 1,049.5 MiB/s、写 3.7 MiB/s |
+| `>=50 MiB/s` 采样 | 27/40 | 高峰间歇出现，18:51～18:52 曾连续约 2 分钟接近 0 |
+| 高峰写入 | 0～3.7 MiB/s | 与读峰不对称，不支持“状态/日志重写是主因” |
+
+另一个独立 98.7 秒的 1 秒级只读采样记录 40 个高峰，最大 `1,241.7 MiB/s`（读 `1,239.6`、写 `5.6`）。峰值窗口内动作交错包含 `waterwheelStatusRefresh`、`customerOrderGenDuringWait`、`experienceGuardRefreshBeforeAction`、`experienceSettlementAudit`、`cycleRefreshStart`、`palaceOrderRefreshBeforeSubmit`、`loopHeartTick` 等，没有一个固定业务动作单独覆盖所有峰值。
+
+### 已确认的共同 I/O 根因
+
+- `waitWithOnlineHeartTick()` 在权威刷新/资产刷新/顾客刷新后调用 `statusWriter()`（`work/inspect-garden-dryrun.mjs:5150-5160`）；`writeStatusDocuments()` 每次调用 `loadFlowerNameMap()`（`work/inspect-garden-dryrun.mjs:8966,8995`）。
+- `loadFlowerNameMap()` 没有缓存，每次通过 `readActiveGameRelease()` 重新验证活动版本（`work/status-format.mjs:84-92`）。版本验证会进入代码和数据 bundle 的逐文件读取及 SHA-256 校验（`work/game-release-version.mjs:12-17,74-91`、`work/game-code-version.mjs:206-233`、`work/game-data-version.mjs:279-348`）。
+- 当前活动版本的 `game.js` 为 `9,820,763 B`，`g-data.a3da6.text` 为 `4,329,385 B`。因此多账号循环在相近时间进入状态/订单投影时，会重复读取并校验约 14 MB 级静态文件，叠加形成瞬时数百至上千 MiB/s 的读峰；业务 WebSocket 请求只是触发窗口，不是已证明的单一磁盘热点。
+- 离线只读复测连续调用 `loadFlowerNameMap()` 10 次耗时 `411.8 ms`，平均 `41.2 ms/次`；该值用于证明重复验证存在，不等同于正式 runtime 吞吐。
+
+### 诊断边界与后续优化入口
+
+- 已从“状态/日志固定重写”进一步收敛到“循环状态/订单投影触发的活动版本完整性校验读放大”；当前仍是证据定位，不在本轮直接改缓存或 bundle 验证策略。
+- 后续优化应优先评估进程级、不可变活动版本的验证结果缓存，并覆盖版本指针变化、文件替换、失败后重试和多账号并发一致性；不得改变游戏请求、业务决策、同步周期或系统日志链。
+- 本轮没有修改生产代码、没有发起游戏业务请求、没有停止/重启服务或账号、没有清理日志/状态/临时文件。
+
+## 2026-08-15 高 I/O 症结进一步收敛
+
+- 当前运行态即时复核仍为五账号 `runningCount=5`，五个 active-task 的 `desiredState/recoveryStatus` 均为 `running`，`lastTaskExits={}`；本次继续分析未控制账号、未重启服务。
+- 优化边界存在错位：`writeStatusDocuments()` 在 `work/inspect-garden-dryrun.mjs:8995` 先调用 `loadFlowerNameMap()`，完成状态投影、HTML/Markdown/JSON 组装后，至 `:10277` 才计算 fingerprint 并进入 `writeStatusArtifacts()`。因此指纹相同可以阻止替换/写入，但不能阻止前面的版本读取、SHA-256 和投影计算。
+- `loadFlowerNameMap()`（`work/status-format.mjs:84-92`）无缓存；无显式路径时调用 `readActiveGameRelease()`。该函数先经 `readActiveGameReleasePointerSnapshot()` 验证一次 release，再在 `:17` 重新 `resolveRelease()` 一次。每次 `resolveRelease()` 又触发代码 bundle 和数据 bundle 校验。
+- 按当前活动文件尺寸作源码级下界估算：每次 `loadFlowerNameMap()` 至少会让 `game.js` 被读取/哈希约 4 次（约 `4 × 9,820,763 B`），`g-data.a3da6.text` 被读取/哈希约 2 次（约 `2 × 4,329,385 B`），合计约 `47,941,822 B`（约 48 MB 十进制）文件读取，尚未计入 manifest、报告、modules 和名称文件。这是源码与文件尺寸推导的读放大估算，不是 ETW 文件级计数。
+- `work/inspect-garden-dryrun.mjs` 当前有 12 个 `loadFlowerNameMap()` 调用点，分布在订单解析、订单规划、顾客订单刷新、宫廷订单、摘要和状态文档等路径；不代表每个周期必然执行 12 次，但说明该函数不是只服务于最终文档写入。
+- 因而问题症结可分为三层：主因是不可变活动 release 校验结果未缓存；放大因子是 `readActiveGameRelease()` 的双重 `resolveRelease()` 及五个 worker 共享同一 Node 进程；误判点是把 fingerprint/原子写入优化当成了整个状态投影链的 I/O 优化。当前高峰写入仅约 0～3.7 MiB/s，而读峰超过 1 GiB/s，与该结论一致。
+- 暂不能从进程级计数器进一步证明某一个账号或某一个文件的精确占比，因为五个 worker 共用 PID `20136`；仍需文件级 I/O 追踪或加受控只读计数器后，才能量化各调用点贡献。
+
+### 即时运行态的独立业务异常
+
+- 2026-08-15 19:04 即时复核：五账号仍为 `runningCount=5`，`lastTaskExits={}`，五个状态产物持续更新，五个 `summary.cycleErrorCount=0`。
+- 但诸葛逸萱 `2088802400753333` 的 `moduleHealth` 为 `degraded/unhealthyCount=1`，唯一异常模块是 `flowerUpgrade`；状态记录两条历史服务端 `301` 拒绝，均为 `iid=22021`，发生于本地约 18:13 和 18:18。后续周期仍能完成，日志在周期 188 记录过 `failedCount=0` 的升级结果。
+- `work/automation-module-health.mjs:29-36` 的成功处理按 fingerprint 只删除对应失败项，旧 fingerprint 仍会保留在 `activeFailures`；因此这是“子模块失败状态持久化/可观测性”独立线索，不应与平台循环停止或高 I/O 根因混为一谈。
+
+## 2026-08-15 Task 6-A 实施备注
+
+- 实施范围严格限定在外围读取和状态投影：`game-release-version.mjs` 的活动 release 验证缓存、`status-format.mjs` 的花名映射缓存、`inspect-garden-dryrun.mjs` 的循环内上下文复用。
+- 缓存安全边界：只缓存成功结果；活动指针变化、release 必要文件 metadata 变化、激活/恢复或异常都会清除/绕过缓存并重新验证；不缓存完整 `game.js` 内容，不跨 Worker 假设共享 JS 状态。
+- `flowerNames` 是内部投影依赖，不属于业务动作结果。实施中发现将其随 `extra` 展开会把整张名称表写入 `cycleSummary`，已在 `printSummary()` 中显式剥离；这项修正同时避免内存和日志体积被误放大。
+- 失败优先/定向验证结果：`game-release-version.test.mjs`、`status-format.test.mjs`、`status-doc-write.test.mjs` 合计 18/18；关键 `inspect-garden-cycle.test.mjs` 定向 5/5；三个修改源文件 `node --check` 通过。
+- 当前 live PID `20136` 未重启，不能把本次代码结果表述为已发生的正式 I/O 降幅。后续必须受控重启后，以同一五账号集合做前后对照；预期目标仍为 bundle 校验读放大下降 90%～99%、进程总读 I/O 同口径下降至少 80%，但目标尚未验收。
+
+## 2026-08-15 Task 6-A 优化后现场证据
+
+- 旧 PID 20136 已停止；使用可见终端启动新 PID 21988，服务根目录仍为目标 checkout。原五账号均成功进入 ready，说明本次不是只验证了空服务。
+- 20 分钟进程级采样：读速率最大 516.87 MiB/s、平均 39.82 MiB/s、6/40 个点达到 50 MiB/s；写速率最大 3.37 MiB/s、平均 0.19 MiB/s。旧 20 分钟记录的峰值为 1,052.4 MiB/s、27/40 个高读点，说明优化方向有效，但旧数据无法计算总 ReadBytes，因此不能关闭 80% Gate。
+- 采样中两个账号出现 session-expired：2088802404219277 后续恢复，2088612249017721 最终 desired stopped/recovery blocked。用户确认此类退出正常；不能把它们当作优化回归，但应从五账号全程可比性中剔除。
+- 新日志共 136 个 cycleSummary，全部 cycleErrorCount=0；仍有少量 gs.usr.lazySync/gs.usrLand.refresh timeout 和会话失效日志，当前没有证据表明它们造成持续循环停顿。
+- 高读峰时序仍与 waterwheelStatusRefresh、fmlLandStatusRefresh、experienceSettlementAudit、loopHeartTick 等动作交错。由于所有 Worker 共用进程级计数器，不能认定某一个动作是唯一原因；下一步应加入低频文件/线程级计数或使用系统级 ETW/Procmon 对照。
+
+## 2026-08-15 状态上下文缓存实施备注
+
+- 先前提出的“缓存上一轮状态”被收窄为状态展示上下文缓存，避免把上一轮完整状态误用于业务决策。
+- 缓存键为规范化的 `garden-status.json` 路径，值只包含历史展示所需字段，并设置 5 分钟 TTL；不保存当前服务器同步对象，不跨账号路径复用。
+- `writeStatusDocuments()` 仍以本轮 `syncValue` 构建土地、库存、订单、资源和动作相关状态；缓存只参与历史水滴流水、周期错误、模块健康和调度器展示回填。
+- 离线回归覆盖磁盘状态 JSON 损坏后刷新，证明缓存不会阻塞新同步数据输出；本轮未进行真实账号重启或业务请求验证。
+
+## 2026-08-15 22:00 现场采样补充
+
+- 只读窗口显示进程级 `IO Read Bytes/sec` 可出现百 MB/s 峰值，而 `PhysicalDisk(_Total)\\Disk Read Bytes/sec` 基本为 0；两者必须分开记录，不能用进程 I/O 直接代表磁盘占用。
+- 当前状态工件大小：四账号 `garden-status.json` 约 0.36～1.56 MB，HTML/Markdown 与 `order-status.json` 叠加后约 4 MB。`writeStatusArtifacts()` 在指纹变化时仍先完整读取目标文件比较，再进行临时文件写入和替换，属于可确认的外围读放大点。
+- 高读峰与 `waterwheelStatusRefresh`、`gs.usr.lazySync`、`orderStatusDocumentUpdated`、`cycleSummary` 时序交错；共享服务 PID 使账号/线程级精确归因仍未知。当前不修改游戏交互逻辑，下一步如需优化应优先设计“已确认指纹直接跳过目标读取”的安全边界，并用失败优先测试验证外部文件变化、进程重启和多账号并发。

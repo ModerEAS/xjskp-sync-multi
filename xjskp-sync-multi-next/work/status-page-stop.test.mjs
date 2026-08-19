@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 
-import { finalizeUserStopped, writeStatusDocuments } from "./inspect-garden-dryrun.mjs";
+import {
+  clearStatusDocumentContextCache,
+  finalizeUserStopped,
+  writeStatusDocuments,
+} from "./inspect-garden-dryrun.mjs";
 
 test("stopped status HTML does not keep refresh, countdown, or timer subscriptions", async (t) => {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "xjskp-status-page-stop-"));
@@ -114,6 +118,82 @@ test("running status HTML uses compact lifecycle status for its page-local subsc
   assert.match(html, /clearInterval\(countdownTimer\)/);
   assert.match(html, /clearInterval\(lifecycleTimer\)/);
   assert.match(html, /document\.querySelector\('meta\[http-equiv="refresh"\]'\)\?\.remove\(\)/);
+});
+
+test("loop refresh uses only cached display context while current sync remains authoritative", async (t) => {
+  const statusDir = await mkdtemp(path.join(os.tmpdir(), "xjskp-status-context-cache-"));
+  const oldEnv = { ...process.env };
+  const paths = {
+    html: path.join(statusDir, "garden-status.html"),
+    json: path.join(statusDir, "garden-status.json"),
+    md: path.join(statusDir, "garden-status.md"),
+  };
+  Object.assign(process.env, {
+    STATUS_DOC_DIR: statusDir,
+    STATUS_HTML_PATH: paths.html,
+    STATUS_JSON_PATH: paths.json,
+    STATUS_MD_PATH: paths.md,
+    PROFILE_ID: "status-context-cache-test",
+    AUTO_HANDLE_MATERIAL_SHOP: "0",
+    AUTO_HANDLE_FML_LAND: "0",
+    AUTO_HANDLE_FREE_WATER: "0",
+    AUTO_HANDLE_WATERWHEEL: "0",
+    AUTO_SUBMIT_PALACE_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_RECEIVE_CYCLIC_NOTE: "0",
+  });
+  t.after(async () => {
+    clearStatusDocumentContextCache(paths.json);
+    process.env = oldEnv;
+    await rm(statusDir, { recursive: true, force: true });
+  });
+
+  const sync = (waterDrop) => ({
+    $usrTot: {
+      data: {
+        lvl: 40,
+        lvlExp: 1_000_000,
+        nextExp: 10_000_000,
+        bag: { 7: waterDrop, 23001: 0 },
+      },
+    },
+    cultivateTot: {
+      cultivateMap: {
+        23001: { flowerId: 23001, lvl: 2, cTime: "2026-06-16T00:00:00.000Z" },
+      },
+    },
+    usrLandTot: { usrLand: { landMap: {} } },
+  });
+  const actionFlow = {
+    mode: "cycle-action",
+    flowText: "ACTION FLOW 84 to 40",
+  };
+
+  writeStatusDocuments(sync(84), {
+    step: "cycleAction",
+    summary: {
+      waterDropFlow: actionFlow,
+      lastActionWaterDropFlow: actionFlow,
+    },
+    log: false,
+  });
+  await writeFile(paths.json, "not-json", "utf8");
+
+  writeStatusDocuments(sync(2), {
+    step: "loopStatusRefresh",
+    statusMode: "loop-refresh",
+    cycle: 2,
+    log: false,
+  });
+
+  const status = JSON.parse(await readFile(paths.json, "utf8"));
+  assert.equal(status.summary.waterDropText, "2/65");
+  assert.equal(status.lastActionWaterDropFlow.flowText, actionFlow.flowText);
+  assert.equal(status.resources.waterDropFlow.mode, "loop-refresh-snapshot");
 });
 
 test("opened running status page clears both timers after compact status reports stop", async (t) => {

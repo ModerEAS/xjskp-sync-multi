@@ -306,7 +306,7 @@ function createOrdinaryCard(document, layoutClass) {
   const control = createElement(document, "label", ["queue-switch"]);
   setAttributeIfChanged(control, "for", "ordinaryAutoSubmitToggle");
   const input = createControl(document, "input", "ordinaryAutoSubmitToggle", { type: "checkbox" });
-  const label = createTextLeaf(document, "span", "等级提升自动提交普通居民订单");
+  const label = createTextLeaf(document, "span", "自动提交普通居民订单");
   const enabledText = createTextLeaf(document, "b", "", "ordinary-enabled");
   control.append(input, label, enabledText);
   const metrics = createMetrics(document, [
@@ -399,7 +399,9 @@ function patchExperienceGuardCard(record, view, document, options) {
   setAttributeIfChanged(record.rearmButton, "aria-busy", view.rearmPending ? "true" : "false");
   setTextIfChanged(
     record.rearmButton,
-    view.rearmPending ? "等待权威确认" : "重新布防当前等级",
+    view.settlementUncertain
+      ? "待核对未决请求"
+      : view.rearmPending ? "等待权威确认" : "重新布防当前等级",
   );
   setTextIfChanged(record.rearmStatus, view.rearmStatus || "");
   setTextIfChanged(record.rule, view.rule || "");

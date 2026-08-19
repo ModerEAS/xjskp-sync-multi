@@ -28,6 +28,35 @@ test("one release pointer resolves a complete code and data pair", async (t) => 
   assert.equal(active.code.appVersion, active.data.sourceCodeVersion);
 });
 
+test("caches one active release and invalidates it when bundle content changes", async (t) => {
+  const fixture = await createFixture(t);
+  const code = await makeCodeBundle(fixture, "401.0.1", "cached-code");
+  const data = await makeDataBundle(fixture, "abc12", "401.0.1");
+  await writeActiveGameReleasePointer({
+    rootDir: fixture.rootDir,
+    codeBundleId: code.bundleId,
+    dataVersion: data.dataVersion,
+  });
+
+  const first = readActiveGameRelease({ rootDir: fixture.rootDir });
+  const second = readActiveGameRelease({ rootDir: fixture.rootDir });
+  assert.ok(first);
+  assert.strictEqual(second, first);
+
+  const gameJs = first.code.gameJsPath;
+  const original = await fsp.readFile(gameJs);
+  await fsp.writeFile(gameJs, Buffer.concat([original, Buffer.from("\nchanged")]));
+  try {
+    assert.equal(readActiveGameRelease({ rootDir: fixture.rootDir }), null);
+  } finally {
+    await fsp.writeFile(gameJs, original);
+  }
+
+  const recovered = readActiveGameRelease({ rootDir: fixture.rootDir });
+  assert.ok(recovered);
+  assert.notStrictEqual(recovered, first);
+});
+
 test("release pointer rejects mixed sources and preserves old release on rename failure", async (t) => {
   const fixture = await createFixture(t);
   const oldCode = await makeCodeBundle(fixture, "391.0.25", "old-code");

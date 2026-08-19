@@ -388,6 +388,26 @@ test("profile settings persist boolean cyclic story auto submit switch", () => {
   );
 });
 
+test("ordinary resident switch keeps canonical precedence while exposing one total-switch value", () => {
+  assert.equal(
+    normalizeProfileSettings({ autoSubmitOrdinaryResidentOrders: true })
+      .autoSubmitOrdinaryResidentOrdersForLevelUp,
+    true,
+  );
+  assert.equal(
+    normalizeProfileSettings({
+      autoSubmitOrdinaryResidentOrdersForLevelUp: false,
+      autoSubmitOrdinaryResidentOrders: true,
+    }).autoSubmitOrdinaryResidentOrdersForLevelUp,
+    false,
+  );
+  assert.equal(
+    mergeProfileSettings({}, { autoSubmitOrdinaryResidentOrders: true })
+      .autoSubmitOrdinaryResidentOrders,
+    true,
+  );
+});
+
 test("profile settings persist boolean cyclic story highest experience switch", () => {
   const key = "cyclicStoryOnlyHighestExperienceOrder";
   assert.equal(

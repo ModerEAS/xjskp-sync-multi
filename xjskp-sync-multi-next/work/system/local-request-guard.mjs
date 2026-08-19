@@ -10,17 +10,35 @@ export function createLocalRequestGuard(options = {}) {
 
   function assertLocalHost(req, port) {
     const host = String(req.headers.host || "").toLowerCase();
-    if (!isAllowedHost(host, port, allowedHosts)) {
+    // 反向代理（Cloudflare/nginx）场景：源站 Host 可能是私网/CGN IP，
+    // X-Forwarded-Host 携带原始域名。若转发域名命中白名单则放行。
+    const forwardedHost = String(req.headers["x-forwarded-host"] || "").toLowerCase();
+    const hostAllowed = isAllowedHost(host, port, allowedHosts);
+    const forwardedAllowed = forwardedHost
+      && isWhitelistedHost(forwardedHost, allowedHosts);
+    if (!hostAllowed && !forwardedAllowed) {
       throw httpError(403, "LOCAL_REQUEST_FORBIDDEN", "Only the local console origin is allowed");
     }
-    return host;
+    return { host, whitelisted: isWhitelistedHost(host, allowedHosts) || Boolean(forwardedAllowed) };
   }
 
+  // 判断 host 是否命中白名单（区别于私网段校验）。白名单命中时允许
+  // 反向代理/Cloudflare 场景的 https Origin 与域名 Host。
   function assertMutation(req, port) {
-    const host = assertLocalHost(req, port);
+    const { host, whitelisted } = assertLocalHost(req, port);
     const origin = String(req.headers.origin || "");
-    if (origin && origin !== `http://${host}`) {
-      throw httpError(403, "LOCAL_REQUEST_FORBIDDEN", "Cross-site requests are not allowed");
+    if (origin) {
+      const originHostname = originHostnameOf(origin);
+      const effectiveHostname = hostnameOf(host);
+      const forwardedHostname = hostnameOf(String(req.headers["x-forwarded-host"] || ""));
+      const hostnameMatched = originHostname === effectiveHostname
+        || (forwardedHostname && originHostname === forwardedHostname);
+      const originAllowed = whitelisted
+        ? hostnameMatched
+        : origin === `http://${host}`;
+      if (!originAllowed) {
+        throw httpError(403, "LOCAL_REQUEST_FORBIDDEN", "Cross-site requests are not allowed");
+      }
     }
     const fetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
     if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
@@ -85,6 +103,31 @@ function splitHostName(host) {
     return { name: host.slice(0, colon), port: Number(host.slice(colon + 1)) };
   }
   return { name: host, port: null };
+}
+
+// 提取 host（可能含端口）的 hostname 部分，统一小写。
+function hostnameOf(host) {
+  return splitHostName(String(host || "").toLowerCase()).name;
+}
+
+// 从 Origin（如 https://console.example.com）提取 hostname。
+function originHostnameOf(origin) {
+  const text = String(origin || "");
+  try {
+    return new URL(text).hostname.toLowerCase();
+  } catch {
+    // 非 URL 形式 Origin 无法解析，按不匹配处理（保守拒绝）。
+    return "";
+  }
+}
+
+// 判断 host 是否命中白名单条目（不区分端口匹配）。
+function isWhitelistedHost(host, allowedHosts = []) {
+  const parsed = splitHostName(String(host || "").toLowerCase());
+  return allowedHosts.some((entry) => (
+    parsed.name === entry.name
+    && (entry.port === null || parsed.port === entry.port)
+  ));
 }
 
 function isAllowedHost(host, port, allowedHosts = []) {

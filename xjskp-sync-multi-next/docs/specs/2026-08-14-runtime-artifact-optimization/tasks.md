@@ -264,3 +264,36 @@ Task 5 已完成。下一步严格进入 Task 6：只做内存、临时文件和
 ### 当前结论
 
 Task 6 的离线测量、临时文件 dry-run、同类入口清单、默认不限账号改造、并行批量启动和现场采样已完成；稳态无卡顿与停止响应已有证据，但启动响应“迅速”仍由用户依据 17.3 秒样本确认，因此保持 `Task 6 Partial / Performance Gate Pending`。
+
+## Task 6-A：活动版本校验读放大优化（代码实施完成，现场性能待验收）
+
+### 目标
+
+在不改变游戏交互、业务决策、同步周期和系统日志的前提下，消除状态/订单投影反复触发的活动 release 完整性校验读放大。
+
+### 根因
+
+`loadFlowerNameMap()` 每次无缓存加载；`readActiveGameRelease()` 对同一活动指针重复执行 release 校验；单次调用源码推导约读取 48 MB 级别的 `game.js`/`g-data` 文件。五个 Worker 的多个投影路径叠加后，形成进程级高读峰。
+
+### 实施步骤
+
+1. 在 `work/game-release-version.mjs` 增加按活动指针的成功验证缓存，并消除 `readActiveGameRelease()` 的双重 `resolveRelease()`。
+2. 加入指针变化、必要文件轻量 metadata 变化、激活/恢复和校验失败后的失效/重试语义。
+3. 在 `work/status-format.mjs` 增加 `flowerNames` 解析缓存。
+4. 在 `work/inspect-garden-dryrun.mjs` 复用循环上下文中的名称映射，减少热路径 loader 调用。
+5. 增加 cache hit/miss 和 validation failure 的低频只读统计或等价测试计数，不输出逐调用高频日志。
+
+### 回归与验收
+
+- 扩展 `work/game-release-version.test.mjs`：重复调用、指针变化、文件变化、校验失败后重试、自定义 `fsModule` 隔离。
+- 扩展 `work/status-format.test.mjs`：名称映射缓存、缺失/解析失败不缓存、缓存失效。
+- 扩展 `work/status-doc-write.test.mjs` 和 `work/inspect-garden-cycle.test.mjs`：状态内容、业务结果和写入语义不变。
+- 离线回归通过后，使用同一五账号集合进行 20 分钟前后对照，记录 `ReadBytes`、`ReadOperationCount`、RSS、Private Memory、`lastTaskExits`、`cycleErrorCount` 和循环进度。
+- 建议目标：bundle 校验读放大下降 90%～99%，进程总读 I/O 同口径下降至少 80%；未取得对照数据前保持 `Performance Gate Pending`。
+
+### 当前状态
+
+- 代码实施已完成：release 验证缓存、花名映射缓存、循环上下文复用和摘要名称表剥离均已落地。
+- 离线失败优先回归已完成：release/status/writer 18/18，循环关键行为 5/5，3 个修改源文件语法检查通过。
+- 当前服务 PID `20136` 和五个账号未重启，新代码尚未作用于现有运行实例；正式五账号 I/O、内存和效率对照仍待受控现场验收。
+- `cache hit/miss` 未增加高频日志；以缓存身份、文件 metadata 失效测试和同口径现场计数作为验证依据。

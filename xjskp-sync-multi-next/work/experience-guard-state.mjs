@@ -4,6 +4,9 @@ import path from "node:path";
 
 const EXPERIENCE_GUARD_STATE_VERSION = 1;
 const EXPERIENCE_GUARD_REARM_VERSION = 1;
+// 结算意图残留文件超过该时长即视为已失效（请求被外部中断/进程崩溃导致
+// completeProtectedAction 从未执行）。重启后自动清理，避免收益动作永久锁死。
+const DEFAULT_STALE_SETTLEMENT_MS = 5 * 60 * 1_000;
 
 function finiteNumber(value, fallback = null) {
   const number = Number(value);
@@ -216,6 +219,7 @@ export function createPersistentExperienceLevelGuard({
   requireIdentity = false,
   nowFn = Date.now,
   fileSystem = fs,
+  staleSettlementMs = DEFAULT_STALE_SETTLEMENT_MS,
 } = {}) {
   const profileId = normalizeProfileId(rawProfileId);
   const resolvedStatePath = statePath ? path.resolve(String(statePath)) : null;
@@ -237,6 +241,33 @@ export function createPersistentExperienceLevelGuard({
   const readDisk = () => {
     if (writeFailure) return state;
     if (!resolvedStatePath) return state;
+    // 结算意图残留清理（每次读盘都执行）：
+    // - 正常请求从 beginProtectedAction 到 completeProtectedAction 只有几秒，
+    //   任何有效意图都远小于 staleSettlementMs；
+    // - 残留超过阈值说明请求被外部中断（用户停止/会话过期/进程崩溃）打断，
+    //   completeProtectedAction 从未执行。此时视为失效意图，自动清理，
+    //   避免该账号的收益动作被永久锁死（旧行为需要手动 rearm 才能恢复）。
+    // - !ownedSettlementRequestId 保证不会清掉当前实例仍在进行中的请求意图。
+    // 同实例内 markProtectedActionUncertain 之后未过期的 unresolved 由既有的
+    // rearm 恢复链处理，不在此清理（避免覆盖内存状态机）。
+    if (
+      settlementPendingPath
+      && fileSystem.existsSync(settlementPendingPath)
+      && !ownedSettlementRequestId
+      && isStaleSettlementPending(settlementPendingPath)
+    ) {
+      try {
+        fileSystem.rmSync(settlementPendingPath, { force: true });
+      } catch (error) {
+        state = invalidState(
+          profileId,
+          `experience-guard-settlement-intent-clear-failed:${error?.code || error?.message || "unknown"}`,
+          nowFn,
+          state,
+        );
+        return state;
+      }
+    }
     let text;
     try {
       text = fileSystem.readFileSync(resolvedStatePath, "utf8");
@@ -272,6 +303,8 @@ export function createPersistentExperienceLevelGuard({
       && fileSystem.existsSync(settlementPendingPath)
       && !ownedSettlementRequestId
     ) {
+      // 同实例内未过期残留：保持既有 fail-closed 语义（unresolved），
+      // 由 rearm 恢复链或下一次权威同步处理。
       state = invalidState(
         profileId,
         "experience-guard-settlement-unresolved",
@@ -280,6 +313,21 @@ export function createPersistentExperienceLevelGuard({
       );
     }
     return state;
+  };
+
+  // 判断结算意图残留是否已失效：读取 startedAt，距今超过 staleSettlementMs 即失效。
+  const isStaleSettlementPending = (pendingPath) => {
+    try {
+      const raw = fileSystem.readFileSync(pendingPath, "utf8");
+      const parsed = JSON.parse(raw);
+      const startedAtMs = Date.parse(String(parsed?.startedAt || ""));
+      if (!Number.isFinite(startedAtMs)) return true;
+      const ageMs = Number(nowFn()) - startedAtMs;
+      return ageMs > staleSettlementMs;
+    } catch {
+      // 残留文件无法解析（损坏）时按失效处理，避免永久锁死。
+      return true;
+    }
   };
 
   const writeState = (next) => {

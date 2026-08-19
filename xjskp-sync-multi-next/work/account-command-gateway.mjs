@@ -1,4 +1,30 @@
+import {
+  createRateLimitGuard,
+  isRequestRateLimitedError,
+} from "./rate-limit-guard.mjs";
+
 const ACCOUNT_COMMAND_GATEWAY = Symbol("xjskp.account-command-gateway");
+const DEFAULT_TEAM_ORDER_ACTION_LOCK_MS = 300;
+const TEAM_ORDER_ACTION_LOCK_IFACES = new Set([
+  "gs.orderTeam.submitOrder",
+  "gs.orderTeam.refreshOrder",
+]);
+// Once the team-order flow has started, experience prediction must never
+// interrupt its protocol. The trigger decision is made before admission;
+// these requests must be allowed to finish, including reward collection.
+const UNINTERRUPTIBLE_TEAM_ORDER_IFACES = new Set([
+  "gs.orderTeam.takeOrder",
+  "gs.orderTeam.takeStoredOrder",
+  "gs.orderTeam.submitOrder",
+  "gs.orderTeam.refreshOrder",
+  "gs.orderTeam.recvRwd",
+  "gs.orderTeam.storeOrder",
+]);
+
+function defaultTeamOrderActionSleep(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
 function assertTransport(transport) {
   if (!transport || typeof transport.request !== "function") {
     throw new TypeError("AccountCommandGateway requires a request-capable transport");
@@ -22,6 +48,12 @@ export function createAccountCommandGateway({
   contextRef = {},
   createExperienceClient,
   runAtRequestBoundary,
+  rateLimitGuard: outerRateLimitGuard = null,
+  rateLimitWindowMs,
+  rateLimitMaxRequestsPerWindow,
+  rateLimitMinBackoffMs,
+  rateLimitMaxBackoffMs,
+  onRateLimited,
 } = {}) {
   assertTransport(initialTransport);
   assertFactory(createExperienceClient, "createExperienceClient");
@@ -38,6 +70,17 @@ export function createAccountCommandGateway({
   let requestQueue = Promise.resolve();
   let sessionGeneration = 1;
 
+  const rateLimitGuard = outerRateLimitGuard
+    || createRateLimitGuard({
+      windowMs: rateLimitWindowMs,
+      maxRequestsPerWindow: rateLimitMaxRequestsPerWindow,
+      minBackoffMs: rateLimitMinBackoffMs,
+      maxBackoffMs: rateLimitMaxBackoffMs,
+    });
+  const notifyRateLimited = typeof onRateLimited === "function"
+    ? onRateLimited
+    : null;
+
   const privateTransport = Object.freeze({
     async request(iface, args, requestToken = token, requestContext = {}) {
       return transport.request(iface, args, requestToken, requestContext);
@@ -51,6 +94,14 @@ export function createAccountCommandGateway({
     initialToken,
     syncRef,
     contextRef,
+    {
+      rateLimitGuard,
+      onRateLimited,
+      rateLimitWindowMs,
+      rateLimitMaxRequestsPerWindow,
+      rateLimitMinBackoffMs,
+      rateLimitMaxBackoffMs,
+    },
   );
   if (!experienceClient || typeof experienceClient.request !== "function") {
     throw new TypeError("createExperienceClient must return a request-capable client");
@@ -80,14 +131,32 @@ export function createAccountCommandGateway({
           iface,
           sessionGeneration,
         };
+        await rateLimitGuard.acquire(iface);
         return runAtRequestBoundary(
           boundaryContext,
-          () => experienceClient.request(
-            iface,
-            args,
-            requestToken ?? token,
-            requestContext,
-          ),
+          async () => {
+            try {
+              const result = await experienceClient.request(
+                iface,
+                args,
+                requestToken ?? token,
+                requestContext,
+              );
+              rateLimitGuard.observeSuccess(iface);
+              return result;
+            } catch (requestError) {
+              if (isRequestRateLimitedError(requestError)) {
+                const backoffMs = rateLimitGuard.recordRateLimited(iface);
+                notifyRateLimited?.({
+                  iface,
+                  backoffMs,
+                  message: requestError?.message || String(requestError),
+                  error: requestError,
+                });
+              }
+              throw requestError;
+            }
+          },
           () => transport.close?.(),
         );
       });
@@ -108,6 +177,10 @@ export function createAccountCommandGateway({
 
     getSyncValue() {
       return syncRef.current;
+    },
+
+    getRateLimitState() {
+      return rateLimitGuard.snapshot();
     },
 
     getSessionGeneration() {
@@ -176,6 +249,24 @@ export function createExperienceCommandClient(
   } = dependencies;
   const experienceConfig = options.experienceConfig || loadExperienceSettlementConfig();
   const experienceLevelGuard = options.experienceLevelGuard || null;
+  const rateLimitGuard = options.rateLimitGuard || createRateLimitGuard({});
+  const onRateLimited = typeof options.onRateLimited === "function"
+    ? options.onRateLimited
+    : null;
+  const teamOrderActionLockMs = Number.isFinite(
+    Number(options.teamOrderActionLockMs),
+  )
+    ? Math.max(0, Number(options.teamOrderActionLockMs))
+    : DEFAULT_TEAM_ORDER_ACTION_LOCK_MS;
+  const teamOrderActionSleep = typeof options.teamOrderActionSleep === "function"
+    ? options.teamOrderActionSleep
+    : defaultTeamOrderActionSleep;
+  const waitForTeamOrderActionLock = (iface) => {
+    if (!TEAM_ORDER_ACTION_LOCK_IFACES.has(iface)) return Promise.resolve();
+    return Promise.resolve().then(() => (
+      teamOrderActionSleep(teamOrderActionLockMs)
+    ));
+  };
   const readThresholdPercent = () => {
     const configured = typeof options.getExperienceGuardThresholdPercent === "function"
       ? options.getExperienceGuardThresholdPercent()
@@ -253,6 +344,8 @@ export function createExperienceCommandClient(
     const blockedReason = mustWaitForBaseline
       ? "experience-level-ceiling-unarmed"
       : decision.reason;
+    const settlementUncertain = state.invalid === true
+      && decision.reason === "experience-guard-settlement-unresolved";
     const experienceGuard = {
       ...summarizeExperienceGuard(syncRef.current, {
         stopped: true,
@@ -269,6 +362,8 @@ export function createExperienceCommandClient(
       settlementKind: classification.kind,
       reasonText: mustWaitForBaseline
         ? `经验等级保护尚未取得权威等级基线，已跳过 ${iface}；无经验动作继续`
+        : settlementUncertain
+        ? `收益请求未确认（网络中断或任务停止），已暂缓 ${iface}；未判定为经验保护线命中`
         : state.invalid
         ? `经验等级保护状态不可用（${decision.reason}），已跳过 ${iface}；无经验动作继续`
         : `经验等级上限已越过：布防等级 ${state.armedLevel ?? "未知"}，上限等级 ${state.ceilingLevel ?? "未知"}，当前权威等级 ${state.lastAuthoritativeLevel ?? "未知"}；请在控制台明确重新布防后恢复收益动作`,
@@ -471,7 +566,8 @@ export function createExperienceCommandClient(
     const persistentIntentRequired = Boolean(
       experienceLevelGuard
       && classification.kind !== "none"
-      && readThresholdPercent() > 0,
+      && readThresholdPercent() > 0
+      && !UNINTERRUPTIBLE_TEAM_ORDER_IFACES.has(iface),
     );
     let persistentIntentStarted = false;
     try {
@@ -493,12 +589,13 @@ export function createExperienceCommandClient(
         requestId,
         eligibleRearmRequestId,
       );
+      let postActionVerification = Promise.resolve();
       if (
         persistentIntentStarted
         && merged?.evidence?.responseLevel == null
       ) {
         const verificationRequestId = nextRequestId();
-        const verification = await refreshExperienceGuardSync(
+        postActionVerification = refreshExperienceGuardSync(
           ws,
           token,
           syncRef.current,
@@ -510,16 +607,23 @@ export function createExperienceCommandClient(
             returnEvidence: true,
             thresholdPercent: readThresholdPercent(),
           },
-        );
-        syncRef.current = verification.syncValue;
-        observePersistentAuthority(
-          verification.evidence.responseLevel != null
-            ? "post-action-authority-verification"
-            : "post-action-authority-no-change-confirmed",
-          verification.evidence,
-          verificationRequestId,
-        );
+        ).then((verification) => {
+          syncRef.current = verification.syncValue;
+          observePersistentAuthority(
+            verification.evidence.responseLevel != null
+              ? "post-action-authority-verification"
+              : "post-action-authority-no-change-confirmed",
+            verification.evidence,
+            verificationRequestId,
+          );
+        });
       }
+      // Keep the protocol spacing after the post-action authority refresh.
+      // Starting the delay in parallel with lazySync lets the next team-order
+      // mutation run immediately after a slow refresh, which can close the
+      // socket while its protected settlement intent is still pending.
+      await postActionVerification;
+      await waitForTeamOrderActionLock(iface);
       if (persistentIntentStarted) {
         experienceLevelGuard.completeProtectedAction({ requestId });
         persistentIntentStarted = false;
@@ -566,21 +670,27 @@ export function createExperienceCommandClient(
     },
     async request(iface, arg, token = gsToken, requestContext = {}) {
       const classification = classifyAutomationExperienceInterface(iface);
+      const uninterruptibleTeamOrder = UNINTERRUPTIBLE_TEAM_ORDER_IFACES.has(iface);
       const initialThresholdPercent = readThresholdPercent();
       const initialPendingRearm = experienceLevelGuard?.getPendingRearm?.() ?? null;
-      throwInvalidPendingRearm(
-        iface,
-        classification,
-        initialPendingRearm,
-        initialThresholdPercent,
-      );
+      if (!uninterruptibleTeamOrder) {
+        throwInvalidPendingRearm(
+          iface,
+          classification,
+          initialPendingRearm,
+          initialThresholdPercent,
+        );
+      }
       const hasActionablePendingRearm = Boolean(
         initialPendingRearm
         && !initialPendingRearm.invalid
         && initialPendingRearm.requestId,
       );
-      if (!hasActionablePendingRearm) {
+      if (!uninterruptibleTeamOrder && !hasActionablePendingRearm) {
         throwPersistentLevelBreach(iface, classification, initialThresholdPercent);
+      }
+      if (uninterruptibleTeamOrder) {
+        return requestAndMerge(iface, arg, token, classification);
       }
       const activeTeamOrderReward =
         iface === "gs.orderTeam.recvRwd"
@@ -638,8 +748,8 @@ export function createExperienceCommandClient(
           const experienceGuard = {
             ...summarizeExperienceGuard(syncRef.current, { thresholdPercent }),
             blocked: true,
-            reason: "experience-guard-refresh-failed",
-            reasonText: `经验保护：${iface} 执行前经验刷新失败，已跳过当前有经验动作，无经验动作继续`,
+            reason: "authority-refresh-failed",
+            reasonText: `权威经验刷新失败，已暂缓 ${iface}；未判定为经验保护线命中`,
           };
           const blockedEstimate = estimateExperienceAction({
             iface,
@@ -813,6 +923,9 @@ export function createExperienceCommandClient(
 
         return requestAndMerge(iface, arg, token, classification, estimate);
       });
+    },
+    getRateLimitState() {
+      return rateLimitGuard.snapshot();
     },
     close() {
       return ws.close?.();

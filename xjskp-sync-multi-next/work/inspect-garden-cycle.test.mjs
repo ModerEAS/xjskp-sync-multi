@@ -42,11 +42,11 @@ test("ordinary resident single-sample validation requires an isolated one-cycle 
   );
   const isolatedEnv = {
     ORDINARY_RESIDENT_ORDER_SINGLE_SAMPLE: "1",
-    ORDINARY_RESIDENT_ORDER_MAX_STEPS_PER_CYCLE: "1",
     ACTION: "auto-loop",
     MAX_CYCLES: "1",
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS: "1",
+    ORDINARY_RESIDENT_ORDER_MAX_STEPS_PER_CYCLE: "1",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_SUBMIT_PALACE_ORDERS: "0",
     AUTO_SUBMIT_MAIN_TASKS: "0",
@@ -328,7 +328,7 @@ test("ordinary resident preflight cannot bypass the current effective 49/99 gate
       ready: true,
       teamOrderTriggerProtectionEnabled: true,
     },
-    { levelUpEnabled: false },
+     { ordinaryAutoSubmitEnabled: true },
   ), []);
   assert.equal(getOrdinaryResidentPreflightActions(
     orderStatus,
@@ -337,7 +337,7 @@ test("ordinary resident preflight cannot bypass the current effective 49/99 gate
       ready: true,
       teamOrderTriggerProtectionEnabled: false,
     },
-    { levelUpEnabled: false },
+     { ordinaryAutoSubmitEnabled: true },
   ).length, 0);
   assert.equal(getOrdinaryResidentPreflightActions(
     {
@@ -352,7 +352,7 @@ test("ordinary resident preflight cannot bypass the current effective 49/99 gate
       ready: true,
       teamOrderTriggerProtectionEnabled: false,
     },
-    { levelUpEnabled: false },
+     { ordinaryAutoSubmitEnabled: true },
   ).length, 1);
 });
 
@@ -1769,14 +1769,14 @@ test("session-expired errors are classified as login-state stops", async () => {
   assert.equal(summary.loopError, "检测到账号在其他设备登录或会话已失效，自动化循环已自动停止。");
 });
 
-test("experience interface compatibility helper includes the complete team pending chain", async () => {
+test("experience interface compatibility helper separates team submission from reward settlement", async () => {
   const { isExperienceRewardIface } = await import(
     `./inspect-garden-dryrun.mjs?team-order-experience-ifaces=${Date.now()}`
   );
 
-  assert.equal(isExperienceRewardIface("gs.orderTeam.takeOrder"), true);
-  assert.equal(isExperienceRewardIface("gs.orderTeam.takeStoredOrder"), true);
-  assert.equal(isExperienceRewardIface("gs.orderTeam.submitOrder"), true);
+  assert.equal(isExperienceRewardIface("gs.orderTeam.takeOrder"), false);
+  assert.equal(isExperienceRewardIface("gs.orderTeam.takeStoredOrder"), false);
+  assert.equal(isExperienceRewardIface("gs.orderTeam.submitOrder"), false);
   assert.equal(isExperienceRewardIface("gs.orderTeam.recvRwd"), true);
   for (const iface of [
     "gs.orderTeam.refreshOrder",
@@ -13065,14 +13065,21 @@ test("runGardenCycle renders main task status details when current task id is mi
   }
 });
 
-test("runGardenCycle submits ordinary resident orders only up to resident main task remaining progress", async () => {
+test("runGardenCycle submits ordinary resident orders beyond resident main task remaining progress", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-ordinary-resident-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
   Date.now = () => nowMs;
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoSubmitOrdinaryResidentOrdersForLevelUp: true,
+    experienceGuardThresholdPercent: 0,
+  }), "utf8");
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    EXPERIENCE_GUARD_STATE_PATH: path.join(outDir, "experience-guard.json"),
     AUTO_HANDLE_TEAM_ORDERS: "1",
     AUTO_SUBMIT_SPECIAL_ORDERS: "1",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
@@ -13176,10 +13183,11 @@ test("runGardenCycle submits ordinary resident orders only up to resident main t
       [
         { boxId: 301 },
         { boxId: 302 },
+        { boxId: 303 },
       ],
     );
-    assert.equal(currentSync.taskTot.main.curValue, targetValue);
-    assert.equal(Object.hasOwn(currentSync.orderFlowerTot.orderFlower.orderMap, 303), true);
+    assert.equal(currentSync.taskTot.main.curValue, targetValue + 1);
+    assert.equal(Object.hasOwn(currentSync.orderFlowerTot.orderFlower.orderMap, 303), false);
     assert.deepEqual(
       requestLog
         .map((entry) => entry.iface)
@@ -13189,15 +13197,34 @@ test("runGardenCycle submits ordinary resident orders only up to resident main t
         "gs.orderTeam.submitOrder",
         "gs.orderFlower.finishOrder",
         "gs.orderTeam.submitOrder",
+        "gs.orderFlower.finishOrder",
+        "gs.orderTeam.submitOrder",
       ],
     );
-    assert.equal(checkpointCount, 2);
-    assert.equal(result.checkpointMarker, 2);
+    assert.equal(checkpointCount, 3);
+    assert.equal(result.checkpointMarker, 3);
     assert.equal(requestLog.some((entry) => entry.args?.isCost === true), false);
+    for (const finishEntry of requestLog.filter(
+      (entry) => entry.iface === "gs.orderFlower.finishOrder",
+    )) {
+      const finishIndex = requestLog.indexOf(finishEntry);
+      const checkpointIndex = requestLog.findIndex(
+        (entry, index) => index > finishIndex && entry.iface === "gs.orderTeam.submitOrder",
+      );
+      const lazySyncIndex = requestLog.findIndex(
+        (entry, index) => index > checkpointIndex && entry.iface === "gs.usr.lazySync",
+      );
+      const orderEnterIndex = requestLog.findIndex(
+        (entry, index) => index > lazySyncIndex && entry.iface === "gs.orderFlower.enter",
+      );
+      assert.ok(checkpointIndex > finishIndex, "team checkpoint must follow each ordinary submit");
+      assert.ok(lazySyncIndex > checkpointIndex, "lazySync must follow each team checkpoint");
+      assert.ok(orderEnterIndex > lazySyncIndex, "orderFlower.enter must follow each lazySync");
+    }
 
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
-    assert.equal(statusJson.summary.ordinaryResidentOrderSubmittedCount, 2);
-    assert.equal(statusJson.ordinaryResidentOrders.submittedCount, 2);
+    assert.equal(statusJson.summary.ordinaryResidentOrderSubmittedCount, 3);
+    assert.equal(statusJson.ordinaryResidentOrders.submittedCount, 3);
     assert.equal(statusJson.ordinaryResidentOrders.mainTaskStatusAfter.canProgressResidentOrderMainTask, false);
     assert.equal(statusJson.ordinaryResidentOrders.pendingAutoSubmitActions.length, 0);
     assert.deepEqual(
@@ -13207,6 +13234,7 @@ test("runGardenCycle submits ordinary resident orders only up to resident main t
       [
         [301, "refill-cooldown", 42_000],
         [302, "refill-cooldown", 42_000],
+        [303, "refill-cooldown", 42_000],
       ],
     );
   } finally {
@@ -13216,7 +13244,7 @@ test("runGardenCycle submits ordinary resident orders only up to resident main t
   }
 });
 
-test("runGardenCycle submits ordinary resident orders under unfinished level-up main task gate", async () => {
+test("runGardenCycle submits ordinary resident orders with an unfinished level-up main task", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-ordinary-level-up-"));
   const settingsPath = path.join(outDir, "profile-settings.json");
   const oldEnv = { ...process.env };
@@ -13317,7 +13345,7 @@ test("runGardenCycle submits ordinary resident orders under unfinished level-up 
         }
       })
       .filter(Boolean);
-    assert.equal(parsedLogs.some((entry) => entry.step === "ordinaryResidentOrderSubmitPlan" && entry.gateReason === "level-up-main-task" && entry.levelUpAutoSubmitEnabled === true), true);
+    assert.equal(parsedLogs.some((entry) => entry.step === "ordinaryResidentOrderSubmitPlan" && entry.gateReason === "ordinary-order-ready" && entry.ordinaryAutoSubmitEnabled === true), true);
 
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
     assert.equal(statusJson.summary.ordinaryResidentOrderSubmittedCount, 1);
@@ -13326,7 +13354,7 @@ test("runGardenCycle submits ordinary resident orders under unfinished level-up 
     assert.equal(statusJson.ordinaryResidentOrders.mainTaskStatusAfter.isLevelUpMainTask, true);
     assert.equal(statusJson.ordinaryResidentOrders.mainTaskStatusAfter.canSubmitOrdinaryResidentOrderForMainTask, true);
     assert.equal(statusJson.ordinaryResidentOrders.pendingAutoSubmitActions.length, 0);
-    assert.match(statusJson.ordinaryResidentOrders.autoSubmitRule, /type=2/);
+    assert.match(statusJson.ordinaryResidentOrders.autoSubmitRule, /independent of main-task type/);
   } finally {
     console.log = oldLog;
     Date.now = oldNow;
@@ -13773,14 +13801,16 @@ test("runGardenCycle skips ordinary resident order submit when profile setting i
         }
       })
       .filter(Boolean);
-    assert.equal(parsedLogs.some((entry) => entry.step === "ordinaryResidentOrderSubmitSkip" && entry.reason === "level-up-auto-submit-disabled-by-profile-setting"), true);
+    assert.equal(parsedLogs.some((entry) => entry.step === "ordinaryResidentOrderSubmitSkip" && entry.reason === "ordinary-auto-submit-disabled-by-profile-setting"), true);
 
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.ordinaryResidentOrders.ordinaryAutoSubmitEnabled, false);
     assert.equal(statusJson.ordinaryResidentOrders.levelUpAutoSubmitEnabled, false);
     assert.equal(statusJson.ordinaryResidentOrders.pendingAutoSubmitActions.length, 0);
     const ordinaryQueueRow = statusJson.automationQueue.rows.find((row) => row.area === "普通居民订单");
+    assert.equal(ordinaryQueueRow.ordinaryAutoSubmitEnabled, false);
     assert.equal(ordinaryQueueRow.levelUpAutoSubmitEnabled, false);
-    assert.match(ordinaryQueueRow.status, /等级提升自动提交普通居民订单开关关闭/);
+    assert.match(ordinaryQueueRow.status, /自动提交普通居民订单开关关闭/);
   } finally {
     console.log = oldLog;
     Date.now = oldNow;
@@ -13789,7 +13819,7 @@ test("runGardenCycle skips ordinary resident order submit when profile setting i
   }
 });
 
-test("runGardenCycle does not submit ordinary resident orders for non-resident or completed main tasks", async () => {
+test("runGardenCycle does not submit ordinary resident orders when the switch is disabled", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-ordinary-resident-closed-"));
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
@@ -13855,6 +13885,196 @@ test("runGardenCycle does not submit ordinary resident orders for non-resident o
       await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
       assert.equal(requestLog.some((entry) => entry.iface === "gs.orderFlower.finishOrder"), false);
     }
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle submits ordinary resident orders with the switch on regardless of main-task state", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-ordinary-main-task-independent-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  Date.now = () => Date.parse("2026-06-16T02:00:00.000Z");
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoSubmitOrdinaryResidentOrdersForLevelUp: true,
+    experienceGuardThresholdPercent: 0,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    EXPERIENCE_GUARD_STATE_PATH: path.join(outDir, "experience-guard.json"),
+    AUTO_SUBMIT_SPECIAL_ORDERS: "1",
+    AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS: "1",
+    ORDINARY_RESIDENT_ORDER_MAX_STEPS_PER_CYCLE: "1",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_SUBMIT_PALACE_ORDERS: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_HANDLE_GARDEN_LAND: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_HANDLE_FML_LAND: "0",
+    AUTO_HANDLE_FREE_WATER: "0",
+    AUTO_HANDLE_WATERWHEEL: "0",
+    AUTO_HANDLE_MATERIAL_SHOP: "0",
+    AUTO_WATER: "0",
+    AUTO_SPEEDUP_FREE: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?ordinary-main-task-independent-cycle-test=${Date.now()}`);
+    const residentTask = getResidentOrderMainTaskForTest();
+    const residentTaskId = Number(residentTask.id);
+    const targetValue = Number(residentTask.value);
+    const makeOrdinarySync = (taskMain, boxId) => {
+      const base = makeSync({}, 99);
+      return {
+      ...base,
+      $usrTot: {
+        ...base.$usrTot,
+        cntMap: {
+          109: { type: 109, tdyCnt: 121, rTime: "2026-06-16T01:00:00.000Z" },
+          116: { type: 116, tdyCnt: 121, rTime: "2026-06-16T01:00:00.000Z" },
+        },
+      },
+      taskTot: taskMain == null ? {} : { main: taskMain },
+      orderFlowerTot: {
+        orderFlower: {
+          orderMap: {
+            [boxId]: { boxId, flowers: [[23001, 1]], isVideo: 0, cdTime: "2026-06-16T01:00:00.000Z" },
+          },
+          orderSatin: {},
+          orderDecorate: {},
+        },
+      },
+      };
+    };
+    const cases = [
+      [null, 601],
+      [{ curTaskId: 1, curValue: 0, recvMap: {} }, 602],
+      [{ curTaskId: residentTaskId, curValue: targetValue, recvMap: {} }, 603],
+      [{ curTaskId: residentTaskId, curValue: targetValue, recvMap: { [residentTaskId]: 1 } }, 604],
+    ];
+
+    for (const [taskMain, boxId] of cases) {
+      const sync = makeOrdinarySync(taskMain, boxId);
+      const requestLog = [];
+      const ws = {
+        async request(iface, args) {
+          requestLog.push({ iface, args });
+          if (iface === "gs.usrLand.refresh") return raw(sync);
+          if (iface === "gs.usr.heartTick") return raw({});
+          if (iface === "gs.usr.lazySync") return raw({ taskTot: sync.taskTot });
+          if (iface === "gs.orderFlower.enter") return raw(sync);
+          if (iface === "gs.orderFlower.finishOrder") return raw({});
+          throw new Error(`unexpected iface ${iface}`);
+        },
+      };
+
+      await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+      assert.deepEqual(
+        requestLog
+          .filter((entry) => entry.iface === "gs.orderFlower.finishOrder")
+          .map((entry) => entry.args),
+        [{ boxId }],
+        `expected ordinary order ${boxId} to submit for task state ${JSON.stringify(taskMain)}`,
+      );
+    }
+
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.ordinaryResidentOrders.ordinaryAutoSubmitEnabled, true);
+    assert.equal(statusJson.ordinaryResidentOrders.ordinaryResidentOrderGateReason, "ordinary-order-ready");
+    assert.match(
+      statusJson.ordinaryResidentOrders.autoSubmitRule,
+      /independent of main-task type, progress, and receive status/,
+    );
+    const ordinaryQueueRow = statusJson.automationQueue.rows.find(
+      (row) => row.area === "普通居民订单",
+    );
+    assert.equal(ordinaryQueueRow?.gateReason, "ordinary-order-ready");
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle records an ordinary order failure and stops the remaining ordinary batch", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-ordinary-failure-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  Date.now = () => Date.parse("2026-06-16T02:00:00.000Z");
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoSubmitOrdinaryResidentOrdersForLevelUp: true,
+    experienceGuardThresholdPercent: 0,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    EXPERIENCE_GUARD_STATE_PATH: path.join(outDir, "experience-guard.json"),
+    AUTO_SUBMIT_SPECIAL_ORDERS: "1",
+    AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS: "1",
+    ORDINARY_RESIDENT_ORDER_MAX_STEPS_PER_CYCLE: "3",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_SUBMIT_PALACE_ORDERS: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?ordinary-failure-cycle-test=${Date.now()}`);
+    const base = makeSync({}, 99);
+    const sync = {
+      ...base,
+      $usrTot: {
+        ...base.$usrTot,
+        cntMap: {
+          109: { type: 109, tdyCnt: 121, rTime: "2026-06-16T01:00:00.000Z" },
+          116: { type: 116, tdyCnt: 121, rTime: "2026-06-16T01:00:00.000Z" },
+        },
+      },
+      taskTot: {},
+      orderFlowerTot: {
+        orderFlower: {
+          orderMap: {
+            801: { boxId: 801, flowers: [[23001, 1]], isVideo: 0, cdTime: "2026-06-16T01:00:00.000Z" },
+            802: { boxId: 802, flowers: [[23001, 1]], isVideo: 0, cdTime: "2026-06-16T01:00:00.000Z" },
+          },
+          orderSatin: {},
+          orderDecorate: {},
+        },
+      },
+    };
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({ taskTot: sync.taskTot });
+        if (iface === "gs.orderFlower.enter") return raw(sync);
+        if (iface === "gs.orderFlower.finishOrder") throw new Error("ordinary-finish-failed");
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(ws, "test-token", sync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((entry) => entry.iface === "gs.orderFlower.finishOrder")
+        .map((entry) => entry.args),
+      [{ boxId: 801 }],
+    );
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.ordinaryResidentOrders.submittedCount, 0);
+    assert.equal(statusJson.ordinaryResidentOrders.failedActions.length, 1);
+    assert.equal(statusJson.ordinaryResidentOrders.failedActions[0].message, "ordinary-finish-failed");
   } finally {
     Date.now = oldNow;
     process.env = oldEnv;

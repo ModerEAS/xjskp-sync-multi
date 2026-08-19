@@ -2,6 +2,22 @@ import fs from "node:fs";
 import { getDefaultFlowerNamePaths } from "./game-data-version.mjs";
 import { readActiveGameRelease } from "./game-release-version.mjs";
 
+const flowerNameMapCache = new Map();
+
+function fileStamp(filePath) {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return null;
+    return [stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
+  } catch {
+    return null;
+  }
+}
+
+function cloneFlowerNameMap(names) {
+  return { ...names };
+}
+
 function pad2(value) {
   return String(value).padStart(2, "0");
 }
@@ -84,6 +100,13 @@ function normalizeNameValue(value) {
 export function loadFlowerNameMap(paths, options = {}) {
   const release = paths ? null : readActiveGameRelease({ rootDir: options.rootDir || process.cwd() });
   const resolvedPaths = paths || (release ? [release.data.flowerNamesPath] : getDefaultFlowerNamePaths(options));
+  const cacheKey = JSON.stringify(resolvedPaths.map((filePath) => String(filePath)));
+  const stamps = resolvedPaths.map((filePath) => [String(filePath), fileStamp(filePath)]);
+  const hasMissingFile = stamps.some(([, stamp]) => stamp === null);
+  const cached = flowerNameMapCache.get(cacheKey);
+  if (!hasMissingFile && cached && JSON.stringify(cached.stamps) === JSON.stringify(stamps)) {
+    return cloneFlowerNameMap(cached.names);
+  }
   const names = {};
   for (const filePath of resolvedPaths) {
     if (!fs.existsSync(filePath)) continue;
@@ -95,7 +118,8 @@ export function loadFlowerNameMap(paths, options = {}) {
       if (name) names[String(id)] = name;
     }
   }
-  return names;
+  if (!hasMissingFile) flowerNameMapCache.set(cacheKey, { names, stamps });
+  return cloneFlowerNameMap(names);
 }
 
 export function flowerName(flowerId, nameMap = {}) {

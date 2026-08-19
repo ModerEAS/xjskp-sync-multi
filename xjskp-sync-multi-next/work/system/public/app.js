@@ -688,8 +688,8 @@ async function fetchProfileStatus(profileId, options = {}) {
     };
   }
   const status = statusResponse.data || {};
-  const needsExperienceGuardControl = status.summary?.risk?.experienceGuardBlocked === true;
-  const experienceGuardResult = needsExperienceGuardControl && options.loadExperienceGuard !== false
+  const shouldLoadExperienceGuardControl = options.loadExperienceGuard !== false;
+  const experienceGuardResult = shouldLoadExperienceGuardControl
     ? await api(`/api/profiles/${encodedProfileId}/experience-guard`).then(
         (value) => ({ ok: true, value }),
         (error) => ({ ok: false, error }),
@@ -712,8 +712,8 @@ async function fetchProfileStatus(profileId, options = {}) {
     orderData: status.projection?.order || null,
     logs: Array.isArray(status.logs) ? status.logs : [],
     statusLoadError: null,
-    experienceGuardControl: needsExperienceGuardControl
-      ? (experienceGuardResult?.ok ? experienceGuardResult.value : state.experienceGuardControl)
+    experienceGuardControl: experienceGuardResult?.ok
+      ? experienceGuardResult.value
       : null,
     experienceGuardControlLoadError: experienceGuardResult && !experienceGuardResult.ok
       ? errorMessage(experienceGuardResult.error)
@@ -1861,10 +1861,9 @@ function buildOrdinaryResidentQueueView(row) {
   const profile = currentProfile();
   const profileAutoSubmitEnabled =
     profile?.settings?.autoSubmitOrdinaryResidentOrdersForLevelUp === true;
-  const enabled = ordinaryResidentOrders.levelUpAutoSubmitEnabled
+  const enabled = ordinaryResidentOrders.ordinaryAutoSubmitEnabled
+    ?? ordinaryResidentOrders.levelUpAutoSubmitEnabled
     ?? profileAutoSubmitEnabled;
-  const mainTaskStatusAfter = ordinaryResidentOrders.mainTaskStatusAfter
-    || getMainTaskStatus();
   const pendingAutoSubmitActions = ordinaryResidentOrders.pendingAutoSubmitActions || [];
   const total = ordinaryResidentOrders.total
     ?? state.status?.orders?.ordinaryTotalCount;
@@ -1873,7 +1872,8 @@ function buildOrdinaryResidentQueueView(row) {
   const completed = ordinaryResidentOrders.completedCount
     ?? state.status?.orders?.ordinaryCompletedCount;
   const pending = pendingAutoSubmitActions.length || Number(row?.pending || 0);
-  const gateReason = mainTaskStatusAfter?.ordinaryResidentOrderGateReason
+  const gateReason = ordinaryResidentOrders.ordinaryResidentOrderGateReason
+    || row?.ordinaryResidentOrderGateReason
     || row?.gateReason
     || "";
   const blocked = !enabled || (Number(ready || 0) > 0 && pending === 0);
@@ -1891,30 +1891,47 @@ function buildOrdinaryResidentQueueView(row) {
 
 function buildExperienceGuardQueueView(row) {
   const profile = currentProfile();
+  const guardControl = state.experienceGuardControl;
+  const persistentState = guardControl?.state || null;
   const accountLevel = state.status?.accountLevel
     || state.gardenData?.summary?.accountLevel
     || state.gardenData?.accountLevel
     || null;
+  const currentGuard = currentExperienceGuard();
+  const settlementUncertain = persistentState?.invalid === true
+    && persistentState?.invalidReason === "experience-guard-settlement-unresolved";
+  const durableExperienceBlocked = persistentState?.breached === true
+    || (persistentState?.invalid === true && !settlementUncertain);
+  const effectiveGuard = guardControl
+    ? {
+        ...(currentGuard || {}),
+        // The persistent guard is authoritative for durable blocked state;
+        // status artifacts may still describe the previous worker cycle.
+        blocked: durableExperienceBlocked,
+        experienceProtectionBlocked: durableExperienceBlocked,
+        settlementUncertain,
+      }
+    : currentGuard;
   const guardView = buildExperienceGuardView({
     accountLevel,
     thresholdPercent: profile?.settings?.experienceGuardThresholdPercent,
-    experienceGuard: currentExperienceGuard(),
+    experienceGuard: effectiveGuard,
   });
   const pending = getProfileSettingsControlState(
     profile?.id,
     "experienceGuardThresholdPercent",
   ).busy;
-  const guardControl = state.experienceGuardControl;
-  const persistentState = guardControl?.state || null;
   const rearmPending = Boolean(guardControl?.pendingRearm)
     || experienceGuardRearmFlights.has(profile?.id);
   const rearmRecoverable = isExperienceGuardRearmRecoverable(persistentState);
   const rearmLoadFailed = Boolean(state.experienceGuardControlLoadError && guardView.blocked);
-  const rearmVisible = rearmPending || rearmRecoverable || rearmLoadFailed;
+  const rearmVisible = rearmPending || rearmRecoverable || rearmLoadFailed || settlementUncertain;
   const rearmStatus = guardControl?.pendingRearm
     ? "重新布防已提交，等待实时等级确认；停止账号将在下次启动时确认。"
     : state.experienceGuardControlLoadError
       ? `重新布防状态读取失败：${state.experienceGuardControlLoadError}`
+      : settlementUncertain
+        ? "存在未确认的收益请求；这不是经验保护线命中，需等待权威核对。"
       : rearmRecoverable
         ? "停止或重启不会解除；请确认当前等级后重新布防。"
         : "";
@@ -1934,8 +1951,9 @@ function buildExperienceGuardQueueView(row) {
     remaining: formatWanNumber(guardView.remainingToProtectionExp),
     rule: row?.rule || "",
     rearmVisible,
-    rearmDisabled: !profile || rearmPending || !rearmRecoverable,
+    rearmDisabled: !profile || rearmPending || settlementUncertain || !rearmRecoverable,
     rearmPending,
+    settlementUncertain,
     rearmStatus,
   };
 }
@@ -2345,8 +2363,12 @@ function getMainTaskStatus() {
 }
 
 function formatOrdinaryResidentGateReason(reason) {
-  if (reason === "level-up-main-task") return "等级提升主线未完成";
-  if (reason === "resident-order-main-task") return "居民订单主线未完成";
+  if (reason === "ordinary-auto-submit-disabled") return "自动提交普通居民订单开关关闭";
+  if (reason === "ordinary-order-ready") return "订单自身条件满足";
+  if (reason === "special-order-daily-limit-not-reached") return "丝绸/建材每日上限未达到";
+  if (reason === "resident-board-team-trigger-protection") return "居民订单板49/99或团队保护";
+  if (reason === "ordinary-order-conditions-blocked") return "库存、视频、冷却或补位条件未满足";
+  if (reason === "ordinary-no-ready-order") return "暂无可完成普通居民订单";
   return "";
 }
 

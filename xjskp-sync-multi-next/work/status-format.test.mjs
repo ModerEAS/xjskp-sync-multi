@@ -115,6 +115,19 @@ test("loads the active data bundle flower names before legacy fallbacks", () => 
   }
 });
 
+test("does not retain a missing flower-name file and refreshes changed content", () => {
+  const tmpPath = path.join(os.tmpdir(), `xjskp-flower-names-${process.pid}-${Date.now()}.json`);
+  try {
+    assert.deepEqual(loadFlowerNameMap([tmpPath]), {});
+    fs.writeFileSync(tmpPath, JSON.stringify({ 23070: "首次名称" }), "utf8");
+    assert.equal(loadFlowerNameMap([tmpPath])[23070], "首次名称");
+    fs.writeFileSync(tmpPath, JSON.stringify({ 23070: "更新名称" }), "utf8");
+    assert.equal(loadFlowerNameMap([tmpPath])[23070], "更新名称");
+  } finally {
+    fs.rmSync(tmpPath, { force: true });
+  }
+});
+
 function fileEvidence(text) {
   return {
     bytes: Buffer.byteLength(text),
