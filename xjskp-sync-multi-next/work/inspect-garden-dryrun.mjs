@@ -1067,6 +1067,7 @@ function createStopGuardedWs(ws, options = {}) {
 
 function classifyAutomationError(err) {
   const rawMessage = err?.message || String(err || "");
+  const protectedClassification = err?.automationClassification;
   if (isUserStoppedError(err)) {
     return {
       reason: "user-stopped",
@@ -1074,6 +1075,17 @@ function classifyAutomationError(err) {
       exitCode: 0,
       message: "用户停止",
       rawMessage,
+    };
+  }
+  if (protectedClassification?.category) {
+    const category = String(protectedClassification.category);
+    return {
+      reason: `protected-${category}`,
+      category,
+      exitCode: category === "business-rejected" ? 0 : 1,
+      message: rawMessage,
+      rawMessage,
+      automationClassification: protectedClassification,
     };
   }
   if (isExperienceGuardError(err)) {
@@ -1440,6 +1452,13 @@ async function requestSync(ws, gsToken, iface, arg = {}, errorPrefix = iface, op
     err.errMsg = rsp.errMsg;
     err.dsName = rsp.dsName;
     err.iface = iface;
+    err.automationClassification = {
+      category: "business-rejected",
+      phase: "response-received",
+      settlement: "rejected",
+      reason: "explicit-business-rejection",
+      iface,
+    };
     throw err;
   }
   return rsp;
@@ -1718,6 +1737,8 @@ function createExperienceGuardedWs(ws, gsToken, syncRef, options = {}) {
     summarizeAccountLevel,
     summarizeExperienceGuard,
     washResponse,
+    isSessionExpiredError,
+    isWsRequestTimeoutError,
   });
 }
 function getStructuredRequestError(err) {
@@ -2388,7 +2409,10 @@ function logOrderStatusParsed(syncValue, context = {}) {
     nameMap: flowerNames,
     teamOrderCapability: context.teamOrderCapability,
   });
-  const customerStatus = summarizeOrderCustomerStatus(syncValue, { nameMap: flowerNames });
+  const customerStatus = summarizeOrderCustomerStatus(syncValue, {
+    nameMap: flowerNames,
+    minimumFlowerCurrencyReward: context.flowerCurrencyMinimumReward,
+  });
   const palaceStatus = summarizeOrderPalaceStatus(syncValue, { nameMap: flowerNames });
   const orderStatus = {
     ...flowerOrderStatus,
@@ -2422,6 +2446,8 @@ function logOrderStatusParsed(syncValue, context = {}) {
       temporaryOutOfStockCount: customerStatus.temporaryOutOfStockCount,
       inactiveArtCount: customerStatus.inactiveArtCount,
       pendingWaitCount: customerStatus.pendingWaitCount,
+      flowerCurrencySelection: customerStatus.flowerCurrencySelection,
+      dailyLimit: customerStatus.dailyLimit,
       doubleGoldReady: customerStatus.doubleGoldGate?.ready ?? false,
       doubleGoldReason: customerStatus.doubleGoldGate?.reasonText ?? null,
     },
@@ -2692,6 +2718,8 @@ function createAutomationAccountCommandGateway(
     ...options,
     profileId,
     experienceLevelGuard,
+    resolveProtectedActionSettlement:
+      options.resolveProtectedActionSettlement || resolveProtectedActionSettlement,
   };
   return createAccountCommandGateway({
     transport,
@@ -2720,6 +2748,90 @@ function createAutomationAccountCommandGateway(
       }));
     },
   });
+}
+
+function resolveProtectedActionSettlement({
+  pending,
+  responseIface,
+  syncValue,
+} = {}) {
+  const actionIface = String(pending?.iface || "");
+  const authorityIface = String(responseIface || "");
+  if (actionIface === "gs.usrLand.harvest" || actionIface === "gs.usrLand.harvestOneKey") {
+    if (authorityIface !== "gs.usrLand.refresh") {
+      return { status: "not-applicable" };
+    }
+    const landId = Number(pending?.actionArgs?.landId);
+    if (!Number.isFinite(landId)) {
+      return {
+        status: "unknown",
+        source: authorityIface,
+        reason: "harvest-land-id-missing",
+      };
+    }
+    const row = summarizeLand(syncValue).rows.find((item) => item.landId === landId);
+    if (!row) {
+      return {
+        status: "unknown",
+        source: authorityIface,
+        reason: "harvest-land-not-present-in-authority",
+      };
+    }
+    return row.mature
+      ? {
+          status: "unknown",
+          source: authorityIface,
+          reason: "harvest-land-still-mature",
+        }
+      : {
+          status: "confirmed",
+          source: authorityIface,
+          reason: "harvest-land-no-longer-mature",
+        };
+  }
+
+  if (actionIface.startsWith("gs.orderFlower.finish")) {
+    if (!new Set(["gs.orderFlower.enter", "gs.orderFlower.refreshOrder"]).has(authorityIface)) {
+      return { status: "not-applicable" };
+    }
+    const boxId = pending?.actionArgs?.boxId ?? pending?.actionArgs?.orderId;
+    if (boxId == null) {
+      return { status: "unknown", source: authorityIface, reason: "flower-order-id-missing" };
+    }
+    const order = summarizeOrderFlowerStatus(syncValue).ordinary?.orders
+      ?.find((item) => String(item.boxId) === String(boxId));
+    return order
+      ? { status: "unknown", source: authorityIface, reason: "flower-order-still-present" }
+      : { status: "confirmed", source: authorityIface, reason: "flower-order-no-longer-present" };
+  }
+
+  if (actionIface === ORDER_CUSTOMER_IFACES.finishOrder) {
+    if (authorityIface !== "gs.orderCustomer.enter" && authorityIface !== "gs.orderCustomer.refreshOrder") {
+      return { status: "not-applicable" };
+    }
+    const npcId = pending?.actionArgs?.npcId;
+    if (npcId == null) {
+      return { status: "unknown", source: authorityIface, reason: "customer-order-id-missing" };
+    }
+    const order = summarizeOrderCustomerStatus(syncValue).orders
+      ?.find((item) => String(item.npcId) === String(npcId));
+    return order
+      ? { status: "unknown", source: authorityIface, reason: "customer-order-still-present" }
+      : { status: "confirmed", source: authorityIface, reason: "customer-order-no-longer-present" };
+  }
+
+  if (actionIface === ORDER_PALACE_IFACES.finishOrder) {
+    if (authorityIface !== ORDER_PALACE_IFACES.enter && authorityIface !== ORDER_PALACE_IFACES.refreshOrder) {
+      return { status: "not-applicable" };
+    }
+    return {
+      status: "unknown",
+      source: authorityIface,
+      reason: "palace-order-authority-does-not-identify-finished-action",
+    };
+  }
+
+  return { status: "not-applicable" };
 }
 
 function createAutomationExperienceLevelGuard(options = {}) {
@@ -4452,7 +4564,11 @@ async function autoHandleFlowerRack(ws, gsToken, syncValue, cycle) {
           reason: "make-flower-art-await-server-sync",
         }));
       }
-      if (action.type === "sell") shelvedCount += 1;
+      if (action.type === "sell") {
+        shelvedCount += action.args?.sellMap
+          ? Object.keys(action.args.sellMap).length
+          : 1;
+      }
       console.log(JSON.stringify({
         step: "flowerRackActionStepDone",
         cycle,
@@ -7314,16 +7430,21 @@ async function autoSubmitCustomerOrders(
   });
   const handledActions = [];
   const skippedCustomerNpcIds = new Set();
+  let cycleHighestFlowerCurrencyReward = null;
 
   for (let stepIndex = 1; stepIndex <= maxSteps; stepIndex++) {
     const customerStatus = orderStatus.customer;
-    const actions = getAutoSubmitCustomerOrderActions(customerStatus)
+    const actions = getAutoSubmitCustomerOrderActions(customerStatus, {
+      minimumFlowerCurrencyReward: cycleHighestFlowerCurrencyReward,
+    })
       .filter((action) => !skippedCustomerNpcIds.has(Number(action.npcId)));
     console.log(JSON.stringify({
       step: "customerOrderActionPlan",
       cycle,
       customerStep: stepIndex,
-      rule: "submit stocked orders regardless of double gold; make flower art first and wait for the next refreshed cycle before submitting; handle temporary out of stock by flower activation and stock rules",
+      rule: CUSTOMER_ORDER_ACTION_RULE_TEXT,
+      flowerCurrencySelection: customerStatus?.flowerCurrencySelection || null,
+      dailyLimit: customerStatus?.dailyLimit || null,
       doubleGoldGate: customerStatus?.doubleGoldGate || null,
       parsedCustomerOrders: (customerStatus?.orders || []).map((order) => ({
         npcId: order.npcId,
@@ -7337,6 +7458,14 @@ async function autoSubmitCustomerOrders(
         artActivated: order.artActivated,
         artActivationKnown: order.artActivationKnown,
         artActivationSource: order.artActivationSource,
+        flowerCurrencyItemId: order.flowerCurrencyItemId,
+        flowerCurrencyBaseReward: order.flowerCurrencyBaseReward,
+        flowerCurrencyQuantity: order.flowerCurrencyQuantity,
+        flowerCurrencyReward: order.flowerCurrencyReward,
+        flowerCurrencyRewardKnown: order.flowerCurrencyRewardKnown,
+        flowerCurrencyRewardReason: order.flowerCurrencyRewardReason,
+        flowerCurrencyDecision: order.flowerCurrencyDecision,
+        flowerCurrencyDecisionText: order.flowerCurrencyDecisionText,
         flowerRequirements: order.flowerRequirements,
       })),
       actions: actions.map((action) => ({
@@ -7452,6 +7581,13 @@ async function autoSubmitCustomerOrders(
       continue;
     }
 
+    const successfulReward = Number(orderBeforeAction?.flowerCurrencyReward);
+    if (Number.isFinite(successfulReward) && successfulReward > 0) {
+      cycleHighestFlowerCurrencyReward = cycleHighestFlowerCurrencyReward == null
+        ? successfulReward
+        : Math.max(cycleHighestFlowerCurrencyReward, successfulReward);
+    }
+
     const finalizesOrder = action.finalizesOrder !== false;
     if (finalizesOrder) {
       next = removeCustomerOrder(next, action.npcId);
@@ -7553,6 +7689,7 @@ async function autoSubmitCustomerOrders(
       phase: "customerAfterAction",
       customerStep: stepIndex,
       lastCustomerAction: handledAction,
+      flowerCurrencyMinimumReward: cycleHighestFlowerCurrencyReward,
       teamOrderCapability: teamOrderRuntime?.capability(next),
       flowerNames,
     });
@@ -8612,6 +8749,7 @@ async function harvestMatureLands(ws, gsToken, syncValue) {
   let next = syncValue;
   let harvestedCount = 0;
   let experienceBlocked = false;
+  let blockedError = null;
   for (const landId of matureLandIds) {
     let raw;
     try {
@@ -8619,6 +8757,14 @@ async function harvestMatureLands(ws, gsToken, syncValue) {
     } catch (err) {
       if (!isExperienceActionBlockedError(err)) throw err;
       experienceBlocked = true;
+      console.log(JSON.stringify({
+        step: "harvestMature",
+        requestedCount: matureLandIds.length,
+        harvestedCount,
+        experienceBlocked,
+        blockedReason: err.experienceGuard?.reason || err.reason || "experience-action-blocked",
+      }));
+      blockedError = err;
       break;
     }
     const rsp = washResponse(raw);
@@ -8635,7 +8781,7 @@ async function harvestMatureLands(ws, gsToken, syncValue) {
     harvestedCount,
     experienceBlocked,
   }));
-  return { syncValue: next, harvestedCount };
+  return { syncValue: next, harvestedCount, experienceBlocked, blockedError };
 }
 
 async function autoUpgradeFlowers(ws, gsToken, syncValue, options = {}) {
@@ -9080,6 +9226,9 @@ function formatCustomerCheckOrders(orders = []) {
     .join("；");
 }
 
+const CUSTOMER_ORDER_STATUS_RULE_TEXT = "不限制双倍金币时间；花坊币收益按官方数据动态计算，仅对唯一当前最高且满足既有库存/制作规则的顾客订单制作或提交；低收益、暂时没货、收益未知或最高收益并列均保持待处理，不制作、不提交、不拒绝";
+const CUSTOMER_ORDER_ACTION_RULE_TEXT = "derive flower-shop coin from official item id 1002 and cPrice multiplied by order num; only a unique current highest-reward order that passes existing stock/make rules may make or submit; lower-reward, temporary-out-of-stock, unknown, or tied-highest orders remain pending without making, submitting, or rejecting";
+
 function writeStatusDocuments(syncValue, context = {}) {
   const outDir = process.env.STATUS_DOC_DIR || "outputs";
   fs.mkdirSync(outDir, { recursive: true });
@@ -9409,7 +9558,7 @@ function writeStatusDocuments(syncValue, context = {}) {
       area: "顾客订单",
       pending: customerOrderActions.length,
       status: customerOrderActions.length ? "有可处理订单" : "暂无可执行动作",
-      rule: "不限制双倍金币时间；成品足够直接提交，成品不足但配方花足够先制作，符合暂时没货规则时处理暂时没货",
+      rule: CUSTOMER_ORDER_STATUS_RULE_TEXT,
     },
     {
       area: "公会土地",
@@ -9544,7 +9693,7 @@ function writeStatusDocuments(syncValue, context = {}) {
         <td>${escHtml(customerStatus.doubleGoldGate?.remainingText ?? "-")}</td>
         <td>${escHtml(order.cTimeText)}</td>
       </tr>`).join("");
-  const customerSummaryText = `当前 ${customerStatus.total} 单；可提交 ${customerStatus.readyCount} 单；可制作并提交 ${customerStatus.makeArtReadyCount} 单；暂时没货 ${customerStatus.temporaryOutOfStockCount} 单；花艺未激活 ${customerStatus.inactiveArtCount} 单；等待完成 ${customerStatus.pendingWaitCount} 单。`;
+  const customerSummaryText = `当前 ${customerStatus.total} 单；可提交 ${customerStatus.readyCount} 单；可制作并提交 ${customerStatus.makeArtReadyCount} 单；低收益/暂时没货待处理 ${customerStatus.temporaryOutOfStockCount} 单；花艺未激活 ${customerStatus.inactiveArtCount} 单；等待完成 ${customerStatus.pendingWaitCount} 单。`;
   const pearlRows = (pearlStatus.placeRows || []).map((row) => `
       <tr>
         <td>${escHtml(row.placeId)}</td>
@@ -9887,7 +10036,7 @@ ${htmlRefreshMeta}
 
   <div class="panel">
     <h2>顾客订单状态</h2>
-    <p class="hint">不限制双倍金币时间；成品足够直接提交，成品不足但所需花足够时先制作花艺再完成订单；花不足或未培育按既有规则执行暂时没货处理。${escHtml(customerSummaryText)}</p>
+    <p class="hint">${escHtml(CUSTOMER_ORDER_STATUS_RULE_TEXT)}。${escHtml(customerSummaryText)}</p>
     <div class="section">
     <table>
       <thead><tr><th>NPC</th><th>状态</th><th>自动处理</th><th>花艺</th><th>artId</th><th>成品库存</th><th>需要成品</th><th>缺少成品</th><th>花瓶</th><th>所需花库存</th><th>双倍金币剩余</th><th>生成时间</th></tr></thead>
@@ -9899,7 +10048,7 @@ ${htmlRefreshMeta}
   <div class="panel">
     <h2>本次启动记录（顾客检查 ${(runHistory.customerOrderChecks || []).length}，顾客处理 ${runHistory.customerOrderSubmissions.length}）</h2>
     <div class="body">
-    <p class="hint">脚本启动时间：${escHtml(runHistory.startedAtText)}；检查记录用于说明每轮是否看到顾客订单，处理记录只记录本次脚本进程启动后的自动完成或暂时没货处理。</p>
+    <p class="hint">脚本启动时间：${escHtml(runHistory.startedAtText)}；检查记录用于说明每轮是否看到顾客订单，处理记录只记录本次脚本进程启动后的自动制作/提交动作；低收益、暂时没货、收益未知或最高收益并列订单只在检查记录中标记为待处理，不会制作、提交或拒绝。</p>
     <h2>顾客订单检查记录</h2>
     <div class="section">
     <table>
@@ -10039,7 +10188,7 @@ ${mainTaskMd}
 
 ## 顾客订单状态
 
-不限制双倍金币时间；成品足够直接提交，成品不足但所需花足够时先制作花艺再完成订单；花不足或未培育按既有规则执行暂时没货处理。${customerSummaryText}
+${CUSTOMER_ORDER_STATUS_RULE_TEXT}。${customerSummaryText}
 
 | NPC | 状态 | 自动处理 | 花艺 | artId | 成品库存 | 需要成品 | 缺少成品 | 花瓶 | 所需花库存 | 双倍金币剩余 | 生成时间 |
 | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |
@@ -10047,7 +10196,7 @@ ${customerMd || "| - | 暂无顾客订单 | - | - | - | - | - | - | - | - | - | 
 
 ## 本次启动记录
 
-脚本启动时间：${mdCell(runHistory.startedAtText)}；检查记录用于说明每轮是否看到顾客订单，处理记录只记录本次脚本进程启动后的自动完成或暂时没货处理。
+脚本启动时间：${mdCell(runHistory.startedAtText)}；检查记录用于说明每轮是否看到顾客订单，处理记录只记录本次脚本进程启动后的自动制作/提交动作；低收益、暂时没货、收益未知或最高收益并列订单只在检查记录中标记为待处理，不会制作、提交或拒绝。
 
 ### 顾客订单检查记录
 
@@ -10249,7 +10398,7 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       ...cyclicStoryStatus,
     },
     customerOrders: {
-      autoSubmitRule: "submit or make customer orders regardless of double gold; temporary out of stock follows flower activation and stock rules",
+      autoSubmitRule: CUSTOMER_ORDER_ACTION_RULE_TEXT,
       pendingCustomerOrderActions: decoratedCustomerOrderActions,
       ...customerStatus,
     },
@@ -10453,12 +10602,25 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   const moduleHealth = options.moduleHealth || activeAutomationModuleHealth;
   const recordCycleError = (step, err) => {
     if (isExperienceActionBlockedError(err)) {
-      return {
+      const entry = {
         step,
+        category: "action-blocked",
         skipped: true,
         reason: err.experienceGuard?.reason || err.reason,
         message: err.message,
+        iface: err.iface || err.experienceGuard?.blockedIface || null,
+        experienceGuard: err.experienceGuard || null,
       };
+      cycleErrors.push(entry);
+      moduleHealth?.failure?.(step, err, { cycle });
+      console.log(JSON.stringify({
+        step,
+        cycle,
+        category: entry.category,
+        reason: entry.reason,
+        message: entry.message,
+      }));
+      return entry;
     }
     if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err) || isUserStoppedError(err)) throw err;
     const entry = {
@@ -10579,6 +10741,9 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       () => harvestMatureLands(ws, gsToken, syncValue),
     );
     syncValue = harvested.syncValue;
+    if (harvested.experienceBlocked && harvested.blockedError) {
+      recordCycleError("harvestMatureError", harvested.blockedError);
+    }
     if (harvested.harvestedCount) {
       syncValue = await refreshCycleState(
         "cycleRefreshAfterHarvestError",

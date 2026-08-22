@@ -246,6 +246,8 @@ export function createExperienceCommandClient(
     summarizeAccountLevel,
     summarizeExperienceGuard,
     washResponse,
+    isSessionExpiredError = null,
+    isWsRequestTimeoutError = null,
   } = dependencies;
   const experienceConfig = options.experienceConfig || loadExperienceSettlementConfig();
   const experienceLevelGuard = options.experienceLevelGuard || null;
@@ -287,6 +289,45 @@ export function createExperienceCommandClient(
   const nextRequestId = () => (
     `exp-${options.cycle ?? "na"}-${++requestSequence}`
   );
+
+  const isKnownBusinessRejection = (error) => Boolean(
+    error?.errMsg
+    || error?.code === 301
+    || error?.code === "BUSINESS_REJECTED",
+  );
+
+  const isSessionExpired = (error) => (
+    typeof isSessionExpiredError === "function"
+      ? isSessionExpiredError(error)
+      : /session expired|会话已过期|登录失效|未登录/i.test(error?.message || String(error || ""))
+  );
+
+  const isTransportUnknown = (error) => (
+    typeof isWsRequestTimeoutError === "function"
+      ? isWsRequestTimeoutError(error)
+      : /ws closed|web socket is not open|timed out|timeout|network/i.test(
+          error?.message || String(error || ""),
+        )
+  );
+
+  const annotateAutomationClassification = (error, classification) => {
+    if (error && (typeof error === "object" || typeof error === "function")) {
+      error.automationClassification = {
+        ...classification,
+        iface: classification.iface ?? null,
+        requestId: classification.requestId ?? null,
+      };
+      return error;
+    }
+    const out = new Error(String(error || "Unknown protected action error"));
+    out.cause = error;
+    out.automationClassification = {
+      ...classification,
+      iface: classification.iface ?? null,
+      requestId: classification.requestId ?? null,
+    };
+    return out;
+  };
 
   const observePersistentAuthority = (
     source,
@@ -429,7 +470,14 @@ export function createExperienceCommandClient(
     eligibleRearmRequestId = null,
   ) => {
     const rsp = washResponse(raw);
-    if (rsp.errMsg || !rsp.value) return { raw, rsp, actualExpDelta: 0 };
+    if (rsp.errMsg || !rsp.value) {
+      return {
+        raw,
+        rsp,
+        actualExpDelta: 0,
+        businessRejected: Boolean(rsp.errMsg),
+      };
+    }
     const evidence = parseExperienceSettlementEvidence(
       syncRef.current,
       rsp.value,
@@ -511,6 +559,49 @@ export function createExperienceCommandClient(
     return { raw, rsp, actualExpDelta, evidence, audit };
   };
 
+  const reconcilePendingSettlement = async ({
+    responseIface,
+    responseValue,
+    requestId,
+  }) => {
+    if (!experienceLevelGuard || typeof options.resolveProtectedActionSettlement !== "function") {
+      return null;
+    }
+    const pending = experienceLevelGuard.getPendingSettlement?.();
+    if (!pending || pending.invalid || pending.requestId === requestId) return null;
+    const result = await options.resolveProtectedActionSettlement({
+      pending,
+      responseIface,
+      responseValue,
+      syncValue: syncRef.current,
+    });
+    if (!result || result.status === "not-applicable") return null;
+    if (result.status === "confirmed" || result.status === "rejected") {
+      const state = experienceLevelGuard.resolveProtectedAction({
+        requestId: pending.requestId,
+        outcome: result.status,
+        source: result.source || responseIface,
+        reason: result.reason || null,
+      });
+      syncRef.current = {
+        ...syncRef.current,
+        $experienceGuardState: state,
+      };
+      observePersistentAuthority(
+        `settlement-resolution:${responseIface}`,
+        null,
+        requestId,
+      );
+      return result;
+    }
+    experienceLevelGuard.recordProtectedActionCheck?.({
+      requestId: pending.requestId,
+      source: result.source || responseIface,
+      reason: result.reason || "authority-proof-inconclusive",
+    });
+    return result;
+  };
+
   const throwUnexpectedSettlement = (iface, arg = {}, thresholdPercent = readThresholdPercent()) => {
     if (!unexpectedSettlement) return;
     const classification = classifyAutomationExperienceInterface(iface);
@@ -570,17 +661,30 @@ export function createExperienceCommandClient(
       && !UNINTERRUPTIBLE_TEAM_ORDER_IFACES.has(iface),
     );
     let persistentIntentStarted = false;
+    let phase = "before-send";
     try {
       if (persistentIntentRequired) {
         try {
-          experienceLevelGuard.beginProtectedAction({ requestId, iface });
+          experienceLevelGuard.beginProtectedAction({
+            requestId,
+            iface,
+            actionArgs: arg,
+          });
           persistentIntentStarted = true;
         } catch (error) {
-          throwPersistentLevelBreach(iface, classification, readThresholdPercent(), true);
-          throw error;
+          throw annotateAutomationClassification(error, {
+            category: "send-before",
+            phase: "before-send",
+            settlement: "not-sent",
+            reason: "protected-intent-persist-failed",
+            iface,
+            requestId,
+          });
         }
       }
+      phase = "request-in-flight";
       const raw = await ws.request(iface, arg, token);
+      phase = "response-received";
       const merged = mergeSuccessfulResponse(
         iface,
         raw,
@@ -589,12 +693,25 @@ export function createExperienceCommandClient(
         requestId,
         eligibleRearmRequestId,
       );
+      if (merged?.businessRejected) {
+        if (persistentIntentStarted) {
+          experienceLevelGuard.completeProtectedAction({ requestId });
+          persistentIntentStarted = false;
+        }
+        return raw;
+      }
+      await reconcilePendingSettlement({
+        responseIface: iface,
+        responseValue: merged?.rsp?.value ?? null,
+        requestId,
+      });
       let postActionVerification = Promise.resolve();
       if (
         persistentIntentStarted
         && merged?.evidence?.responseLevel == null
       ) {
         const verificationRequestId = nextRequestId();
+        phase = "post-action-verification";
         postActionVerification = refreshExperienceGuardSync(
           ws,
           token,
@@ -623,6 +740,7 @@ export function createExperienceCommandClient(
       // mutation run immediately after a slow refresh, which can close the
       // socket while its protected settlement intent is still pending.
       await postActionVerification;
+      phase = "complete-intent";
       await waitForTeamOrderActionLock(iface);
       if (persistentIntentStarted) {
         experienceLevelGuard.completeProtectedAction({ requestId });
@@ -630,10 +748,70 @@ export function createExperienceCommandClient(
       }
       return raw;
     } catch (error) {
+      const businessRejected = isKnownBusinessRejection(error);
+      if (businessRejected && persistentIntentStarted) {
+        try {
+          experienceLevelGuard.completeProtectedAction({ requestId });
+          persistentIntentStarted = false;
+        } catch (completionError) {
+          annotateAutomationClassification(completionError, {
+            category: "local-error",
+            phase: "complete-intent",
+            settlement: "unknown",
+            reason: "business-rejection-intent-clear-failed",
+            iface,
+            requestId,
+          });
+        }
+      }
       if (persistentIntentStarted) {
-        experienceLevelGuard.markProtectedActionUncertain({ requestId });
+        const sessionExpired = isSessionExpired(error);
+        const transportUnknown = isTransportUnknown(error);
+        const category = phase === "post-action-verification"
+          ? "post-action-verification-failed"
+          : sessionExpired
+            ? "session-expired"
+            : transportUnknown || phase === "request-in-flight"
+              ? "settlement-unknown"
+              : "local-error";
+        try {
+          experienceLevelGuard.markProtectedActionUncertain({
+            requestId,
+            category,
+            reason: category === "settlement-unknown"
+              ? "request-settlement-unknown"
+              : category,
+            message: error?.message || String(error),
+            phase,
+          });
+        } catch (persistenceError) {
+          annotateAutomationClassification(persistenceError, {
+            category: "local-error",
+            phase: "persist-uncertainty",
+            settlement: "unknown",
+            reason: "uncertainty-persist-failed",
+            iface,
+            requestId,
+          });
+        }
         persistentIntentStarted = false;
-        throwPersistentLevelBreach(iface, classification, readThresholdPercent(), true);
+        annotateAutomationClassification(error, {
+          category,
+          phase,
+          settlement: category === "local-error" ? "unknown" : "unknown",
+          reason: category,
+          iface,
+          requestId,
+        });
+      } else if (businessRejected) {
+        annotateAutomationClassification(error, {
+          category: "business-rejected",
+          phase,
+          settlement: "rejected",
+          reason: "explicit-business-rejection",
+          iface,
+          requestId,
+        });
       }
       if (["direct", "conditional"].includes(classification.kind)) {
         emitSettlementAudit(buildExperienceSettlementAudit({

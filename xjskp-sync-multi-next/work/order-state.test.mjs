@@ -1,10 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import {
+  FLOWER_CURRENCY_ITEM_ID,
   ORDER_FLOWER_IFACES,
   getAutoSubmitCustomerOrderActions,
   getAutoSubmitOrderActions,
   getAutoSubmitPalaceOrderActions,
+  getCustomerOrderDailyLimitStatus,
+  loadOrderCustomerNpcConfig,
   loadOrderFlowerConfig,
   markOrdinaryResidentOrderRefill,
   markSpecialOrderStockRejection,
@@ -15,6 +21,197 @@ import {
 } from "./order-state.mjs";
 
 const NOW = Date.parse("2026-06-16T02:00:00.000Z");
+
+function customerArt(id, currencyAmount, overrides = {}) {
+  return {
+    id,
+    vaseId: 3061,
+    flowerIds: [],
+    cPrice: [[FLOWER_CURRENCY_ITEM_ID, currencyAmount]],
+    ...overrides,
+  };
+}
+
+test("loadOrderCustomerNpcConfig decodes the optional global npcMaxDay field", async (t) => {
+  const rootDir = await fsp.mkdtemp(path.join(os.tmpdir(), "xjskp-customer-npc-"));
+  t.after(() => fsp.rm(rootDir, { recursive: true, force: true }));
+  const configPath = path.join(rootDir, "g-data.fixture.text");
+  await fsp.writeFile(configPath, JSON.stringify({
+    c_orderCustomerNpc: {
+      colMap: {
+        "$": "id",
+        "$npcId": "$npcId",
+        "$createCd": "$createCd",
+        "$createNum": "$createNum",
+        "$npcMax": "$npcMax",
+        "$firstNPC": "$firstNPC",
+        "$npcMaxDay": "$npcMaxDay",
+      },
+      list: [{
+        v: {
+          "-1": {
+            "$npcId": [1, 2],
+            "$createCd": [60, 120],
+            "$createNum": [1, 2],
+            "$npcMax": 2,
+            "$firstNPC": 1,
+            "$npcMaxDay": 350,
+          },
+        },
+      }],
+    },
+  }), "utf8");
+
+  const loaded = loadOrderCustomerNpcConfig(configPath);
+
+  assert.equal(loaded.npcMaxDay, 350);
+  assert.deepEqual(loaded.npcIds, [1, 2]);
+  assert.equal(loaded.npcMax, 2);
+});
+
+test("getCustomerOrderDailyLimitStatus exposes the official client generation boundary without inventing a finish limit", () => {
+  const sync = {
+    $usrTot: {
+      cntMap: {
+        107: { tdyCnt: 349, rTime: "2026-06-16T01:00:00.000Z" },
+      },
+    },
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          8: { artId: 300101, num: 1 },
+        },
+      },
+    },
+  };
+
+  const status = getCustomerOrderDailyLimitStatus(sync, {
+    nowMs: NOW,
+    orderCustomerNpcConfig: {
+      sourcePath: "fixture:c_orderCustomerNpc",
+      npcMaxDay: 350,
+    },
+  });
+
+  assert.equal(status.countType, 107);
+  assert.equal(status.tdyCompletedCount, 349);
+  assert.equal(status.pendingOrderCount, 1);
+  assert.equal(status.clientGenerationLimitReached, true);
+  assert.equal(status.finishSubmissionLimitKnown, false);
+  assert.equal(status.behaviorBoundary, "generation-only-client-evidence");
+
+  const readyStatus = summarizeOrderCustomerStatus({
+    ...sync,
+    $usrTot: {
+      ...sync.$usrTot,
+      data: { bag: { 300101: 1 } },
+    },
+  }, {
+    nowMs: NOW,
+    orderCustomerNpcConfig: {
+      sourcePath: "fixture:c_orderCustomerNpc",
+      npcMaxDay: 350,
+    },
+    flowerArtConfig: { arts: { 300101: customerArt(300101, 1) } },
+  });
+  assert.equal(readyStatus.dailyLimit.clientGenerationLimitReached, true);
+  assert.equal(getAutoSubmitCustomerOrderActions(readyStatus).length, 1);
+});
+
+test("customer order auto submit selects the dynamic flower-shop-coin maximum and skips lower rewards", () => {
+  const sync = {
+    $usrTot: { data: { bag: { 300101: 2, 300102: 2 } } },
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          8: { artId: 300101, num: 2 },
+          9: { artId: 300102, num: 2 },
+        },
+      },
+    },
+  };
+  const status = summarizeOrderCustomerStatus(sync, {
+    nowMs: NOW,
+    flowerArtConfig: {
+      arts: {
+        300101: customerArt(300101, 2),
+        300102: customerArt(300102, 1),
+      },
+    },
+  });
+
+  assert.equal(status.config.flowerCurrencyItemId, FLOWER_CURRENCY_ITEM_ID);
+  assert.equal(status.flowerCurrencySelection.status, "ready");
+  assert.equal(status.flowerCurrencySelection.maxReward, 4);
+  assert.equal(status.flowerCurrencySelection.selectedNpcId, 8);
+  assert.equal(status.orders.find((order) => order.npcId === 8).flowerCurrencyReward, 4);
+  assert.equal(status.orders.find((order) => order.npcId === 9).flowerCurrencyDecision, "temporary-out-of-stock");
+  assert.equal(status.orders.find((order) => order.npcId === 9).statusText, "暂时没货");
+
+  const actions = getAutoSubmitCustomerOrderActions(status);
+  assert.deepEqual(actions.map((action) => action.npcId), [8]);
+  assert.equal(actions.some((action) => action.steps.some((step) => step.type === "rejectCustomerOrder")), false);
+  assert.equal(status.flowerCurrencySelection.maxReward > 3, true);
+});
+
+test("customer order auto submit has no action when the current reward is below an established cycle maximum", () => {
+  const sync = {
+    $usrTot: { data: { bag: { 300101: 1 } } },
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: { 8: { artId: 300101, num: 2 } },
+      },
+    },
+  };
+  const status = summarizeOrderCustomerStatus(sync, {
+    nowMs: NOW,
+    minimumFlowerCurrencyReward: 3,
+    flowerArtConfig: { arts: { 300101: customerArt(300101, 1) } },
+  });
+
+  assert.equal(status.flowerCurrencySelection.maxReward, 2);
+  assert.equal(status.flowerCurrencySelection.status, "below-cycle-maximum");
+  assert.equal(status.orders[0].status, "temporary-out-of-stock");
+  assert.equal(status.orders[0].flowerCurrencyDecision, "temporary-out-of-stock");
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), []);
+});
+
+test("customer order auto submit fails closed when flower-shop-coin reward is unknown or tied", () => {
+  const unknownStatus = summarizeOrderCustomerStatus({
+    $usrTot: { data: { bag: { 300101: 1 } } },
+    orderCustomerTot: { orderCustomer: { orderMap: { 8: { artId: 300101, num: 1 } } } },
+  }, {
+    nowMs: NOW,
+    flowerArtConfig: {
+      arts: { 300101: customerArt(300101, 1, { cPrice: [[11, 1]] }) },
+    },
+  });
+  assert.equal(unknownStatus.flowerCurrencySelection.status, "unknown");
+  assert.equal(unknownStatus.orders[0].flowerCurrencyRewardKnown, false);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(unknownStatus), []);
+
+  const tiedStatus = summarizeOrderCustomerStatus({
+    $usrTot: { data: { bag: { 300101: 1, 300102: 1 } } },
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          8: { artId: 300101, num: 1 },
+          9: { artId: 300102, num: 1 },
+        },
+      },
+    },
+  }, {
+    nowMs: NOW,
+    flowerArtConfig: {
+      arts: {
+        300101: customerArt(300101, 3),
+        300102: customerArt(300102, 3),
+      },
+    },
+  });
+  assert.equal(tiedStatus.flowerCurrencySelection.status, "tied-highest");
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(tiedStatus), []);
+});
 
 test("summarizeOrderPalaceStatus submits when double gold and flower stock are enough", () => {
   const sync = {
@@ -465,11 +662,16 @@ test("ordinary resident submission keeps a config-backed refill countdown placeh
   assert.equal(sync.orderFlowerTot.orderFlower.orderMap[1].__refillPending, undefined);
 });
 
-test("ordinary resident refill placeholder remains explicit after its countdown expires", () => {
+test("ordinary resident refill marker expires after its countdown when the server has not refilled", () => {
   const marked = markOrdinaryResidentOrderRefill({
     orderFlower: {
       orderMap: {
-        1: { boxId: 1, flowers: [[23001, 2]] },
+        1: { boxId: 1, npcId: 3, flowers: [[23001, 2]] },
+      },
+    },
+    $usrTot: {
+      data: {
+        bag: { 23001: 99 },
       },
     },
   }, 1, {
@@ -477,11 +679,18 @@ test("ordinary resident refill placeholder remains explicit after its countdown 
     cooldownSeconds: 42,
   });
 
-  const status = summarizeOrderFlowerStatus(marked, { nowMs: NOW + 43_000 });
-  assert.equal(status.ordinary.orders[0].status, "refill-pending");
-  assert.equal(status.ordinary.orders[0].remainingMs, 0);
-  assert.equal(status.ordinary.orders[0].remainingText, "等待服务端");
-  assert.equal(status.ordinary.orders[0].refillPending, true);
+  // 冷却期（cdTime 未到）：等待服务端补位，禁止重复提交
+  const during = summarizeOrderFlowerStatus(marked, { nowMs: NOW + 2_000 });
+  assert.equal(during.ordinary.orders[0].status, "refill-cooldown");
+  assert.equal(during.ordinary.orders[0].remainingMs, 40_000);
+  assert.equal(during.ordinary.orders[0].canFinish, false);
+
+  // 冷却结束后：补位标记失效，不再永久"等待服务端补位"；
+  // 恢复为按订单数据判断（此例 npcId=3、flowers 齐备 → 可完成）
+  const after = summarizeOrderFlowerStatus(marked, { nowMs: NOW + 43_000 });
+  assert.equal(after.ordinary.orders[0].status, "ready");
+  assert.equal(after.ordinary.orders[0].canFinish, true);
+  assert.equal(after.ordinary.orders[0].refillPending, true);
 });
 
 test("summarizeOrderFlowerStatus uses home popup daily counts before order finishCnt", () => {
@@ -1543,7 +1752,7 @@ test("summarizeOrderCustomerStatus submits stocked customer art without double g
     nowMs: NOW,
     flowerArtConfig: {
       arts: {
-        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059] },
+        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
       },
     },
   });
@@ -1604,7 +1813,7 @@ test("summarizeOrderCustomerStatus makes customer art without double gold gate w
     nowMs: NOW,
     flowerArtConfig: {
       arts: {
-        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059] },
+        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
       },
     },
   });
@@ -1633,7 +1842,7 @@ test("summarizeOrderCustomerStatus makes customer art without double gold gate w
   ]);
 });
 
-test("getAutoSubmitCustomerOrderActions rejects inactive customer art when any recipe flower stock is zero", () => {
+test("getAutoSubmitCustomerOrderActions keeps inactive customer art pending when any recipe flower stock is zero", () => {
   const sync = {
     $usrTot: {
       data: {
@@ -1668,7 +1877,7 @@ test("getAutoSubmitCustomerOrderActions rejects inactive customer art when any r
     nameMap: { 23058: "明黄矮牵牛" },
     flowerArtConfig: {
       arts: {
-        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059] },
+        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
       },
     },
   });
@@ -1677,21 +1886,7 @@ test("getAutoSubmitCustomerOrderActions rejects inactive customer art when any r
   assert.equal(status.orders[0].status, "temporary-out-of-stock");
   assert.equal(status.orders[0].statusText, "暂时没货");
   assert.equal(status.orders[0].actionText, "会执行暂时没货：花艺未激活且配方花库存为0");
-  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), [
-    {
-      kind: "customer",
-      npcId: 8,
-      artId: 300101,
-      reason: "customer-temporary-out-of-stock-reject",
-      steps: [
-        {
-          type: "rejectCustomerOrder",
-          iface: "gs.orderCustomer.rejectOrder",
-          args: { npcId: 8 },
-        },
-      ],
-    },
-  ]);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), []);
 });
 
 test("getAutoSubmitCustomerOrderActions directly submits customer order when art stock is enough", () => {
@@ -1716,7 +1911,7 @@ test("getAutoSubmitCustomerOrderActions directly submits customer order when art
     nameMap: { 23057: "风梨花" },
     flowerArtConfig: {
       arts: {
-        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059] },
+        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
       },
     },
   });
@@ -1764,7 +1959,7 @@ test("getAutoSubmitCustomerOrderActions submits customer order when double gold 
     nowMs: NOW,
     flowerArtConfig: {
       arts: {
-        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059] },
+        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
       },
     },
   });
@@ -1818,7 +2013,7 @@ test("getAutoSubmitCustomerOrderActions only makes flower art and waits before c
     nowMs: NOW,
     flowerArtConfig: {
       arts: {
-        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059] },
+        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
       },
     },
   });
@@ -1881,7 +2076,7 @@ test("getAutoSubmitCustomerOrderActions waits for confirmed customer art sync af
     nowMs: NOW,
     flowerArtConfig: {
       arts: {
-        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059] },
+        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
       },
     },
   });
@@ -1907,7 +2102,7 @@ test("getAutoSubmitCustomerOrderActions waits for confirmed customer art sync af
     nowMs: NOW,
     flowerArtConfig: {
       arts: {
-        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059] },
+        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
       },
     },
   });
@@ -1959,7 +2154,7 @@ test("getAutoSubmitCustomerOrderActions makes flower art when flowers are enough
     nowMs: NOW,
     flowerArtConfig: {
       arts: {
-        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059] },
+        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
       },
     },
   });
@@ -2021,7 +2216,7 @@ test("getAutoSubmitCustomerOrderActions skips inactive customer art even when fl
     nowMs: NOW,
     flowerArtConfig: {
       arts: {
-        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059] },
+        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
       },
     },
   });
@@ -2068,7 +2263,7 @@ test("getAutoSubmitCustomerOrderActions does not reject inactive customer art wh
     nowMs: NOW,
     flowerArtConfig: {
       arts: {
-        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059] },
+        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
       },
     },
   });
@@ -2124,57 +2319,31 @@ test("summarizeOrderCustomerStatus counts only script-waiting customer orders as
     nowMs: NOW,
     flowerArtConfig: {
       arts: {
-        300101: { id: 300101, vaseId: 3061, flowerIds: [23057] },
-        300102: { id: 300102, vaseId: 3061, flowerIds: [23057] },
-        300103: { id: 300103, vaseId: 3061, flowerIds: [23058] },
+        300101: { id: 300101, vaseId: 3061, flowerIds: [23057], cPrice: [[1002, 1]] },
+        300102: { id: 300102, vaseId: 3061, flowerIds: [23057], cPrice: [[1002, 1]] },
+        300103: { id: 300103, vaseId: 3061, flowerIds: [23058], cPrice: [[1002, 1]] },
       },
     },
   });
 
   assert.equal(status.total, 3);
-  assert.equal(status.readyCount, 1);
-  assert.equal(status.temporaryOutOfStockCount, 1);
-  assert.equal(status.inactiveArtCount, 1);
-  assert.equal(status.pendingWaitCount, 1);
+  assert.equal(status.readyCount, 0);
+  assert.equal(status.temporaryOutOfStockCount, 3);
+  assert.equal(status.inactiveArtCount, 0);
+  assert.equal(status.pendingWaitCount, 0);
   assert.deepEqual(
     status.orders.map((order) => [order.npcId, order.status]),
     [
-      [8, "ready"],
+      [8, "temporary-out-of-stock"],
+      [9, "temporary-out-of-stock"],
       [10, "temporary-out-of-stock"],
-      [9, "inactive-art"],
     ],
   );
-  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), [
-    {
-      kind: "customer",
-      npcId: 8,
-      artId: 300101,
-      reason: "customer-art-stock-ready",
-      steps: [
-        {
-          type: "finishCustomerOrder",
-          iface: "gs.orderCustomer.finishOrder",
-          args: { npcId: 8 },
-        },
-      ],
-    },
-    {
-      kind: "customer",
-      npcId: 10,
-      artId: 300103,
-      reason: "customer-temporary-out-of-stock-reject",
-      steps: [
-        {
-          type: "rejectCustomerOrder",
-          iface: "gs.orderCustomer.rejectOrder",
-          args: { npcId: 10 },
-        },
-      ],
-    },
-  ]);
+  assert.equal(status.flowerCurrencySelection.maxReward, 3);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), []);
 });
 
-test("getAutoSubmitCustomerOrderActions rejects customer order when required flowers are missing from plantable list", () => {
+test("getAutoSubmitCustomerOrderActions keeps customer order pending when required flowers are missing from plantable list", () => {
   const sync = {
     $usrTot: {
       data: {
@@ -2214,7 +2383,7 @@ test("getAutoSubmitCustomerOrderActions rejects customer order when required flo
     nameMap: { 23058: "明黄矮牵牛", 23059: "未培育花" },
     flowerArtConfig: {
       arts: {
-        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059] },
+        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
       },
     },
   });
@@ -2228,24 +2397,10 @@ test("getAutoSubmitCustomerOrderActions rejects customer order when required flo
   assert.deepEqual(status.orders[0].uncultivatedFlowers.map((item) => item.plantable), [false]);
   assert.equal(status.temporaryOutOfStockCount, 1);
   assert.equal(status.inactiveArtCount, 0);
-  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), [
-    {
-      kind: "customer",
-      npcId: 8,
-      artId: 300101,
-      reason: "customer-temporary-out-of-stock-reject",
-      steps: [
-        {
-          type: "rejectCustomerOrder",
-          iface: "gs.orderCustomer.rejectOrder",
-          args: { npcId: 8 },
-        },
-      ],
-    },
-  ]);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), []);
 });
 
-test("getAutoSubmitCustomerOrderActions rejects temporary out-of-stock customer order", () => {
+test("getAutoSubmitCustomerOrderActions keeps temporary out-of-stock customer order pending", () => {
   const sync = {
     $usrTot: {
       data: {
@@ -2274,7 +2429,7 @@ test("getAutoSubmitCustomerOrderActions rejects temporary out-of-stock customer 
     nameMap: { 23058: "明黄矮牵牛" },
     flowerArtConfig: {
       arts: {
-        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059] },
+        300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
       },
     },
   });
@@ -2284,20 +2439,6 @@ test("getAutoSubmitCustomerOrderActions rejects temporary out-of-stock customer 
   assert.equal(status.orders[0].canFinish, false);
   assert.equal(status.orders[0].flowerRequirements[1].name, "明黄矮牵牛");
   assert.equal(status.orders[0].flowerRequirements[1].missing, 1);
-  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), [
-    {
-      kind: "customer",
-      npcId: 8,
-      artId: 300101,
-      reason: "customer-temporary-out-of-stock-reject",
-      steps: [
-        {
-          type: "rejectCustomerOrder",
-          iface: "gs.orderCustomer.rejectOrder",
-          args: { npcId: 8 },
-        },
-      ],
-    },
-  ]);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), []);
 });
 

@@ -4,9 +4,6 @@ import path from "node:path";
 
 const EXPERIENCE_GUARD_STATE_VERSION = 1;
 const EXPERIENCE_GUARD_REARM_VERSION = 1;
-// 结算意图残留文件超过该时长即视为已失效（请求被外部中断/进程崩溃导致
-// completeProtectedAction 从未执行）。重启后自动清理，避免收益动作永久锁死。
-const DEFAULT_STALE_SETTLEMENT_MS = 5 * 60 * 1_000;
 
 function finiteNumber(value, fallback = null) {
   const number = Number(value);
@@ -219,7 +216,6 @@ export function createPersistentExperienceLevelGuard({
   requireIdentity = false,
   nowFn = Date.now,
   fileSystem = fs,
-  staleSettlementMs = DEFAULT_STALE_SETTLEMENT_MS,
 } = {}) {
   const profileId = normalizeProfileId(rawProfileId);
   const resolvedStatePath = statePath ? path.resolve(String(statePath)) : null;
@@ -238,36 +234,79 @@ export function createPersistentExperienceLevelGuard({
   let writeFailure = null;
   let ownedSettlementRequestId = null;
 
+  const readPendingSettlement = () => {
+    if (!settlementPendingPath) return null;
+    try {
+      const parsed = JSON.parse(fileSystem.readFileSync(settlementPendingPath, "utf8"));
+      if (
+        !parsed
+        || typeof parsed !== "object"
+        || Array.isArray(parsed)
+        || String(parsed.profileId) !== profileId
+        || typeof parsed.requestId !== "string"
+        || !parsed.requestId
+      ) {
+        return {
+          invalid: true,
+          profileId,
+          reason: "experience-guard-settlement-pending-invalid",
+        };
+      }
+      return {
+        ...parsed,
+        status: parsed.status || "in-flight",
+        actionArgs: parsed.actionArgs ?? null,
+      };
+    } catch (error) {
+      if (error?.code === "ENOENT") return null;
+      return {
+        invalid: true,
+        profileId,
+        reason: `experience-guard-settlement-pending-read-failed:${error?.code || error?.message || "unknown"}`,
+      };
+    }
+  };
+
+  const writePendingSettlement = (pending) => {
+    if (!settlementPendingPath) return null;
+    const text = atomicWriteJson(fileSystem, settlementPendingPath, pending, nowFn);
+    const verified = JSON.parse(fileSystem.readFileSync(settlementPendingPath, "utf8"));
+    if (
+      !verified
+      || verified.profileId !== profileId
+      || verified.requestId !== pending.requestId
+    ) {
+      throw new Error("Experience guard settlement verification failed");
+    }
+    return { ...verified, actionArgs: verified.actionArgs ?? null };
+  };
+
+  const applyPendingSettlement = (pending = readPendingSettlement()) => {
+    if (!pending) return null;
+    if (!pending.invalid && pending.requestId === ownedSettlementRequestId) return pending;
+    if (
+      state?.invalid
+      && state.invalidReason
+      && state.invalidReason !== "experience-guard-settlement-unresolved"
+      && !String(state.invalidReason).startsWith("experience-guard-settlement-pending-")
+    ) {
+      return pending;
+    }
+    state = invalidState(
+      profileId,
+      pending.invalid
+        ? pending.reason
+        : "experience-guard-settlement-unresolved",
+      nowFn,
+      state,
+    );
+    return pending;
+  };
+
   const readDisk = () => {
     if (writeFailure) return state;
     if (!resolvedStatePath) return state;
-    // 结算意图残留清理（每次读盘都执行）：
-    // - 正常请求从 beginProtectedAction 到 completeProtectedAction 只有几秒，
-    //   任何有效意图都远小于 staleSettlementMs；
-    // - 残留超过阈值说明请求被外部中断（用户停止/会话过期/进程崩溃）打断，
-    //   completeProtectedAction 从未执行。此时视为失效意图，自动清理，
-    //   避免该账号的收益动作被永久锁死（旧行为需要手动 rearm 才能恢复）。
-    // - !ownedSettlementRequestId 保证不会清掉当前实例仍在进行中的请求意图。
-    // 同实例内 markProtectedActionUncertain 之后未过期的 unresolved 由既有的
-    // rearm 恢复链处理，不在此清理（避免覆盖内存状态机）。
-    if (
-      settlementPendingPath
-      && fileSystem.existsSync(settlementPendingPath)
-      && !ownedSettlementRequestId
-      && isStaleSettlementPending(settlementPendingPath)
-    ) {
-      try {
-        fileSystem.rmSync(settlementPendingPath, { force: true });
-      } catch (error) {
-        state = invalidState(
-          profileId,
-          `experience-guard-settlement-intent-clear-failed:${error?.code || error?.message || "unknown"}`,
-          nowFn,
-          state,
-        );
-        return state;
-      }
-    }
+    const pendingBeforeRead = readPendingSettlement();
     let text;
     try {
       text = fileSystem.readFileSync(resolvedStatePath, "utf8");
@@ -277,6 +316,7 @@ export function createPersistentExperienceLevelGuard({
           state = invalidState(profileId, "experience-guard-state-missing", nowFn, state);
         }
         lastDiskText = null;
+        applyPendingSettlement(pendingBeforeRead);
         return state;
       }
       state = invalidState(
@@ -285,49 +325,23 @@ export function createPersistentExperienceLevelGuard({
         nowFn,
         state,
       );
+      applyPendingSettlement(pendingBeforeRead);
       return state;
     }
     hadPersistedState = true;
-    if (text === lastDiskText) return state;
-    lastDiskText = text;
-    try {
-      const parsed = JSON.parse(text);
-      state = validateState(parsed, profileId)
-        ? parsed
-        : invalidState(profileId, "experience-guard-state-invalid", nowFn, state);
-    } catch {
-      state = invalidState(profileId, "experience-guard-state-invalid-json", nowFn, state);
+    if (text !== lastDiskText) {
+      lastDiskText = text;
+      try {
+        const parsed = JSON.parse(text);
+        state = validateState(parsed, profileId)
+          ? parsed
+          : invalidState(profileId, "experience-guard-state-invalid", nowFn, state);
+      } catch {
+        state = invalidState(profileId, "experience-guard-state-invalid-json", nowFn, state);
+      }
     }
-    if (
-      settlementPendingPath
-      && fileSystem.existsSync(settlementPendingPath)
-      && !ownedSettlementRequestId
-    ) {
-      // 同实例内未过期残留：保持既有 fail-closed 语义（unresolved），
-      // 由 rearm 恢复链或下一次权威同步处理。
-      state = invalidState(
-        profileId,
-        "experience-guard-settlement-unresolved",
-        nowFn,
-        state,
-      );
-    }
+    applyPendingSettlement(pendingBeforeRead);
     return state;
-  };
-
-  // 判断结算意图残留是否已失效：读取 startedAt，距今超过 staleSettlementMs 即失效。
-  const isStaleSettlementPending = (pendingPath) => {
-    try {
-      const raw = fileSystem.readFileSync(pendingPath, "utf8");
-      const parsed = JSON.parse(raw);
-      const startedAtMs = Date.parse(String(parsed?.startedAt || ""));
-      if (!Number.isFinite(startedAtMs)) return true;
-      const ageMs = Number(nowFn()) - startedAtMs;
-      return ageMs > staleSettlementMs;
-    } catch {
-      // 残留文件无法解析（损坏）时按失效处理，避免永久锁死。
-      return true;
-    }
   };
 
   const writeState = (next) => {
@@ -694,7 +708,7 @@ export function createPersistentExperienceLevelGuard({
     };
   };
 
-  const beginProtectedAction = ({ requestId, iface = null } = {}) => {
+  const beginProtectedAction = ({ requestId, iface = null, actionArgs = null } = {}) => {
     const normalizedRequestId = String(requestId || "").trim();
     if (!normalizedRequestId) {
       throw new TypeError("Protected action requestId is required");
@@ -725,6 +739,8 @@ export function createPersistentExperienceLevelGuard({
         profileId,
         requestId: normalizedRequestId,
         iface: iface == null ? null : String(iface),
+        actionArgs: actionArgs == null ? null : clone(actionArgs),
+        status: "in-flight",
         stateRevision: state?.stateRevision ?? null,
         startedAt: timestamp(nowFn),
       }, nowFn);
@@ -779,10 +795,51 @@ export function createPersistentExperienceLevelGuard({
     }
   };
 
-  const markProtectedActionUncertain = ({ requestId } = {}) => {
-    if (!settlementPendingPath) return;
-    if (ownedSettlementRequestId === String(requestId || "").trim()) {
-      ownedSettlementRequestId = null;
+  const markProtectedActionUncertain = ({
+    requestId,
+    category = "settlement-unknown",
+    reason = "settlement-unknown",
+    message = null,
+    phase = "request-in-flight",
+  } = {}) => {
+    if (!settlementPendingPath) return null;
+    const normalizedRequestId = String(requestId || "").trim();
+    const pending = readPendingSettlement();
+    if (!pending || pending.invalid || pending.requestId !== normalizedRequestId) {
+      state = invalidState(
+        profileId,
+        "experience-guard-settlement-unresolved",
+        nowFn,
+        state,
+      );
+      return null;
+    }
+    const nextPending = {
+      ...pending,
+      status: "unknown",
+      failureCategory: String(category || "settlement-unknown"),
+      failureReason: String(reason || "settlement-unknown"),
+      failureMessage: message == null ? null : String(message),
+      failurePhase: String(phase || "request-in-flight"),
+      uncertainAt: timestamp(nowFn),
+    };
+    try {
+      writePendingSettlement(nextPending);
+      if (ownedSettlementRequestId === normalizedRequestId) {
+        ownedSettlementRequestId = null;
+      }
+    } catch (error) {
+      state = invalidState(
+        profileId,
+        `experience-guard-settlement-uncertain-write-failed:${error?.code || error?.message || "unknown"}`,
+        nowFn,
+        state,
+      );
+      const out = new Error("Cannot persist protected action uncertainty");
+      out.code = "EXPERIENCE_GUARD_SETTLEMENT_UNCERTAIN_WRITE_FAILED";
+      out.cause = error;
+      out.experienceGuardState = clone(state);
+      throw out;
     }
     state = invalidState(
       profileId,
@@ -790,6 +847,102 @@ export function createPersistentExperienceLevelGuard({
       nowFn,
       state,
     );
+    return clone(nextPending);
+  };
+
+  const recordProtectedActionCheck = ({
+    requestId,
+    source = "authority-check",
+    reason = null,
+  } = {}) => {
+    if (!settlementPendingPath) return null;
+    const pending = readPendingSettlement();
+    const normalizedRequestId = String(requestId || "").trim();
+    if (!pending || pending.invalid || pending.requestId !== normalizedRequestId) return null;
+    const nextPending = {
+      ...pending,
+      lastCheckedAt: timestamp(nowFn),
+      lastCheckSource: String(source || "authority-check"),
+      lastCheckReason: reason == null ? null : String(reason),
+      checkCount: Math.max(0, Number(pending.checkCount) || 0) + 1,
+    };
+    try {
+      writePendingSettlement(nextPending);
+    } catch (error) {
+      state = invalidState(
+        profileId,
+        `experience-guard-settlement-check-write-failed:${error?.code || error?.message || "unknown"}`,
+        nowFn,
+        state,
+      );
+      throw error;
+    }
+    state = invalidState(profileId, "experience-guard-settlement-unresolved", nowFn, state);
+    return clone(nextPending);
+  };
+
+  const resolveProtectedAction = ({
+    requestId,
+    outcome,
+    source = "explicit-authority",
+    reason = null,
+  } = {}) => {
+    if (!settlementPendingPath) return null;
+    if (!(["confirmed", "rejected"].includes(String(outcome)))) {
+      const error = new Error("An explicit settlement outcome is required before clearing a protected action");
+      error.code = "EXPERIENCE_GUARD_SETTLEMENT_OUTCOME_REQUIRED";
+      throw error;
+    }
+    const normalizedRequestId = String(requestId || "").trim();
+    const pending = readPendingSettlement();
+    if (!pending || pending.invalid || pending.requestId !== normalizedRequestId) {
+      const error = new Error("Protected action settlement resolution ownership mismatch");
+      error.code = "EXPERIENCE_GUARD_SETTLEMENT_RESOLUTION_MISMATCH";
+      throw error;
+    }
+    readDisk();
+    const resolvedAt = timestamp(nowFn);
+    const next = {
+      ...(state || {}),
+      version: EXPERIENCE_GUARD_STATE_VERSION,
+      profileId,
+      stateRevision: Math.max(1, Number(state?.stateRevision) || 1) + 1,
+      invalid: false,
+      invalidReason: null,
+      settlementResolution: {
+        requestId: normalizedRequestId,
+        outcome: String(outcome),
+        source: String(source || "explicit-authority"),
+        reason: reason == null ? null : String(reason),
+        resolvedAt,
+      },
+      updatedAt: resolvedAt,
+    };
+    writeFailure = null;
+    writeState(next);
+    if (state?.invalid) {
+      const error = new Error("Cannot persist protected action settlement resolution");
+      error.code = "EXPERIENCE_GUARD_SETTLEMENT_RESOLUTION_WRITE_FAILED";
+      error.experienceGuardState = clone(state);
+      throw error;
+    }
+    try {
+      fileSystem.rmSync(settlementPendingPath, { force: true });
+      ownedSettlementRequestId = null;
+    } catch (error) {
+      state = invalidState(
+        profileId,
+        `experience-guard-settlement-intent-clear-failed:${error?.code || error?.message || "unknown"}`,
+        nowFn,
+        state,
+      );
+      const out = new Error("Cannot clear protected action settlement after authority resolution");
+      out.code = "EXPERIENCE_GUARD_SETTLEMENT_INTENT_CLEAR_FAILED";
+      out.cause = error;
+      out.experienceGuardState = clone(state);
+      throw out;
+    }
+    return clone(state);
   };
 
   readDisk();
@@ -803,6 +956,11 @@ export function createPersistentExperienceLevelGuard({
     beginProtectedAction,
     completeProtectedAction,
     markProtectedActionUncertain,
+    getPendingSettlement() {
+      return clone(readPendingSettlement());
+    },
+    recordProtectedActionCheck,
+    resolveProtectedAction,
     getPendingRearm() {
       return clone(readPendingRearm());
     },

@@ -20,8 +20,7 @@ import {
 import { createFlowerLevelConfig } from "./flower-level-config.mjs";
 import { summarizeOrderPalaceStatus } from "./order-state.mjs";
 
-test("mergeGameSync applies harvested itemAddChg into the user bag", () => {
-  const base = {
+test("mergeGameSync applies harvested itemAddChg into the user bag", () => {  const base = {
     $usrTot: {
       data: {
         bag: {
@@ -2020,4 +2019,71 @@ test("harvested flower is not repeatedly selected after its inventory increases"
   });
 
   assert.equal(summarizePlantCandidates(afterHarvest)[0].flowerId, 23002);
+});
+
+test("mergeGameSync keeps local orders via shallow merge when the server refresh omits a boxId", () => {
+  // 普通居民订单提交后，本地给 boxId 2 打 __refillPending 标记。
+  // 服务端 orderFlower.enter 刷新返回的新 orderMap 不含 boxId 2（服务端未在该位置补位）。
+  // orderMap 只包含"当前有订单"的槽位（空槽位不在 map 里），不是完整快照：
+  // 浅合并保留本地有但服务端本轮未返回的订单（避免误删真实订单导致空位）。
+  const base = {
+    orderFlowerTot: {
+      orderFlower: {
+        orderMap: {
+          1: { npcId: 8, isVideo: 1, cdTime: "2026-08-19T08:16:34.755Z" },
+          2: { npcId: 3, flowers: [{ iid: 23001, num: 5 }], __refillPending: true, refillSource: "ordinary-resident-order-submitted", refillCooldownSeconds: 42 },
+          3: { npcId: 8, isVideo: 1, cdTime: "2026-08-19T08:39:55.316Z" },
+        },
+      },
+    },
+  };
+  // 服务端刷新：orderMap 只含 1、3（boxId 2 未被补位，服务端不返回）
+  const update = {
+    orderFlowerTot: {
+      orderFlower: {
+        orderMap: {
+          1: { npcId: 8, isVideo: 1, cdTime: "2026-08-19T08:16:34.755Z" },
+          3: { npcId: 8, isVideo: 1, cdTime: "2026-08-19T08:39:55.316Z" },
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  const orderMap = merged.orderFlowerTot.orderFlower.orderMap;
+  // 浅合并保留 boxId 2（不误删本地订单），补位标记由 order-state 的超时逻辑处理
+  assert.ok(orderMap[2], "boxId 2 应保留（浅合并不误删本地订单）");
+  assert.equal(orderMap[2].npcId, 3, "boxId 2 的原订单数据应保留");
+  assert.equal(orderMap[2].__refillPending, true, "补位标记保留（由超时逻辑失效）");
+  assert.equal(orderMap[1].npcId, 8);
+  assert.equal(orderMap[3].npcId, 8);
+});
+
+test("mergeGameSync lets the server order override a local refill marker on the same boxId", () => {
+  // 服务端在 boxId 1 下发了新订单：服务端数据覆盖本地（含清除本地残留标记）。
+  const base = {
+    orderFlowerTot: {
+      orderFlower: {
+        orderMap: {
+          1: { npcId: 1, isVideo: 0, __refillPending: true },
+        },
+      },
+    },
+  };
+  const update = {
+    orderFlowerTot: {
+      orderFlower: {
+        orderMap: {
+          1: { npcId: 9, isVideo: 0 },
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.deepEqual(merged.orderFlowerTot.orderFlower.orderMap, {
+    1: { npcId: 9, isVideo: 0 },
+  });
 });

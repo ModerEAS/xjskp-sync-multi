@@ -267,28 +267,72 @@ test("summarizeFlowerRackStatus collects mature rack gold and shelves six groups
   assert.equal(status.targetArt.have, 72);
   assert.equal(status.collectableCount, 6);
   assert.equal(status.sellPlanCount, 6);
-  assert.deepEqual(status.actions.map((action) => action.iface), [
-    FLOWER_RACK_IFACES.recvSellMoney,
-    FLOWER_RACK_IFACES.recvSellMoney,
-    FLOWER_RACK_IFACES.recvSellMoney,
-    FLOWER_RACK_IFACES.recvSellMoney,
-    FLOWER_RACK_IFACES.recvSellMoney,
-    FLOWER_RACK_IFACES.recvSellMoney,
-    FLOWER_RACK_IFACES.sell,
-    FLOWER_RACK_IFACES.sell,
-    FLOWER_RACK_IFACES.sell,
-    FLOWER_RACK_IFACES.sell,
-    FLOWER_RACK_IFACES.sell,
-    FLOWER_RACK_IFACES.sell,
-  ]);
-  assert.deepEqual(status.actions.slice(6).map((action) => action.args), [
-    { rackId: 1, iid: EXPECTED_DEFAULT_RACK_ART_ID, num: 12 },
-    { rackId: 2, iid: EXPECTED_DEFAULT_RACK_ART_ID, num: 12 },
-    { rackId: 3, iid: EXPECTED_DEFAULT_RACK_ART_ID, num: 12 },
-    { rackId: 4, iid: EXPECTED_DEFAULT_RACK_ART_ID, num: 12 },
-    { rackId: 5, iid: EXPECTED_DEFAULT_RACK_ART_ID, num: 12 },
-    { rackId: 6, iid: EXPECTED_DEFAULT_RACK_ART_ID, num: 12 },
-  ]);
+  // 6 个空位由单个 sellOneKey 动作一次上架（旧行为是逐槽位 sell）
+  const sellActions = status.actions.filter((action) => action.type === "sell");
+  assert.equal(sellActions.length, 1);
+  assert.equal(sellActions[0].iface, FLOWER_RACK_IFACES.sellOneKey);
+  assert.deepEqual(Object.keys(sellActions[0].args.sellMap).map(Number), [1, 2, 3, 4, 5, 6]);
+  assert.equal(sellActions[0].num, 72);
+});
+
+test("summarizeFlowerRackStatus shelves all six racks with a single sellOneKey action", () => {
+  const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
+  const sync = makeSync({
+    nowMs,
+    targetArtCount: 72,
+    rackMap: matureRackMap(nowMs, 6),
+  });
+
+  const status = summarizeFlowerRackStatus(sync, { nowMs, targetArtId: EXPECTED_DEFAULT_RACK_ART_ID });
+
+  assert.equal(status.doubleGoldGate.ready, true);
+  assert.equal(status.sellPlanCount, 6);
+  // 6 个空位应由一个 sellOneKey 动作一次上架（sellMap 含全部 6 槽位）
+  const sellActions = status.actions.filter((action) => action.type === "sell");
+  assert.equal(sellActions.length, 1);
+  assert.equal(sellActions[0].iface, FLOWER_RACK_IFACES.sellOneKey);
+  assert.deepEqual(sellActions[0].args, {
+    sellMap: {
+      1: [EXPECTED_DEFAULT_RACK_ART_ID, 12],
+      2: [EXPECTED_DEFAULT_RACK_ART_ID, 12],
+      3: [EXPECTED_DEFAULT_RACK_ART_ID, 12],
+      4: [EXPECTED_DEFAULT_RACK_ART_ID, 12],
+      5: [EXPECTED_DEFAULT_RACK_ART_ID, 12],
+      6: [EXPECTED_DEFAULT_RACK_ART_ID, 12],
+    },
+  });
+  assert.equal(sellActions[0].rackId, null);
+  assert.equal(sellActions[0].num, 72);
+});
+
+test("summarizeFlowerRackStatus keeps shelves that have one occupied rack to five groups via sellOneKey", () => {
+  const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
+  // 6 个花架：5 个可收（空出可上架），1 个仍在售卖（无空位）
+  const start = new Date(nowMs - (12 * 240 + 60) * 1000).toISOString();
+  const selling = new Date(nowMs - 30 * 1000).toISOString();
+  const rackMap = {
+    1: { rackId: 1, iid: 300101, num: 12, sellStartTime: start },
+    2: { rackId: 2, iid: 300101, num: 12, sellStartTime: start },
+    3: { rackId: 3, iid: 300101, num: 12, sellStartTime: start },
+    4: { rackId: 4, iid: 300101, num: 12, sellStartTime: start },
+    5: { rackId: 5, iid: 300101, num: 12, sellStartTime: start },
+    6: { rackId: 6, iid: 300101, num: 12, sellStartTime: selling },
+  };
+  const sync = makeSync({
+    nowMs,
+    targetArtCount: 72,
+    rackMap,
+  });
+
+  const status = summarizeFlowerRackStatus(sync, { nowMs, targetArtId: EXPECTED_DEFAULT_RACK_ART_ID });
+
+  // 5 个空位可上架：sellOneKey 覆盖 5 槽位（不因第 6 个售卖而降组到 0）
+  assert.equal(status.collectableCount, 5);
+  assert.equal(status.sellPlanCount, 5);
+  const sellActions = status.actions.filter((action) => action.type === "sell");
+  assert.equal(sellActions.length, 1);
+  assert.equal(sellActions[0].iface, FLOWER_RACK_IFACES.sellOneKey);
+  assert.deepEqual(Object.keys(sellActions[0].args.sellMap).map(Number), [1, 2, 3, 4, 5]);
 });
 
 test("summarizeFlowerRackStatus only collects mature rack gold when no target art is configured", () => {
@@ -335,7 +379,9 @@ test("summarizeFlowerRackStatus shelves the selected preset flower rack art", ()
 
     assert.equal(status.targetArt.artId, artId);
     assert.equal(status.sellPlanCount, 1);
-    assert.equal(status.actions.find((action) => action.type === "sell").args.iid, artId);
+    const sell = status.actions.find((action) => action.type === "sell");
+    assert.equal(sell.iface, FLOWER_RACK_IFACES.sellOneKey);
+    assert.equal(sell.args.sellMap[1][0], artId);
   }
 });
 
@@ -364,7 +410,9 @@ test("summarizeFlowerRackStatus reads selected flower rack art from runtime sett
     const status = summarizeFlowerRackStatus(sync, { nowMs, settingsPath });
 
     assert.equal(status.targetArt.artId, 302003);
-    assert.equal(status.actions.find((action) => action.type === "sell").args.iid, 302003);
+    const sell = status.actions.find((action) => action.type === "sell");
+    assert.equal(sell.iface, FLOWER_RACK_IFACES.sellOneKey);
+    assert.equal(sell.args.sellMap[1][0], 302003);
   }
   finally {
     await rm(dir, { recursive: true, force: true });
@@ -445,18 +493,16 @@ test("summarizeFlowerRackStatus plans dynamic target flower art crafting before 
     "recvSellMoney",
     "makeFlowerArt",
     "sell",
-    "sell",
-    "sell",
-    "sell",
-    "sell",
-    "sell",
   ]);
   assert.deepEqual(status.actions[6].args, {
     vaseId: 3001,
     flowersIds: [23001, 23002, 23003],
     num: 12,
   });
-  assert.deepEqual(status.actions.slice(7).map((action) => action.args.iid), [300101, 300101, 300101, 300101, 300101, 300101]);
+  const sellAction = status.actions[7];
+  assert.equal(sellAction.iface, FLOWER_RACK_IFACES.sellOneKey);
+  assert.deepEqual(Object.keys(sellAction.args.sellMap).map(Number), [1, 2, 3, 4, 5, 6]);
+  assert.equal(sellAction.args.sellMap[1][0], 300101);
 });
 
 test("summarizeFlowerRackStatus makes rack flower art when flowers are enough even if vase stock is not visible", () => {
@@ -501,17 +547,14 @@ test("summarizeFlowerRackStatus makes rack flower art when flowers are enough ev
   assert.deepEqual(status.actions.map((action) => action.type), [
     "makeFlowerArt",
     "sell",
-    "sell",
-    "sell",
-    "sell",
-    "sell",
-    "sell",
   ]);
   assert.deepEqual(status.actions[0].args, {
     vaseId: 3001,
     flowersIds: [23001, 23002, 23003],
     num: 45,
   });
+  assert.equal(status.actions[1].iface, FLOWER_RACK_IFACES.sellOneKey);
+  assert.deepEqual(Object.keys(status.actions[1].args.sellMap).map(Number), [1, 2, 3, 4, 5, 6]);
 });
 
 test("summarizeFlowerRackStatus does not shelf when stock plus craftable count is below target", () => {
@@ -567,5 +610,9 @@ test("summarizeFlowerRackStatus shelves only empty or collected rack slots witho
 
   assert.equal(status.collectableCount, 2);
   assert.equal(status.sellPlanCount, 3);
-  assert.deepEqual(status.actions.map((action) => action.args.rackId), [1, 2, 1, 2, 4]);
+  // recv 1,2 + 单个 sellOneKey（sellMap 覆盖空位 1,2,4；售卖中的 3 不参与）
+  assert.deepEqual(status.actions.filter((a) => a.type === "recvSellMoney").map((a) => a.args.rackId), [1, 2]);
+  const sell = status.actions.find((a) => a.type === "sell");
+  assert.equal(sell.iface, FLOWER_RACK_IFACES.sellOneKey);
+  assert.deepEqual(Object.keys(sell.args.sellMap).map(Number), [1, 2, 4]);
 });

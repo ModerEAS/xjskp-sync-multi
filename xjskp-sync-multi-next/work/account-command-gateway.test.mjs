@@ -31,6 +31,25 @@ function createGateway(transport, options = {}) {
   });
 }
 
+function createHarvestExperienceConfig() {
+  return {
+    compatible: true,
+    reasons: [],
+    monthCardExpAdd: 0,
+    flowers: new Map(),
+    flowerLevelExact: new Map([
+      ["2300101", { id: "2300101", harvestExp: 10 }],
+      ["2310801", { id: "2310801", harvestExp: 10 }],
+    ]),
+    flowerLevelCfg: new Map(),
+    flowerArts: new Map(),
+    mainTasks: new Map(),
+    cyclicNotes: new Map(),
+    flowerAdvanceSkillById: new Map(),
+    teamOrder: { rewardBaseExperience: 8_000, orders: new Map() },
+  };
+}
+
 test("AccountCommandGateway serializes every account request and releases the queue after failure", async () => {
   let releaseFirst;
   let firstStartedResolve;
@@ -623,9 +642,9 @@ test("reward response cannot resolve when durable breach write fails and restart
   await assert.rejects(
     gateway.request("gs.usrLand.harvest", { landId: 1001 }),
     (error) => (
-      error?.reason === "experience-action-blocked"
-      && /experience-guard-(?:state-write-failed|settlement-unresolved)/.test(
-        error?.experienceGuard?.reason || "",
+      error?.automationClassification?.category === "local-error"
+      && /experience-guard-state-write-failed|experience-guard-settlement-unresolved/.test(
+        error?.message || "",
       )
     ),
   );
@@ -1061,6 +1080,214 @@ test("team-order submit transport uncertainty is left to team-order truth reconc
   );
   assert.equal(fs.existsSync(`${statePath}.settlement-pending.json`), false);
   assert.equal(levelGuard.getDecision({ enabled: true }).blocked, false);
+});
+
+test("a protected action timeout is classified as unknown settlement, rethrown, and durable across restart", async (t) => {
+  const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-unknown-settlement-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const statePath = path.join(dir, "main.json");
+  const levelGuard = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+  levelGuard.observeAuthoritative({
+    level: 20,
+    currentExp: 1,
+    requiredExp: 100_000,
+    accountUid: "account-a",
+    serverIdx: 1,
+    enabled: true,
+  });
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?unknown-settlement=${Date.now()}`
+  );
+  const timeout = new Error("WS closed while waiting for gs.usrLand.harvest");
+  const calls = [];
+  const gateway = createAutomationAccountCommandGateway({
+    async request(iface) {
+      calls.push(iface);
+      if (iface === "gs.usr.lazySync") {
+        return { v: {
+          $usrTot: { data: { id: "account-a", lvl: 20, lvlExp: 1, nextExp: 100_000 } },
+          usrLandTot: { usrLand: { landMap: { 1001: { landId: 1001, flowerId: 23001, state: 3, harvestCnt: 1, nextTime: "2026-06-16T00:00:00.000Z" } } } },
+        } };
+      }
+      if (iface === "gs.usrLand.harvest") throw timeout;
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  }, "token", {
+    $loginServerIdx: 1,
+    $usrTot: { data: { id: "account-a", lvl: 20, lvlExp: 1, nextExp: 100_000 } },
+    usrLandTot: { usrLand: { landMap: { 1001: { landId: 1001, flowerId: 23001, state: 3, harvestCnt: 1, nextTime: "2026-06-16T00:00:00.000Z" } } } },
+    cultivateTot: { cultivateMap: { 23001: { flowerId: 23001, lvl: 1 } } },
+  }, {
+    profileId: "main",
+    experienceLevelGuard: levelGuard,
+    experienceConfig: createHarvestExperienceConfig(),
+    getExperienceGuardThresholdPercent: () => 1,
+  });
+
+  await assert.rejects(
+    gateway.request("gs.usrLand.harvest", { landId: 1001 }),
+    (error) => (
+      error === timeout
+      && error.automationClassification?.category === "settlement-unknown"
+      && error.automationClassification?.phase === "request-in-flight"
+    ),
+  );
+  assert.deepEqual(calls, ["gs.usr.lazySync", "gs.usrLand.harvest"]);
+  assert.equal(levelGuard.getPendingSettlement().status, "unknown");
+  assert.equal(levelGuard.getPendingSettlement().iface, "gs.usrLand.harvest");
+  assert.equal(levelGuard.getDecision({ enabled: true }).reason, "experience-guard-settlement-unresolved");
+
+  const restarted = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+  assert.equal(restarted.getDecision({ enabled: true }).blocked, true);
+  assert.equal(restarted.getPendingSettlement().requestId, levelGuard.getPendingSettlement().requestId);
+});
+
+test("a protected action post-response authority failure is distinct from transport unknown settlement", async (t) => {
+  const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-post-verification-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const statePath = path.join(dir, "main.json");
+  const levelGuard = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+  levelGuard.observeAuthoritative({ level: 20, currentExp: 1, requiredExp: 100_000, enabled: true });
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?post-verification-classification=${Date.now()}`
+  );
+  let lazyCount = 0;
+  const verificationError = new Error("WS closed while waiting for gs.usr.lazySync");
+  const gateway = createAutomationAccountCommandGateway({
+    async request(iface) {
+      if (iface === "gs.usr.lazySync") {
+        lazyCount += 1;
+        if (lazyCount > 1) throw verificationError;
+        return { v: {
+          $usrTot: { data: { lvl: 20, lvlExp: 1, nextExp: 100_000 } },
+          usrLandTot: { usrLand: { landMap: { 1001: { landId: 1001, flowerId: 23001, state: 3, harvestCnt: 1, nextTime: "2026-06-16T00:00:00.000Z" } } } },
+          cultivateTot: { cultivateMap: { 23001: { flowerId: 23001, lvl: 1 } } },
+        } };
+      }
+      if (iface === "gs.usrLand.harvest") return { v: {} };
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  }, "token", {
+    $usrTot: { data: { lvl: 20, lvlExp: 1, nextExp: 100_000 } },
+    usrLandTot: { usrLand: { landMap: { 1001: { landId: 1001, flowerId: 23001, state: 3, harvestCnt: 1, nextTime: "2026-06-16T00:00:00.000Z" } } } },
+    cultivateTot: { cultivateMap: { 23001: { flowerId: 23001, lvl: 1 } } },
+  }, {
+    profileId: "main",
+    experienceLevelGuard: levelGuard,
+    experienceConfig: createHarvestExperienceConfig(),
+    getExperienceGuardThresholdPercent: () => 1,
+  });
+
+  await assert.rejects(
+    gateway.request("gs.usrLand.harvest", { landId: 1001 }),
+    (error) => (
+      error === verificationError
+      && error.automationClassification?.category === "post-action-verification-failed"
+      && error.automationClassification?.phase === "post-action-verification"
+    ),
+  );
+  assert.equal(levelGuard.getPendingSettlement().failureCategory, "post-action-verification-failed");
+  assert.equal(levelGuard.getDecision({ enabled: true }).blocked, true);
+});
+
+test("a known business rejection completes the protected intent without a verification retry", async (t) => {
+  const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-business-rejection-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const statePath = path.join(dir, "main.json");
+  const levelGuard = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+  levelGuard.observeAuthoritative({ level: 20, currentExp: 1, requiredExp: 100_000, enabled: true });
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?business-rejection=${Date.now()}`
+  );
+  const calls = [];
+  const gateway = createAutomationAccountCommandGateway({
+    async request(iface) {
+      calls.push(iface);
+      if (iface === "gs.usr.lazySync") {
+        return { v: {
+          $usrTot: { data: { lvl: 20, lvlExp: 1, nextExp: 100_000 } },
+          usrLandTot: { usrLand: { landMap: { 1001: { landId: 1001, flowerId: 23001, state: 3, harvestCnt: 1, nextTime: "2026-06-16T00:00:00.000Z" } } } },
+          cultivateTot: { cultivateMap: { 23001: { flowerId: 23001, lvl: 1 } } },
+        } };
+      }
+      if (iface === "gs.usrLand.harvest") {
+        return { v: {}, m: { code: 301, msg: "土地状态已变化" } };
+      }
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  }, "token", {
+    $usrTot: { data: { lvl: 20, lvlExp: 1, nextExp: 100_000 } },
+    usrLandTot: { usrLand: { landMap: { 1001: { landId: 1001, flowerId: 23001, state: 3, harvestCnt: 1, nextTime: "2026-06-16T00:00:00.000Z" } } } },
+    cultivateTot: { cultivateMap: { 23001: { flowerId: 23001, lvl: 1 } } },
+  }, {
+    profileId: "main",
+    experienceLevelGuard: levelGuard,
+    experienceConfig: createHarvestExperienceConfig(),
+    getExperienceGuardThresholdPercent: () => 1,
+  });
+
+  const raw = await gateway.request("gs.usrLand.harvest", { landId: 1001 });
+  assert.equal(raw.m.code, 301);
+  assert.deepEqual(calls, ["gs.usr.lazySync", "gs.usrLand.harvest"]);
+  assert.equal(levelGuard.getPendingSettlement(), null);
+  assert.equal(levelGuard.getDecision({ enabled: true }).blocked, false);
+});
+
+test("a land refresh resolves an unknown harvest only when authoritative land state proves it settled", async (t) => {
+  const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-land-reconcile-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const statePath = path.join(dir, "main.json");
+  const levelGuard = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+  levelGuard.observeAuthoritative({ level: 20, currentExp: 1, requiredExp: 100_000, enabled: true });
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?land-reconcile=${Date.now()}`
+  );
+  const timeout = new Error("WS closed while waiting for gs.usrLand.harvest");
+  const matureSync = {
+    $usrTot: { data: { lvl: 20, lvlExp: 1, nextExp: 100_000 } },
+    usrLandTot: { usrLand: { landMap: { 1001: { landId: 1001, flowerId: 23001, state: 3, harvestCnt: 1, nextTime: "2026-06-16T00:00:00.000Z" } } } },
+    cultivateTot: { cultivateMap: { 23001: { flowerId: 23001, lvl: 1 } } },
+  };
+  const firstGateway = createAutomationAccountCommandGateway({
+    async request(iface) {
+      if (iface === "gs.usr.lazySync") return { v: matureSync };
+      if (iface === "gs.usrLand.harvest") throw timeout;
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  }, "token", matureSync, {
+    profileId: "main",
+    experienceLevelGuard: levelGuard,
+    getExperienceGuardThresholdPercent: () => 1,
+  });
+  await assert.rejects(firstGateway.request("gs.usrLand.harvest", { landId: 1001 }), timeout);
+
+  const restarted = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+  const recoveredGateway = createAutomationAccountCommandGateway({
+    async request(iface) {
+      if (iface === "gs.usrLand.refresh") {
+        return {
+          v: {
+            usrLandTot: {
+              usrLand: {
+                landMap: { 1001: { landId: 1001, flowerId: 23001, state: 2, nextTime: "2099-01-01T00:00:00.000Z" } },
+              },
+            },
+            cultivateTot: { cultivateMap: { 23001: { flowerId: 23001, lvl: 1 } } },
+          },
+        };
+      }
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  }, "token", matureSync, {
+    profileId: "main",
+    experienceLevelGuard: restarted,
+    experienceConfig: createHarvestExperienceConfig(),
+    getExperienceGuardThresholdPercent: () => 1,
+  });
+
+  await recoveredGateway.request("gs.usrLand.refresh", {});
+  assert.equal(restarted.getPendingSettlement(), null);
+  assert.equal(restarted.getDecision({ enabled: true }).blocked, false);
 });
 
 test("gateway rate limit guard observes a server rate-limit error and backoff", async () => {

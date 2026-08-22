@@ -130,6 +130,35 @@ test("auditGameDataCompatibility routes explicit team-order code coupling change
   assert.equal(result.reasons.includes("code-coupling-changed:c_orderTeam.$orderMaxSecond"), true);
 });
 
+test("auditGameDataCompatibility records c_orderCustomerNpc npcMaxDay addition as compatible", async (t) => {
+  const baseline = baseConfig();
+  baseline.c_orderCustomerNpc = table({
+    "-1": {
+      "$npcId": [1, 2],
+      "$createCd": [60, 120],
+      "$createNum": [1, 2],
+      "$npcMax": 2,
+      "$firstNPC": 1,
+    },
+  });
+  const pair = await writePair(t, baseline, (candidate) => {
+    candidate.c_orderCustomerNpc.list[0].v["-1"].$npcMaxDay = 350;
+    candidate.c_orderCustomerNpc.colMap.$npcMaxDay = "$npcMaxDay";
+  });
+
+  const result = auditGameDataCompatibility({
+    ...pair,
+    dataVersion: "abc12",
+    requiredTables: ["c_item", "c_flower", "c_flowerArt", "c_flowerVase", "c_orderCustomerNpc"],
+    businessLoaderAudit: passingLoaders,
+  });
+
+  assert.equal(result.status, "compatible");
+  assert.deepEqual(result.diff.tables.c_orderCustomerNpc.changedFields, [
+    { id: -1, fields: ["$npcMaxDay"] },
+  ]);
+});
+
 test("auditGameDataCompatibility accepts a closed whole-outfit to top-and-bottom migration", async (t) => {
   const baseline = baseConfig();
   baseline.c_item.list[0].v[12040065] = { name: "套装整套", bType: 0 };

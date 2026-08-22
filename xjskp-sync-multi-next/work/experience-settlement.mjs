@@ -122,6 +122,7 @@ export const NO_DIRECT_EXPERIENCE_IFACES = new Set([
   "gs.orderTeam.storeOrder",
   "gs.orderTeam.submitOrder",
   "gs.flowerRack.sell",
+  "gs.flowerRack.sellOneKey",
   "gs.flowerRack.recvSellMoney",
   "gs.flowerRack.recvOneKey",
   "gs.fml.enter",
@@ -180,6 +181,21 @@ function itemAmount(source, itemId = EXPERIENCE_ITEM_ID) {
   }
   if (!source || typeof source !== "object") return 0;
   return toFiniteNumber(source[itemId] ?? source[String(itemId)], 0);
+}
+
+function hasItemAmount(source, itemId = EXPERIENCE_ITEM_ID) {
+  if (Array.isArray(source)) {
+    if (
+      source.length >= 2
+      && !Array.isArray(source[0])
+      && (typeof source[0] !== "object" || source[0] == null)
+    ) {
+      return Number(source[0]) === Number(itemId);
+    }
+    return source.some((entry) => hasItemAmount(entry, itemId));
+  }
+  if (!source || typeof source !== "object") return false;
+  return Object.hasOwn(source, itemId) || Object.hasOwn(source, String(itemId));
 }
 
 function requiredTable(raw, name, reasons) {
@@ -256,6 +272,7 @@ function buildConfig(filePath, raw) {
   const flowerArts = mapByNumericId(flowerArtRows, (row, id) => ({
     id,
     experiencePrice: itemAmount(row.cPrice),
+    experiencePriceKnown: hasItemAmount(row.cPrice),
     flowerIds: Array.isArray(row.flowers)
       ? row.flowers.map((value) => toPositiveInteger(value)).filter(Boolean)
       : [],
@@ -419,6 +436,11 @@ function getNobleExperienceAdd(syncValue, config, nowMs = Date.now()) {
   return active ? toFiniteNumber(config?.monthCardExpAdd, 0) : 0;
 }
 
+function hasKnownNobleState(syncValue) {
+  const cardMap = syncValue?.rchgTot?.cardMap;
+  return Boolean(cardMap && typeof cardMap === "object");
+}
+
 function getCultivate(syncValue, flowerId) {
   return syncValue?.cultivateTot?.cultivateMap?.[flowerId]
     ?? syncValue?.cultivateTot?.cultivateMap?.[String(flowerId)]
@@ -545,10 +567,17 @@ function estimateCustomerOrder(arg, syncValue, config, nowMs) {
   const quantity = toPositiveInteger(order?.num, 1);
   const art = config.flowerArts.get(artId);
   const baseExp = toFiniteNumber(art?.experiencePrice, null);
-  if (!order || !artId || baseExp == null || !quantity) {
+  const priceKnown = art?.experiencePriceKnown ?? baseExp != null;
+  if (!order || !artId || baseExp == null || !quantity || priceKnown !== true) {
     return unknown("customer-order-config-missing", {
       npcId: arg?.npcId ?? null,
       artId: artId ?? null,
+    });
+  }
+  if (!hasKnownNobleState(syncValue)) {
+    return unknown("customer-order-noble-state-unknown", {
+      npcId: arg?.npcId ?? null,
+      artId,
     });
   }
   const nobleAdd = getNobleExperienceAdd(syncValue, config, nowMs);
@@ -575,14 +604,16 @@ function estimateCustomerOrder(arg, syncValue, config, nowMs) {
       flowerId,
       baseExp: flowerBaseExp,
       skillValue: flowerSkillValue,
+      skillType: ORDER_EXPERIENCE_SKILL_TYPE,
       skillExp: flowerSkillExp,
     });
   }
-  const total = Math.round((baseExp + skillExp) * quantity * (1 + nobleAdd));
+  const total = Math.round((baseExp + skillExp) * quantity);
   return known(total, "customer-order-config", {
     npcId: arg?.npcId ?? null,
     artId,
     quantity,
+    cPriceItemId: EXPERIENCE_ITEM_ID,
     baseExp,
     skillValue,
     skillExp,

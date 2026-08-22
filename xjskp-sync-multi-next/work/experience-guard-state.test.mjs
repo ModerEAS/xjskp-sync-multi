@@ -602,7 +602,7 @@ function createStaleClockGuard(t, profileId = "main") {
   return { statePath, advance, create };
 }
 
-test("a stale settlement-pending residue from an interrupted request is auto-cleared on restart", (t) => {
+test("a stale settlement-pending residue from an interrupted request stays blocked until authority resolves it", (t) => {
   const { statePath, advance, create } = createStaleClockGuard(t, "main");
   const settlementPath = `${statePath}.settlement-pending.json`;
 
@@ -624,20 +624,15 @@ test("a stale settlement-pending residue from an interrupted request is auto-cle
   // 时间流逝超过 stale 阈值（默认 5 分钟）
   advance(6 * 60 * 1_000);
 
-  // 重启后的新会话：残留应被自动清理，不进入 unresolved 锁死
+  // 重启后的新会话：时间经过不能证明动作是否已结算，仍必须 fail-closed。
   const restarted = create();
   const decision = restarted.getDecision({ enabled: true });
-  assert.equal(decision.blocked, false);
-  assert.notEqual(decision.reason, "experience-guard-settlement-unresolved");
-  assert.equal(fs.existsSync(settlementPath), false);
-
-  // 收益动作可以正常开始并完成
-  restarted.beginProtectedAction({ requestId: "new-harvest", iface: "gs.usrLand.harvest" });
-  restarted.completeProtectedAction({ requestId: "new-harvest" });
-  assert.equal(fs.existsSync(settlementPath), false);
+  assert.equal(decision.blocked, true);
+  assert.equal(decision.reason, "experience-guard-settlement-unresolved");
+  assert.equal(fs.existsSync(settlementPath), true);
 });
 
-test("a recent settlement-pending residue still fails closed until it becomes stale", (t) => {
+test("a settlement-pending residue stays fail-closed across time and restart", (t) => {
   const { statePath, advance, create } = createStaleClockGuard(t, "main");
   const settlementPath = `${statePath}.settlement-pending.json`;
 
@@ -660,11 +655,66 @@ test("a recent settlement-pending residue still fails closed until it becomes st
   );
   assert.equal(fs.existsSync(settlementPath), true);
 
-  // 时间超过阈值后再重启：过期残留被自动清理并恢复
+  // 时间超过阈值后再重启：仍不能用时间代替动作权威核对。
   advance(6 * 60 * 1_000);
   const restartedAgain = create();
-  assert.equal(restartedAgain.getDecision({ enabled: true }).blocked, false);
-  assert.equal(fs.existsSync(settlementPath), false);
+  assert.equal(restartedAgain.getDecision({ enabled: true }).blocked, true);
+  assert.equal(
+    restartedAgain.getDecision({ enabled: true }).reason,
+    "experience-guard-settlement-unresolved",
+  );
+  assert.equal(fs.existsSync(settlementPath), true);
+});
+
+test("an unresolved settlement records its action and resolves only after explicit authority proof", (t) => {
+  const { statePath, create } = withTempGuard(t, "main");
+  const guard = create();
+  guard.observeAuthoritative({
+    level: 70,
+    currentExp: 100,
+    requiredExp: 1_000,
+    accountUid: "account-a",
+    serverIdx: 1,
+    enabled: true,
+  });
+  guard.beginProtectedAction({
+    requestId: "unknown-harvest",
+    iface: "gs.usrLand.harvest",
+    actionArgs: { landId: 1001 },
+  });
+  guard.markProtectedActionUncertain({
+    requestId: "unknown-harvest",
+    category: "settlement-unknown",
+    reason: "ws-timeout",
+    message: "WS closed while waiting for gs.usrLand.harvest",
+  });
+
+  const pending = guard.getPendingSettlement();
+  assert.equal(pending.status, "unknown");
+  assert.equal(pending.iface, "gs.usrLand.harvest");
+  assert.deepEqual(pending.actionArgs, { landId: 1001 });
+  assert.equal(pending.failureCategory, "settlement-unknown");
+
+  const restarted = create();
+  assert.equal(restarted.getDecision({ enabled: true }).blocked, true);
+  assert.throws(
+    () => restarted.resolveProtectedAction({
+      requestId: "unknown-harvest",
+      outcome: "unknown",
+      source: "land-refresh",
+    }),
+    /explicit settlement outcome/i,
+  );
+
+  restarted.resolveProtectedAction({
+    requestId: "unknown-harvest",
+    outcome: "confirmed",
+    source: "land-refresh",
+    reason: "land-no-longer-mature",
+  });
+  assert.equal(restarted.getDecision({ enabled: true }).blocked, false);
+  assert.equal(restarted.getPendingSettlement(), null);
+  assert.equal(fs.existsSync(`${statePath}.settlement-pending.json`), false);
 });
 
 test("a normal protected action never leaves stale settlement residue", (t) => {
@@ -691,7 +741,7 @@ test("a normal protected action never leaves stale settlement residue", (t) => {
   assert.equal(fs.existsSync(settlementPath), false);
 });
 
-test("a stale residue from a previous session is cleared even after this guard already read disk", (t) => {
+test("a residue from a previous session stays blocked after this guard already read disk", (t) => {
   const { statePath, advance, create } = createStaleClockGuard(t, "main");
   const settlementPath = `${statePath}.settlement-pending.json`;
   const currentMs = () => Date.parse("2026-08-11T00:00:00.000Z");
@@ -708,9 +758,8 @@ test("a stale residue from a previous session is cleared even after this guard a
   });
   assert.equal(guard.getDecision({ enabled: true }).blocked, false);
 
-  // 外部（另一会话）残留一个过期 settlement-pending：请求被外部中断，
-  // 且已超过 stale 阈值。旧行为要求 hadPersistedState 为 false 才清理，
-  // 导致同进程内长时间运行的 guard 永远无法自愈。
+  // 外部（另一会话）残留 settlement-pending：请求被外部中断，
+  // 且已超过旧的时间阈值。时间本身不能证明动作是否已结算。
   advance(10 * 60 * 1_000);
   fs.writeFileSync(settlementPath, JSON.stringify({
     version: 1,
@@ -721,9 +770,9 @@ test("a stale residue from a previous session is cleared even after this guard a
     startedAt: new Date(currentMs() - 6 * 60 * 1_000).toISOString(),
   }), "utf8");
 
-  // 再次读取（模拟下一次权威同步/读盘）：过期残留应被清理，不进入 unresolved 锁死
+  // 再次读取（模拟下一次权威同步/读盘）：仍必须进入 unresolved，等待权威核对。
   const decision = guard.getDecision({ enabled: true });
-  assert.equal(decision.blocked, false);
-  assert.equal(decision.reason, "experience-level-ceiling-ok");
-  assert.equal(fs.existsSync(settlementPath), false);
+  assert.equal(decision.blocked, true);
+  assert.equal(decision.reason, "experience-guard-settlement-unresolved");
+  assert.equal(fs.existsSync(settlementPath), true);
 });

@@ -1212,6 +1212,9 @@ function makeSync(landMap, flowerCount = 0) {
         },
       },
     },
+    rchgTot: {
+      cardMap: {},
+    },
     usrLandTot: {
       usrLand: {
         landMap,
@@ -6773,6 +6776,9 @@ test("runGardenCycle locally deducts customer flower art after finishing order w
           },
         },
       },
+      rchgTot: {
+        cardMap: {},
+      },
       flowerArtTot: {
         flowerArt: {
           makeList: [300101],
@@ -6850,6 +6856,9 @@ test("runGardenCycle does not duplicate customer flower art reported by both ite
         data: {
           bag,
         },
+      },
+      rchgTot: {
+        cardMap: {},
       },
       flowerArtTot: {
         flowerArt: {
@@ -6994,6 +7003,9 @@ test("runGardenCycle waits for customer flower art sync when make response omits
           bag,
         },
       },
+      rchgTot: {
+        cardMap: {},
+      },
       flowerArtTot: {
         flowerArt: {
           makeList: [300101],
@@ -7063,7 +7075,7 @@ test("runGardenCycle waits for customer flower art sync when make response omits
   }
 });
 
-test("runGardenCycle continues later customer orders after one finishOrder reports item shortage", async () => {
+test("runGardenCycle keeps lower-reward customer orders pending after a higher-reward finishOrder reports item shortage", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-customer-301-isolated-"));
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
@@ -7093,6 +7105,9 @@ test("runGardenCycle continues later customer orders after one finishOrder repor
         data: {
           bag,
         },
+      },
+      rchgTot: {
+        cardMap: {},
       },
       flowerArtTot: {
         flowerArt: {
@@ -7165,9 +7180,10 @@ test("runGardenCycle continues later customer orders after one finishOrder repor
         ].includes(iface)),
       [
         "gs.orderCustomer.finishOrder",
-        "gs.flowerArt.makeFlowerArt",
       ],
     );
+    assert.equal(requestLog.some((item) => item.iface === "gs.flowerArt.makeFlowerArt"), false);
+    assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.rejectOrder"), false);
     assert.equal(logs.some((line) => line.includes("\"step\":\"customerOrderActionStepFailed\"")), true);
   } finally {
     Date.now = oldNow;
@@ -7200,6 +7216,9 @@ test("runGardenCycle keeps local customer flower art deduction when post-finish 
             300101: 2,
           },
         },
+      },
+      rchgTot: {
+        cardMap: {},
       },
       flowerArtTot: {
         flowerArt: {
@@ -8324,10 +8343,18 @@ test("per-order team checkpoints rethrow fatal errors before later resident-orde
         const outDir = fs.mkdtempSync(
           path.join(os.tmpdir(), `garden-cycle-${orderKind}-${fatalCase.name}-`),
         );
+        const settingsPath = path.join(outDir, "profile-settings.json");
+        fs.writeFileSync(
+          settingsPath,
+          `${JSON.stringify({ autoSubmitOrdinaryResidentOrdersForLevelUp: true })}\n`,
+          "utf8",
+        );
         assignCycleEnv({
           STATUS_DOC_DIR: outDir,
+          PROFILE_SETTINGS_PATH: settingsPath,
           AUTO_HANDLE_TEAM_ORDERS: "1",
-          AUTO_SUBMIT_SPECIAL_ORDERS: orderKind === "special" ? "1" : "0",
+          AUTO_SUBMIT_SPECIAL_ORDERS: "1",
+          AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS: orderKind === "ordinary" ? "1" : "0",
           AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
           AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
           AUTO_HANDLE_FLOWER_RACK: "0",
@@ -8524,10 +8551,18 @@ test("real team runtime stops per-order fatal checkpoints before resync or later
         const outDir = fs.mkdtempSync(
           path.join(os.tmpdir(), `garden-cycle-real-${orderKind}-${fatalCase.name}-`),
         );
+        const settingsPath = path.join(outDir, "profile-settings.json");
+        fs.writeFileSync(
+          settingsPath,
+          `${JSON.stringify({ autoSubmitOrdinaryResidentOrdersForLevelUp: true })}\n`,
+          "utf8",
+        );
         assignCycleEnv({
           STATUS_DOC_DIR: outDir,
+          PROFILE_SETTINGS_PATH: settingsPath,
           AUTO_HANDLE_TEAM_ORDERS: "1",
-          AUTO_SUBMIT_SPECIAL_ORDERS: orderKind === "special" ? "1" : "0",
+          AUTO_SUBMIT_SPECIAL_ORDERS: "1",
+          AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS: orderKind === "ordinary" ? "1" : "0",
           AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
           AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
           AUTO_HANDLE_FLOWER_RACK: "0",
@@ -10793,22 +10828,22 @@ test("runGardenCycle collects mature flower rack gold and shelves default Danqin
             },
           });
         }
-        if (iface === "gs.flowerRack.sell") {
+        if (iface === "gs.flowerRack.sellOneKey") {
           return raw({
             flowerRackTot: {
-              flowerRackMap: {
-                [args.rackId]: {
-                  rackId: args.rackId,
-                  iid: args.iid,
-                  num: args.num,
+              flowerRackMap: Object.fromEntries(
+                Object.entries(args.sellMap).map(([id, pair]) => [id, {
+                  rackId: Number(id),
+                  iid: pair[0],
+                  num: pair[1],
                   sellStartTime: new Date(nowMs).toISOString(),
-                },
-              },
+                }]),
+              ),
             },
             $usrTot: {
               itemAddChg: {
                 itemMap: {
-                  [args.iid]: -args.num,
+                  [EXPECTED_DEFAULT_RACK_ART_ID]: -Object.values(args.sellMap).reduce((sum, pair) => sum + pair[1], 0),
                 },
               },
             },
@@ -10831,21 +10866,18 @@ test("runGardenCycle collects mature flower rack gold and shelves default Danqin
         "gs.flowerRack.recvSellMoney",
         "gs.flowerRack.recvSellMoney",
         "gs.flowerRack.recvSellMoney",
-        "gs.flowerRack.sell",
-        "gs.flowerRack.sell",
-        "gs.flowerRack.sell",
-        "gs.flowerRack.sell",
-        "gs.flowerRack.sell",
-        "gs.flowerRack.sell",
+        "gs.flowerRack.sellOneKey",
       ],
     );
-    assert.deepEqual(requestLog.filter((item) => item.iface === "gs.flowerRack.sell").map((item) => item.args), [
-      { rackId: 1, iid: EXPECTED_DEFAULT_RACK_ART_ID, num: 12 },
-      { rackId: 2, iid: EXPECTED_DEFAULT_RACK_ART_ID, num: 12 },
-      { rackId: 3, iid: EXPECTED_DEFAULT_RACK_ART_ID, num: 12 },
-      { rackId: 4, iid: EXPECTED_DEFAULT_RACK_ART_ID, num: 12 },
-      { rackId: 5, iid: EXPECTED_DEFAULT_RACK_ART_ID, num: 12 },
-      { rackId: 6, iid: EXPECTED_DEFAULT_RACK_ART_ID, num: 12 },
+    assert.deepEqual(requestLog.filter((item) => item.iface === "gs.flowerRack.sellOneKey").map((item) => item.args), [
+      { sellMap: {
+        1: [EXPECTED_DEFAULT_RACK_ART_ID, 12],
+        2: [EXPECTED_DEFAULT_RACK_ART_ID, 12],
+        3: [EXPECTED_DEFAULT_RACK_ART_ID, 12],
+        4: [EXPECTED_DEFAULT_RACK_ART_ID, 12],
+        5: [EXPECTED_DEFAULT_RACK_ART_ID, 12],
+        6: [EXPECTED_DEFAULT_RACK_ART_ID, 12],
+      } },
     ]);
     assert.equal(TARGET_FLOWER_RACK_ART_ID, EXPECTED_DEFAULT_RACK_ART_ID);
     assert.equal(result.$usrTot.data.bag[EXPECTED_DEFAULT_RACK_ART_ID], 0);
@@ -11413,7 +11445,7 @@ test("runGardenCycle clears local rack art stock when sell reports item shortage
         requestLog.push({ iface, args });
         if (iface === "gs.usrLand.refresh") return raw(sync);
         if (iface === "gs.usr.heartTick") return raw({});
-        if (iface === "gs.flowerRack.sell") {
+        if (iface === "gs.flowerRack.sellOneKey") {
           sellCount += 1;
           if (sellCount === 1) {
             return {
@@ -11425,14 +11457,14 @@ test("runGardenCycle clears local rack art stock when sell reports item shortage
           }
           return raw({
             flowerRackTot: {
-              flowerRackMap: {
-                [args.rackId]: {
-                  rackId: args.rackId,
-                  iid: args.iid,
-                  num: args.num,
+              flowerRackMap: Object.fromEntries(
+                Object.entries(args.sellMap).map(([id, pair]) => [id, {
+                  rackId: Number(id),
+                  iid: pair[0],
+                  num: pair[1],
                   sellStartTime: new Date(nowMs).toISOString(),
-                },
-              },
+                }]),
+              ),
             },
           });
         }
@@ -11442,7 +11474,7 @@ test("runGardenCycle clears local rack art stock when sell reports item shortage
 
     const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
 
-    assert.equal(requestLog.filter((item) => item.iface === "gs.flowerRack.sell").length, 1);
+    assert.equal(requestLog.filter((item) => item.iface === "gs.flowerRack.sellOneKey").length, 1);
     assert.equal(result.$usrTot.data.bag[EXPECTED_DEFAULT_RACK_ART_ID], 0);
   } finally {
     Date.now = oldNow;
@@ -11873,6 +11905,8 @@ test("runGardenCycle writes compact loop logs while keeping full status document
 
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
     assert.ok(statusJson.resources.waterDrop);
+    assert.match(statusJson.customerOrders.autoSubmitRule, /unique current highest-reward/);
+    assert.match(statusJson.customerOrders.autoSubmitRule, /without making, submitting, or rejecting/);
     assert.equal(statusJson.resources.items.pearl.count, 12);
     assert.equal(statusJson.resources.items.pearl.sourcePath, "$usrTot.data.bag[1006]");
     assert.equal(statusJson.resources.items.flowerShopCoin.count, 34);
@@ -11903,7 +11937,11 @@ test("runGardenCycle writes compact loop logs while keeping full status document
     assert.match(statusMd, /建材/);
     assert.match(statusMd, /花艺库存/);
     assert.match(statusMd, /百合瓷韵/);
+    assert.match(statusMd, /低收益、暂时没货、收益未知或最高收益并列均保持待处理，不制作、不提交、不拒绝/);
+    assert.doesNotMatch(statusMd, /符合暂时没货规则时处理暂时没货|自动完成或暂时没货处理/);
     const statusHtml = fs.readFileSync(path.join(outDir, "garden-status.html"), "utf8");
+    assert.match(statusHtml, /低收益、暂时没货、收益未知或最高收益并列均保持待处理，不制作、不提交、不拒绝/);
+    assert.doesNotMatch(statusHtml, /符合暂时没货规则时处理暂时没货|自动完成或暂时没货处理/);
     assert.doesNotMatch(statusHtml, /\.section\s*\{[^}]*max-height/i);
     assert.doesNotMatch(statusHtml, /\.section\s*\{[^}]*overflow:\s*auto/i);
     const cultivatedIndex = statusHtml.indexOf("花朵库存明细");
@@ -14948,6 +14986,81 @@ test("runGardenCycle skips an experience action with unknown account experience 
     }).filter(Boolean);
     const skip = parsedLogs.find((entry) => entry.step === "experienceGuardActionSkip");
     assert.equal(skip?.reason, "account-experience-unknown");
+  } finally {
+    console.log = oldLog;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("experience action blocking is visible in cycle errors and module health", async (t) => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-experience-blocked-status-"));
+  const oldEnv = { ...process.env };
+  const oldLog = console.log;
+  console.log = () => {};
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_SUBMIT_PALACE_ORDERS: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_HANDLE_FML_LAND: "0",
+    AUTO_HANDLE_FREE_WATER: "0",
+    AUTO_HANDLE_WATERWHEEL: "0",
+    AUTO_HANDLE_MATERIAL_SHOP: "0",
+    AUTO_SPEEDUP_FREE: "0",
+    AUTO_WATER: "0",
+  });
+
+  try {
+    const [garden, { createPersistentExperienceLevelGuard }, { createAutomationModuleHealthRegistry }] = await Promise.all([
+      import(`./inspect-garden-dryrun.mjs?experience-blocked-status=${Date.now()}`),
+      import("./experience-guard-state.mjs"),
+      import("./automation-module-health.mjs"),
+    ]);
+    const currentSync = makeSync({
+      1001: {
+        landId: 1001,
+        flowerId: 23001,
+        state: 3,
+        harvestCnt: 1,
+        nextTime: "2026-06-16T01:00:00.000Z",
+      },
+    }, 99);
+    const statePath = path.join(outDir, "experience-guard.json");
+    const guard = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+    guard.observeAuthoritative({ level: 40, currentExp: 100, requiredExp: 10_000, enabled: true });
+    guard.beginProtectedAction({ requestId: "unknown-harvest", iface: "gs.usrLand.harvest", actionArgs: { landId: 1001 } });
+    guard.markProtectedActionUncertain({ requestId: "unknown-harvest", category: "settlement-unknown", reason: "ws-timeout" });
+    const requestLog = [];
+    const ws = {
+      async request(iface) {
+        requestLog.push(iface);
+        if (iface === "gs.usrLand.refresh") return { v: currentSync };
+        if (iface === "gs.usr.heartTick" || iface === "gs.usr.lazySync") return { v: currentSync };
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await garden.runGardenCycle(ws, "token", currentSync, 1, {
+      profileId: "main",
+      experienceLevelGuard: guard,
+      getExperienceGuardThresholdPercent: () => 1,
+      moduleHealth: createAutomationModuleHealthRegistry(),
+    });
+
+    assert.equal(requestLog.includes("gs.usrLand.harvest"), false);
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.summary.cycleErrorCount > 0, true);
+    assert.equal(statusJson.summary.cycleErrors.some((entry) => (
+      entry.category === "action-blocked"
+      && entry.reason === "experience-guard-settlement-unresolved"
+    )), true);
+    assert.equal(statusJson.summary.moduleHealth.status, "degraded");
   } finally {
     console.log = oldLog;
     process.env = oldEnv;

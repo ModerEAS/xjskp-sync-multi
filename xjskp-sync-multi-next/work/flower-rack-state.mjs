@@ -21,6 +21,7 @@ import {
 
 export const FLOWER_RACK_IFACES = {
   sell: "gs.flowerRack.sell",
+  sellOneKey: "gs.flowerRack.sellOneKey",
   recvSellMoney: "gs.flowerRack.recvSellMoney",
   recvOneKey: "gs.flowerRack.recvOneKey",
   makeFlowerArt: "gs.flowerArt.makeFlowerArt",
@@ -665,17 +666,26 @@ export function summarizeFlowerRackStatus(sync, options = {}) {
       outcomeText: `制作${targetText} x${targetArt.makeNeededCount}`,
     }]
     : [];
-  const sellActions = doubleGoldReady && targetArt.enabled
-    ? sellPlanRows.map((row) => ({
-      type: "sell",
-      iface: FLOWER_RACK_IFACES.sell,
-      args: { rackId: row.rackId, iid: targetArt.artId, num: groupSize },
-      rackId: row.rackId,
-      artId: targetArt.artId,
-      artName: targetArt.name,
-      num: groupSize,
-      outcomeText: `花架${row.rackId}上架${targetArt.name}(${targetArt.artId}) x${groupSize}`,
-    }))
+  const sellActions = doubleGoldReady && targetArt.enabled && sellPlanRows.length
+    ? (() => {
+      // 一键上架：用 gs.flowerRack.sellOneKey 一次把所有空位/可收槽位上架，
+      // 所有槽位同时开始售卖（结束时间一致），且不因个别槽位仍在售卖而降组。
+      // sellMap 值为官方格式 [iid, count]（见 game.js _fillSellData: a[y]=[l.iid,v]）。
+      const sellMap = {};
+      for (const row of sellPlanRows) {
+        sellMap[row.rackId] = [targetArt.artId, groupSize];
+      }
+      return [{
+        type: "sell",
+        iface: FLOWER_RACK_IFACES.sellOneKey,
+        args: { sellMap },
+        rackId: null,
+        artId: targetArt.artId,
+        artName: targetArt.name,
+        num: sellPlanRows.length * groupSize,
+        outcomeText: `一键上架${targetArt.name}(${targetArt.artId}) x${sellPlanRows.length * groupSize} 到 ${sellPlanRows.length} 个花架`,
+      }];
+    })()
     : [];
   const actions = [...collectActions, ...makeActions, ...sellActions];
 
@@ -692,12 +702,12 @@ export function summarizeFlowerRackStatus(sync, options = {}) {
     collectableCount: collectableRows.length,
     emptyCount: rackRows.filter((row) => row.empty).length,
     sellingCount: rackRows.filter((row) => row.selling).length,
-    sellPlanCount: sellActions.length,
+    sellPlanCount: sellPlanRows.length,
     actionCount: actions.length,
     receivedCount: collectActions.length,
     makeActionCount: makeActions.length,
     madeCount: makeActions.reduce((sum, action) => sum + toNumber(action.num), 0),
-    shelvedCount: sellActions.length,
+    shelvedCount: sellPlanRows.length,
     reasonText,
     actions,
   };

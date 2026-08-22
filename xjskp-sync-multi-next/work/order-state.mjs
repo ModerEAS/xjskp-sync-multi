@@ -36,6 +36,12 @@ export const ORDER_CUSTOMER_IFACES = {
   rejectOrder: "gs.orderCustomer.rejectOrder",
 };
 
+// Official 411.0.10 c_item identifies 1002 as 花坊币. This is the reward
+// identity only; the maximum reward is always calculated from cPrice * order num.
+export const FLOWER_CURRENCY_ITEM_ID = 1002;
+// Official game.js calls usrCtrl.getTdyCount(107) for customer-order completion.
+export const CUSTOMER_ORDER_DAILY_COUNT_TYPE = 107;
+
 export const ORDER_PALACE_IFACES = {
   enter: "gs.orderPalace.enter",
   finishOrder: "gs.orderPalace.finishOrder",
@@ -334,6 +340,67 @@ function normalizeCountPair(value) {
   return { itemId: null, count: 0, raw: value ?? null };
 }
 
+export function getCustomerOrderFlowerCurrencyReward(artConfig, orderQuantity, options = {}) {
+  const itemId = toNumber(options.itemId ?? FLOWER_CURRENCY_ITEM_ID, FLOWER_CURRENCY_ITEM_ID);
+  const quantity = toNumber(orderQuantity, null);
+  const cPrice = artConfig?.cPrice;
+  if (!Array.isArray(cPrice) || !Number.isFinite(quantity) || quantity <= 0) {
+    return {
+      itemId,
+      itemName: options.itemName || DEFAULT_ITEM_NAMES[itemId] || `物品-${itemId}`,
+      baseReward: null,
+      quantity,
+      reward: null,
+      known: false,
+      reason: "missing-cPrice-or-order-quantity",
+      sourcePath: "c_flowerArt[artId].cPrice",
+    };
+  }
+
+  const matches = cPrice
+    .map(normalizeCountPair)
+    .filter((pair) => pair.itemId === itemId);
+  if (matches.length !== 1) {
+    return {
+      itemId,
+      itemName: options.itemName || DEFAULT_ITEM_NAMES[itemId] || `物品-${itemId}`,
+      baseReward: null,
+      quantity,
+      reward: null,
+      known: false,
+      reason: matches.length === 0
+        ? "flower-currency-pair-missing"
+        : "flower-currency-pair-ambiguous",
+      sourcePath: "c_flowerArt[artId].cPrice",
+    };
+  }
+
+  const baseReward = matches[0].count;
+  if (!Number.isFinite(baseReward) || baseReward <= 0) {
+    return {
+      itemId,
+      itemName: options.itemName || DEFAULT_ITEM_NAMES[itemId] || `物品-${itemId}`,
+      baseReward: null,
+      quantity,
+      reward: null,
+      known: false,
+      reason: "flower-currency-amount-invalid",
+      sourcePath: "c_flowerArt[artId].cPrice",
+    };
+  }
+
+  return {
+    itemId,
+    itemName: options.itemName || DEFAULT_ITEM_NAMES[itemId] || `物品-${itemId}`,
+    baseReward,
+    quantity,
+    reward: baseReward * quantity,
+    known: true,
+    reason: "official-cPrice-times-order-num",
+    sourcePath: "c_flowerArt[artId].cPrice",
+  };
+}
+
 export function loadFlowerArtConfig(filePath = DEFAULT_GAME_CONFIG_PATH) {
   const cacheKey = filePath;
   if (flowerArtConfigCache.has(cacheKey)) return flowerArtConfigCache.get(cacheKey);
@@ -430,12 +497,54 @@ export function loadOrderCustomerNpcConfig(filePath = DEFAULT_GAME_CONFIG_PATH) 
     createCdSeconds: Array.isArray(globals.$createCd) ? globals.$createCd : null,
     createNum: Array.isArray(globals.$createNum) ? globals.$createNum : null,
     npcMax: toNumber(globals.$npcMax, null),
+    npcMaxDay: toNumber(globals.$npcMaxDay, null),
     firstNpcId: toNumber(globals.$firstNPC, null),
     globals,
   };
 
   orderCustomerNpcConfigCache.set(cacheKey, loaded);
   return loaded;
+}
+
+function safeLoadOrderCustomerNpcConfig(options = {}) {
+  if (Object.hasOwn(options, "orderCustomerNpcConfig")) {
+    return options.orderCustomerNpcConfig || {};
+  }
+  try {
+    return loadOrderCustomerNpcConfig(options.orderCustomerNpcConfigPath || DEFAULT_GAME_CONFIG_PATH);
+  } catch {
+    return {};
+  }
+}
+
+export function getCustomerOrderDailyLimitStatus(sync, options = {}) {
+  const nowMs = options.nowMs ?? Date.now();
+  const config = safeLoadOrderCustomerNpcConfig(options);
+  const orderMap = getCustomerOrderMap(sync);
+  const pendingOrderCount = Object.entries(orderMap || {})
+    .filter(([, order]) => order && typeof order === "object" && Object.keys(order).length > 0)
+    .length;
+  const userCount = getUsrCountInfo(sync, CUSTOMER_ORDER_DAILY_COUNT_TYPE, nowMs);
+  const dailyLimit = toNumber(config.npcMaxDay, null);
+  const dailyCountKnown = userCount.exists && userCount.isFreshToday;
+  const clientGenerationLimitReached = dailyLimit != null
+    && dailyCountKnown
+    && userCount.tdyCnt + pendingOrderCount >= dailyLimit;
+
+  return {
+    countType: CUSTOMER_ORDER_DAILY_COUNT_TYPE,
+    countSourcePath: `$usrTot.cntMap[${CUSTOMER_ORDER_DAILY_COUNT_TYPE}].tdyCnt`,
+    countSourceText: "官方客户端 usrCtrl.getTdyCount(107)",
+    configSourcePath: config.sourcePath || null,
+    dailyLimit,
+    tdyCompletedCount: dailyCountKnown ? userCount.tdyCnt : null,
+    pendingOrderCount,
+    dailyCountKnown,
+    clientGenerationLimitReached,
+    finishSubmissionLimitKnown: false,
+    behaviorBoundary: "generation-only-client-evidence",
+    userCount,
+  };
 }
 
 export function loadOrderFlowerConfig(filePath = DEFAULT_GAME_CONFIG_PATH) {
@@ -480,11 +589,17 @@ export function markOrdinaryResidentOrderRefill(syncValue, boxId, options = {}) 
     const currentOrderMap = orderFlower.orderMap instanceof Map
       ? Object.fromEntries(orderFlower.orderMap)
       : orderFlower.orderMap || {};
+    const existingOrder = currentOrderMap[normalizedBoxId] || {};
     return {
       ...orderFlower,
       orderMap: {
         ...currentOrderMap,
-        [normalizedBoxId]: marker,
+        // 保留原订单字段（npcId/flowers 等），只叠加补位标记，
+        // 避免提交后把订单整体替换成纯标记导致本地数据丢失。
+        [normalizedBoxId]: {
+          ...(existingOrder && typeof existingOrder === "object" ? existingOrder : {}),
+          ...marker,
+        },
       },
     };
   };
@@ -880,13 +995,15 @@ function summarizeOrdinaryResidentOrder(entry, options = {}) {
     });
   const isVideo = toNumber(order.isVideo) !== 0;
   const refillPending = order.__refillPending === true;
+  const refillCooldownActive = refillPending && remainingMs > 0;
   const hasEnoughItems = requirements.length > 0 && requirements.every((item) => item.enough);
   let status = "ready";
   let statusText = "可完成";
   let canFinish = Boolean(entry.boxId) && hasEnoughItems && !isVideo && remainingMs <= 0;
 
-  if (refillPending) {
-    status = remainingMs > 0 ? "refill-cooldown" : "refill-pending";
+  if (refillCooldownActive) {
+    // 提交后的冷却期（cdTime 未到）：等待服务端补位，禁止重复提交。
+    status = "refill-cooldown";
     statusText = "等待服务端补位";
     canFinish = false;
   } else if (!entry.boxId || !requirements.length) {
@@ -906,6 +1023,9 @@ function summarizeOrdinaryResidentOrder(entry, options = {}) {
     statusText = "缺少材料";
     canFinish = false;
   }
+  // 冷却结束后（remainingMs <= 0）refillPending 标记失效：
+  // 服务端未在该 boxId 补位时，该槽位恢复为按订单数据判断（空位/可交付），
+  // 不再永久"等待服务端补位"阻塞。
 
   return {
     kind: "ordinary",
@@ -925,9 +1045,7 @@ function summarizeOrdinaryResidentOrder(entry, options = {}) {
     cdTime: order.cdTime ?? null,
     cdTimeText: formatDateTime(order.cdTime),
     remainingMs,
-    remainingText: refillPending && remainingMs <= 0
-      ? "等待服务端"
-      : formatDuration(remainingMs),
+    remainingText: formatDuration(remainingMs),
     cTime: order.cTime ?? null,
     cTimeText: formatDateTime(order.cTime),
     requirements,
@@ -1302,6 +1420,10 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
   const pendingArtSync = entry?.automationPendingArtSync || null;
   const pendingArtSyncArtId = toNumber(pendingArtSync?.artId, null);
   const artConfig = artId != null ? flowerArtConfig.arts?.[artId] || flowerArtConfig.arts?.[String(artId)] : null;
+  const flowerCurrencyReward = getCustomerOrderFlowerCurrencyReward(artConfig, needArt, {
+    itemId: FLOWER_CURRENCY_ITEM_ID,
+    itemName: itemName(FLOWER_CURRENCY_ITEM_ID, options.itemNameMap || {}),
+  });
   const artActivationKnown = Boolean(flowerArtActivation.known && artId != null);
   const artActivated = artActivationKnown ? flowerArtActivation.activeArtIds.has(artId) : true;
   const flowerRequirements = missingArt && artConfig?.flowerIds?.length
@@ -1436,6 +1558,14 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
     artActivated,
     artActivationKnown,
     artActivationSource: flowerArtActivation.sourcePath || null,
+    flowerCurrencyItemId: flowerCurrencyReward.itemId,
+    flowerCurrencyItemName: flowerCurrencyReward.itemName,
+    flowerCurrencyBaseReward: flowerCurrencyReward.baseReward,
+    flowerCurrencyQuantity: flowerCurrencyReward.quantity,
+    flowerCurrencyReward: flowerCurrencyReward.reward,
+    flowerCurrencyRewardKnown: flowerCurrencyReward.known,
+    flowerCurrencyRewardReason: flowerCurrencyReward.reason,
+    flowerCurrencyRewardSourcePath: flowerCurrencyReward.sourcePath,
     automationPendingArtSync: pendingArtSync,
     flowerIds: artConfig?.flowerIds || [],
     status,
@@ -1456,25 +1586,119 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
   };
 }
 
+function applyFlowerCurrencySelection(orders, options = {}) {
+  const minimumReward = toNumber(options.minimumFlowerCurrencyReward, null);
+  const selection = {
+    itemId: FLOWER_CURRENCY_ITEM_ID,
+    itemName: itemName(FLOWER_CURRENCY_ITEM_ID, options.itemNameMap || {}),
+    sourcePath: "c_item[1002].id + c_flowerArt[artId].cPrice * order.num",
+    minimumFlowerCurrencyReward: minimumReward,
+    maxReward: null,
+    highestRewardOrderCount: 0,
+    selectedNpcId: null,
+    status: orders.length ? "unknown" : "no-orders",
+    reason: orders.length ? "flower-currency-selection-not-ready" : "no-customer-orders",
+  };
+
+  const setDecision = (order, decision, decisionText) => {
+    order.flowerCurrencyDecision = decision;
+    order.flowerCurrencyDecisionText = decisionText;
+  };
+
+  if (!orders.length) return selection;
+
+  const unknownOrders = orders.filter((order) => !order.flowerCurrencyRewardKnown);
+  if (unknownOrders.length) {
+    selection.status = "unknown";
+    selection.reason = "flower-currency-reward-unknown";
+    for (const order of orders) {
+      setDecision(order, "fail-closed-unknown-reward", "跳过：花坊币收益未知，保持待处理");
+      order.actionText = "跳过：花坊币收益未知，保持待处理";
+    }
+    return selection;
+  }
+
+  selection.maxReward = Math.max(...orders.map((order) => order.flowerCurrencyReward));
+  if (minimumReward != null && selection.maxReward < minimumReward) {
+    selection.status = "below-cycle-maximum";
+    selection.reason = "flower-currency-reward-below-established-cycle-maximum";
+    for (const order of orders) {
+      order.flowerCurrencyOriginalStatus = order.status;
+      order.flowerCurrencyOriginalStatusText = order.statusText;
+      order.status = "temporary-out-of-stock";
+      order.statusText = "暂时没货";
+      order.actionText = `跳过：花坊币收益 ${order.flowerCurrencyReward} 低于本周期已确认最高值 ${minimumReward}，保留待处理`;
+      order.canFinish = false;
+      order.canMakeArt = false;
+      setDecision(order, "temporary-out-of-stock", "收益低于本周期已确认最高值，保持待处理");
+    }
+    return selection;
+  }
+
+  const highestOrders = orders.filter((order) => order.flowerCurrencyReward === selection.maxReward);
+  selection.highestRewardOrderCount = highestOrders.length;
+  if (highestOrders.length !== 1) {
+    selection.status = "tied-highest";
+    selection.reason = "flower-currency-reward-tied-highest";
+    for (const order of orders) {
+      setDecision(order, "fail-closed-tied-highest", "跳过：花坊币最高收益并列，保持待处理");
+      order.actionText = "跳过：花坊币最高收益并列，保持待处理";
+    }
+    return selection;
+  }
+
+  const selectedOrder = highestOrders[0];
+  selection.status = "ready";
+  selection.reason = "unique-current-highest-flower-currency-reward";
+  selection.selectedNpcId = selectedOrder.npcId;
+  for (const order of orders) {
+    if (order === selectedOrder) {
+      setDecision(order, "highest-current-reward", `当前花坊币最高收益 ${selection.maxReward}，按既有库存/制作规则处理`);
+      continue;
+    }
+    order.flowerCurrencyOriginalStatus = order.status;
+    order.flowerCurrencyOriginalStatusText = order.statusText;
+    order.status = "temporary-out-of-stock";
+    order.statusText = "暂时没货";
+    order.actionText = `跳过：花坊币收益 ${order.flowerCurrencyReward} 低于当前最高值 ${selection.maxReward}，保留待处理`;
+    order.canFinish = false;
+    order.canMakeArt = false;
+    setDecision(order, "temporary-out-of-stock", "收益非当前最高，保持待处理");
+  }
+  return selection;
+}
+
 export function summarizeOrderCustomerStatus(sync, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
   const nameMap = options.nameMap || {};
+  const itemNameMap = safeLoadItemNameMap(options);
   const bag = options.bag || getBag(sync);
   const cultivateMap = options.cultivateMap || getCultivateMap(sync);
   const flowerArtConfig = safeLoadFlowerArtConfig(options);
   const orderMap = getCustomerOrderMap(sync);
   const doubleGoldGate = customerDoubleGoldGate(sync, { ...options, nowMs });
   const flowerArtActivation = getFlowerArtActivation(sync);
-  const orders = Object.entries(orderMap || {})
+  const normalizedOrders = Object.entries(orderMap || {})
     .filter(([, order]) => order && typeof order === "object" && Object.keys(order).length > 0)
     .map(([npcId, order]) => normalizeCustomerOrder(order, npcId, {
       nameMap,
+      itemNameMap,
       bag,
       cultivateMap,
       flowerArtConfig,
       flowerArtActivation,
       doubleGoldGate,
-    }))
+    }));
+  const flowerCurrencySelection = applyFlowerCurrencySelection(normalizedOrders, {
+    itemNameMap,
+    minimumFlowerCurrencyReward: options.minimumFlowerCurrencyReward,
+  });
+  const dailyLimit = getCustomerOrderDailyLimitStatus(sync, {
+    ...options,
+    nowMs,
+    orderCustomerNpcConfig: safeLoadOrderCustomerNpcConfig(options),
+  });
+  const orders = normalizedOrders
     .sort((a, b) => {
       const priority = {
         ready: 1,
@@ -1495,6 +1719,8 @@ export function summarizeOrderCustomerStatus(sync, options = {}) {
     sourcePath: "orderCustomerTot.orderCustomer.orderMap",
     exists: orders.length > 0,
     doubleGoldGate,
+    dailyLimit,
+    flowerCurrencySelection,
     total: orders.length,
     readyCount: orders.filter((order) => order.status === "ready").length,
     makeArtReadyCount: orders.filter((order) => order.status === "make-art-ready").length,
@@ -1509,6 +1735,9 @@ export function summarizeOrderCustomerStatus(sync, options = {}) {
       customerMax: flowerArtConfig.customerMax ?? null,
       customerCreateCd: flowerArtConfig.customerCreateCd ?? null,
       customerCreateNum: flowerArtConfig.customerCreateNum ?? null,
+      flowerCurrencyItemId: FLOWER_CURRENCY_ITEM_ID,
+      flowerCurrencyItemName: itemName(FLOWER_CURRENCY_ITEM_ID, itemNameMap),
+      flowerCurrencySourcePath: "c_item[1002].id + c_flowerArt[artId].cPrice * order.num",
       artActivationKnown: flowerArtActivation.known,
       artActivationSource: flowerArtActivation.sourcePath,
       activeArtCount: flowerArtActivation.activeCount,
@@ -1639,26 +1868,22 @@ export function getAutoSubmitOrdinaryResidentOrderActions(orderStatus, _mainTask
   }));
 }
 
-export function getAutoSubmitCustomerOrderActions(customerStatus) {
+export function getAutoSubmitCustomerOrderActions(customerStatus, options = {}) {
+  const selection = customerStatus?.flowerCurrencySelection;
+  if (!selection || selection.status !== "ready") return [];
+  const minimumReward = toNumber(
+    options.minimumFlowerCurrencyReward ?? selection.minimumFlowerCurrencyReward,
+    null,
+  );
   return (customerStatus?.orders || [])
-    .filter((order) => order.canFinish || order.status === "temporary-out-of-stock")
+    .filter((order) => (
+      order.npcId === selection.selectedNpcId
+      && order.flowerCurrencyDecision === "highest-current-reward"
+      && order.flowerCurrencyRewardKnown
+      && (minimumReward == null || order.flowerCurrencyReward >= minimumReward)
+      && order.canFinish
+    ))
     .map((order) => {
-      if (order.status === "temporary-out-of-stock") {
-        return {
-          kind: "customer",
-          npcId: order.npcId,
-          artId: order.artId,
-          reason: "customer-temporary-out-of-stock-reject",
-          steps: [
-            {
-              type: "rejectCustomerOrder",
-              iface: ORDER_CUSTOMER_IFACES.rejectOrder,
-              args: { npcId: order.npcId },
-            },
-          ],
-        };
-      }
-
       const steps = [];
       if (order.status === "make-art-ready") {
         return {

@@ -96,6 +96,39 @@ test("prepareGameDataCandidate audits an isolated candidate without activating i
   assert.equal(prepared.activeBefore.dataVersion, "aaa11");
   assert.equal(readActiveGameDataBundle({ rootDir: fixture.rootDir }).dataVersion, "aaa11");
   await fsp.access(prepared.reportPath);
+  assert.deepEqual(
+    JSON.parse(await fsp.readFile(path.join(prepared.candidateDir, "flower-names.json"), "utf8")),
+    { 23001: "候选花" },
+  );
+});
+
+test("prepareGameDataCandidate can audit against an explicit runtime baseline without changing the active pointer", async (t) => {
+  const fixture = await createFixture(t);
+  const runtimeBaselinePath = path.join(fixture.rootDir, "work", "g-data.ccc33.text");
+  await fsp.writeFile(runtimeBaselinePath, "runtime-baseline", "utf8");
+  let seenBaselinePath = null;
+
+  const prepared = await prepareGameDataCandidate({
+    rootDir: fixture.rootDir,
+    currentStaticConfigPath: fixture.baselinePath,
+    currentFlowerNamesPath: fixture.baselineNamesPath,
+    auditBaselinePath: runtimeBaselinePath,
+    auditBaselineDataVersion: "ccc33",
+    sourceCodeVersion: "400.0.15",
+    discoverCandidate: makeDiscovery("bbb22"),
+    auditCandidate: ({ baselinePath }) => {
+      seenBaselinePath = baselinePath;
+      return compatibleAudit();
+    },
+  });
+
+  assert.equal(seenBaselinePath, runtimeBaselinePath);
+  assert.equal(prepared.auditBaselinePath, runtimeBaselinePath);
+  assert.deepEqual(JSON.parse(await fsp.readFile(prepared.reportPath, "utf8")).auditBaseline, {
+    dataVersion: "ccc33",
+    file: "g-data.ccc33.text",
+  });
+  assert.equal(readActiveGameDataBundle({ rootDir: fixture.rootDir }).dataVersion, "aaa11");
 });
 
 test("manual-review and incompatible candidates keep the previous active version", async (t) => {

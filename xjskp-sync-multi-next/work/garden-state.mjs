@@ -516,6 +516,10 @@ function mergeOrderFlowerTot(baseOrderTot = {}, updateOrderTot = {}) {
     };
 
     if (baseOrderFlower.orderMap || updateOrderFlower.orderMap) {
+      // orderMap 只包含"当前有订单"的槽位（空槽位不在 map 里），不是 6 槽位的完整快照。
+      // 因此必须浅合并：保留本地有但服务端本轮未返回的订单（避免误删真实订单）。
+      // 本地臆造的 __refillPending 补位标记由服务端覆盖清除（服务端在该 boxId 下发新订单时）
+      // 或由超时逻辑清除（cdTime 过后未补位），不在此删除。
       out.orderFlower.orderMap = {
         ...(baseOrderFlower.orderMap || {}),
         ...(updateOrderFlower.orderMap || {}),

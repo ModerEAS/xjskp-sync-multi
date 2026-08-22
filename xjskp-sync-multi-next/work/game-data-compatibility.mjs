@@ -37,6 +37,7 @@ const DEPENDENT_FIELDS = Object.freeze({
   c_flower: ["exp", "gld", "seedId", "eliteId", "culCost", "culTime", "vaseCfg"],
   c_flowerArt: ["lvl", "cOrder", "wgt", "vase", "flowers", "sPrice", "cPrice", "createRwd", "artExpAdd"],
   c_flowerVase: ["flowers", "flowerVaseType", "flowerPos", "coordinate", "ratio", "scale"],
+  c_orderCustomerNpc: ["$createCd", "$createNum", "$npcMax", "$npcId", "$firstNPC", "$npcMaxDay"],
 });
 
 const DIFF_FIELDS = Object.freeze({

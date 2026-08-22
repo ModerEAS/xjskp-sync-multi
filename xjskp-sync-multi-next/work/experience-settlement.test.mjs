@@ -25,17 +25,15 @@ function syncWithAccount({
         nextExp: requiredExp,
       },
     },
-    ...(noble
-      ? {
-          rchgTot: {
-            cardMap: {
-              1: {
-                isMain: true,
-              },
+    rchgTot: {
+      cardMap: noble
+        ? {
+            1: {
+              isMain: true,
             },
-          },
-        }
-      : {}),
+          }
+        : {},
+    },
   };
 }
 
@@ -410,7 +408,7 @@ test("estimateExperienceAction matches calibrated satin and decorate server samp
   }
 });
 
-test("estimateExperienceAction predicts customer order 302920 as 451 with noble bonus", () => {
+test("estimateExperienceAction keeps customer base cPrice[2] separate from noble skill bonus", () => {
   const config = loadExperienceSettlementConfig(CONFIG_PATH);
   const syncValue = {
     ...syncWithAccount({ noble: true }),
@@ -442,8 +440,41 @@ test("estimateExperienceAction predicts customer order 302920 as 451 with noble 
   });
 
   assert.equal(estimate.known, true);
-  assert.equal(estimate.maxExp, 451);
+  assert.equal(estimate.maxExp, 361);
   assert.equal(estimate.source, "customer-order-config");
+  assert.equal(estimate.details.baseExp, 361);
+  assert.equal(estimate.details.skillExp, 0);
+  assert.equal(estimate.details.quantity, 1);
+  assert.equal(estimate.details.nobleAdd, 0.25);
+});
+
+test("estimateExperienceAction fails closed for customer order when noble state is absent", () => {
+  const estimate = estimateExperienceAction({
+    iface: "gs.orderCustomer.finishOrder",
+    arg: { npcId: 7 },
+    syncValue: {
+      orderCustomerTot: {
+        orderCustomer: {
+          orderMap: { 7: { artId: 9001, num: 1 } },
+        },
+      },
+    },
+    config: {
+      compatible: true,
+      monthCardExpAdd: 0.25,
+      flowers: new Map([[101, { id: 101, experience: 10 }]]),
+      flowerArts: new Map([[9001, {
+        id: 9001,
+        experiencePrice: 100,
+        experiencePriceKnown: true,
+        flowerIds: [101],
+      }]]),
+      flowerAdvanceSkillById: new Map(),
+    },
+  });
+
+  assert.equal(estimate.known, false);
+  assert.equal(estimate.source, "customer-order-noble-state-unknown");
 });
 
 test("estimateExperienceAction calculates customer skill experience per component flower", () => {
@@ -515,7 +546,7 @@ test("estimateExperienceAction calculates customer skill experience per componen
   });
 
   assert.equal(estimate.known, true);
-  assert.equal(estimate.maxExp, 820);
+  assert.equal(estimate.maxExp, 656);
   assert.deepEqual(
     estimate.details.skillRows.map((row) => ({
       flowerId: row.flowerId,
@@ -528,6 +559,35 @@ test("estimateExperienceAction calculates customer skill experience per componen
       { flowerId: 102, baseExp: 100, skillValue: 0.2, skillExp: 27 },
     ],
   );
+});
+
+test("estimateExperienceAction fails closed for palace order when suit state is absent", () => {
+  const estimate = estimateExperienceAction({
+    iface: "gs.orderPalace.finishOrder",
+    syncValue: {
+      orderPalaceTot: {
+        orderPalace: { flowerId: 101, num: 1 },
+      },
+      rchgTot: { cardMap: {} },
+    },
+    config: {
+      compatible: true,
+      monthCardExpAdd: 0,
+      flowers: new Map([[101, { id: 101, experience: 100 }]]),
+      flowerArts: new Map(),
+      flowerAdvanceSkillById: new Map(),
+      fashionSuits: new Map([[10040, {
+        id: 10040,
+        unitIds: [11050040],
+        triggerAttributeId: 114,
+        triggerLimit: 1,
+        experienceAdd: 0.5,
+      }]]),
+    },
+  });
+
+  assert.equal(estimate.known, false);
+  assert.equal(estimate.source, "palace-order-state-unknown");
 });
 
 test("estimateExperienceAction uses additive palace bonuses and real fashion sync state", () => {

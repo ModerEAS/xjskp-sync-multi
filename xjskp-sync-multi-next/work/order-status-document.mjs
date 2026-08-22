@@ -17,7 +17,7 @@ const ORDER_STATUS_MAPPING = Object.freeze({
 });
 
 const AUTO_SUBMIT_RULE = "satin/decorate completion count uses home-popup cntMap first and business-statistics fallback; submit only when canFinish=true, isVideo=false, and this cycle will not advance resident board total to 50/100";
-const CUSTOMER_ORDER_RULE = "submit stocked customer orders regardless of double gold; make missing flower art first and wait for the next refreshed cycle before submitting; temporary out of stock keeps the existing flower activation and stock rules";
+const CUSTOMER_ORDER_RULE = "derive flower-shop coin from official c_item id 1002 and c_flowerArt.cPrice multiplied by order num; submit or make only the unique current highest-reward customer order under existing stock/guard rules; lower rewards are treated as temporary out of stock and remain pending without making, submitting, or rejecting; unknown or tied rewards fail closed";
 const PALACE_ORDER_RULE = "submit palace order only while double gold has at least one minute left and the required flower stock is enough";
 
 export function buildOrderStatusDocumentPayload(orderStatus, options = {}) {

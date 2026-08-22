@@ -487,7 +487,9 @@ const DEFAULT_BUSINESS_CONFIG_LOADERS = Object.freeze([
   {
     name: "residentOrderNpc",
     load: loadOrderCustomerNpcConfig,
-    validate: (value) => Array.isArray(value?.npcIds) && value.npcIds.length > 0
+    validate: (value) => Array.isArray(value?.npcIds)
+      && value.npcIds.length > 0
+      && (value.npcMaxDay == null || (Number.isInteger(value.npcMaxDay) && value.npcMaxDay > 0))
       ? [] : ["resident-order-npc-table-empty"],
   },
   {

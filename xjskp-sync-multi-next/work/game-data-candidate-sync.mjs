@@ -216,10 +216,14 @@ export async function prepareGameDataCandidate(options = {}) {
     dataVersion,
     sourceCodeVersion: candidate.sourceCodeVersion || options.sourceCodeVersion || null,
   });
+  const auditBaselinePath = path.resolve(
+    String(options.auditBaselinePath || activeBefore.staticConfigPath),
+  );
+  assertContained(rootDir, [auditBaselinePath]);
   let audit;
   try {
     audit = (options.auditCandidate || auditGameDataCompatibility)({
-      baselinePath: activeBefore.staticConfigPath,
+      baselinePath: auditBaselinePath,
       candidatePath: candidate.configPath,
       dataVersion,
       expectedBytes: candidate.bytes,
@@ -249,8 +253,11 @@ export async function prepareGameDataCandidate(options = {}) {
     candidate,
     audit,
     activeBefore,
+    auditBaselinePath,
+    auditBaselineDataVersion: options.auditBaselineDataVersion,
     sourceCodeVersion: options.sourceCodeVersion,
   });
+  const flowerNamesPath = await writeCandidateJson(candidateDir, "flower-names.json", audit.flowerNames || {});
   const reportPath = await writeCandidateReport(candidateDir, report);
   return {
     status: audit.status,
@@ -261,13 +268,22 @@ export async function prepareGameDataCandidate(options = {}) {
     candidate,
     dataVersion,
     audit,
+    auditBaselinePath,
     report,
     reportPath,
+    flowerNamesPath,
     sameAsActive,
   };
 }
 
-function buildCandidateReport({ candidate, audit, activeBefore, sourceCodeVersion }) {
+function buildCandidateReport({
+  candidate,
+  audit,
+  activeBefore,
+  auditBaselinePath,
+  auditBaselineDataVersion,
+  sourceCodeVersion,
+}) {
   return {
     schemaVersion: 1,
     dataVersion: candidate.dataVersion,
@@ -275,6 +291,11 @@ function buildCandidateReport({ candidate, audit, activeBefore, sourceCodeVersio
     status: audit.status,
     reasons: (audit.reasons || []).map(safeText),
     activeDataVersionBefore: activeBefore.dataVersion,
+    auditBaseline: {
+      dataVersion: auditBaselineDataVersion || activeBefore.dataVersion,
+      file: path.basename(auditBaselinePath),
+    },
+    flowerNamesFile: "flower-names.json",
     file: audit.file || {
       bytes: candidate.bytes ?? null,
       sha256: candidate.sha256 ?? null,
@@ -286,7 +307,11 @@ function buildCandidateReport({ candidate, audit, activeBefore, sourceCodeVersio
 }
 
 async function writeCandidateReport(candidateDir, value) {
-  const reportPath = path.join(candidateDir, "compatibility-report.json");
+  return writeCandidateJson(candidateDir, "compatibility-report.json", value);
+}
+
+async function writeCandidateJson(candidateDir, fileName, value) {
+  const reportPath = path.join(candidateDir, fileName);
   const tempPath = `${reportPath}.${process.pid}.${Date.now()}.${crypto.randomUUID()}.tmp`;
   await fsp.mkdir(candidateDir, { recursive: true });
   try {
