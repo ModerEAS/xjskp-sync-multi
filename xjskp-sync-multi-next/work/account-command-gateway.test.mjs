@@ -316,6 +316,141 @@ test("gateway rejects a resident-order send when lazySync changes the final auth
   }).maxExp, 40);
 });
 
+test("gateway lets an authorized 49→50 crossing pass the final authority check when the resident order is unchanged and protection is released", async () => {
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?resident-crossing-released=${Date.now()}`,
+  );
+  const nowMs = Date.parse("2026-09-02T12:00:00.000+08:00");
+  const rTime = "2026-09-02T10:00:00.000+08:00";
+  const satin = {
+    flowers: [[23001, 1]],
+    finishCnt: 1,
+    isVideo: 0,
+    cTime: "2026-09-02T09:00:00.000+08:00",
+    cdTime: "2026-09-02T09:05:00.000+08:00",
+  };
+  // Resident board total is 49: ordinary 0 + satin 23 + decorate 26.
+  const base = {
+    $usrTot: {
+      data: { lvl: 19, lvlExp: 1, nextExp: 100_000, bag: { 23001: 5 } },
+      cntMap: {
+        105: { tdyCnt: 0, rTime },
+        109: { tdyCnt: 24, rTime },
+        116: { tdyCnt: 27, rTime },
+      },
+    },
+    videoDouble: { eTime: "2026-09-02T20:00:00.000+08:00" },
+    orderFlowerTot: { orderFlower: { orderSatin: satin } },
+  };
+  const calls = [];
+  const gateway = createAutomationAccountCommandGateway({
+    async request(iface) {
+      calls.push(iface);
+      if (iface === "gs.usr.lazySync") {
+        // The authoritative refresh returns the same unchanged resident order.
+        return { v: { orderFlowerTot: { orderFlower: { orderSatin: satin } } } };
+      }
+      if (iface === "gs.orderFlower.finishSatinOrder") {
+        return { v: { $usrTot: { data: { lvl: 19, lvlExp: 11, nextExp: 100_000 } } } };
+      }
+      throw new Error(`unexpected send: ${iface}`);
+    },
+  }, "token", base, {
+    experienceConfig: {
+      ...createHarvestExperienceConfig(),
+      flowers: new Map([[23001, { id: 23001, experience: 10 }]]),
+    },
+    getExperienceGuardThresholdPercent: () => 0,
+  });
+
+  // Mirrors the real requestResidentOrderAction context: the release evidence
+  // for an authorized crossing rides on teamTriggerDecision, and the plan-time
+  // specialOrderExpectation carries only kind/iface/identity/nowMs.
+  await gateway.request("gs.orderFlower.finishSatinOrder", {}, "token", {
+    teamTriggerDecision: {
+      blocked: false,
+      coldStartBypass: false,
+      reason: "historical-experience-space-available",
+      teamOrderReservationId: "team-exp-test-crossing",
+    },
+    residentBoardTotalBefore: 49,
+    residentBoardTotalAfter: 50,
+    specialOrderExpectation: {
+      kind: "satin",
+      iface: "gs.orderFlower.finishSatinOrder",
+      identity: JSON.stringify({
+        requirements: [[23001, 1]], npcId: null, dialogId: null, finishCnt: 1,
+        isVideo: 0, cTime: satin.cTime, cdTime: satin.cdTime,
+      }),
+      nowMs,
+    },
+  });
+
+  assert.deepEqual(calls, ["gs.usr.lazySync", "gs.orderFlower.finishSatinOrder"]);
+});
+
+test("gateway still blocks an unreserved 49 crossing when no release evidence is attached to the request", async () => {
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?resident-crossing-unreleased=${Date.now()}`,
+  );
+  const nowMs = Date.parse("2026-09-02T12:00:00.000+08:00");
+  const rTime = "2026-09-02T10:00:00.000+08:00";
+  const satin = {
+    flowers: [[23001, 1]],
+    finishCnt: 1,
+    isVideo: 0,
+    cTime: "2026-09-02T09:00:00.000+08:00",
+    cdTime: "2026-09-02T09:05:00.000+08:00",
+  };
+  const base = {
+    $usrTot: {
+      data: { lvl: 19, lvlExp: 1, nextExp: 100_000, bag: { 23001: 5 } },
+      cntMap: {
+        105: { tdyCnt: 0, rTime },
+        109: { tdyCnt: 24, rTime },
+        116: { tdyCnt: 27, rTime },
+      },
+    },
+    videoDouble: { eTime: "2026-09-02T20:00:00.000+08:00" },
+    orderFlowerTot: { orderFlower: { orderSatin: satin } },
+  };
+  const calls = [];
+  const gateway = createAutomationAccountCommandGateway({
+    async request(iface) {
+      calls.push(iface);
+      if (iface === "gs.usr.lazySync") {
+        return { v: { orderFlowerTot: { orderFlower: { orderSatin: satin } } } };
+      }
+      throw new Error(`unexpected send: ${iface}`);
+    },
+  }, "token", base, {
+    experienceConfig: {
+      ...createHarvestExperienceConfig(),
+      flowers: new Map([[23001, { id: 23001, experience: 10 }]]),
+    },
+    getExperienceGuardThresholdPercent: () => 0,
+  });
+
+  await assert.rejects(
+    gateway.request("gs.orderFlower.finishSatinOrder", {}, "token", {
+      residentBoardTotalBefore: 49,
+      residentBoardTotalAfter: 50,
+      specialOrderExpectation: {
+        kind: "satin",
+        iface: "gs.orderFlower.finishSatinOrder",
+        identity: JSON.stringify({
+          requirements: [[23001, 1]], npcId: null, dialogId: null, finishCnt: 1,
+          isVideo: 0, cTime: satin.cTime, cdTime: satin.cdTime,
+        }),
+        nowMs,
+      },
+    }),
+    (error) => error?.code === "ACTION_AUTHORITY_REJECTED"
+      && error?.authorityValidation?.reason === "resident-order-final-authority-unproven",
+  );
+  assert.deepEqual(calls, ["gs.usr.lazySync"]);
+});
+
 test("gateway validates ordinary resident orders after lazySync without a ReferenceError", async () => {
   const { createAutomationAccountCommandGateway } = await import(
     `./inspect-garden-dryrun.mjs?ordinary-final-authority=${Date.now()}`,

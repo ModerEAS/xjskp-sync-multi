@@ -3127,6 +3127,27 @@ function ordinaryResidentOrderAuthorityIdentity(order) {
   });
 }
 
+function resolveResidentOrderValidationCapability(requestContext = {}) {
+  // requestResidentOrderAction carries the plan-time release evidence on the
+  // request context: teamTriggerDecision is populated for every authorized
+  // 49/99 crossing by getAutoSubmitOrderActions and re-validated by the
+  // preflight plan before the send. The final authority re-summarize must use
+  // that same released protection state; without it a still-unchanged order is
+  // re-reported as stopped (resident-board-stop) and the send is rejected.
+  const decision = requestContext?.teamTriggerDecision;
+  if (decision && decision.blocked === false) {
+    return {
+      ready: true,
+      teamOrderTriggerProtectionEnabled: false,
+      requiresExperienceTriggerDecision: true,
+      source: "authorized-crossing-decision",
+      reason: decision.reason ?? null,
+      reservationId: decision.teamOrderReservationId ?? null,
+    };
+  }
+  return null;
+}
+
 function validateResidentOrderAfterAuthorityRefresh({
   iface,
   arg,
@@ -3152,8 +3173,16 @@ function validateResidentOrderAfterAuthorityRefresh({
   if (!expected.kind || !expected.identity || iface !== expected.iface) {
     return { ok: false, reason: "resident-order-expectation-invalid" };
   }
+  // The final authority re-summarize must use the same team-order capability
+  // as the submit plan. Without it, an authorized 49/99 crossing reverts to
+  // default protection and the still-unchanged order is reported as stopped
+  // (resident-board-stop), so the send is rejected before it starts.
+  const validationCapability = resolveResidentOrderValidationCapability(requestContext);
   const status = summarizeOrderFlowerStatus(syncValue, {
     nowMs: expected.nowMs ?? Date.now(),
+    ...(validationCapability
+      ? { teamOrderCapability: validationCapability }
+      : {}),
   });
   const actual = status?.[expected.kind];
   const identity = specialOrderAuthorityIdentity(actual);
