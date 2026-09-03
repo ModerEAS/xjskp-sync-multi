@@ -55,7 +55,7 @@ test("loop refresh preserves the previous cycle errors when it has no new cycle 
   }), []);
 });
 
-test("deterministic flower upgrade rejection backs off until inputs change", async () => {
+test("deterministic flower upgrade rejection backs off until stable upgrade inputs change", async () => {
   const health = createAutomationModuleHealthRegistry({
     now: () => Date.parse("2026-08-11T00:00:00.000Z"),
   });
@@ -67,8 +67,8 @@ test("deterministic flower upgrade rejection backs off until inputs change", asy
     flowerLvlCfgRows: [{ id: 1, gldCost: 100, lvlUpCost: 1 }],
     flowerRows: [{ id: 23001, eliteId: 22001 }],
   });
-  const makeSync = (gold) => ({
-    $usrTot: { data: { gld: gold, bag: { 22001: 10 } } },
+  const makeSync = (gold, eliteCount = 10) => ({
+    $usrTot: { data: { gld: gold, bag: { 22001: eliteCount } } },
     cultivateTot: { cultivateMap: { 23001: { flowerId: 23001, lvl: 1 } } },
   });
   let requests = 0;
@@ -91,8 +91,14 @@ test("deterministic flower upgrade rejection backs off until inputs change", asy
     moduleHealth: health,
     rejectionBackoffMs: 60_000,
   });
-  await autoUpgradeFlowers(ws, "token", makeSync(1_001), {
+  const third = await autoUpgradeFlowers(ws, "token", makeSync(1_001), {
     cycle: 3,
+    flowerLevelConfig: config,
+    moduleHealth: health,
+    rejectionBackoffMs: 60_000,
+  });
+  const fourth = await autoUpgradeFlowers(ws, "token", makeSync(1_001, 9), {
+    cycle: 4,
     flowerLevelConfig: config,
     moduleHealth: health,
     rejectionBackoffMs: 60_000,
@@ -101,5 +107,57 @@ test("deterministic flower upgrade rejection backs off until inputs change", asy
   assert.equal(requests, 2);
   assert.equal(first.failedCount, 1);
   assert.equal(second.skippedBackoffCount, 1);
+  assert.equal(third.skippedBackoffCount, 1);
+  assert.equal(fourth.failedCount, 1);
+  assert.equal(health.snapshot().modules.flowerUpgrade.status, "degraded");
+});
+
+test("301 flower upgrade rejection remains a failure while later candidates continue", async () => {
+  const health = createAutomationModuleHealthRegistry();
+  const attemptedFlowerIds = [];
+  const ws = {
+    async request(iface, args) {
+      assert.equal(iface, "gs.cultivate.upgrade");
+      attemptedFlowerIds.push(args.flowerId);
+      if (args.flowerId === 23001) {
+        return { m: { code: 301, param: { iid: 22001 } } };
+      }
+      return { v: { cultivateTot: { cultivateMap: { 23002: { flowerId: 23002, lvl: 20 } } } } };
+    },
+  };
+
+  const result = await autoUpgradeFlowers(ws, "token", {
+    $usrTot: { data: { gld: 1_000, bag: { 22001: 10, 22002: 10 } } },
+    cultivateTot: {
+      cultivateMap: {
+        23001: { flowerId: 23001, lvl: 1 },
+        23002: { flowerId: 23002, lvl: 2 },
+      },
+    },
+  }, {
+    cycle: 1,
+    flowerLevelConfig: createFlowerLevelConfig({
+      flowerLvlRows: [
+        { id: -1, $lvlMax: 20 },
+        { id: 23001, gldCost: 100 },
+        { id: 23002, gldCost: 100 },
+      ],
+      flowerLvlCfgRows: [
+        { id: 1, gldCost: 100, lvlUpCost: 1 },
+        { id: 2, gldCost: 200, lvlUpCost: 2 },
+      ],
+      flowerRows: [
+        { id: 23001, eliteId: 22001 },
+        { id: 23002, eliteId: 22002 },
+      ],
+    }),
+    moduleHealth: health,
+    rejectionBackoffMs: 60_000,
+  });
+
+  assert.deepEqual(attemptedFlowerIds, [23001, 23002]);
+  assert.equal(result.failedCount, 1);
+  assert.equal(result.upgradedCount, 1);
+  assert.equal(result.failedActions[0].error.code, 301);
   assert.equal(health.snapshot().modules.flowerUpgrade.status, "degraded");
 });

@@ -10,6 +10,8 @@ const canonicalSettingsControls = {
   autoSubmitOrdinaryResidentOrdersForLevelUp: "ordinaryAutoSubmitToggle",
   autoSubmitCyclicStoryOrders: "cyclicStoryAutoSubmitToggle",
   cyclicStoryOnlyHighestExperienceOrder: "cyclicStoryOnlyHighestExperienceToggle",
+  autoHandleCyclicNote: "cyclicNoteAutomationToggle",
+  autoCompleteCyclicNoteHighestRewardTask: "cyclicNoteNaturalCompletionToggle",
   teamOrderTriggerProtectionEnabled: "teamOrderProtectionToggle",
   teamOrderPaidRenewProtectionEnabled: "teamOrderPaidRenewProtectionToggle",
   flowerRackTargetArtId: "flowerRackTargetSelect",
@@ -76,7 +78,7 @@ test("special order UI projects category states and exact missing item details",
   assert.match(app, /materialMissing:\s*materialView\.missing/);
 });
 
-test("system UI v2 settings boundary covers all 14 controls without the legacy snapshot path", async () => {
+test("system UI v2 settings boundary covers all 16 controls without the legacy snapshot path", async () => {
   const app = await readFile("work/system/public/app.js", "utf8");
   for (const [key, controlId] of Object.entries(canonicalSettingsControls)) {
     assert.match(app, new RegExp(`${key}: \\\"${controlId}\\\"`));
@@ -418,6 +420,27 @@ test("system UI keeps all common automation monitor cards in the desktop grid", 
   assert.doesNotMatch(styles, /\.queue-matrix-secondary \.queue-layout-secondary-5\s*\{[\s\S]*?grid-column:\s*span (?:6|8);/);
 });
 
+test("customer order monitor is a common-page dedicated card with account-scoped exact release controls", async () => {
+  const [app, queueView, projection, styles] = await Promise.all([
+    readFile("work/system/public/app.js", "utf8"),
+    readFile("work/system/public/queue-dashboard-view.js", "utf8"),
+    readFile("work/system/status-projection.mjs", "utf8"),
+    readFile("work/system/public/styles.css", "utf8"),
+  ]);
+  assert.match(app, /common:[\s\S]*顾客订单/);
+  assert.match(app, /customer:\s*buildCustomerOrderQueueView\(/);
+  assert.match(app, /customerOrderFlowerCurrencyRewardReleaseMask/);
+  assert.match(app, /getEffectiveSettings\(profileId\)/);
+  assert.match(app, /customerOrderReward[123]Toggle/);
+  assert.match(queueView, /function createCustomerOrderCard\(/);
+  assert.match(queueView, /function patchCustomerOrderCard\(/);
+  assert.match(queueView, /今日完成/);
+  assert.match(queueView, /花坊币收益放行/);
+  assert.match(projection, /customerOrders:\s*garden\.customerOrders/);
+  assert.doesNotMatch(app, /secondary:\s*\[[^\]]*顾客订单/);
+  assert.doesNotMatch(styles, /history.*highest|历史最高收益门槛/);
+});
+
 test("system UI renders and queues the account experience guard percentage through the v2 transaction client", async () => {
   const [app, queueView, guardView, styles] = await Promise.all([
     readFile("work/system/public/app.js", "utf8"),
@@ -645,20 +668,99 @@ test("system UI keeps cyclic story highest experience as a child of auto submit"
   assert.match(styles, /\.cyclic-story-highest-experience-switch\s*>\s*span\s*\{(?=[^}]*display:\s*grid)(?=[^}]*gap:\s*2px)[^}]*\}/s);
 });
 
-test("system UI gates cyclic-note queue entry by known activity state or area", async () => {
+test("system UI projects the cyclic-note card for every normal status snapshot", async () => {
   const app = await readFile("work/system/public/app.js", "utf8");
+  const visibilitySource = app.slice(
+    app.indexOf("function shouldShowCyclicNoteQueueCard"),
+    app.indexOf("function getExperienceGuardStopInfo"),
+  );
+  const phaseOneExistingState = {
+    status: { ok: true },
+    gardenData: {
+      cyclicNote: {
+        exists: true,
+        phase: 1,
+        active: false,
+        score: 35,
+        scoreLimit: 80,
+        phaseEndMs: 2,
+        phaseRemainingMs: 60_000,
+        timeTrusted: true,
+        taskSlots: [{ slotIndex: 1 }, { slotIndex: 2 }, { slotIndex: 3 }],
+      },
+    },
+  };
 
   assert.match(app, /function shouldShowCyclicNoteQueueCard\(/);
   assert.match(app, /const cyclicNote = state\.gardenData\?\.cyclicNote/);
+  assert.match(app, /const statusOk = state\.status\?\.ok === true/);
+  assert.match(app, /return statusOk \|\| cyclicNote\?\.active === true \|\| byArea\.has\("花笺集芳"\)/);
   assert.match(app, /cyclicNote\?\.active/);
-  assert.doesNotMatch(app, /cyclicNote\?\.exists\s*={1,3}\s*true/);
   assert.match(app, /(byArea\.has\(\s*["']花笺集芳["']\s*\)|area\s*={1,3}\s*["']花笺集芳["'])/);
+  assert.equal(vm.runInNewContext(
+    `${visibilitySource}; shouldShowCyclicNoteQueueCard(new Map())`,
+    { state: phaseOneExistingState },
+  ), true);
+  assert.equal(vm.runInNewContext(
+    `${visibilitySource}; shouldShowCyclicNoteQueueCard(new Map())`,
+    { state: { ...phaseOneExistingState, status: { ok: false } } },
+  ), false);
 });
 
-test("system UI slices cyclic-note task slots to max three", async () => {
+test("system UI keeps a phase-one existing cyclic note with three slots visible", async () => {
   const app = await readFile("work/system/public/app.js", "utf8");
+  const builderSource = app.slice(
+    app.indexOf("function buildCyclicNoteQueueView"),
+    app.indexOf("function buildOrdinaryResidentSlotsView"),
+  );
+  const phaseOneExistingState = {
+    status: { ok: true },
+    gardenData: {
+      cyclicNote: {
+        exists: true,
+        phase: 1,
+        active: false,
+        score: 35,
+        scoreLimit: 80,
+        phaseEndMs: 2,
+        phaseRemainingMs: 60_000,
+        timeTrusted: true,
+        taskSlots: [{ slotIndex: 1 }, { slotIndex: 2 }, { slotIndex: 3 }],
+      },
+    },
+  };
 
-  assert.match(app, /taskSlots\.slice\(0,\s*3\)/);
+  assert.match(app, /const cyclicNote = row\?\.cyclicNote \|\| state\.gardenData\?\.cyclicNote \|\| \{\}/);
+  assert.match(app, /const taskSlots = Array\.isArray\(cyclicNote\.taskSlots\) \? cyclicNote\.taskSlots : \[\]/);
+  assert.match(app, /Array\.from\(\{ length: 3 \}, \(_, index\) => taskSlots\[index\] \|\| \(/);
+  assert.match(app, /const phaseText = cyclicNote\.phaseText \|\| cyclicNotePhaseText\(cyclicNote\.phase\)/);
+  assert.match(app, /\? formatPhaseRemaining\(cyclicNote\.phaseRemainingMs\)\s*:\s*"--:--"/);
+  const view = vm.runInNewContext(`${builderSource}; buildCyclicNoteQueueView(null)`, {
+    state: phaseOneExistingState,
+    currentProfile: () => null,
+    canMutateProfileSettings: () => false,
+    valueOrDash: (value) => value == null ? "-" : String(value),
+    formatPair: (current, total) => total == null ? String(current) : `${current}/${total}`,
+    formatPhaseRemaining: () => "0天00时01分00秒",
+  });
+  assert.deepEqual(Array.from(view.tasks, (task) => task.slotIndex), [1, 2, 3]);
+  assert.equal(view.phase, "预告期（阶段1）");
+  assert.equal(view.phaseRemaining, "0天00时01分00秒");
+  assert.equal(view.score, "35/80");
+  const untrustedView = vm.runInNewContext(`${builderSource}; buildCyclicNoteQueueView(null)`, {
+    state: {
+      ...phaseOneExistingState,
+      gardenData: {
+        cyclicNote: { ...phaseOneExistingState.gardenData.cyclicNote, timeTrusted: false },
+      },
+    },
+    currentProfile: () => null,
+    canMutateProfileSettings: () => false,
+    valueOrDash: (value) => value == null ? "-" : String(value),
+    formatPair: () => "-",
+    formatPhaseRemaining: () => "不应调用",
+  });
+  assert.equal(untrustedView.phaseRemaining, "--:--");
 });
 
 test("system UI does not expose forbidden cyclic-note action names", async () => {
@@ -671,7 +773,7 @@ test("system UI does not expose forbidden cyclic-note action names", async () =>
     "autoReceiveCyclic",
   ];
 
-  assert.doesNotMatch(index, /cyclicNote/i);
+  assert.match(index, /data-queue-tab="cyclic-note"/);
   for (const action of forbiddenActionNames) {
     assert.doesNotMatch(app, new RegExp(action));
   }
@@ -891,6 +993,94 @@ test("unresolved settlement is shown as pending reconciliation, not experience d
   assert.equal(button.hidden, false);
   assert.equal(button.disabled, true);
   assert.equal(button.textContent, "待核对未决请求");
+});
+
+test("unresolved settlement recovery is account-bound, explicit, and never retries harvest", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    guardControls: [refreshRaceExperienceGuard(7, {
+      invalid: true,
+      invalidReason: "experience-guard-settlement-unresolved",
+      pendingSettlement: {
+        requestId: "pending-harvest",
+        iface: "gs.usrLand.harvest",
+        actionArgs: { landId: 1028 },
+        actionEvidence: {
+          land: {
+            landId: 1028,
+            snapshot: { landId: 1028, flowerId: 23001, state: 3, harvestCnt: 1 },
+          },
+        },
+      },
+    })],
+  });
+  const button = findRefreshRaceById(
+    harness.document.getElementById("queueMatrix"),
+    "experienceGuardRearmButton",
+  );
+
+  assert.equal(button.disabled, false);
+  assert.equal(button.textContent, "确认恢复未决收益");
+  button.click();
+  await flushRefreshRaceTasks();
+  await flushRefreshRaceTasks();
+
+  const recoveryPosts = harness.requests.filter((request) => (
+    request.method === "POST"
+    && request.pathname === "/api/profiles/p1/experience-guard/recover-settlement"
+  ));
+  assert.equal(recoveryPosts.length, 1);
+  assert.deepEqual(recoveryPosts[0].body, {
+    confirm: true,
+    expectedStateRevision: 7,
+    pendingRequestId: "pending-harvest",
+  });
+  assert.equal(button.disabled, true);
+  assert.equal(button.textContent, "等待未决结算核对");
+  assert.match(
+    harness.confirmMessages[0],
+    /不会自动重试收获/,
+  );
+});
+
+test("legacy unresolved settlement exposes a stopped-account manual unlock with an audit reason", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    guardControls: [refreshRaceExperienceGuard(7, {
+      invalid: true,
+      invalidReason: "experience-guard-settlement-unresolved",
+      pendingSettlement: {
+        requestId: "pending-harvest",
+        iface: "gs.usrLand.harvest",
+        actionArgs: { landId: 1028 },
+      },
+    })],
+  });
+  const button = findRefreshRaceById(
+    harness.document.getElementById("queueMatrix"),
+    "experienceGuardRearmButton",
+  );
+
+  assert.equal(button.disabled, false);
+  assert.equal(button.textContent, "人工解除历史锁");
+  button.click();
+  await flushRefreshRaceTasks();
+  await flushRefreshRaceTasks();
+
+  const resolutionPosts = harness.requests.filter((request) => (
+    request.method === "POST"
+    && request.pathname === "/api/profiles/p1/experience-guard/resolve-legacy-settlement"
+  ));
+  assert.equal(resolutionPosts.length, 1);
+  assert.deepEqual(resolutionPosts[0].body, {
+    confirm: true,
+    legacyUnverified: true,
+    expectedStateRevision: 7,
+    pendingRequestId: "pending-harvest",
+    operatorReason: "用户停止后遗留请求缺少执行前快照；人工接受远端可能已执行的不确定性，仅解除当前经验保护锁，不自动重试收益。",
+  });
+  assert.match(harness.confirmMessages[0], /无法证明请求未发送/);
+  assert.match(harness.confirmMessages[0], /不会自动重试收获/);
 });
 
 test("5000ms silent polling callback absorbs refresh promise rejection", async (t) => {
@@ -1130,6 +1320,26 @@ test("failed profile action schedules a fresh recovery after an invalidated poll
   );
 });
 
+test("full queue render keeps the cyclic-note child disabled when its parent is off", async (t) => {
+  const profile = refreshRaceProfile("p1", {
+    autoHandleCyclicNote: false,
+    autoCompleteCyclicNoteHighestRewardTask: true,
+  });
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [profile],
+    p1Garden: {
+      cyclicNote: {
+        active: true,
+        phase: 2,
+        taskSlots: [],
+      },
+    },
+  });
+  const child = harness.document.getElementById("cyclicNoteNaturalCompletionToggle");
+  assert.equal(child.checked, true);
+  assert.equal(child.disabled, true);
+});
+
 async function createRefreshRaceHarness(t, options = {}) {
   const originalDocument = globalThis.document;
   const originalFetch = globalThis.fetch;
@@ -1214,7 +1424,7 @@ async function createRefreshRaceHarness(t, options = {}) {
           },
         },
         projection: {
-          garden: options.p1FlowerRack ? { flowerRack: options.p1FlowerRack } : null,
+          garden: options.p1Garden || (options.p1FlowerRack ? { flowerRack: options.p1FlowerRack } : null),
           order: null,
         },
         revision: "boot-etag",
@@ -1246,6 +1456,36 @@ async function createRefreshRaceHarness(t, options = {}) {
         rearmState: "pending-authoritative-confirmation",
         request: { requestId: "rearm-p1" },
       }, options.guardPostStatus || 202);
+    }
+    if (pathname === "/api/profiles/p1/experience-guard/recover-settlement" && method === "POST") {
+      return refreshRaceJsonResponse({
+        profileId: "p1",
+        recoveryState: "pending-authoritative-settlement-confirmation",
+        request: {
+          requestId: "recovery-p1",
+          pendingRequestId: "pending-harvest",
+        },
+      }, options.guardPostStatus || 202);
+    }
+    if (pathname === "/api/profiles/p1/experience-guard/resolve-legacy-settlement" && method === "POST") {
+      return refreshRaceJsonResponse({
+        profileId: "p1",
+        resolutionState: "resolved-operator-confirmed-legacy-recovery",
+        request: {
+          requestId: "legacy-recovery-p1",
+          pendingRequestId: "pending-harvest",
+          recoveryMode: "legacy-unverified",
+        },
+        state: {
+          stateRevision: 8,
+          invalid: false,
+          invalidReason: null,
+          breached: false,
+          settlementResolution: {
+            recoveryMode: "legacy-unverified",
+          },
+        },
+      }, options.guardPostStatus || 200);
     }
     if (pathname === "/api/profiles/p1/once" && method === "POST") {
       if (options.failOnceAction) throw new Error("once request failed");
@@ -1309,7 +1549,7 @@ class RefreshRaceDocument {
   addEventListener() {}
 
   exposeQueueTabs() {
-    this.queueTabs = ["common", "secondary", "activities", "team-orders"].map((key) => {
+    this.queueTabs = ["common", "secondary", "activities", "cyclic-note", "team-orders"].map((key) => {
       const element = new RefreshRaceElement(`queue-tab-${key}`, this, "button");
       element.dataset.queueTab = key;
       return element;
@@ -1394,6 +1634,10 @@ class RefreshRaceElement {
   setAttribute(name, value) {
     const normalized = String(value);
     this.attributes.set(name, normalized);
+    if (name === "id") {
+      this.id = normalized;
+      this.ownerDocument?.elements.set(normalized, this);
+    }
     if (name.startsWith("data-")) {
       const key = name.slice(5).replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase());
       this.dataset[key] = normalized;
@@ -1418,12 +1662,15 @@ class RefreshRaceElement {
   close() {}
 }
 
-function refreshRaceProfile(id) {
+function refreshRaceProfile(id, settingOverrides = {}) {
   const settings = {
     autoReceiveWaterwheelBuckets: true,
     skipWaterwheelVideoBuckets: false,
     autoSubmitOrdinaryResidentOrdersForLevelUp: false,
     autoSubmitCyclicStoryOrders: false,
+    autoHandleCyclicNote: false,
+    autoCompleteCyclicNoteHighestRewardTask: false,
+    customerOrderFlowerCurrencyRewardReleaseMask: 4,
     cyclicStoryOnlyHighestExperienceOrder: false,
     experienceGuardThresholdPercent: 0.5,
     flowerRackTargetArtId: null,
@@ -1435,6 +1682,7 @@ function refreshRaceProfile(id) {
     teamOrderPaidRenewProtectionEnabled: false,
     teamOrderGuardMultiplier: 2,
   };
+  Object.assign(settings, settingOverrides);
   return {
     id,
     label: `账号 ${id}`,
@@ -1480,9 +1728,11 @@ function refreshRaceExperienceGuard(stateRevision = 7, options = {}) {
       lastAuthoritativeLevel: 20,
       breached: options.breached ?? true,
       invalid: options.invalid ?? false,
-      ...(options.invalidReason ? { invalidReason: options.invalidReason } : {}),
+    ...(options.invalidReason ? { invalidReason: options.invalidReason } : {}),
     },
     pendingRearm: options.pending ? { requestId: "rearm-p1" } : null,
+    pendingSettlement: options.pendingSettlement || null,
+    pendingSettlementRecovery: options.pendingSettlementRecovery || null,
   };
 }
 

@@ -1062,6 +1062,58 @@ button.active {
   background: transparent;
 }
 
+#queueMatrix.queue-matrix-cyclic-note .queue-card.cyclic-note-queue-card {
+  grid-column: 1 / -1;
+  min-height: 0;
+  gap: 10px;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.cyclic-note-card-header {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.cyclic-note-card-header > strong {
+  color: #e8f5f2;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.cyclic-note-card-header > span {
+  color: #b7d8d3;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.cyclic-note-card-header > .queue-stats {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.cyclic-note-queue-card > small[data-cyclic-note-field="status"] {
+  grid-column: 1 / -1;
+  border: 1px solid rgba(121, 230, 214, 0.14);
+  border-radius: 7px;
+  padding: 7px 9px;
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.cyclic-note-queue-card > .queue-switch,
+.cyclic-note-queue-card > .queue-note {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.cyclic-note-queue-card > .queue-switch {
+  min-width: 0;
+}
+
 .queue-card > * {
   min-width: 0;
 }
@@ -1156,6 +1208,49 @@ button.active {
 .queue-switch b {
   color: #64f4b4;
   font-size: 12px;
+}
+
+.customer-order-reward-switches {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) repeat(3, minmax(0, 1fr));
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.customer-order-reward-switches > strong {
+  min-width: 0;
+  color: #d9efeb;
+  font-size: 11px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.customer-order-reward-switches > .queue-switch {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 3px;
+  min-width: 0;
+  border-radius: 4px;
+  padding: 3px 4px;
+}
+
+.customer-order-reward-switches > .queue-switch input[type="checkbox"] {
+  flex: 0 0 13px;
+  width: 13px;
+  height: 13px;
+}
+
+.customer-order-reward-switches > .queue-switch span {
+  flex: 1 1 auto;
+  flex-basis: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #c9ebe7;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: normal;
 }
 
 .waterwheel-video-bucket-skip-switch {
@@ -1262,9 +1357,10 @@ button.active {
   line-height: 1.35;
 }
 
-.cyclic-note-task-list {
+.cyclic-note-task-list.cyclic-note-task-grid {
   display: grid;
-  gap: 6px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
 }
 
 .cyclic-story-order-grid {
@@ -1394,14 +1490,17 @@ button.active {
 .cyclic-note-task-line {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 2px 8px;
-  border-top: 1px solid rgba(121, 230, 214, 0.14);
-  padding-top: 6px;
+  align-content: start;
+  gap: 6px 8px;
+  min-width: 0;
+  border: 1px solid rgba(121, 230, 214, 0.18);
+  border-radius: 8px;
+  padding: 10px;
+  background: rgba(255, 255, 255, 0.035);
 }
 
-.cyclic-note-task-line:first-child {
-  border-top: 0;
-  padding-top: 0;
+.cyclic-note-task-list.cyclic-note-task-grid > .cyclic-note-task-line:only-child {
+  grid-column: 1 / -1;
 }
 
 .cyclic-note-task-line strong,
@@ -1434,15 +1533,32 @@ button.active {
 }
 
 .cyclic-note-task-line small {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
   color: var(--muted);
   font-size: 11px;
-  text-align: right;
+  text-align: left;
 }
 
 .queue-stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
   gap: 6px;
+}
+
+.satin-material-metrics {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.satin-material-metrics > .queue-stat:nth-child(-n+2) {
+  grid-column: span 3;
+}
+
+.satin-material-metrics > .queue-stat:nth-child(n+3) {
+  grid-column: span 2;
 }
 
 .queue-stat {
@@ -1469,6 +1585,17 @@ button.active {
   font-size: 12px;
   line-height: 1.25;
   white-space: normal;
+}
+
+.customer-order-daily-metrics > .queue-stat {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.customer-order-daily-metrics > .queue-stat > strong {
+  justify-self: end;
+  text-align: right;
+  white-space: nowrap;
 }
 
 .queue-card.pending {
@@ -2130,6 +2257,19 @@ textarea:focus {
     grid-template-columns: 1fr;
   }
 
+  .cyclic-note-card-header {
+    grid-template-columns: 1fr;
+    gap: 7px;
+  }
+
+  .cyclic-note-card-header > .queue-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .cyclic-note-task-list.cyclic-note-task-grid {
+    grid-template-columns: 1fr;
+  }
+
   .team-order-day-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2250,8 +2390,33 @@ textarea:focus {
     grid-template-columns: 1fr;
   }
 
+  .queue-stats.satin-material-metrics {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
   .queue-matrix .queue-card {
     grid-column: 1 / -1;
+  }
+
+  .customer-order-reward-switches {
+    grid-template-columns: minmax(0, 1.2fr) repeat(3, minmax(0, 1fr));
+    gap: 3px;
+  }
+
+  .customer-order-reward-switches > strong,
+  .customer-order-reward-switches > .queue-switch span {
+    font-size: 10px;
+  }
+
+  .customer-order-reward-switches > .queue-switch {
+    gap: 2px;
+    padding: 2px 3px;
+  }
+
+  .customer-order-reward-switches > .queue-switch input[type="checkbox"] {
+    flex-basis: 12px;
+    width: 12px;
+    height: 12px;
   }
 
   .wizard-heading {

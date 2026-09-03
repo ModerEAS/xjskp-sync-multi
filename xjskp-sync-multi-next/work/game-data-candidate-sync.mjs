@@ -175,7 +175,7 @@ export async function syncGameDataCandidate(options = {}) {
 
 export async function prepareGameDataCandidate(options = {}) {
   const rootDir = path.resolve(options.rootDir || process.cwd());
-  let activeBefore = readActiveGameDataBundle({ rootDir });
+  let activeBefore = options.jointActiveDataBundle || readActiveGameDataBundle({ rootDir });
   if (!activeBefore) {
     activeBefore = await registerCurrentGameDataBaseline({
       rootDir,

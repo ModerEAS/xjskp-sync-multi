@@ -20,6 +20,7 @@ test("artifact registry stays tied to every current profile-indexed runtime sour
     "runtime-settings",
     "desired-run",
     "experience-guard",
+    "waterwheel-bucket",
     "active-task",
     "last-exit",
     "status",
@@ -219,6 +220,15 @@ test("online stopped reset preserves profile settings identity and cleans runtim
       profileId: "main",
       reason: "user-stopped",
     });
+    await writeJson(path.join(fixture.runtimeDir, "system", "waterwheel-buckets", "main.json"), {
+      version: 1,
+      profileId: "main",
+      accountUid: "account-main",
+      storedBucketCount: 1,
+      nextGenerationAtMs: null,
+      lastObservedAtMs: 0,
+      updatedAt: "1970-01-01T00:00:00.000Z",
+    });
     await writeJson(path.join(fixture.runtimeDir, "status", "main", "garden-status.json"), { ok: true });
     await writeJson(path.join(fixture.runtimeDir, "logs", "main", "events.json"), { event: "old" });
     const experienceGuardPath = path.join(
@@ -263,6 +273,7 @@ test("online stopped reset preserves profile settings identity and cleans runtim
       before.settings,
     );
     await assert.rejects(access(path.join(fixture.runtimeDir, "system", "last-task-exits", "main.json")), /ENOENT/);
+    await assert.rejects(access(path.join(fixture.runtimeDir, "system", "waterwheel-buckets", "main.json")), /ENOENT/);
     const desired = JSON.parse(await readFile(
       path.join(fixture.runtimeDir, "system", "desired-runs", "main.json"),
       "utf8",

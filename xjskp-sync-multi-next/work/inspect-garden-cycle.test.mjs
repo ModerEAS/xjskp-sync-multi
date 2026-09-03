@@ -19,10 +19,63 @@ import {
   loadMainTaskConfig,
 } from "./main-task-state.mjs";
 import { createFlowerLevelConfig } from "./flower-level-config.mjs";
+import { createCustomerOrderScheduler } from "./customer-order-scheduler.mjs";
+import {
+  createWaterwheelBucketState,
+  saveWaterwheelBucketState,
+} from "./waterwheel-bucket-state.mjs";
+import {
+  estimateExperienceAction,
+  loadExperienceSettlementConfig,
+} from "./experience-settlement.mjs";
 
 const EXPECTED_DEFAULT_RACK_ART_ID = 301722;
 const EXPECTED_DEFAULT_RACK_VASE_ID = 3017;
 const EXPECTED_DEFAULT_RACK_FLOWER_IDS = [23126, 23104, 23105];
+
+test("mergeAccountGatewaySync preserves the gateway's newest resident-order state", async () => {
+  const { mergeAccountGatewaySync } = await import(
+    `./inspect-garden-dryrun.mjs?gateway-order-reconcile=${Date.now()}`,
+  );
+  const callerSync = {
+    callerOnly: { marker: "retain" },
+    $usrTot: { data: { lvl: 19, lvlExp: 90, nextExp: 100 } },
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: { finishCnt: 2, cTime: "old-satin", isVideo: 0 },
+        orderDecorate: { finishCnt: 2, cTime: "old-decorate", isVideo: 0 },
+      },
+    },
+    orderCustomerTot: {
+      orderCustomer: { orderMap: {} },
+    },
+  };
+  const gatewaySync = {
+    $usrTot: { data: { lvl: 19, lvlExp: 95, nextExp: 100 } },
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: { finishCnt: 3, cTime: "new-satin", isVideo: 1 },
+        orderDecorate: { finishCnt: 3, cTime: "new-decorate", isVideo: 1 },
+      },
+    },
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: { 9: { npcId: 9, artId: 300101, num: 1 } },
+      },
+    },
+    $experienceGuardState: { armedLevel: 19, breached: false },
+  };
+
+  const merged = mergeAccountGatewaySync(callerSync, gatewaySync);
+
+  assert.equal(merged.callerOnly.marker, "retain");
+  assert.equal(merged.orderFlowerTot.orderFlower.orderSatin.finishCnt, 3);
+  assert.equal(merged.orderFlowerTot.orderFlower.orderSatin.cTime, "new-satin");
+  assert.equal(merged.orderFlowerTot.orderFlower.orderDecorate.finishCnt, 3);
+  assert.deepEqual(merged.orderCustomerTot.orderCustomer.orderMap, {});
+  assert.deepEqual(merged.$experienceGuardState, gatewaySync.$experienceGuardState);
+  assert.equal(merged.$usrTot.data.lvlExp, 95);
+});
 
 test("successful WebSocket reconnect resumes the loop without a fixed three-second delay", () => {
   const source = fs.readFileSync(
@@ -306,9 +359,15 @@ test("ordinary resident preflight cannot bypass the current effective 49/99 gate
     decorate: { dailyLimitReached: true },
     ordinary: {
       orders: [{
+        exists: true,
         boxId: 301,
         canFinish: true,
         isVideo: false,
+        stateKnown: true,
+        finishCnt: 0,
+        cTime: "2026-06-16T00:00:00.000Z",
+        cdTime: "2026-06-16T00:00:00.000Z",
+        requirements: [[23001, 1]],
       }],
     },
   };
@@ -476,6 +535,68 @@ test("runtime experience guard settings preserve the account percentage contract
       0.5,
       String(value),
     );
+  }
+});
+
+test("runtime customer order reward release setting preserves legacy defaults and fails closed on invalid data", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "customer-order-release-setting-"));
+  const settingsPath = path.join(outDir, "settings.json");
+  const oldEnv = { ...process.env };
+  process.env.PROFILE_SETTINGS_PATH = settingsPath;
+  try {
+    const { getCustomerOrderFlowerCurrencyRewardReleaseSetting } = await import(
+      `./inspect-garden-dryrun.mjs?customer-order-release-setting=${Date.now()}`
+    );
+    delete process.env.PROFILE_SETTINGS_PATH;
+    assert.deepEqual(getCustomerOrderFlowerCurrencyRewardReleaseSetting(), {
+      mask: 4,
+      rewards: [3],
+      source: "profile-default",
+      reason: null,
+    });
+    process.env.PROFILE_SETTINGS_PATH = settingsPath;
+    fs.writeFileSync(settingsPath, JSON.stringify({}), "utf8");
+    assert.deepEqual(getCustomerOrderFlowerCurrencyRewardReleaseSetting(), {
+      mask: 4,
+      rewards: [3],
+      source: "profile-setting",
+      reason: null,
+    });
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      customerOrderFlowerCurrencyRewardReleaseMask: 5,
+    }), "utf8");
+    assert.deepEqual(getCustomerOrderFlowerCurrencyRewardReleaseSetting(), {
+      mask: 5,
+      rewards: [1, 3],
+      source: "profile-setting",
+      reason: null,
+    });
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      customerOrderFlowerCurrencyRewardReleaseMask: 8,
+    }), "utf8");
+    assert.deepEqual(getCustomerOrderFlowerCurrencyRewardReleaseSetting(), {
+      mask: 0,
+      rewards: [],
+      source: "profile-setting",
+      reason: "invalid-profile-setting-fail-closed",
+    });
+    fs.writeFileSync(settingsPath, "{invalid json", "utf8");
+    assert.deepEqual(getCustomerOrderFlowerCurrencyRewardReleaseSetting(), {
+      mask: 0,
+      rewards: [],
+      source: "profile-setting",
+      reason: "profile-setting-read-failed-fail-closed",
+    });
+    fs.rmSync(settingsPath);
+    assert.deepEqual(getCustomerOrderFlowerCurrencyRewardReleaseSetting(), {
+      mask: 0,
+      rewards: [],
+      source: "profile-setting",
+      reason: "profile-setting-read-failed-fail-closed",
+    });
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
   }
 });
 
@@ -1223,15 +1344,57 @@ function makeSync(landMap, flowerCount = 0) {
   };
 }
 
+function makeTrustedTimeAuthority(nowMs = Date.now()) {
+  return {
+    version: 1,
+    lastAcceptedSample: {
+      serverMs: nowMs,
+      correctedServerMs: nowMs,
+      requestStartedAtMs: nowMs,
+      responseAtMs: nowMs,
+      rttMs: 0,
+      serverOffsetMs: 0,
+      acceptedAtMs: nowMs,
+    },
+    sampleMaxAgeMs: 120_000,
+  };
+}
+
+function customerNpcConfigForTest(npcIds, sourcePath = "fixture:c_orderCustomerNpc") {
+  return {
+    sourcePath,
+    npcIds,
+    npcs: Object.fromEntries(npcIds.map((npcId) => [npcId, { id: npcId, maintaskId: 0 }])),
+    npcMaxDay: 350,
+  };
+}
+
 function assignCycleEnv(values) {
+  const statusDir = values.STATUS_DOC_DIR || process.env.STATUS_DOC_DIR;
+  const bucketStatePath = values.WATERWHEEL_BUCKET_STATE_PATH
+    || (statusDir ? path.join(statusDir, "waterwheel-bucket-state.json") : null);
   Object.assign(process.env, {
+    PROFILE_ID: "cycle-test-account",
     AUTO_HANDLE_MATERIAL_SHOP: "0",
     AUTO_HANDLE_FML_LAND: "0",
     AUTO_HANDLE_FREE_WATER: "0",
     AUTO_HANDLE_WATERWHEEL: "0",
     AUTO_SUBMIT_PALACE_ORDERS: "0",
+    ...(bucketStatePath ? { WATERWHEEL_BUCKET_STATE_PATH: bucketStatePath } : {}),
     ...values,
   });
+  if (values.AUTO_HANDLE_WATERWHEEL === "1" && bucketStatePath) {
+    const state = {
+      ...createWaterwheelBucketState({
+        profileId: process.env.PROFILE_ID || "cycle-test-account",
+        nowMs: Date.now(),
+        config: { bucketCreateCd: 30, bucketExistMax: 8, bucketGetMax: 60 },
+      }),
+      storedBucketCount: 1,
+      nextGenerationAtMs: null,
+    };
+    saveWaterwheelBucketState({ statePath: bucketStatePath, state });
+  }
 }
 
 function makeLandIds(startLandId, count) {
@@ -1281,17 +1444,24 @@ function makeCyclicNoteSync({
   progress = {},
   recvMap = {},
   score = 7,
+  bms = Date.now() - 60_000,
+  ems = Date.now() + 60_000,
+  durationBefore = 0,
+  durationAfter = 0,
+  timeAuthority = makeTrustedTimeAuthority(),
 } = {}) {
   const act = {
     tmpId: CYCLIC_NOTE_ACTIVITY_TYPE,
     tmpType: CYCLIC_NOTE_ACTIVITY_TYPE,
     phase,
+    bms,
+    ems,
+    duration_before: durationBefore,
+    duration_after: durationAfter,
     score,
     ext: {
       cyclicNote: {
         taskList,
-        progress,
-        recvMap,
       },
     },
   };
@@ -1303,7 +1473,11 @@ function makeCyclicNoteSync({
       map: {
         [mapKey ?? (includeBatchId ? batchId : "cyclic-note-test")]: act,
       },
+      taskRcdMap: {
+        [`${batchId}|0`]: { progress, recvMap },
+      },
     },
+    $timeAuthority: timeAuthority,
   };
 }
 
@@ -1756,6 +1930,36 @@ test("session-expired errors are classified as login-state stops", async () => {
   assert.equal(classified.category, "login-state");
   assert.equal(classified.exitCode, SESSION_EXPIRED_EXIT_CODE);
   assert.match(classified.message, /其他设备登录|会话已失效/);
+
+  const wrapped = Object.assign(new Error('业务响应：会话已过期，请重新登录'), {
+    automationClassification: { category: "business-rejected" },
+    response: { type: 90000, msg: "会话已过期，请重新登录" },
+  });
+  assert.deepEqual(classifyAutomationError(wrapped), {
+    reason: "session-expired",
+    category: "login-state",
+    exitCode: SESSION_EXPIRED_EXIT_CODE,
+    message: "检测到账号在其他设备登录或会话已失效，自动化循环已自动停止。",
+    rawMessage: "业务响应：会话已过期，请重新登录",
+  });
+
+  for (const message of [
+    "business rejected: unauthorized",
+    "业务拒绝，请重新登录后再试",
+    '{"type":90000,"msg":"仅文本，不能作为结构化会话凭据"}',
+  ]) {
+    const protectedBusinessRejected = Object.assign(new Error(message), {
+      automationClassification: { category: "business-rejected" },
+    });
+    assert.deepEqual(classifyAutomationError(protectedBusinessRejected), {
+      reason: "protected-business-rejected",
+      category: "business-rejected",
+      exitCode: 0,
+      message,
+      rawMessage: message,
+      automationClassification: { category: "business-rejected" },
+    });
+  }
 
   const summary = buildAutomationStoppedSummary(new Error("账号已在其他设备登录"), {
     cycle: 7,
@@ -2814,8 +3018,91 @@ test("runGardenCycle receives non-video waterwheel bucket below threshold and st
     assert.equal(statusJson.waterwheel.normalReceivedCount, 1);
     assert.equal(statusJson.waterwheel.videoBaseReceivedCount, 0);
     assert.equal(statusJson.waterwheel.remainingBucketCount, 57);
-    assert.equal(statusJson.waterwheel.nextBucketNo, 4);
-    assert.equal(statusJson.waterwheel.nextBucketIsVideo, true);
+    assert.equal(statusJson.waterwheel.remainingDailyBucketCount, 57);
+    assert.equal(statusJson.waterwheel.storedBucketCount, 0);
+    assert.equal(statusJson.waterwheel.storedBucketMax, 8);
+    assert.equal(statusJson.waterwheel.nextBucketNo, null);
+    assert.equal(statusJson.waterwheel.nextBucketIsVideo, false);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle consumes exactly one local bucket when the receive advances the daily claim count", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-near-daily-limit-"));
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_MAX_RECEIVES_PER_CYCLE: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+  saveWaterwheelBucketState({
+    statePath: path.join(outDir, "waterwheel-bucket-state.json"),
+    state: {
+      ...createWaterwheelBucketState({
+        profileId: process.env.PROFILE_ID,
+        nowMs: Date.now(),
+        config: { bucketCreateCd: 30, bucketExistMax: 8, bucketGetMax: 60 },
+      }),
+      storedBucketCount: 2,
+      nextGenerationAtMs: null,
+    },
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?waterwheel-near-daily-limit-cycle-test=${Date.now()}`);
+    const requestLog = [];
+    let waterDrops = 8;
+    let waterwheel = { count: 58, advList: [] };
+    const makeCurrentSync = () => {
+      const sync = makeSync(Object.fromEntries(makeLandEntries(1001, 16, {})), 100);
+      sync.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = waterDrops;
+      sync.waterwheel = waterwheel;
+      return sync;
+    };
+    let currentSync = makeCurrentSync();
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(currentSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({});
+        if (iface === "gs.waterwheel.enter") return raw({ waterwheel });
+        if (iface === "gs.waterwheel.recv") {
+          waterDrops = 16;
+          waterwheel = { count: 59, advList: [] };
+          currentSync = makeCurrentSync();
+          return raw({
+            $usrTot: {
+              oi: {
+                bd: {
+                  [ITEM_IDS.WATER_DROP]: waterDrops,
+                },
+              },
+            },
+            waterwheel,
+          });
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", currentSync, 1);
+
+    assert.equal(requestLog.filter((item) => item.iface === "gs.waterwheel.recv").length, 1);
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.waterwheel.claimedBucketCount, 59);
+    assert.equal(statusJson.waterwheel.storedBucketCount, 1);
+    assert.equal(statusJson.waterwheel.remainingDailyBucketCount, 1);
+    const persistedState = JSON.parse(
+      fs.readFileSync(path.join(outDir, "waterwheel-bucket-state.json"), "utf8"),
+    );
+    assert.equal(persistedState.storedBucketCount, 1);
   } finally {
     process.env = oldEnv;
     fs.rmSync(outDir, { recursive: true, force: true });
@@ -2861,6 +3148,61 @@ test("runGardenCycle leaves video waterwheel bucket untouched below threshold", 
     assert.equal(statusJson.waterwheel.nextBucketNo, 3);
     assert.equal(statusJson.waterwheel.nextBucketIsVideo, true);
     assert.equal(statusJson.waterwheel.reason, "next-bucket-video-retained");
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle sends no waterwheel recv or skip without a locally generated bucket", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-no-local-bucket-"));
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_WATERWHEEL: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+  saveWaterwheelBucketState({
+    statePath: path.join(outDir, "waterwheel-bucket-state.json"),
+    state: createWaterwheelBucketState({
+      profileId: process.env.PROFILE_ID,
+      nowMs: Date.now(),
+      config: { bucketCreateCd: 30, bucketExistMax: 8, bucketGetMax: 60 },
+    }),
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?waterwheel-no-local-bucket-test=${Date.now()}`);
+    const requestLog = [];
+    const sync = makeSync(Object.fromEntries(makeLandEntries(1001, 16, {})), 100);
+    sync.$usrTot.data.bag[ITEM_IDS.WATER_DROP] = 0;
+    sync.waterwheel = { count: 2, advList: [3] };
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw(sync);
+        if (iface === "gs.waterwheel.enter") return raw({ waterwheel: sync.waterwheel });
+        throw new Error(`unexpected waterwheel action ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+    assert.deepEqual(
+      requestLog
+        .filter((item) => item.iface === "gs.waterwheel.recv" || item.iface === "gs.waterwheel.skip")
+        .map((item) => item.iface),
+      [],
+    );
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.waterwheel.storedBucketCount, 0);
+    assert.equal(statusJson.waterwheel.reason, "no-generated-bucket");
+    assert.deepEqual(statusJson.waterwheel.pendingWaterwheelActions, []);
   } finally {
     process.env = oldEnv;
     fs.rmSync(outDir, { recursive: true, force: true });
@@ -6068,6 +6410,7 @@ test("runGardenCycle harvests flowers that become mature after watering in the s
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_TEAM_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
@@ -6263,18 +6606,35 @@ test("runGardenCycle generates customer orders before deciding there are no cust
     const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?customer-cycle-test=${Date.now()}`);
     const requestLog = [];
     const baseSync = makeSync({}, 0);
+    baseSync.$usrTot.cntMap = {
+      107: { type: 107, tdyCnt: 0 },
+    };
+    const authorityNowMs = Date.now();
+    baseSync.$timeAuthority = {
+      version: 1,
+      lastAcceptedSample: {
+        serverMs: authorityNowMs,
+        correctedServerMs: authorityNowMs,
+        requestStartedAtMs: authorityNowMs,
+        responseAtMs: authorityNowMs,
+        rttMs: 0,
+        serverOffsetMs: 0,
+        acceptedAtMs: authorityNowMs,
+      },
+      sampleMaxAgeMs: 120_000,
+    };
     baseSync.videoDouble = {
       videoCnt: 1,
       eTime: "2099-01-01T00:00:00.000Z",
     };
-    baseSync.$usrTot.data.bag[300101] = 1;
+    baseSync.$usrTot.data.bag[300101] = 3;
     const generatedOrderSync = {
       orderCustomerTot: {
         orderCustomer: {
           orderMap: {
             501: {
               artId: 300101,
-              num: 1,
+              num: 3,
               cTime: "2026-06-16T00:00:00.000Z",
             },
           },
@@ -6292,7 +6652,13 @@ test("runGardenCycle generates customer orders before deciding there are no cust
         throw new Error(`unexpected iface ${iface}`);
       },
     };
-    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", baseSync, 1);
+    await runGardenCycle(
+      withDefaultExperienceLazySync(ws),
+      "test-token",
+      baseSync,
+      1,
+      { orderCustomerNpcConfig: customerNpcConfigForTest([4, 8], "fixture:customer-cycle-test") },
+    );
 
     assert.deepEqual(
       ifacesWithoutLazySync(requestLog),
@@ -6303,7 +6669,7 @@ test("runGardenCycle generates customer orders before deciding there are no cust
         "gs.orderCustomer.finishOrder",
       ],
     );
-    assert.deepEqual(requestLog.find((item) => item.iface === "gs.orderCustomer.genOrder").args, { guestNpcIdList: [4, 8] });
+    assert.deepEqual(requestLog.find((item) => item.iface === "gs.orderCustomer.genOrder").args, { guestNpcIdList: [] });
     assert.deepEqual(requestLog.find((item) => item.iface === "gs.orderCustomer.finishOrder").args, { npcId: 501 });
 
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
@@ -6336,12 +6702,13 @@ test("runGardenCycle keeps generating customer orders when existing orders do no
     const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?customer-fill-cycle-test=${Date.now()}`);
     const requestLog = [];
     const baseOrder = {
-      artId: 300101,
+      artId: 399999,
       num: 1,
       cTime: "2026-06-16T00:00:00.000Z",
     };
     const baseSync = {
       ...makeSync({}, 0),
+      $timeAuthority: makeTrustedTimeAuthority(),
       videoDouble: {
         videoCnt: 1,
         eTime: "2099-01-01T00:00:00.000Z",
@@ -6353,6 +6720,9 @@ test("runGardenCycle keeps generating customer orders when existing orders do no
             23002: 1,
             23003: 1,
           },
+        },
+        cntMap: {
+          107: { type: 107, tdyCnt: 0 },
         },
       },
       flowerArtTot: {
@@ -6390,9 +6760,15 @@ test("runGardenCycle keeps generating customer orders when existing orders do no
       },
     };
 
-    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", baseSync, 1);
+    await runGardenCycle(
+      withDefaultExperienceLazySync(ws),
+      "test-token",
+      baseSync,
+      1,
+      { orderCustomerNpcConfig: customerNpcConfigForTest([1, 4, 6], "fixture:customer-fill-cycle-test") },
+    );
 
-    assert.deepEqual(requestLog.find((item) => item.iface === "gs.orderCustomer.genOrder").args, { guestNpcIdList: [4, 6] });
+    assert.deepEqual(requestLog.find((item) => item.iface === "gs.orderCustomer.genOrder").args, { guestNpcIdList: [] });
     assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.finishOrder"), false);
     assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.rejectOrder"), false);
   } finally {
@@ -6401,7 +6777,7 @@ test("runGardenCycle keeps generating customer orders when existing orders do no
   }
 });
 
-test("runGardenCycle infers customer NPC unlock tier from existing orders when main task is missing", async () => {
+test("runGardenCycle fails closed when customer NPC unlock state is missing", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-customer-infer-"));
   const oldEnv = { ...process.env };
   assignCycleEnv({
@@ -6416,12 +6792,13 @@ test("runGardenCycle infers customer NPC unlock tier from existing orders when m
     const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?customer-infer-cycle-test=${Date.now()}`);
     const requestLog = [];
     const baseOrder = {
-      artId: 300101,
+      artId: 399999,
       num: 1,
       cTime: "2026-06-16T00:00:00.000Z",
     };
     const baseSync = {
       ...makeSync({}, 0),
+      $timeAuthority: makeTrustedTimeAuthority(),
       videoDouble: {
         videoCnt: 1,
         eTime: "2099-01-01T00:00:00.000Z",
@@ -6433,6 +6810,9 @@ test("runGardenCycle infers customer NPC unlock tier from existing orders when m
             23002: 1,
             23003: 1,
           },
+        },
+        cntMap: {
+          107: { type: 107, tdyCnt: 0 },
         },
       },
       flowerArtTot: {
@@ -6468,9 +6848,24 @@ test("runGardenCycle infers customer NPC unlock tier from existing orders when m
       },
     };
 
-    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", baseSync, 1);
+    await runGardenCycle(
+      withDefaultExperienceLazySync(ws),
+      "test-token",
+      baseSync,
+      1,
+      {
+        orderCustomerNpcConfig: {
+          ...customerNpcConfigForTest([1, 2, 3], "fixture:customer-infer-cycle-test"),
+          npcs: {
+            1: { id: 1, maintaskId: 1 },
+            2: { id: 2, maintaskId: 2 },
+            3: { id: 3, maintaskId: 3 },
+          },
+        },
+      },
+    );
 
-    assert.deepEqual(requestLog.find((item) => item.iface === "gs.orderCustomer.genOrder").args, { guestNpcIdList: [1, 3] });
+    assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.genOrder"), false);
     assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.finishOrder"), false);
     assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.rejectOrder"), false);
   } finally {
@@ -6531,6 +6926,107 @@ test("runGardenCycle skips customer order generation while nextGenTime is coolin
   }
 });
 
+test("runGardenCycle handles a customer-order due event at a later serial cycle boundary", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-customer-due-event-"));
+  const oldEnv = { ...process.env };
+  const startMs = Date.now();
+  let nowMs = startMs;
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?customer-due-event-test=${Date.now()}`);
+    const requestLog = [];
+    const baseSync = makeSync({}, 0);
+    baseSync.$timeAuthority = makeTrustedTimeAuthority(startMs);
+    baseSync.$usrTot.cntMap = {
+      107: { type: 107, tdyCnt: 0 },
+    };
+    baseSync.videoDouble = {
+      videoCnt: 1,
+      eTime: "2099-01-01T00:00:00.000Z",
+    };
+    baseSync.$usrTot.data.bag[300101] = 3;
+    baseSync.orderCustomerTot = {
+      orderCustomer: {
+        nextGenTime: new Date(startMs).toISOString(),
+        orderMap: {},
+      },
+    };
+    const generatedOrderSync = {
+      orderCustomerTot: {
+        orderCustomer: {
+          orderMap: {
+            501: {
+              artId: 300101,
+              num: 3,
+              cTime: "2026-06-16T00:00:00.000Z",
+            },
+          },
+        },
+      },
+    };
+    baseSync.$usrTot.cntMap = {
+      107: { type: 107, tdyCnt: 0 },
+    };
+    const innerScheduler = createCustomerOrderScheduler({ nowFn: () => nowMs });
+    let firstCustomerDecision = true;
+    const customerOrderScheduler = {
+      observeSync: innerScheduler.observeSync,
+      evaluate(args) {
+        const result = innerScheduler.evaluate(args);
+        if (firstCustomerDecision) {
+          firstCustomerDecision = false;
+          nowMs = startMs + 2_000;
+        }
+        return result;
+      },
+      dueInMs: innerScheduler.dueInMs,
+      beginGeneration: innerScheduler.beginGeneration,
+      completeGeneration: innerScheduler.completeGeneration,
+      failGeneration: innerScheduler.failGeneration,
+      recordAction: innerScheduler.recordAction,
+      snapshot: innerScheduler.snapshot,
+    };
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args, atMs: nowMs });
+        if (iface === "gs.usrLand.refresh") return raw(baseSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({});
+        if (iface === "gs.orderCustomer.genOrder") return raw(generatedOrderSync);
+        if (iface === "gs.orderCustomer.finishOrder") return raw({});
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(
+      withDefaultExperienceLazySync(ws),
+      "test-token",
+      baseSync,
+      1,
+      {
+        customerOrderScheduler,
+        nowFn: () => nowMs,
+        orderCustomerNpcConfig: customerNpcConfigForTest([4, 8], "fixture:customer-due-event-test"),
+      },
+    );
+
+    const generationCalls = requestLog.filter((item) => item.iface === "gs.orderCustomer.genOrder");
+    assert.equal(generationCalls.length, 1);
+    assert.equal(generationCalls[0].atMs, startMs + 2_000);
+    assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.finishOrder"), true);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
 test("runGardenCycle keeps refreshed inactive flower art list when customer order generation returns partial flower art data", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-customer-art-activation-"));
   const oldEnv = { ...process.env };
@@ -6547,6 +7043,7 @@ test("runGardenCycle keeps refreshed inactive flower art list when customer orde
     const requestLog = [];
     const baseSync = {
       ...makeSync({}, 0),
+      $timeAuthority: makeTrustedTimeAuthority(),
       videoDouble: {
         videoCnt: 1,
         eTime: "2099-01-01T00:00:00.000Z",
@@ -6559,6 +7056,9 @@ test("runGardenCycle keeps refreshed inactive flower art list when customer orde
             23002: 1,
             23003: 1,
           },
+        },
+        cntMap: {
+          107: { type: 107, tdyCnt: 0 },
         },
       },
       flowerArtTot: {
@@ -6638,18 +7138,21 @@ test("runGardenCycle keeps refreshed inactive flower art list when customer orde
       "test-token",
       baseSync,
       1,
-      { teamOrderRuntime },
+      {
+        teamOrderRuntime,
+        orderCustomerNpcConfig: customerNpcConfigForTest([4, 8], "customer-art-activation-test"),
+      },
     );
 
     assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.finishOrder"), false);
     assert.equal(requestLog.some((item) => item.iface === "gs.flowerArt.makeFlowerArt"), false);
-    assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.rejectOrder"), false);
+    assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.rejectOrder"), true);
 
     const orderStatusJson = JSON.parse(fs.readFileSync(path.join(outDir, "order-status.json"), "utf8"));
     assert.equal(orderStatusJson.customer.config.artActivationKnown, true);
     assert.equal(orderStatusJson.customer.config.activeArtCount, 0);
-    assert.equal(orderStatusJson.customer.orders[0].status, "inactive-art");
-    assert.equal(orderStatusJson.customer.orders[0].actionText, "跳过：花艺未激活");
+    assert.equal(orderStatusJson.customer.orders[0].status, "temporary-out-of-stock");
+    assert.match(orderStatusJson.customer.orders[0].actionText, /暂时没货/);
     assert.equal(orderStatusJson.residentBoard.teamOrderOfflineReady, true);
     assert.equal(orderStatusJson.residentBoard.teamOrderRealValidated, true);
     assert.equal(orderStatusJson.residentBoard.teamOrderTriggerProtectionEnabled, false);
@@ -6660,7 +7163,7 @@ test("runGardenCycle keeps refreshed inactive flower art list when customer orde
   }
 });
 
-test("runGardenCycle makes customer flower art without immediately finishing the same order", async () => {
+test("runGardenCycle finishes customer order in the same event after authoritative make confirmation", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-customer-make-wait-"));
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
@@ -6690,6 +7193,9 @@ test("runGardenCycle makes customer flower art without immediately finishing the
           bag,
         },
       },
+      rchgTot: {
+        cardMap: {},
+      },
       flowerArtTot: {
         flowerArt: {
           makeList: [300101],
@@ -6701,7 +7207,7 @@ test("runGardenCycle makes customer flower art without immediately finishing the
       orderCustomerTot: {
         orderCustomer: {
           orderMap: {
-            8: { artId: 300101, num: 2, cTime: "2026-06-16T01:50:00.000Z" },
+            8: { artId: 300101, num: 3, cTime: "2026-06-16T01:50:00.000Z" },
           },
         },
       },
@@ -6723,7 +7229,7 @@ test("runGardenCycle makes customer flower art without immediately finishing the
             $usrTot: {
               itemAddChg: {
                 itemMap: {
-                  300101: 2,
+                  300101: 3,
                 },
               },
             },
@@ -6737,13 +7243,13 @@ test("runGardenCycle makes customer flower art without immediately finishing the
     const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
 
     assert.equal(requestLog.some((item) => item.iface === "gs.flowerArt.makeFlowerArt"), true);
-    assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.finishOrder"), false);
-    assert.equal(result.$usrTot.data.bag[300101], 2);
-    assert.equal(result.orderCustomerTot.orderCustomer.orderMap[8].artId, 300101);
+    assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.finishOrder"), true);
+    assert.equal(result.$usrTot.data.bag[300101], 0);
+    assert.equal(result.orderCustomerTot.orderCustomer.orderMap[8], undefined);
 
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
-    assert.equal(statusJson.runHistory.customerOrderSubmissions.at(-1).outcome, "made-flower-art");
-    assert.equal(statusJson.runHistory.customerOrderSubmissions.at(-1).outcomeText, "制作花艺，等待刷新后提交");
+    assert.equal(statusJson.runHistory.customerOrderSubmissions.at(-1).outcome, "completed");
+    assert.equal(statusJson.runHistory.customerOrderSubmissions.at(-1).makeToFinishDelayMs, 0);
   } finally {
     Date.now = oldNow;
     process.env = oldEnv;
@@ -6772,7 +7278,7 @@ test("runGardenCycle locally deducts customer flower art after finishing order w
         data: {
           bag: {
             7: 99,
-            300101: 2,
+            300101: 3,
           },
         },
       },
@@ -6790,7 +7296,7 @@ test("runGardenCycle locally deducts customer flower art after finishing order w
       orderCustomerTot: {
         orderCustomer: {
           orderMap: {
-            8: { artId: 300101, num: 2, cTime: "2026-06-16T01:50:00.000Z" },
+            8: { artId: 300101, num: 3, cTime: "2026-06-16T01:50:00.000Z" },
           },
         },
       },
@@ -6827,7 +7333,7 @@ test("runGardenCycle locally deducts customer flower art after finishing order w
   }
 });
 
-test("runGardenCycle does not duplicate customer flower art reported by both itemAddChg and oi.bi", async () => {
+test("runGardenCycle finishes same-event customer art without duplicating itemAddChg and oi.bi", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-customer-make-oi-bi-"));
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
@@ -6871,7 +7377,7 @@ test("runGardenCycle does not duplicate customer flower art reported by both ite
       orderCustomerTot: {
         orderCustomer: {
           orderMap: {
-            8: { artId: 300101, num: 2, cTime: "2026-06-16T01:50:00.000Z" },
+            8: { artId: 300101, num: 3, cTime: "2026-06-16T01:50:00.000Z" },
           },
         },
       },
@@ -6897,15 +7403,15 @@ test("runGardenCycle does not duplicate customer flower art reported by both ite
               $usrTot: {
                 itemAddChg: {
                   itemMap: {
-                    300101: 2,
+                    300101: 3,
                   },
                   itemAddRcdList: [
-                    { itemMap: { 300101: 2 } },
+                    { itemMap: { 300101: 3 } },
                   ],
                 },
                 oi: {
                   bi: {
-                    300101: 2,
+                    300101: 3,
                   },
                 },
               },
@@ -6919,15 +7425,15 @@ test("runGardenCycle does not duplicate customer flower art reported by both ite
             $usrTot: {
               itemAddChg: {
                 itemMap: {
-                  300101: 2,
+                  300101: 3,
                 },
                 itemAddRcdList: [
-                  { itemMap: { 300101: 2 } },
+                    { itemMap: { 300101: 3 } },
                 ],
               },
               oi: {
                 bi: {
-                  300101: 2,
+                  300101: 3,
                 },
               },
             },
@@ -6942,10 +7448,11 @@ test("runGardenCycle does not duplicate customer flower art reported by both ite
     const afterMake = await runGardenCycle(guardedWs, "test-token", initialSync, 1);
 
     assert.equal(requestLog.some((item) => item.iface === "gs.flowerArt.makeFlowerArt"), true);
-    assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.finishOrder"), false);
-    assert.equal(afterMake.$usrTot.data.bag[300101], 2);
-    let orderStatusJson = JSON.parse(fs.readFileSync(path.join(outDir, "order-status.json"), "utf8"));
-    assert.equal(orderStatusJson.customer.orders[0].haveArt, 2);
+    assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.finishOrder"), true);
+    assert.equal(afterMake.$usrTot.data.bag[300101], 0);
+    assert.equal(afterMake.orderCustomerTot.orderCustomer.orderMap[8], undefined);
+    const firstStatusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(firstStatusJson.flowerArtInventory.rows.some((row) => row.artId === 300101), false);
 
     const serverUsrTotAfterMake = { ...afterMake.$usrTot };
     delete serverUsrTotAfterMake.itemAddChg;
@@ -6959,7 +7466,7 @@ test("runGardenCycle does not duplicate customer flower art reported by both ite
 
     assert.equal(
       requestLog.filter((item) => item.iface === "gs.orderCustomer.finishOrder").length,
-      finishCountBeforeSecondCycle + 1,
+      finishCountBeforeSecondCycle,
     );
     assert.equal(afterFinish.$usrTot.data.bag[300101], 0);
     assert.equal(afterFinish.orderCustomerTot.orderCustomer.orderMap[8], undefined);
@@ -7017,7 +7524,7 @@ test("runGardenCycle waits for customer flower art sync when make response omits
       orderCustomerTot: {
         orderCustomer: {
           orderMap: {
-            8: { artId: 300101, num: 2, cTime: "2026-06-16T01:50:00.000Z" },
+            8: { artId: 300101, num: 3, cTime: "2026-06-16T01:50:00.000Z" },
           },
         },
       },
@@ -7061,7 +7568,7 @@ test("runGardenCycle waits for customer flower art sync when make response omits
     assert.equal(result.orderCustomerTot.orderCustomer.orderMap[8].artId, 300101);
     assert.deepEqual(result.orderCustomerTot.orderCustomer.orderMap[8].automationPendingArtSync, {
       artId: 300101,
-      expectedCount: 2,
+      expectedCount: 3,
       reason: "make-flower-art-unconfirmed",
     });
 
@@ -7075,7 +7582,7 @@ test("runGardenCycle waits for customer flower art sync when make response omits
   }
 });
 
-test("runGardenCycle keeps lower-reward customer orders pending after a higher-reward finishOrder reports item shortage", async () => {
+test("runGardenCycle rejects lower-reward customer orders before a higher-reward finishOrder shortage", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-customer-301-isolated-"));
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
@@ -7093,7 +7600,7 @@ test("runGardenCycle keeps lower-reward customer orders pending after a higher-r
     const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?customer-finish-301-isolated-test=${Date.now()}`);
     const bag = {
       7: 99,
-      300101: 2,
+      300101: 3,
       300102: 0,
       3061: 99,
     };
@@ -7120,8 +7627,8 @@ test("runGardenCycle keeps lower-reward customer orders pending after a higher-r
       orderCustomerTot: {
         orderCustomer: {
           orderMap: {
-            8: { artId: 300101, num: 2, cTime: "2026-06-16T01:50:00.000Z" },
-            9: { artId: 300102, num: 1, cTime: "2026-06-16T01:51:00.000Z" },
+            8: { artId: 300101, num: 3, cTime: "2026-06-16T01:50:00.000Z" },
+            9: { artId: 300102, num: 2, cTime: "2026-06-16T01:51:00.000Z" },
           },
         },
       },
@@ -7147,6 +7654,10 @@ test("runGardenCycle keeps lower-reward customer orders pending after a higher-r
         if (iface === "gs.orderCustomer.finishOrder") {
           assert.deepEqual(args, { npcId: 8 });
           return { m: { code: 301, param: { iid: 300101 } } };
+        }
+        if (iface === "gs.orderCustomer.rejectOrder") {
+          assert.deepEqual(args, { npcId: 9 });
+          return raw({});
         }
         if (iface === "gs.flowerArt.makeFlowerArt") {
           assert.equal(args.num, 1);
@@ -7175,15 +7686,17 @@ test("runGardenCycle keeps lower-reward customer orders pending after a higher-r
       requestLog
         .map((item) => item.iface)
         .filter((iface) => [
+          "gs.orderCustomer.rejectOrder",
           "gs.orderCustomer.finishOrder",
           "gs.flowerArt.makeFlowerArt",
         ].includes(iface)),
       [
+        "gs.orderCustomer.rejectOrder",
         "gs.orderCustomer.finishOrder",
       ],
     );
     assert.equal(requestLog.some((item) => item.iface === "gs.flowerArt.makeFlowerArt"), false);
-    assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.rejectOrder"), false);
+    assert.equal(requestLog.some((item) => item.iface === "gs.orderCustomer.rejectOrder"), true);
     assert.equal(logs.some((line) => line.includes("\"step\":\"customerOrderActionStepFailed\"")), true);
   } finally {
     Date.now = oldNow;
@@ -7213,7 +7726,7 @@ test("runGardenCycle keeps local customer flower art deduction when post-finish 
         data: {
           bag: {
             7: 99,
-            300101: 2,
+            300101: 3,
           },
         },
       },
@@ -7231,7 +7744,7 @@ test("runGardenCycle keeps local customer flower art deduction when post-finish 
       orderCustomerTot: {
         orderCustomer: {
           orderMap: {
-            8: { artId: 300101, num: 2, cTime: "2026-06-16T01:50:00.000Z" },
+            8: { artId: 300101, num: 3, cTime: "2026-06-16T01:50:00.000Z" },
           },
         },
       },
@@ -7256,7 +7769,7 @@ test("runGardenCycle keeps local customer flower art deduction when post-finish 
               $usrTot: {
                 data: {
                   bag: {
-                    300101: 2,
+                    300101: 3,
                   },
                 },
               },
@@ -7288,7 +7801,6 @@ test("runGardenCycle submits decorate order even when satin order submission fai
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
     AUTO_HANDLE_TEAM_ORDERS: "0",
-    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
     AUTO_HANDLE_PEARL: "0",
   });
@@ -7298,18 +7810,24 @@ test("runGardenCycle submits decorate order even when satin order submission fai
     const requestLog = [];
     const orderSync = {
       ...makeSync({}, 99),
+      $usrTot: {
+        ...makeSync({}, 99).$usrTot,
+        cntMap: {},
+      },
       orderFlowerTot: {
         orderFlower: {
           orderSatin: {
             flowers: [[23001, 5]],
             finishCnt: 63,
             isVideo: 0,
+            cTime: "2026-06-16T00:00:00.000Z",
             cdTime: "2026-06-16T00:00:00.000Z",
           },
           orderDecorate: {
             flowers: [[23001, 5]],
             finishCnt: 60,
             isVideo: 0,
+            cTime: "2026-06-16T00:00:00.000Z",
             cdTime: "2026-06-16T00:00:00.000Z",
           },
         },
@@ -7343,6 +7861,542 @@ test("runGardenCycle submits decorate order even when satin order submission fai
   }
 });
 
+test("runGardenCycle submits a current satin task without enter and replans decorate from the satin response", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-special-order-cadence-"));
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "1",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?special-order-cadence=${Date.now()}`);
+    const base = makeSync({}, 2);
+    const currentSync = {
+      ...base,
+      $usrTot: { ...base.$usrTot, cntMap: {} },
+      orderFlowerTot: {
+        orderFlower: {
+          orderSatin: {
+            flowers: [[23001, 1]], finishCnt: 8, isVideo: 0,
+            cTime: "2026-06-16T00:00:00.000Z", cdTime: "2026-06-16T00:00:00.000Z",
+          },
+          orderDecorate: {
+            flowers: [[23001, 1]], finishCnt: 7, isVideo: 0,
+            cTime: "2026-06-16T00:00:00.000Z", cdTime: "2026-06-16T00:00:00.000Z",
+          },
+        },
+      },
+    };
+    const afterSatin = {
+      orderFlowerTot: {
+        orderFlower: {
+          orderSatin: {
+            ...currentSync.orderFlowerTot.orderFlower.orderSatin,
+            finishCnt: 9,
+            cdTime: "2099-06-16T00:00:00.000Z",
+          },
+          orderDecorate: {
+            ...currentSync.orderFlowerTot.orderFlower.orderDecorate,
+            finishCnt: 8,
+            cdTime: "2099-06-16T00:00:00.000Z",
+          },
+        },
+      },
+    };
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(currentSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.orderFlower.finishSatinOrder") return raw(afterSatin);
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    const result = await runGardenCycle(
+      withDefaultExperienceLazySync(ws),
+      "test-token",
+      currentSync,
+      1,
+    );
+
+    assert.equal(requestLog.some(({ iface }) => iface === "gs.orderFlower.enter"), false);
+    assert.equal(requestLog.filter(({ iface }) => iface === "gs.orderFlower.finishSatinOrder").length, 1);
+    assert.equal(requestLog.some(({ iface }) => iface === "gs.orderFlower.finishDecorateOrder"), false);
+    assert.equal(result.orderFlowerTot.orderFlower.orderDecorate.finishCnt, 8);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle keeps a completed decorate response and does not revive the old task next cycle", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-special-order-no-revive-"));
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "1",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?special-order-no-revive=${Date.now()}`);
+    const base = makeSync({}, 1);
+    let currentSync = {
+      ...base,
+      $usrTot: { ...base.$usrTot, cntMap: {} },
+      orderFlowerTot: {
+        orderFlower: {
+          orderSatin: {
+            flowers: [[23001, 1]], finishCnt: 9, isVideo: 0,
+            cTime: "2026-06-16T00:00:00.000Z", cdTime: "2099-06-16T00:00:00.000Z",
+          },
+          orderDecorate: {
+            flowers: [[23001, 1]], finishCnt: 4, isVideo: 0,
+            cTime: "2026-06-16T00:00:00.000Z", cdTime: "2026-06-16T00:00:00.000Z",
+          },
+        },
+      },
+    };
+    const completedDecorate = {
+      ...currentSync.orderFlowerTot.orderFlower.orderDecorate,
+      finishCnt: 5,
+      cdTime: "2099-06-16T00:00:00.000Z",
+    };
+    const oldEnterSnapshot = {
+      orderFlowerTot: {
+        orderFlower: {
+          ...currentSync.orderFlowerTot.orderFlower,
+          orderDecorate: {
+            ...completedDecorate,
+            finishCnt: 4,
+            cdTime: "2026-06-16T00:00:00.000Z",
+          },
+        },
+      },
+    };
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(currentSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.orderFlower.enter") return raw(oldEnterSnapshot);
+        if (iface === "gs.orderFlower.finishDecorateOrder") {
+          currentSync = {
+            ...currentSync,
+            orderFlowerTot: {
+              orderFlower: {
+                ...currentSync.orderFlowerTot.orderFlower,
+                orderDecorate: completedDecorate,
+              },
+            },
+          };
+          return raw({ orderFlowerTot: currentSync.orderFlowerTot });
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+    const specialOrderRefreshState = {};
+
+    currentSync = await runGardenCycle(
+      withDefaultExperienceLazySync(ws),
+      "test-token",
+      currentSync,
+      1,
+      { specialOrderRefreshState },
+    );
+    currentSync = await runGardenCycle(
+      withDefaultExperienceLazySync(ws),
+      "test-token",
+      currentSync,
+      2,
+      { specialOrderRefreshState },
+    );
+
+    assert.equal(requestLog.some(({ iface }) => iface === "gs.orderFlower.enter"), false);
+    assert.equal(requestLog.filter(({ iface }) => iface === "gs.orderFlower.finishDecorateOrder").length, 1);
+    assert.equal(currentSync.orderFlowerTot.orderFlower.orderDecorate.finishCnt, 5);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle refreshes a missing special-order time once per Shanghai calendar day", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-special-order-daily-refresh-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  let nowMs = Date.parse("2026-09-01T23:50:00.000+08:00");
+  Date.now = () => nowMs;
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "1",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?special-order-daily-refresh=${Date.now()}`);
+    const base = makeSync({}, 0);
+    let currentSync = {
+      ...base,
+      $usrTot: { ...base.$usrTot, cntMap: {} },
+      orderFlowerTot: {
+        orderFlower: {
+          orderSatin: {
+            flowers: [[23001, 1]], finishCnt: 9, isVideo: 0,
+            cTime: "2026-06-16T00:00:00.000Z", cdTime: "2099-06-16T00:00:00.000Z",
+          },
+          orderDecorate: {},
+        },
+      },
+    };
+    const refreshedOrderFlower = {
+      orderSatin: currentSync.orderFlowerTot.orderFlower.orderSatin,
+      orderDecorate: {
+        flowers: [[23001, 1]], finishCnt: 5, isVideo: 0,
+        cTime: "2026-09-01T15:50:00.000Z", cdTime: "2099-06-16T00:00:00.000Z",
+      },
+    };
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(currentSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.orderFlower.enter") {
+          currentSync = {
+            ...currentSync,
+            orderFlowerTot: { orderFlower: refreshedOrderFlower },
+          };
+          return raw({ orderFlowerTot: currentSync.orderFlowerTot });
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+    const specialOrderRefreshState = {};
+
+    currentSync = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", currentSync, 1, {
+      specialOrderRefreshState,
+    });
+    currentSync = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", currentSync, 2, {
+      specialOrderRefreshState,
+    });
+    assert.equal(requestLog.filter(({ iface }) => iface === "gs.orderFlower.enter").length, 1);
+    nowMs = Date.parse("2026-09-02T00:10:00.000+08:00");
+    currentSync = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", currentSync, 3, {
+      specialOrderRefreshState,
+    });
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", currentSync, 4, {
+      specialOrderRefreshState,
+    });
+
+    assert.equal(requestLog.filter(({ iface }) => iface === "gs.orderFlower.enter").length, 2);
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle uses the explicit current satin task without enter", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-satin-state-regression-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const oldLog = console.log;
+  const logs = [];
+  Date.now = () => Date.parse("2026-09-01T22:20:00.000+08:00");
+  console.log = (line = "") => logs.push(String(line));
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "1",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?satin-state-regression=${Date.now()}`
+    );
+    const requestLog = [];
+    const baseSync = makeSync({}, 0);
+    const oldSatin = {
+      flowers: [[23238, 6]],
+      finishCnt: 52,
+      isVideo: 0,
+      cTime: "2026-09-01T14:10:00.000Z",
+      cdTime: "2026-09-01T14:10:00.000Z",
+    };
+    const currentSatin = {
+      flowers: [[23078, 1], [23095, 5]],
+      finishCnt: 53,
+      isVideo: 0,
+      cTime: "2026-09-01T14:16:43.000Z",
+      cdTime: "2026-09-01T14:16:43.000Z",
+    };
+    const staleSync = {
+      ...baseSync,
+      $usrTot: {
+        ...baseSync.$usrTot,
+        data: {
+          ...baseSync.$usrTot.data,
+          bag: {
+            ...baseSync.$usrTot.data.bag,
+            23238: 6,
+            23078: 1,
+            23095: 5,
+          },
+        },
+        cntMap: {
+          105: { type: 105, tdyCnt: 40, totCnt: 40, rTime: "2026-09-01T18:00:00.000+08:00" },
+          109: { type: 109, tdyCnt: 1, totCnt: 11, rTime: "2026-09-01T18:00:00.000+08:00" },
+          116: { type: 116, tdyCnt: 1, totCnt: 1, rTime: "2026-09-01T18:00:00.000+08:00" },
+        },
+      },
+      orderFlowerTot: {
+        orderFlower: {
+          orderSatin: oldSatin,
+          orderDecorate: {
+            flowers: [[23001, 1]], finishCnt: 1, isVideo: 0,
+            cTime: "2026-09-01T14:10:00.000Z", cdTime: "2099-09-01T14:10:00.000Z",
+          },
+        },
+      },
+    };
+    const currentSync = {
+      ...staleSync,
+      orderFlowerTot: {
+        orderFlower: {
+          ...staleSync.orderFlowerTot.orderFlower,
+          orderSatin: currentSatin,
+        },
+      },
+    };
+    let authoritativeExp = 1_000_000;
+    const currentAuthoritySync = () => ({
+      ...currentSync,
+      $usrTot: {
+        ...currentSync.$usrTot,
+        data: {
+          ...currentSync.$usrTot.data,
+          lvl: 40,
+          lvlExp: authoritativeExp,
+          nextExp: 10_000_000,
+        },
+      },
+    });
+    const defaultExperienceConfig = loadExperienceSettlementConfig();
+    const recordedExperienceConfig = {
+      ...defaultExperienceConfig,
+      flowers: new Map(defaultExperienceConfig.flowers),
+    };
+    // The captured current task settled for 520: 23078 x1 (300) and 23095 x5
+    // (44 each). Keep this recorded task configuration local to this replay;
+    // it exercises the state-authority path without changing production data.
+    recordedExperienceConfig.flowers.set(23095, { id: 23095, experience: 44 });
+    const estimatedOld = estimateExperienceAction({
+      iface: "gs.orderFlower.finishSatinOrder",
+      arg: {},
+      syncValue: staleSync,
+      config: recordedExperienceConfig,
+      nowMs: Date.now(),
+    });
+    const estimatedCurrent = estimateExperienceAction({
+      iface: "gs.orderFlower.finishSatinOrder",
+      arg: {},
+      syncValue: currentSync,
+      config: recordedExperienceConfig,
+      nowMs: Date.now(),
+    });
+    assert.equal(estimatedOld.maxExp, 360);
+    assert.equal(estimatedCurrent.maxExp, 520);
+
+    let orderEnterCount = 0;
+    let landRefreshCount = 0;
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") {
+          landRefreshCount += 1;
+          return raw(currentAuthoritySync());
+        }
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw(currentAuthoritySync());
+        if (iface === "gs.orderFlower.enter") {
+          orderEnterCount += 1;
+          return raw(currentAuthoritySync());
+        }
+        if (iface === "gs.orderFlower.finishSatinOrder") {
+          authoritativeExp = 1_000_520;
+          return raw({
+            ...currentAuthoritySync(),
+            orderFlowerTot: { orderFlower: { orderSatin: currentSatin } },
+          });
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    const result = await runGardenCycle(ws, "test-token", currentSync, 1, {
+      experienceConfig: recordedExperienceConfig,
+    });
+
+    assert.deepEqual(
+      requestLog.filter((entry) => entry.iface === "gs.orderFlower.finishSatinOrder"),
+      [{ iface: "gs.orderFlower.finishSatinOrder", args: {} }],
+    );
+    assert.equal(orderEnterCount, 0);
+    assert.equal(result.orderFlowerTot.orderFlower.orderSatin.finishCnt, 53);
+    assert.deepEqual(result.orderFlowerTot.orderFlower.orderSatin.flowers, [[23078, 1], [23095, 5]]);
+    assert.equal(result.$usrTot.data.lvlExp, 1_000_520);
+    const parsedLogs = logs.map((line) => {
+      try { return JSON.parse(line); } catch { return null; }
+    }).filter(Boolean);
+    assert.equal(parsedLogs.some((entry) => (
+      entry.step === "specialOrderSubmitted" && entry.kind === "satin"
+    )), true);
+    const satinAudit = parsedLogs.find((entry) => (
+      entry.step === "experienceSettlementAudit"
+      && entry.iface === "gs.orderFlower.finishSatinOrder"
+    ));
+    assert.equal(satinAudit?.predictedMaxExp, 520);
+    assert.equal(satinAudit?.actualExpDelta, 520);
+    assert.equal(parsedLogs.some((entry) => entry.step === "experienceGuardActionSkip"), false);
+    assert.equal(parsedLogs.some((entry) => entry.step === "experienceUnexpectedSettlement"), false);
+    assert.equal(parsedLogs.some((entry) => entry.step === "experienceSnapshotRegression"), false);
+  } finally {
+    console.log = oldLog;
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("central game sync replaces explicit order fields and preserves omitted fields", async () => {
+  const { mergeGameSync } = await import("./garden-state.mjs");
+  const oldSatin = { flowers: [[23238, 6]], finishCnt: 52, isVideo: 0, cTime: "old", cdTime: "old" };
+  const oldDecorate = { flowers: [[23067, 5]], finishCnt: 51, isVideo: 0, cTime: "old", cdTime: "old" };
+  const oldMap = { 8: { boxId: 8, flowers: [[23001, 1]], finishCnt: 7 } };
+  const base = {
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: oldSatin,
+        orderDecorate: oldDecorate,
+        orderMap: oldMap,
+      },
+    },
+    taskTot: { main: { curTaskId: 1 } },
+  };
+  const authority = {
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: { flowers: [[23078, 1], [23095, 5]], finishCnt: 53, isVideo: 0, cTime: "new", cdTime: "new" },
+        orderDecorate: { flowers: [[23067, 1]], finishCnt: 52, isVideo: 0, cTime: "new", cdTime: "new" },
+        orderMap: { 9: { boxId: 9, flowers: [[23002, 1]], finishCnt: 8 } },
+      },
+    },
+  };
+  const merged = mergeGameSync(base, authority);
+  assert.deepEqual(merged.orderFlowerTot.orderFlower, authority.orderFlowerTot.orderFlower);
+
+  const partial = mergeGameSync(merged, { taskTot: { main: { curTaskId: 2 } } });
+  assert.deepEqual(partial.orderFlowerTot.orderFlower, authority.orderFlowerTot.orderFlower);
+  assert.equal(partial.taskTot.main.curTaskId, 2);
+});
+
+test("runGardenCycle refreshes a missing special-order time once and does not submit an incomplete result", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-incomplete-special-authority-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  Date.now = () => Date.parse("2026-09-01T22:20:00.000+08:00");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "1",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+    AUTO_SUBMIT_PALACE_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(
+      `./inspect-garden-dryrun.mjs?incomplete-special-authority=${Date.now()}`
+    );
+    for (const [kind, finishIface] of [
+      ["orderSatin", "gs.orderFlower.finishSatinOrder"],
+      ["orderDecorate", "gs.orderFlower.finishDecorateOrder"],
+    ]) {
+      const incompleteTask = { flowers: [[23095, 5]], finishCnt: 54, isVideo: 0 };
+      const base = makeSync({}, 0);
+      const otherKind = kind === "orderSatin" ? "orderDecorate" : "orderSatin";
+      const initialSync = {
+        ...base,
+        $usrTot: {
+          ...base.$usrTot,
+          cntMap: {},
+          data: { ...base.$usrTot.data, bag: { ...base.$usrTot.data.bag, 23078: 1, 23095: 5 } },
+        },
+        orderFlowerTot: {
+          orderFlower: {
+            [kind]: incompleteTask,
+            [otherKind]: {
+              flowers: [[23001, 1]], finishCnt: 1, isVideo: 0,
+              cTime: "2026-09-01T14:16:43.000Z", cdTime: "2099-09-01T14:16:43.000Z",
+            },
+          },
+        },
+      };
+      const incompleteSync = { orderFlowerTot: { orderFlower: { [kind]: incompleteTask } } };
+      const requests = [];
+      let enterCount = 0;
+      const ws = {
+        async request(iface, args) {
+          requests.push({ iface, args });
+          if (iface === "gs.usrLand.refresh") return raw(initialSync);
+          if (iface === "gs.usr.heartTick") return raw({});
+          if (iface === "gs.orderFlower.enter") {
+            enterCount += 1;
+            return raw(incompleteSync);
+          }
+          throw new Error(`unexpected iface ${iface}`);
+        },
+      };
+
+      const result = await runGardenCycle(ws, "test-token", initialSync, 1);
+      assert.equal(enterCount, 1, `${kind} must refresh its missing time only once per cycle`);
+      assert.equal(requests.some(({ iface }) => iface === finishIface), false, `${kind} must not submit an incomplete refresh result`);
+      assert.deepEqual(result.orderFlowerTot.orderFlower[kind], incompleteTask);
+    }
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
 test("runGardenCycle refreshes after special order 301 and does not retry stale ready stock next cycle", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-special-order-stock-rejection-"));
   const oldEnv = { ...process.env };
@@ -7367,6 +8421,10 @@ test("runGardenCycle refreshes after special order 301 and does not retry stale 
     const requestLog = [];
     const staleSync = {
       ...makeSync({}, 80),
+      $usrTot: {
+        ...makeSync({}, 80).$usrTot,
+        cntMap: {},
+      },
       orderFlowerTot: {
         orderFlower: {
           orderSatin: {
@@ -7816,7 +8874,12 @@ test("runGardenCycle ignores incomplete cyclic story state without type, phase, 
       },
     };
 
-    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", baseSync, 1);
+    await runGardenCycle(
+      withDefaultExperienceLazySync(ws),
+      "test-token",
+      baseSync,
+      1,
+    );
 
     const statusHtml = fs.readFileSync(path.join(outDir, "garden-status.html"), "utf8");
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
@@ -8073,11 +9136,21 @@ test("runGardenCycle checkpoints after each satin and decorate response with the
     let checkpointCount = 0;
     let currentSync = {
       ...makeSync({}, 99),
+      $usrTot: {
+        ...makeSync({}, 99).$usrTot,
+        cntMap: {},
+      },
       orderTeamTot: { orderTeam: { status: 0 } },
       orderFlowerTot: {
         orderFlower: {
-          orderSatin: { flowers: [[23001, 1]], finishCnt: 9, isVideo: 0 },
-          orderDecorate: { flowers: [[23001, 1]], finishCnt: 7, isVideo: 0 },
+          orderSatin: {
+            flowers: [[23001, 1]], finishCnt: 9, isVideo: 0,
+            cTime: "2026-07-24T01:00:00.000Z", cdTime: "2026-07-24T01:00:00.000Z",
+          },
+          orderDecorate: {
+            flowers: [[23001, 1]], finishCnt: 7, isVideo: 0,
+            cTime: "2026-07-24T01:00:00.000Z", cdTime: "2026-07-24T01:00:00.000Z",
+          },
         },
       },
     };
@@ -11905,8 +12978,8 @@ test("runGardenCycle writes compact loop logs while keeping full status document
 
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
     assert.ok(statusJson.resources.waterDrop);
-    assert.match(statusJson.customerOrders.autoSubmitRule, /unique current highest-reward/);
-    assert.match(statusJson.customerOrders.autoSubmitRule, /without making, submitting, or rejecting/);
+    assert.match(statusJson.customerOrders.autoSubmitRule, /account-scoped exact release list/);
+    assert.match(statusJson.customerOrders.autoSubmitRule, /gs\.orderCustomer\.rejectOrder/);
     assert.equal(statusJson.resources.items.pearl.count, 12);
     assert.equal(statusJson.resources.items.pearl.sourcePath, "$usrTot.data.bag[1006]");
     assert.equal(statusJson.resources.items.flowerShopCoin.count, 34);
@@ -11937,11 +13010,11 @@ test("runGardenCycle writes compact loop logs while keeping full status document
     assert.match(statusMd, /建材/);
     assert.match(statusMd, /花艺库存/);
     assert.match(statusMd, /百合瓷韵/);
-    assert.match(statusMd, /低收益、暂时没货、收益未知或最高收益并列均保持待处理，不制作、不提交、不拒绝/);
-    assert.doesNotMatch(statusMd, /符合暂时没货规则时处理暂时没货|自动完成或暂时没货处理/);
+    assert.match(statusMd, /未在放行列表的已知收益订单标记为暂时没货并按官方按钮拒绝/);
+    assert.doesNotMatch(statusMd, /保持待处理，不制作、不提交、不拒绝/);
     const statusHtml = fs.readFileSync(path.join(outDir, "garden-status.html"), "utf8");
-    assert.match(statusHtml, /低收益、暂时没货、收益未知或最高收益并列均保持待处理，不制作、不提交、不拒绝/);
-    assert.doesNotMatch(statusHtml, /符合暂时没货规则时处理暂时没货|自动完成或暂时没货处理/);
+    assert.match(statusHtml, /未在放行列表的已知收益订单标记为暂时没货并按官方按钮拒绝/);
+    assert.doesNotMatch(statusHtml, /保持待处理，不制作、不提交、不拒绝/);
     assert.doesNotMatch(statusHtml, /\.section\s*\{[^}]*max-height/i);
     assert.doesNotMatch(statusHtml, /\.section\s*\{[^}]*overflow:\s*auto/i);
     const cultivatedIndex = statusHtml.indexOf("花朵库存明细");
@@ -12280,10 +13353,12 @@ test("waitWithOnlineHeartTick writes loop refresh snapshots without overwriting 
 });
 
 test("waitWithOnlineHeartTick logs waterwheel status refresh with plant refill threshold", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "status-waterwheel-threshold-"));
   const oldEnv = { ...process.env };
   const oldLog = console.log;
   const logLines = [];
   assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
     ONLINE_HEART_TICK_INTERVAL_SECONDS: "60",
     AUTO_HANDLE_FML_LAND: "0",
     AUTO_HANDLE_WATERWHEEL: "1",
@@ -12346,6 +13421,7 @@ test("waitWithOnlineHeartTick logs waterwheel status refresh with plant refill t
   } finally {
     console.log = oldLog;
     process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
   }
 });
 
@@ -12615,8 +13691,28 @@ test("waitWithOnlineHeartTick generates customer orders during wait when next ge
     Date.now = () => nowMs;
     const requestLog = [];
     const statusWrites = [];
+    const baseSync = makeSync({}, 0);
     const sync = {
-      ...makeSync({}, 0),
+      ...baseSync,
+      $usrTot: {
+        ...baseSync.$usrTot,
+        cntMap: {
+          107: { type: 107, tdyCnt: 0 },
+        },
+      },
+      $timeAuthority: {
+        version: 1,
+        lastAcceptedSample: {
+          serverMs: startMs,
+          correctedServerMs: startMs,
+          requestStartedAtMs: startMs,
+          responseAtMs: startMs,
+          rttMs: 0,
+          serverOffsetMs: 0,
+          acceptedAtMs: startMs,
+        },
+        sampleMaxAgeMs: 120_000,
+      },
       orderCustomerTot: {
         orderCustomer: {
           nextGenTime: new Date(startMs + 3_000).toISOString(),
@@ -12655,6 +13751,8 @@ test("waitWithOnlineHeartTick generates customer orders during wait when next ge
       },
       statusRefreshIntervalMs: 5_000,
       statusRefresher: async (_ws, _gsToken, syncValue) => syncValue,
+      orderCustomerNpcConfig: customerNpcConfigForTest([1, 4, 8], "fixture:customer-wait-test"),
+      flowerArtConfig: { sourcePath: "customer-wait-test", customerMax: 3 },
       statusWriter: (syncValue, context) => {
         statusWrites.push({
           atMs: nowMs,
@@ -12673,7 +13771,7 @@ test("waitWithOnlineHeartTick generates customer orders during wait when next ge
         ["gs.orderCustomer.genOrder", 4001],
       ],
     );
-    assert.deepEqual(requestLog.find((item) => item.iface === "gs.orderCustomer.genOrder").args, { guestNpcIdList: [4, 8] });
+    assert.deepEqual(requestLog.find((item) => item.iface === "gs.orderCustomer.genOrder").args, { guestNpcIdList: [] });
     assert.deepEqual(statusWrites.map((item) => item.orderCount), [1, 1, 1, 1]);
     assert.equal(Object.keys(result.orderCustomerTot.orderCustomer.orderMap).length, 1);
 
@@ -12687,6 +13785,121 @@ test("waitWithOnlineHeartTick generates customer orders during wait when next ge
       })
       .filter((entry) => entry?.step === "customerOrderGenDuringWait");
     assert.equal(customerLogs.length, 1);
+  } finally {
+    console.log = oldLog;
+    Date.now = oldNow;
+    process.env = oldEnv;
+  }
+});
+
+test("waitWithOnlineHeartTick returns immediately after generated customer orders are processed", async () => {
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const oldLog = console.log;
+  const logLines = [];
+  assignCycleEnv({
+    ONLINE_HEART_TICK_INTERVAL_SECONDS: "60",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "1",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_HANDLE_FML_LAND: "0",
+  });
+  console.log = (line = "") => {
+    logLines.push(String(line));
+  };
+
+  try {
+    const { waitWithOnlineHeartTick } = await import(`./inspect-garden-dryrun.mjs?customer-wait-gen-early-return-test=${Date.now()}`);
+    const startMs = Date.parse("2026-06-17T07:00:00.000Z");
+    let nowMs = startMs;
+    Date.now = () => nowMs;
+    const requestLog = [];
+    const statusWrites = [];
+    const processorCalls = [];
+    const baseSync = makeSync({}, 0);
+    const sync = {
+      ...baseSync,
+      $usrTot: {
+        ...baseSync.$usrTot,
+        cntMap: {
+          107: { type: 107, tdyCnt: 0 },
+        },
+      },
+      $timeAuthority: makeTrustedTimeAuthority(startMs),
+      orderCustomerTot: {
+        orderCustomer: {
+          nextGenTime: new Date(startMs + 3_000).toISOString(),
+          orderMap: {},
+        },
+      },
+    };
+    const generatedOrderSync = {
+      orderCustomerTot: {
+        orderCustomer: {
+          nextGenTime: new Date(startMs + 5 * 60_000).toISOString(),
+          orderMap: {
+            1: {
+              artId: 300001,
+              num: 1,
+              cTime: "2026-06-17T07:00:05.000Z",
+            },
+          },
+        },
+      },
+    };
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args, atMs: nowMs });
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.orderCustomer.genOrder") return raw(generatedOrderSync);
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    const result = await waitWithOnlineHeartTick(ws, "test-token", sync, 16_000, {
+      cycle: 9,
+      nowFn: () => nowMs,
+      waitFn: async (ms) => {
+        nowMs += ms;
+      },
+      statusRefreshIntervalMs: 5_000,
+      statusRefresher: async (_ws, _gsToken, syncValue) => syncValue,
+      orderCustomerNpcConfig: customerNpcConfigForTest([1, 4, 8], "fixture:customer-wait-test"),
+      flowerArtConfig: { sourcePath: "customer-wait-test", customerMax: 3 },
+      growthHandler: async (_ws, _gsToken, syncValue) => ({ syncValue }),
+      statusWriter: (syncValue, context) => {
+        statusWrites.push({
+          atMs: nowMs,
+          step: context.step,
+          orderCount: Object.keys(syncValue.orderCustomerTot?.orderCustomer?.orderMap || {}).length,
+        });
+      },
+      customerOrderProcessor: async (_ws, _gsToken, syncValue) => {
+        processorCalls.push(nowMs);
+        return {
+          syncValue: {
+            ...syncValue,
+            customerOrderProcessedAtMs: nowMs,
+          },
+          actionCount: 1,
+        };
+      },
+    });
+
+    assert.equal(nowMs - startMs, 4_001);
+    assert.deepEqual(processorCalls, [startMs + 4_001]);
+    assert.equal(result.customerOrderProcessedAtMs, startMs + 4_001);
+    assert.deepEqual(statusWrites, []);
+    assert.deepEqual(
+      requestLog.map((item) => [item.iface, item.atMs - startMs]),
+      [
+        ["gs.usr.heartTick", 0],
+        ["gs.orderCustomer.genOrder", 4_001],
+      ],
+    );
+    assert.equal(logLines.some((line) => line.includes('"step":"customerOrderGenerationToAction"')), true);
   } finally {
     console.log = oldLog;
     Date.now = oldNow;
@@ -14369,7 +15582,7 @@ test("runGardenCycle lets experience protection block cyclic story submission", 
   }
 });
 
-test("runGardenCycle receives one ready cyclic note task and re-enters after success", async () => {
+test("runGardenCycle receives one ready cyclic note task from its callback sync", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-receive-"));
   const oldEnv = { ...process.env };
   assignCycleEnv({
@@ -14383,30 +15596,46 @@ test("runGardenCycle receives one ready cyclic note task and re-enters after suc
 
   try {
     const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-note-receive-cycle-test=${Date.now()}`);
-    const [readyTask] = getCyclicNoteTasksForTest(1);
+    const [readyTask, receivedTaskOne, receivedTaskTwo, replacementTask] = getCyclicNoteTasksForTest(4);
     const batchId = 88001;
     const initialSync = {
       ...makeSync({}, 0),
       ...makeCyclicNoteSync({
         batchId,
-        taskList: [readyTask.id],
-        progress: { [readyTask.id]: readyTask.value },
-        recvMap: {},
+        taskList: [readyTask.id, receivedTaskOne.id, receivedTaskTwo.id],
+        progress: {
+          [readyTask.id]: readyTask.value,
+          [receivedTaskOne.id]: receivedTaskOne.value,
+          [receivedTaskTwo.id]: receivedTaskTwo.value,
+        },
+        recvMap: { [receivedTaskOne.id]: 1, [receivedTaskTwo.id]: 1 },
+        score: 25,
       }),
     };
-    const afterReceiveEnterSync = {
-      ...makeSync({}, 0),
-      ...makeCyclicNoteSync({
-        batchId,
-        taskList: [readyTask.id],
-        progress: { [readyTask.id]: readyTask.value },
-        recvMap: { [readyTask.id]: 1 },
-      }),
+    const receiveResponse = {
+      actTot: {
+        map: {
+          [batchId]: {
+            score: 28,
+            ext: { cyclicNote: { taskList: [replacementTask.id, receivedTaskOne.id, receivedTaskTwo.id] } },
+          },
+        },
+        taskRcdMap: {
+          [`${batchId}|0`]: {
+            progress: {
+              [replacementTask.id]: 0,
+              [receivedTaskOne.id]: receivedTaskOne.value,
+              [receivedTaskTwo.id]: receivedTaskTwo.value,
+            },
+            recvMap: { [receivedTaskOne.id]: 1, [receivedTaskTwo.id]: 1 },
+          },
+        },
+      },
     };
     const { requestLog, ws } = makeCyclicNoteRequestFixture({
       refreshSync: initialSync,
-      enterResponses: [initialSync, afterReceiveEnterSync],
-      recvTaskRwdResponses: [{}],
+      enterResponses: [initialSync],
+      recvTaskRwdResponses: [receiveResponse],
       lazySyncResponses: [{}],
     });
 
@@ -14419,21 +15648,372 @@ test("runGardenCycle receives one ready cyclic note task and re-enters after suc
       [
         ["gs.actCyclicNote.enter", { batchId }],
         ["gs.actCyclicNote.recvTaskRwd", { batchId, taskId: readyTask.id }],
-        ["gs.actCyclicNote.enter", { batchId }],
       ],
     );
-    assert.equal(result.actTot.map[batchId].ext.cyclicNote.recvMap[readyTask.id], 1);
-
+    assert.equal(result.actTot.map[batchId].score, 28);
+    assert.equal(result.actTot.map[batchId].bms, initialSync.actTot.map[batchId].bms);
+    assert.equal(result.actTot.map[batchId].ems, initialSync.actTot.map[batchId].ems);
+    assert.deepEqual(result.$timeAuthority, initialSync.$timeAuthority);
+    assert.deepEqual(result.actTot.map[batchId].ext.cyclicNote.taskList, [
+      replacementTask.id,
+      receivedTaskOne.id,
+      receivedTaskTwo.id,
+    ]);
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
     assert.equal(statusJson.summary.cyclicNoteReceivedCount, 1);
     assert.equal(statusJson.cyclicNote.receivedCount, 1);
+    assert.equal(statusJson.cyclicNote.failedCount, 0);
+    assert.deepEqual(statusJson.cyclicNote.taskSlots.map((slot) => slot.taskId), [
+      replacementTask.id,
+      receivedTaskOne.id,
+      receivedTaskTwo.id,
+    ]);
   } finally {
     process.env = oldEnv;
     fs.rmSync(outDir, { recursive: true, force: true });
   }
 });
 
-test("runGardenCycle does not receive a second cyclic note task in the same cycle after post-receive enter refresh", async () => {
+test("runGardenCycle natural cyclic-note target coexists with normal harvest and special order modules", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-natural-harvest-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoHandleCyclicNote: true,
+    autoCompleteCyclicNoteHighestRewardTask: true,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_HANDLE_CYCLIC_NOTE: "1",
+    AUTO_HANDLE_FREE_WATER: "0",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "1",
+    AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-note-natural-harvest-cycle-test=${Date.now()}`);
+    const checkpointTimeline = [];
+    const teamOrderRuntime = {
+      bind() {},
+      capability() { return { ready: true, enabled: true }; },
+      config: {},
+      runner: {
+        async handle(syncValue, context) {
+          checkpointTimeline.push(context.trigger);
+          return { syncValue, handled: false, finalReason: "idle" };
+        },
+      },
+      takeFatalError() { return null; },
+    };
+    const harvestTask = [...loadCyclicNoteConfig().actCyclicNote.values()]
+      .find((task) => Number(task.type) === 3002);
+    assert.ok(harvestTask, "expected a bundled cyclic-note harvest task");
+    const fillerTasks = [...loadCyclicNoteConfig().actCyclicNote.values()]
+      .filter((task) => Number(task.id) !== Number(harvestTask.id))
+      .slice(0, 2);
+    assert.equal(fillerTasks.length, 2, "expected two bundled cyclic-note filler tasks");
+    const taskIds = [Number(harvestTask.id), ...fillerTasks.map((task) => Number(task.id))];
+    const initialProgress = Object.fromEntries(taskIds.map((taskId) => [taskId, 0]));
+    const batchId = 88101;
+    const landMap = {
+      1001: {
+        landId: 1001,
+        flowerId: 23001,
+        state: 3,
+        harvestCnt: 1,
+        nextTime: "2026-06-16T01:00:00.000Z",
+      },
+    };
+    const initialSync = {
+      ...makeSync(landMap, 99),
+      ...makeCyclicNoteSync({
+        batchId,
+        taskList: taskIds,
+        progress: initialProgress,
+        recvMap: {},
+      }),
+      orderFlowerTot: {
+        orderFlower: {
+          orderSatin: {
+            flowers: [[23001, 5]],
+            finishCnt: 63,
+            isVideo: 0,
+            cTime: "2026-06-16T00:00:00.000Z",
+            cdTime: "2026-06-16T00:00:00.000Z",
+          },
+        },
+      },
+    };
+    const afterHarvestEnterSync = {
+      ...initialSync,
+      ...makeCyclicNoteSync({
+        batchId,
+        taskList: taskIds,
+        progress: { ...initialProgress, [Number(harvestTask.id)]: 1 },
+        recvMap: {},
+      }),
+    };
+    initialSync.$usrTot.data.id = "cyclic-note-natural-test";
+    afterHarvestEnterSync.$usrTot.data.id = "cyclic-note-natural-test";
+    const requestLog = [];
+    const cyclicTargetCalls = [];
+    const enterResponses = [initialSync, afterHarvestEnterSync];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(initialSync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({});
+        if (iface === "gs.actCyclicNote.enter") return raw(enterResponses.shift() || afterHarvestEnterSync);
+        if (iface === "gs.orderFlower.enter") return raw(initialSync);
+        if (iface === "gs.orderFlower.finishSatinOrder") return raw({});
+        if (iface === "gs.usrLand.harvest") {
+          checkpointTimeline.push("normal-harvest");
+          return raw({});
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", initialSync, 1, {
+      teamOrderRuntime,
+      cyclicNoteTaskHandler: async ({ target, syncValue }) => {
+        cyclicTargetCalls.push(target);
+        return { syncValue, actionCount: 1, actions: [{ taskId: target.taskId }] };
+      },
+    });
+
+    assert.equal(checkpointTimeline.includes("normal-harvest"), true);
+    const harvestArgs = requestLog
+      .filter((entry) => entry.iface === "gs.usrLand.harvest")
+      .map((entry) => entry.args);
+    assert.equal(harvestArgs.length >= 1, true);
+    assert.equal(harvestArgs.every((args) => args.landId === 1001), true);
+    assert.equal(requestLog.some((entry) => entry.iface === "gs.orderFlower.enter"), true);
+    assert.deepEqual(cyclicTargetCalls.map((target) => target.taskId), [Number(harvestTask.id)]);
+    assert.deepEqual(
+      requestLog
+        .filter((entry) => entry.iface.startsWith("gs.actCyclicNote."))
+        .map((entry) => [entry.iface, entry.args]),
+      [
+        ["gs.actCyclicNote.enter", { batchId }],
+        ["gs.actCyclicNote.enter", { batchId }],
+      ],
+    );
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle keeps its scheduled cyclic-note target after an active team checkpoint", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-team-priority-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoHandleCyclicNote: true,
+    autoCompleteCyclicNoteHighestRewardTask: true,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_HANDLE_CYCLIC_NOTE: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+    AUTO_HANDLE_FREE_WATER: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+  });
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-note-team-priority=${Date.now()}`);
+    const [harvestTask, fillerOne, fillerTwo] = getCyclicNoteTasksForTest(3);
+    const batchId = 88103;
+    const syncValue = {
+      ...makeSync({}, 0),
+      ...makeCyclicNoteSync({
+        batchId,
+        taskList: [harvestTask.id, fillerOne.id, fillerTwo.id],
+        progress: { [harvestTask.id]: 0, [fillerOne.id]: 0, [fillerTwo.id]: 0 },
+        recvMap: {},
+      }),
+    };
+    const timeline = [];
+    const teamOrderRuntime = {
+      bind() {},
+      capability() { return { ready: true, enabled: true }; },
+      config: {},
+      runner: {
+        async handle(current, context) {
+          timeline.push(context.trigger);
+          return { syncValue: current, handled: true, finalReason: "idle" };
+        },
+      },
+      takeFatalError() { return null; },
+    };
+    const requestLog = [];
+    const cyclicTargetCalls = [];
+    const ws = {
+      async request(iface) {
+        requestLog.push(iface);
+        if (iface === "gs.usrLand.refresh") return raw(syncValue);
+        if (iface === "gs.usr.heartTick" || iface === "gs.usr.lazySync") return raw({});
+        if (iface === "gs.actCyclicNote.enter") return raw(syncValue);
+        throw new Error(`unexpected iface: ${iface}`);
+      },
+    };
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", syncValue, 1, {
+      teamOrderRuntime,
+      cyclicNoteTaskHandler: async ({ target, syncValue: next }) => {
+        cyclicTargetCalls.push(target);
+        return { syncValue: next, actionCount: 1, actions: [{ taskId: target.taskId }] };
+      },
+    });
+    assert.deepEqual(timeline, ["startup"]);
+    assert.equal(cyclicTargetCalls.length, 1);
+    assert.deepEqual(
+      requestLog.filter((iface) => iface.startsWith("gs.actCyclicNote.")),
+      ["gs.actCyclicNote.enter", "gs.actCyclicNote.enter"],
+    );
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle processes all supported cyclic-note tasks when the child strategy is disabled", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-natural-disabled-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoHandleCyclicNote: true,
+    autoCompleteCyclicNoteHighestRewardTask: false,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_HANDLE_CYCLIC_NOTE: "1",
+    AUTO_HANDLE_FREE_WATER: "0",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+  });
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-note-natural-disabled=${Date.now()}`);
+    const [harvestTask, fillerOne, fillerTwo] = getCyclicNoteTasksForTest(3);
+    const batchId = 88105;
+    const syncValue = {
+      ...makeSync({
+        1001: {
+          landId: 1001,
+          flowerId: 23001,
+          state: 3,
+          harvestCnt: 1,
+          nextTime: "2026-06-16T01:00:00.000Z",
+        },
+      }, 0),
+      ...makeCyclicNoteSync({
+        batchId,
+        taskList: [harvestTask.id, fillerOne.id, fillerTwo.id],
+        progress: { [harvestTask.id]: 0, [fillerOne.id]: 0, [fillerTwo.id]: 0 },
+        recvMap: {},
+      }),
+    };
+    const requestLog = [];
+    const cyclicTargetCalls = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(syncValue);
+        if (iface === "gs.usr.heartTick" || iface === "gs.usr.lazySync") return raw({});
+        if (iface === "gs.actCyclicNote.enter") return raw(syncValue);
+        if (iface === "gs.usrLand.harvest") return raw({});
+        throw new Error(`unexpected iface: ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", syncValue, 1, {
+      cyclicNoteTaskHandler: async ({ target, syncValue: next }) => {
+        cyclicTargetCalls.push(target);
+        return { syncValue: next, actionCount: 1, actions: [{ taskId: target.taskId }] };
+      },
+    });
+
+    assert.deepEqual(cyclicTargetCalls.map((target) => target.taskId), [harvestTask.id]);
+    assert.deepEqual(
+      requestLog
+        .filter((entry) => entry.iface.startsWith("gs.actCyclicNote."))
+        .map((entry) => entry.iface),
+      ["gs.actCyclicNote.enter", "gs.actCyclicNote.enter"],
+    );
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle fails closed when the startup team checkpoint throws", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-team-error-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoHandleCyclicNote: true,
+    autoCompleteCyclicNoteHighestRewardTask: true,
+  }), "utf8");
+  assignCycleEnv({ STATUS_DOC_DIR: outDir, PROFILE_SETTINGS_PATH: settingsPath, AUTO_HANDLE_CYCLIC_NOTE: "1" });
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-note-team-error=${Date.now()}`);
+    const [taskOne, taskTwo, taskThree] = getCyclicNoteTasksForTest(3);
+    const syncValue = {
+      ...makeSync({ 1001: { landId: 1001, flowerId: 23001, state: 3, harvestCnt: 1 } }, 0),
+      ...makeCyclicNoteSync({
+        batchId: 88104,
+        taskList: [taskOne.id, taskTwo.id, taskThree.id],
+        progress: { [taskOne.id]: 0, [taskTwo.id]: 0, [taskThree.id]: 0 },
+        recvMap: {},
+      }),
+    };
+    const requestLog = [];
+    const ws = {
+      async request(iface) {
+        requestLog.push(iface);
+        if (iface === "gs.usrLand.refresh") return raw(syncValue);
+        if (iface === "gs.usr.heartTick") return raw({});
+        throw new Error(`unexpected request after checkpoint failure: ${iface}`);
+      },
+    };
+    const teamOrderRuntime = {
+      bind() {},
+      capability() { return { ready: true, enabled: true }; },
+      config: {},
+      runner: { async handle() { throw new Error("team-checkpoint-failed"); } },
+      takeFatalError() { return null; },
+    };
+    await assert.rejects(
+      runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", syncValue, 1, { teamOrderRuntime }),
+      /team-checkpoint-failed/,
+    );
+    assert.equal(requestLog.some((iface) => iface === "gs.usrLand.harvest" || iface.startsWith("gs.actCyclicNote.")), false);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle does not receive a replacement cyclic note task in the same callback cycle", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-single-receive-"));
   const oldEnv = { ...process.env };
   assignCycleEnv({
@@ -14447,34 +16027,42 @@ test("runGardenCycle does not receive a second cyclic note task in the same cycl
 
   try {
     const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-note-single-receive-cycle-test=${Date.now()}`);
-    const [firstTask, secondTask] = getCyclicNoteTasksForTest(2);
+    const [firstTask, secondTask, thirdTask, replacementTask] = getCyclicNoteTasksForTest(4);
     const batchId = 88002;
     const initialSync = {
       ...makeSync({}, 0),
       ...makeCyclicNoteSync({
         batchId,
-        taskList: [firstTask.id],
-        progress: { [firstTask.id]: firstTask.value },
+        taskList: [firstTask.id, secondTask.id, thirdTask.id],
+        progress: { [firstTask.id]: firstTask.value, [secondTask.id]: 0, [thirdTask.id]: 0 },
         recvMap: {},
+        score: 18,
       }),
     };
-    const afterReceiveEnterSync = {
-      ...makeSync({}, 0),
-      ...makeCyclicNoteSync({
-        batchId,
-        taskList: [secondTask.id],
-        progress: { [secondTask.id]: secondTask.value },
-        recvMap: { [firstTask.id]: 1 },
-      }),
+    const receiveResponse = {
+      actTot: {
+        map: {
+          [batchId]: {
+            score: 20,
+            ext: { cyclicNote: { taskList: [replacementTask.id, secondTask.id, thirdTask.id] } },
+          },
+        },
+        taskRcdMap: {
+          [`${batchId}|0`]: {
+            progress: { [replacementTask.id]: 0, [secondTask.id]: 0, [thirdTask.id]: 0 },
+            recvMap: {},
+          },
+        },
+      },
     };
     const { requestLog, ws } = makeCyclicNoteRequestFixture({
       refreshSync: initialSync,
-      enterResponses: [initialSync, afterReceiveEnterSync],
-      recvTaskRwdResponses: [{}],
+      enterResponses: [initialSync],
+      recvTaskRwdResponses: [receiveResponse],
       lazySyncResponses: [{}],
     });
 
-    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", initialSync, 1);
+    const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", initialSync, 1);
 
     assert.deepEqual(
       requestLog
@@ -14483,7 +16071,6 @@ test("runGardenCycle does not receive a second cyclic note task in the same cycl
       [
         ["gs.actCyclicNote.enter", { batchId }],
         ["gs.actCyclicNote.recvTaskRwd", { batchId, taskId: firstTask.id }],
-        ["gs.actCyclicNote.enter", { batchId }],
       ],
     );
     assert.deepEqual(
@@ -14494,6 +16081,23 @@ test("runGardenCycle does not receive a second cyclic note task in the same cycl
         { batchId, taskId: firstTask.id },
       ],
     );
+    assert.equal(result.actTot.map[batchId].score, 20);
+    assert.equal(result.actTot.map[batchId].bms, initialSync.actTot.map[batchId].bms);
+    assert.equal(result.actTot.map[batchId].ems, initialSync.actTot.map[batchId].ems);
+    assert.deepEqual(result.$timeAuthority, initialSync.$timeAuthority);
+    assert.deepEqual(result.actTot.map[batchId].ext.cyclicNote.taskList, [
+      replacementTask.id,
+      secondTask.id,
+      thirdTask.id,
+    ]);
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.cyclicNote.receivedCount, 1);
+    assert.equal(statusJson.cyclicNote.failedCount, 0);
+    assert.deepEqual(statusJson.cyclicNote.taskSlots.map((slot) => slot.taskId), [
+      replacementTask.id,
+      secondTask.id,
+      thirdTask.id,
+    ]);
   } finally {
     process.env = oldEnv;
     fs.rmSync(outDir, { recursive: true, force: true });
@@ -14514,16 +16118,17 @@ test("runGardenCycle records one failed cyclic note receive action and stops fur
 
   try {
     const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-note-failed-receive-cycle-test=${Date.now()}`);
-    const [firstTask, secondTask] = getCyclicNoteTasksForTest(2);
+    const [firstTask, secondTask, thirdTask] = getCyclicNoteTasksForTest(3);
     const batchId = 88003;
     const initialSync = {
       ...makeSync({}, 0),
       ...makeCyclicNoteSync({
         batchId,
-        taskList: [firstTask.id, secondTask.id],
+        taskList: [firstTask.id, secondTask.id, thirdTask.id],
         progress: {
           [firstTask.id]: firstTask.value,
           [secondTask.id]: secondTask.value,
+          [thirdTask.id]: 0,
         },
         recvMap: {},
       }),
@@ -14557,9 +16162,15 @@ test("runGardenCycle records one failed cyclic note receive action and stops fur
 
 test("runGardenCycle writes active cyclic note status JSON and automation queue details", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-status-json-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
   const oldEnv = { ...process.env };
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoHandleCyclicNote: true,
+    autoCompleteCyclicNoteHighestRewardTask: false,
+  }), "utf8");
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_FLOWER_RACK: "0",
@@ -14597,7 +16208,7 @@ test("runGardenCycle writes active cyclic note status JSON and automation queue 
     assert.equal(statusJson.cyclicNote.active, true);
     assert.equal(typeof statusJson.cyclicNote.autoReceiveRule, "string");
     assert.match(statusJson.cyclicNote.autoReceiveRule, /active phase only/i);
-    assert.match(statusJson.cyclicNote.autoReceiveRule, /forbid(?:s)? refresh, unlock, direct finish, gift, box, and shop actions/i);
+    assert.match(statusJson.cyclicNote.autoReceiveRule, /never direct-finish, reroll, unlock, gift, box, or shop/i);
     assert.equal(Array.isArray(statusJson.cyclicNote.pendingReceiveActions), true);
     assert.equal(statusJson.cyclicNote.pendingReceiveActions.length <= 3, true);
     assert.deepEqual(
@@ -14611,9 +16222,9 @@ test("runGardenCycle writes active cyclic note status JSON and automation queue 
         cyclicNoteFailedCount: statusJson.summary.cyclicNoteFailedCount,
       },
       {
-        cyclicNoteActionCount: 2,
+        cyclicNoteActionCount: 1,
         cyclicNoteReceivedCount: 0,
-        cyclicNoteFailedCount: 1,
+        cyclicNoteFailedCount: 0,
       },
     );
 
@@ -14725,8 +16336,10 @@ test("runGardenCycle omits cyclic note automation queue rows when the activity i
     const initialSync = {
       ...makeSync({}, 0),
       ...makeCyclicNoteSync({
-        batchId: 88008,
-        phase: 1,
+          batchId: 88008,
+          phase: 1,
+          bms: Date.now() + 60_000,
+          ems: Date.now() + 120_000,
         taskList: [readyTask.id],
         progress: { [readyTask.id]: readyTask.value },
         recvMap: {},
@@ -14751,6 +16364,56 @@ test("runGardenCycle omits cyclic note automation queue rows when the activity i
   }
 });
 
+test("runGardenCycle closes cyclic-note receive and natural routes when time authority is expired", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-expired-authority-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    autoHandleCyclicNote: true,
+    autoCompleteCyclicNoteHighestRewardTask: true,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_HANDLE_CYCLIC_NOTE: "1",
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+    AUTO_SUBMIT_MAIN_TASKS: "0",
+  });
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?cyclic-note-expired-authority=${Date.now()}`);
+    const [readyTask, fillerOne, fillerTwo] = getCyclicNoteTasksForTest(3);
+    const nowMs = Date.now();
+    const initialSync = {
+      ...makeSync({}, 0),
+      ...makeCyclicNoteSync({
+        batchId: 88009,
+        bms: nowMs - 60_000,
+        ems: nowMs + 60_000,
+        taskList: [readyTask.id, fillerOne.id, fillerTwo.id],
+        progress: { [readyTask.id]: readyTask.value, [fillerOne.id]: 0, [fillerTwo.id]: 0 },
+        recvMap: {},
+        timeAuthority: makeTrustedTimeAuthority(nowMs - 300_000),
+      }),
+    };
+    const { requestLog, ws } = makeCyclicNoteRequestFixture({ refreshSync: initialSync });
+
+    const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", initialSync, 1);
+
+    assert.equal(requestLog.some((entry) => entry.iface.startsWith("gs.actCyclicNote.")), false);
+    assert.equal(requestLog.some((entry) => entry.iface === "gs.usrLand.harvest"), false);
+    const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
+    assert.equal(statusJson.cyclicNote.timeTrusted, false);
+    assert.equal(statusJson.cyclicNote.executionSafe, false);
+    assert.deepEqual(statusJson.cyclicNote.pendingReceiveActions, []);
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
 test("runGardenCycle allows configured zero-exp cyclic note reward one point below the 0.5 percent boundary", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-experience-guard-"));
   const oldEnv = { ...process.env };
@@ -14767,13 +16430,13 @@ test("runGardenCycle allows configured zero-exp cyclic note reward one point bel
     const { runGardenCycle } = await import(
       `./inspect-garden-dryrun.mjs?cyclic-note-experience-guard-cycle-test=${Date.now()}`
     );
-    const [readyTask] = getCyclicNoteTasksForTest(1);
+    const [readyTask, fillerOne, fillerTwo] = getCyclicNoteTasksForTest(3);
     const initialSync = {
       ...makeSync({}, 0),
       ...makeCyclicNoteSync({
         batchId: 88006,
-        taskList: [readyTask.id],
-        progress: { [readyTask.id]: readyTask.value },
+          taskList: [readyTask.id, fillerOne.id, fillerTwo.id],
+          progress: { [readyTask.id]: readyTask.value, [fillerOne.id]: 0, [fillerTwo.id]: 0 },
         recvMap: {},
       }),
     };

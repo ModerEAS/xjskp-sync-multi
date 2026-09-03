@@ -148,27 +148,57 @@ function createRequirementRecord(document, key) {
 }
 
 function createCyclicNoteCard(document) {
-  const root = createElement(document, "div", ["queue-card"]);
+  const root = createElement(document, "div", ["queue-card", "cyclic-note-queue-card"]);
   setAttributeIfChanged(root, "data-queue-card", "cyclic-note");
   const pending = createTextLeaf(document, "span", "", "data-cyclic-note-field", "pending");
   const pendingWrap = createElement(document, "span");
   pendingWrap.append(pending, createTextLeaf(document, "span", " 项可领取"));
+  const header = createElement(document, "div", ["cyclic-note-card-header"]);
   const metrics = createElement(document, "div", ["queue-stats"]);
   const phase = createMetric(document, "阶段", "phase");
+  const phaseRemaining = createMetric(document, "阶段剩余", "phase-remaining");
   const taskCount = createMetric(document, "当前任务", "task-count");
-  const score = createMetric(document, "集芳笺", "score");
-  metrics.append(phase.root, taskCount.root, score.root);
+  const score = createMetric(document, "集芳进度", "score");
+  metrics.append(phase.root, phaseRemaining.root, taskCount.root, score.root);
+  header.append(createTextLeaf(document, "strong", "花笺集芳"), pendingWrap, metrics);
   const status = createTextLeaf(document, "small", "", "data-cyclic-note-field", "status");
-  const taskList = createElement(document, "div", ["cyclic-note-task-list"]);
+  const taskList = createElement(document, "div", ["cyclic-note-task-list", "cyclic-note-task-grid"]);
   setAttributeIfChanged(taskList, "data-cyclic-note-task-list", "true");
   const emptyTask = createElement(document, "div", ["cyclic-note-task-line"]);
   emptyTask.append(createTextLeaf(document, "span", "暂无当前任务"));
   taskList.append(emptyTask);
   const rule = createTextLeaf(document, "p", "", "data-cyclic-note-field", "rule", ["queue-note"]);
+  const autoHandleControl = createElement(document, "label", ["queue-switch", "cyclic-story-auto-submit-switch"]);
+  setAttributeIfChanged(autoHandleControl, "for", "cyclicNoteAutomationToggle");
+  const autoHandleInput = createElement(document, "input");
+  setAttributeIfChanged(autoHandleInput, "id", "cyclicNoteAutomationToggle");
+  setAttributeIfChanged(autoHandleInput, "type", "checkbox");
+  const autoHandleText = createTextLeaf(document, "b", "", "data-cyclic-note-field", "automation-enabled");
+  autoHandleControl.append(
+    autoHandleInput,
+    createTextLeaf(document, "span", "自动进行花笺集芳任务"),
+    autoHandleText,
+  );
+  const autoCompleteControl = createElement(document, "label", ["queue-switch", "cyclic-story-highest-experience-switch"]);
+  setAttributeIfChanged(autoCompleteControl, "for", "cyclicNoteNaturalCompletionToggle");
+  const autoCompleteInput = createElement(document, "input");
+  setAttributeIfChanged(autoCompleteInput, "id", "cyclicNoteNaturalCompletionToggle");
+  setAttributeIfChanged(autoCompleteInput, "type", "checkbox");
+  const autoCompleteText = createTextLeaf(document, "b", "", "data-cyclic-note-field", "natural-enabled");
+  const autoCompleteCopy = createElement(document, "span");
+  autoCompleteCopy.append(
+    createTextLeaf(document, "strong", "只做最高集芳笺任务"),
+    createTextLeaf(document, "small", "真实执行既有自动任务，不用元宝立即完成"),
+  );
+  autoCompleteControl.append(
+    autoCompleteInput,
+    autoCompleteCopy,
+    autoCompleteText,
+  );
   root.append(
-    createTextLeaf(document, "strong", "花笺集芳"),
-    pendingWrap,
-    metrics,
+    autoHandleControl,
+    autoCompleteControl,
+    header,
     status,
     taskList,
     rule,
@@ -177,12 +207,17 @@ function createCyclicNoteCard(document) {
     root,
     pending,
     phase: phase.value,
+    phaseRemaining: phaseRemaining.value,
     taskCount: taskCount.value,
     score: score.value,
     status,
     taskList,
     emptyTask,
     rule,
+    autoHandleInput,
+    autoHandleText,
+    autoCompleteInput,
+    autoCompleteText,
     taskRecords: new Map(),
   };
 }
@@ -192,9 +227,16 @@ function patchCyclicNoteCard(record, view) {
   patchExclusiveClass(record.root, CYCLIC_NOTE_STATES, state);
   setTextIfChanged(record.pending, view.pending ?? "0");
   setTextIfChanged(record.phase, view.phase ?? "-");
+  setTextIfChanged(record.phaseRemaining, view.phaseRemaining ?? "--:--");
   setTextIfChanged(record.taskCount, view.taskCount ?? "0");
   setTextIfChanged(record.score, view.score ?? "-");
   setTextIfChanged(record.status, view.status ?? "-");
+  setBooleanPropertyIfChanged(record.autoHandleInput, "checked", view.autoHandleEnabled === true);
+  setBooleanPropertyIfChanged(record.autoHandleInput, "disabled", view.autoHandleDisabled === true);
+  setTextIfChanged(record.autoHandleText, view.autoHandleEnabled ? "自动执行已开启" : "自动执行已关闭");
+  setBooleanPropertyIfChanged(record.autoCompleteInput, "checked", view.autoCompleteEnabled === true);
+  setBooleanPropertyIfChanged(record.autoCompleteInput, "disabled", view.autoCompleteDisabled === true);
+  setTextIfChanged(record.autoCompleteText, view.autoCompleteEnabled ? "开启" : "关闭");
   setTextIfChanged(record.rule, view.rule ?? "");
   setBooleanPropertyIfChanged(record.rule, "hidden", !view.rule);
   const tasks = normalizeCyclicTasks(view.tasks).slice(0, 3);

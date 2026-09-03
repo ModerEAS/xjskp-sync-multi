@@ -75,6 +75,7 @@ const WORK_FILES = [
   "team-order-runner.mjs",
   "team-order-state.mjs",
   "waterwheel-state.mjs",
+  "waterwheel-bucket-state.mjs",
   "water-drop-status.mjs",
   "latest-game-info.json",
 ];
@@ -101,6 +102,7 @@ const RUNTIME_DIRS_TO_PRESERVE = [
   "game-code",
   path.join("system", "desired-runs"),
   path.join("system", "experience-guards"),
+  path.join("system", "waterwheel-buckets"),
   path.join("system", "canonical-migration-backups"),
   path.join("system", "account-reset"),
 ];

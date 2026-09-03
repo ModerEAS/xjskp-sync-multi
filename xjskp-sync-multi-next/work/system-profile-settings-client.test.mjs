@@ -24,6 +24,7 @@ function defaultValue(key) {
   if (key === "materialShopRefreshMaxCostYuanbao") return 4;
   if (key === "pearlHireItemReserveCount") return 100;
   if (key === "teamOrderGuardMultiplier") return 2;
+  if (key === "customerOrderFlowerCurrencyRewardReleaseMask") return 4;
   if (key === PARENT) return true;
   return false;
 }
@@ -76,6 +77,46 @@ function deferred() {
 async function turn() {
   await new Promise((resolve) => setImmediate(resolve));
 }
+
+test("client keeps a rapid customer reward mask update based on the optimistic effective value", async () => {
+  const held = deferred();
+  const calls = [];
+  const client = createProfileSettingsClient({
+    createTransactionId: (() => {
+      let index = 0;
+      return () => `tx-customer-mask-${String(++index).padStart(4, "0")}`;
+    })(),
+    sendMutation: async (effect) => {
+      calls.push(effect);
+      if (calls.length === 1) return await held.promise;
+      return success(effect, {
+        revision: 2,
+        values: { customerOrderFlowerCurrencyRewardReleaseMask: 7 },
+        keyRevisions: { customerOrderFlowerCurrencyRewardReleaseMask: 2 },
+      });
+    },
+    sendReconcile: async () => assert.fail("reconcile is not expected"),
+  });
+  client.setSessionProtocolVersion(2);
+  client.applyProfilesResponse(profilesResponse());
+
+  const pump = client.pump("p1");
+  client.enqueue("p1", { customerOrderFlowerCurrencyRewardReleaseMask: 5 });
+  await turn();
+  client.enqueue("p1", { customerOrderFlowerCurrencyRewardReleaseMask: 7 });
+  assert.equal(
+    client.getEffectiveSettings("p1").customerOrderFlowerCurrencyRewardReleaseMask,
+    7,
+  );
+  held.resolve(success(calls[0], {
+    revision: 1,
+    values: { customerOrderFlowerCurrencyRewardReleaseMask: 5 },
+    keyRevisions: { customerOrderFlowerCurrencyRewardReleaseMask: 1 },
+  }));
+  await pump;
+  await client.pump("p1");
+  assert.equal(calls[1].patch.customerOrderFlowerCurrencyRewardReleaseMask, 7);
+});
 
 test("client sends only the patch with strong CAS and keeps the optimistic overlay", async () => {
   const held = deferred();

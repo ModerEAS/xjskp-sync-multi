@@ -100,6 +100,87 @@ test("real coordinated manual startup failure blocks desired intent before proce
   await fixture.runner.shutdown();
 });
 
+test("real coordinated startup session expiry schedules one relogin before readiness and honors the recovery token", async (t) => {
+  const fixture = await createRealRunnerFixture(t, { startupConfirmMs: 1_000 });
+  const started = fixture.coordination.startManualLoop("main");
+  const worker = await fixture.workerCreated;
+  worker.emit("message", {
+    type: "automationExit",
+    classification: { reason: "session-expired", category: "login-state", exitCode: 42 },
+  });
+  worker.emit("exit", 42);
+
+  await assert.rejects(started, (error) => error?.code === "AUTOMATION_START_FAILED");
+  const scheduled = await fixture.desired.readForProtocol("main");
+  assert.equal(scheduled.desiredState, "running");
+  assert.equal(scheduled.recoveryStatus, "scheduled");
+  assert.equal(scheduled.restartAttempt, 1);
+  assert.equal(fixture.recoveryCalls.filter((request) => request.phase === "schedule").length, 1);
+  assert.equal(fixture.recoveryTimers.length, 1);
+
+  const relogin = fixture.recoveryTimers[0].callback();
+  while (fixture.workers.length < 2) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  fixture.workers[1].emit("message", { type: "automationReady", step: "ready" });
+  await relogin;
+  const running = await fixture.desired.readForProtocol("main");
+  assert.equal(running.desiredState, "running");
+  assert.equal(running.recoveryStatus, "running");
+  assert.equal(fixture.recoveryCalls.filter((request) => request.phase === "schedule").length, 1);
+  await fixture.runner.shutdown();
+});
+
+test("real coordinated startup session expiry does not recover after its intent is stopped", async (t) => {
+  const fixture = await createRealRunnerFixture(t, { startupConfirmMs: 1_000 });
+  const started = fixture.coordination.startManualLoop("main");
+  const worker = await fixture.workerCreated;
+  await fixture.desired.writeForProtocol("main", {
+    desiredState: "stopped",
+    recoveryStatus: "stopped",
+    restartAttempt: 0,
+    nextRetryAt: null,
+  });
+  worker.emit("message", {
+    type: "automationExit",
+    classification: { reason: "session-expired", category: "login-state", exitCode: 42 },
+  });
+  worker.emit("exit", 42);
+
+  await assert.rejects(started, (error) => error?.code === "AUTOMATION_START_FAILED");
+  assert.equal(fixture.recoveryCalls.filter((request) => request.phase === "schedule").length, 1);
+  assert.equal(fixture.recoveryTimers.length, 0);
+  const stopped = await fixture.desired.readForProtocol("main");
+  assert.equal(stopped.desiredState, "stopped");
+  await fixture.runner.shutdown();
+});
+
+test("real coordinated startup session expiry does not recover after its settings epoch changes", async (t) => {
+  const fixture = await createRealRunnerFixture(t, { startupConfirmMs: 1_000 });
+  const started = fixture.coordination.startManualLoop("main");
+  const worker = await fixture.workerCreated;
+  await fixture.desired.writeForProtocol("main", {
+    desiredState: "running",
+    recoveryStatus: "starting",
+    restartAttempt: 0,
+    nextRetryAt: null,
+    settingsEpoch: EPOCH_B,
+  });
+  worker.emit("message", {
+    type: "automationExit",
+    classification: { reason: "session-expired", category: "login-state", exitCode: 42 },
+  });
+  worker.emit("exit", 42);
+
+  await assert.rejects(started, (error) => error?.code === "AUTOMATION_START_FAILED");
+  assert.equal(fixture.recoveryCalls.filter((request) => request.phase === "schedule").length, 1);
+  assert.equal(fixture.recoveryTimers.length, 0);
+  const current = await fixture.desired.readForProtocol("main");
+  assert.equal(current.settingsEpoch, EPOCH_B);
+  assert.equal(current.recoveryStatus, "starting");
+  await fixture.runner.shutdown();
+});
+
 test("zero-delay real coordination transfers the running token after an early exit without recreating active task", async (t) => {
   let releaseRunningSettlement;
   let markRunningSettlement;
@@ -191,6 +272,7 @@ async function createRealRunnerFixture(t, options = {}) {
   const activeTaskCleared = new Promise((resolve) => { resolveActiveTaskCleared = resolve; });
   const recoveryCalls = [];
   const recoveryTimers = [];
+  const workers = [];
   const desired = options.beforeRunningSettlement
     ? {
       ...fixture.desired,
@@ -217,6 +299,7 @@ async function createRealRunnerFixture(t, options = {}) {
         setImmediate(() => worker.emit("exit", 1));
         return 1;
       };
+      workers.push(worker);
       resolveWorker(worker);
       return worker;
     },
@@ -263,6 +346,7 @@ async function createRealRunnerFixture(t, options = {}) {
     activeTaskCleared,
     recoveryCalls,
     recoveryTimers,
+    workers,
   };
 }
 

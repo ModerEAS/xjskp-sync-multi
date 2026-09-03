@@ -170,7 +170,7 @@ test("console lays out account sidebar, right workspace, and removes inline deta
   assert.match(styles, /\.task-artifact-links\s+a\s*{[^}]*min-height:\s*30px/s);
 });
 
-test("console monitor uses common, secondary, cyclic-story, and team-order tabs", async () => {
+test("console monitor uses common, secondary, cyclic-story, cyclic-note, and team-order tabs", async () => {
   const [html, script, queueView, cyclicView, styles] = await Promise.all([
     readFile(path.join(publicDir, "index.html"), "utf8"),
     readFile(path.join(publicDir, "app.js"), "utf8"),
@@ -183,6 +183,7 @@ test("console monitor uses common, secondary, cyclic-story, and team-order tabs"
   assert.match(html, /data-queue-tab="common"[^>]*aria-selected="true"[^>]*>常用/);
   assert.match(html, /data-queue-tab="secondary"[^>]*>不常用/);
   assert.match(html, /data-queue-tab="activities"[^>]*>莳花纪闻/);
+  assert.match(html, /data-queue-tab="cyclic-note"[^>]*>花笺集芳/);
   assert.match(html, /data-queue-tab="team-orders"[^>]*>组团订单/);
   assert.match(html, /id="teamOrderPanel"[^>]*class="team-order-console"[^>]*hidden/);
   assert.ok(
@@ -191,12 +192,13 @@ test("console monitor uses common, secondary, cyclic-story, and team-order tabs"
   );
   assert.equal((html.match(/class="team-order-console"/g) || []).length, 1);
   assert.match(script, /queueTab:\s*"common"/);
-  assert.match(script, /QUEUE_TAB_KEYS\s*=\s*new Set\(\["common",\s*"secondary",\s*"activities",\s*"team-orders"\]\)/);
+  assert.match(script, /QUEUE_TAB_KEYS\s*=\s*new Set\(\["common",\s*"secondary",\s*"activities",\s*"cyclic-note",\s*"team-orders"\]\)/);
   assert.match(script, /queueDashboard\.render\(view/);
   assert.match(queueView, /setBooleanPropertyIfChanged\(shell\.queueMatrix, "hidden", activeTab === "team-orders"\)/);
   assert.match(queueView, /setBooleanPropertyIfChanged\(shell\.teamOrderPanel, "hidden", activeTab !== "team-orders"\)/);
-  assert.match(script, /QUEUE_MODULE_GROUPS\s*=\s*{[\s\S]*common:\s*\[[\s\S]*水车水滴[\s\S]*挑水工水滴[\s\S]*普通居民订单[\s\S]*丝绸建材[\s\S]*经验保护[\s\S]*土地补种[\s\S]*主线任务/s);
-  assert.match(script, /secondary:\s*\[[\s\S]*宫廷订单[\s\S]*顾客订单[\s\S]*公会土地[\s\S]*花架金币[\s\S]*珍珠采集[\s\S]*材料商城/s);
+  assert.match(script, /QUEUE_MODULE_GROUPS\s*=\s*{[\s\S]*common:\s*\[[\s\S]*水车水滴[\s\S]*挑水工水滴[\s\S]*普通居民订单[\s\S]*丝绸建材[\s\S]*经验保护[\s\S]*土地补种[\s\S]*主线任务[\s\S]*顾客订单/s);
+  assert.match(script, /secondary:\s*\[[\s\S]*宫廷订单[\s\S]*公会土地[\s\S]*花架金币[\s\S]*珍珠采集[\s\S]*材料商城/s);
+  assert.doesNotMatch(script, /secondary:\s*\[[^\]]*顾客订单/);
   assert.match(script, /activities:\s*\[[\s\S]*area:\s*"莳花纪闻"[\s\S]*\]/s);
   assert.match(script, /function buildQueueDashboardView\(/);
   assert.match(script, /cyclicStory:\s*buildCyclicStoryView\(/);
@@ -283,6 +285,9 @@ test("console monitor maps queue aliases and shows waterwheel and satin material
   assert.match(script, /waterDropNextRestoreText/);
   assert.match(script, /waterwheelRemainingBucketCount/);
   assert.match(script, /waterwheelMaxBucketCount/);
+  assert.match(script, /waterwheelStoredBucketCount/);
+  assert.match(script, /waterwheelStoredBucketMax/);
+  assert.match(script, /waterwheelRemainingDailyBucketCount/);
   assert.match(script, /waterwheelNextBucketNo/);
   assert.match(script, /satinSilkText/);
   assert.match(script, /buildingMaterialText/);
@@ -311,6 +316,38 @@ test("console monitor maps queue aliases and shows waterwheel and satin material
   assert.match(styles, /\.queue-matrix\s*{[^}]*overflow-y:\s*auto/s);
 });
 
+test("satin material metrics use a scoped six-column 2/3/3 layout", async () => {
+  const [queueView, styles] = await Promise.all([
+    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
+    readFile(path.join(publicDir, "styles.css"), "utf8"),
+  ]);
+
+  assert.match(queueView, /function createSatinMaterialCard\(/);
+  assert.match(queueView, /metrics\.root\.classList\.add\("satin-material-metrics"\)/);
+  assert.match(
+    styles,
+    /\.satin-material-metrics\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*repeat\(6,\s*minmax\(0,\s*1fr\)\)/s,
+  );
+  assert.match(
+    styles,
+    /\.satin-material-metrics\s*>\s*\.queue-stat:nth-child\(-n\+2\)\s*\{[^}]*grid-column:\s*span\s+3/s,
+  );
+  assert.match(
+    styles,
+    /\.satin-material-metrics\s*>\s*\.queue-stat:nth-child\(n\+3\)\s*\{[^}]*grid-column:\s*span\s+2/s,
+  );
+  assert.match(
+    styles,
+    /@media\s*\(max-width:\s*720px\)[\s\S]*?\.queue-stats\.satin-material-metrics\s*\{[^}]*grid-template-columns:\s*repeat\(6,\s*minmax\(0,\s*1fr\)\)/s,
+  );
+  assert.doesNotMatch(
+    styles,
+    /@media\s*\(max-width:\s*720px\)[\s\S]*?\.satin-material-metrics\s*\{[^}]*grid-template-columns:\s*1fr/s,
+  );
+  assert.match(styles, /\.queue-stats\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(112px,\s*1fr\)\)/s);
+  assert.doesNotMatch(styles, /\.queue-stats\s*>\s*\.queue-stat:nth-child/);
+});
+
 test("console styles include responsive overflow guardrails across desktop and mobile", async () => {
   const styles = await readFile(path.join(publicDir, "styles.css"), "utf8");
 
@@ -335,6 +372,48 @@ test("console styles include responsive overflow guardrails across desktop and m
     styles,
     /@media\s*\(max-width:\s*720px\)[\s\S]*?\.game-version-meta\s*{[^}]*flex:\s*1 1 100%[^}]*white-space:\s*normal/s,
   );
+});
+
+test("customer order reward controls stay in a compact scoped row and keep the existing mapping", async () => {
+  const [app, queueView, styles] = await Promise.all([
+    readFile(path.join(publicDir, "app.js"), "utf8"),
+    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
+    readFile(path.join(publicDir, "styles.css"), "utf8"),
+  ]);
+
+  assert.match(queueView, /\["customer-order-reward-switches"\]/);
+  assert.match(queueView, /metrics\.root\.classList\.add\("customer-order-daily-metrics"\)/);
+  assert.match(
+    styles,
+    /\.customer-order-daily-metrics\s*>\s*\.queue-stat\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto[^}]*align-items:\s*center/s,
+  );
+  assert.match(
+    styles,
+    /\.customer-order-daily-metrics\s*>\s*\.queue-stat\s*>\s*strong\s*\{[^}]*justify-self:\s*end[^}]*text-align:\s*right[^}]*white-space:\s*nowrap/s,
+  );
+  assert.match(
+    styles,
+    /\.customer-order-reward-switches\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*minmax\(0,\s*1\.35fr\)\s+repeat\(3,\s*minmax\(0,\s*1fr\)\)[^}]*gap:\s*4px/s,
+  );
+  assert.match(
+    styles,
+    /\.customer-order-reward-switches\s*>\s*\.queue-switch\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*nowrap[^}]*gap:\s*3px[^}]*padding:\s*3px\s+4px/s,
+  );
+  assert.match(
+    styles,
+    /\.customer-order-reward-switches\s*>\s*\.queue-switch\s+input\[type="checkbox"\]\s*\{[^}]*width:\s*13px[^}]*height:\s*13px/s,
+  );
+  assert.match(
+    styles,
+    /\.customer-order-reward-switches\s*>\s*\.queue-switch\s+span\s*\{[^}]*font-size:\s*11px[^}]*white-space:\s*normal/s,
+  );
+  assert.match(
+    styles,
+    /@media\s*\(max-width:\s*720px\)[\s\S]*?\.customer-order-reward-switches\s*>\s*\.queue-switch\s+input\[type="checkbox"\]\s*\{[^}]*width:\s*12px[^}]*height:\s*12px/s,
+  );
+  assert.match(styles, /\.queue-switch\s*\{[^}]*flex-wrap:\s*wrap/s);
+  assert.match(app, /const customerRewardMatch = \/\^customerOrderReward\(\[123\]\)Toggle\$\//);
+  assert.match(app, /const bit = 1 << \(reward - 1\);[\s\S]*customerOrderFlowerCurrencyRewardReleaseMask: nextMask/);
 });
 
 test("console styles expand high-resolution layouts and avoid desktop monitor clipping", async () => {

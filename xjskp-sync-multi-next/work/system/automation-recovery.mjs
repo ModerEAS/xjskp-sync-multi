@@ -18,6 +18,9 @@ const RECOVERABLE_RUNTIME_REASONS = new Set([
 
 export function shouldAutoRecover(exit = {}, desired = {}) {
   if (exit.mode !== "loop" || desired.desiredState !== "running") return false;
+  if (exit.reason === "session-expired" && exit.category === "login-state") {
+    return Math.max(0, Math.floor(Number(desired.restartAttempt) || 0)) === 0;
+  }
   if (exit.category === "network" || exit.category === "stalled") return true;
   if (exit.category === "worker" || exit.category === "process") {
     return RECOVERABLE_RUNTIME_REASONS.has(exit.reason);

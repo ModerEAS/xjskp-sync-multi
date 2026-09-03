@@ -4,6 +4,7 @@ import {
 } from "./rate-limit-guard.mjs";
 
 const ACCOUNT_COMMAND_GATEWAY = Symbol("xjskp.account-command-gateway");
+const TRANSPORT_REQUEST_STATE = Symbol("xjskp.transport-request-state");
 const DEFAULT_TEAM_ORDER_ACTION_LOCK_MS = 300;
 const TEAM_ORDER_ACTION_LOCK_IFACES = new Set([
   "gs.orderTeam.submitOrder",
@@ -20,6 +21,78 @@ const UNINTERRUPTIBLE_TEAM_ORDER_IFACES = new Set([
   "gs.orderTeam.recvRwd",
   "gs.orderTeam.storeOrder",
 ]);
+const FLOWER_ORDER_TRACE_FIELDS = ["finishCnt", "cTime", "isVideo"];
+
+function isTraceRecord(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function summarizeFlowerOrderTraceValue(value) {
+  if (value == null || ["string", "number", "boolean"].includes(typeof value)) {
+    return value;
+  }
+  return `[${typeof value}]`;
+}
+
+function summarizeFlowerOrderTraceSlot(orderFlower, slotName) {
+  const slot = isTraceRecord(orderFlower) && Object.hasOwn(orderFlower, slotName)
+    ? orderFlower[slotName]
+    : null;
+  if (!isTraceRecord(slot)) {
+    return { present: false, missing: FLOWER_ORDER_TRACE_FIELDS };
+  }
+  const missing = FLOWER_ORDER_TRACE_FIELDS.filter((field) => !Object.hasOwn(slot, field));
+  return {
+    present: true,
+    ...(Object.hasOwn(slot, "finishCnt")
+      ? { finishCnt: summarizeFlowerOrderTraceValue(slot.finishCnt) }
+      : {}),
+    ...(Object.hasOwn(slot, "cTime")
+      ? { cTime: summarizeFlowerOrderTraceValue(slot.cTime) }
+      : {}),
+    ...(Object.hasOwn(slot, "isVideo")
+      ? { isVideo: summarizeFlowerOrderTraceValue(slot.isVideo) }
+      : {}),
+    missing,
+  };
+}
+
+function summarizeFlowerOrderTrace(syncValue) {
+  const orderFlowerTot = isTraceRecord(syncValue) && isTraceRecord(syncValue.orderFlowerTot)
+    ? syncValue.orderFlowerTot
+    : null;
+  const orderFlower = orderFlowerTot && Object.hasOwn(orderFlowerTot, "orderFlower")
+    ? orderFlowerTot.orderFlower
+    : null;
+  return {
+    present: isTraceRecord(orderFlower),
+    satin: summarizeFlowerOrderTraceSlot(orderFlower, "orderSatin"),
+    decorate: summarizeFlowerOrderTraceSlot(orderFlower, "orderDecorate"),
+  };
+}
+
+function responseExplicitlyIncludesFlowerOrder(value) {
+  return isTraceRecord(value)
+    && isTraceRecord(value.orderFlowerTot)
+    && Object.hasOwn(value.orderFlowerTot, "orderFlower");
+}
+
+function flowerOrderTraceChanged(before, after) {
+  return JSON.stringify(before) !== JSON.stringify(after);
+}
+
+function emitFlowerOrderTrace(emit, entry) {
+  try {
+    emit?.(entry);
+  } catch {
+    // Diagnostics must not alter account-command flow.
+  }
+  try {
+    console.log(JSON.stringify(entry));
+  } catch {
+    // Diagnostics must not alter account-command flow.
+  }
+}
 
 function defaultTeamOrderActionSleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -54,6 +127,7 @@ export function createAccountCommandGateway({
   rateLimitMinBackoffMs,
   rateLimitMaxBackoffMs,
   onRateLimited,
+  onFlowerOrderSyncTrace,
 } = {}) {
   assertTransport(initialTransport);
   assertFactory(createExperienceClient, "createExperienceClient");
@@ -80,9 +154,21 @@ export function createAccountCommandGateway({
   const notifyRateLimited = typeof onRateLimited === "function"
     ? onRateLimited
     : null;
+  const emitFlowerOrderSyncTrace = typeof onFlowerOrderSyncTrace === "function"
+    ? onFlowerOrderSyncTrace
+    : null;
+  const getFlowerOrderSyncTraceSink = () => (
+    emitFlowerOrderSyncTrace
+    || (typeof contextRef.onFlowerOrderSyncTrace === "function"
+      ? contextRef.onFlowerOrderSyncTrace
+      : null)
+  );
 
   const privateTransport = Object.freeze({
     async request(iface, args, requestToken = token, requestContext = {}) {
+      requestContext?.[TRANSPORT_REQUEST_STATE] && (
+        requestContext[TRANSPORT_REQUEST_STATE].started = true
+      );
       return transport.request(iface, args, requestToken, requestContext);
     },
     close() {
@@ -132,42 +218,68 @@ export function createAccountCommandGateway({
           sessionGeneration,
         };
         await rateLimitGuard.acquire(iface);
-        return runAtRequestBoundary(
-          boundaryContext,
-          async () => {
-            try {
-              const result = await experienceClient.request(
-                iface,
-                args,
-                requestToken ?? token,
-                requestContext,
-              );
-              rateLimitGuard.observeSuccess(iface);
-              return result;
-            } catch (requestError) {
-              if (isRequestRateLimitedError(requestError)) {
-                const backoffMs = rateLimitGuard.recordRateLimited(iface);
-                notifyRateLimited?.({
+        const transportRequestState = { started: false };
+        const gatewayRequestContext = {
+          ...requestContext,
+          [TRANSPORT_REQUEST_STATE]: transportRequestState,
+        };
+        try {
+          return await runAtRequestBoundary(
+            boundaryContext,
+            async () => {
+              try {
+                const result = await experienceClient.request(
                   iface,
-                  backoffMs,
-                  message: requestError?.message || String(requestError),
-                  error: requestError,
-                });
+                  args,
+                  requestToken ?? token,
+                  gatewayRequestContext,
+                );
+                rateLimitGuard.observeSuccess(iface);
+                return result;
+              } catch (requestError) {
+                if (isRequestRateLimitedError(requestError)) {
+                  const backoffMs = rateLimitGuard.recordRateLimited(iface);
+                  notifyRateLimited?.({
+                    iface,
+                    backoffMs,
+                    message: requestError?.message || String(requestError),
+                    error: requestError,
+                  });
+                }
+                throw requestError;
               }
-              throw requestError;
-            }
-          },
-          () => transport.close?.(),
-        );
+            },
+            () => transport.close?.(),
+          );
+        } catch (requestError) {
+          if (requestError && typeof requestError === "object") {
+            requestError.transportRequestStarted = transportRequestState.started === true;
+          }
+          throw requestError;
+        }
       });
     },
 
     observeSync(syncValue, context = {}) {
+      const before = summarizeFlowerOrderTrace(syncRef.current);
       const persistentExperienceGuardState = syncRef.current?.$experienceGuardState;
       syncRef.current = persistentExperienceGuardState
         ? { ...syncValue, $experienceGuardState: persistentExperienceGuardState }
         : syncValue;
       Object.assign(contextRef, context);
+      const after = summarizeFlowerOrderTrace(syncRef.current);
+      if (flowerOrderTraceChanged(before, after)) {
+        emitFlowerOrderTrace(getFlowerOrderSyncTraceSink(), {
+          step: "flowerOrderObserveSyncTrace",
+          context: {
+            cycle: context?.cycle ?? null,
+            source: context?.source ?? null,
+            step: context?.step ?? null,
+          },
+          before,
+          after,
+        });
+      }
       return syncRef.current;
     },
 
@@ -248,6 +360,7 @@ export function createExperienceCommandClient(
     washResponse,
     isSessionExpiredError = null,
     isWsRequestTimeoutError = null,
+    isUserStoppedError = null,
   } = dependencies;
   const experienceConfig = options.experienceConfig || loadExperienceSettlementConfig();
   const experienceLevelGuard = options.experienceLevelGuard || null;
@@ -308,6 +421,14 @@ export function createExperienceCommandClient(
       : /ws closed|web socket is not open|timed out|timeout|network/i.test(
           error?.message || String(error || ""),
         )
+  );
+
+  const isUserStopped = (error) => (
+    typeof isUserStoppedError === "function"
+      ? isUserStoppedError(error)
+      : error?.reason === "user-stopped"
+        || error?.stopReason === "user-stopped"
+        || /用户停止|user stopped/i.test(error?.message || String(error || ""))
   );
 
   const annotateAutomationClassification = (error, classification) => {
@@ -455,6 +576,10 @@ export function createExperienceCommandClient(
     console.log(JSON.stringify(entry));
   };
 
+  const emitFlowerOrderSyncTrace = (entry) => {
+    emitFlowerOrderTrace(options.onFlowerOrderSyncTrace, entry);
+  };
+
   const runExperienceExclusive = (operation) => {
     const run = experienceQueue.then(operation, operation);
     experienceQueue = run.catch(() => {});
@@ -478,11 +603,23 @@ export function createExperienceCommandClient(
         businessRejected: Boolean(rsp.errMsg),
       };
     }
-    const evidence = parseExperienceSettlementEvidence(
-      syncRef.current,
-      rsp.value,
-    );
+    const beforeFlowerOrder = summarizeFlowerOrderTrace(syncRef.current);
+    const responseIncludesFlowerOrder = responseExplicitlyIncludesFlowerOrder(rsp.value);
+    const responseFlowerOrder = responseIncludesFlowerOrder
+      ? summarizeFlowerOrderTrace(rsp.value)
+      : null;
+    const evidence = parseExperienceSettlementEvidence(syncRef.current, rsp.value);
     syncRef.current = mergeLandSync(syncRef.current, rsp.value);
+    if (responseIncludesFlowerOrder) {
+      emitFlowerOrderSyncTrace({
+        step: "flowerOrderResponseMergeTrace",
+        iface,
+        requestId,
+        before: beforeFlowerOrder,
+        response: responseFlowerOrder,
+        after: summarizeFlowerOrderTrace(syncRef.current),
+      });
+    }
     const audit = buildExperienceSettlementAudit({
       cycle: options.cycle ?? null,
       requestId,
@@ -574,6 +711,7 @@ export function createExperienceCommandClient(
       responseIface,
       responseValue,
       syncValue: syncRef.current,
+      recoveryRequest: experienceLevelGuard.getPendingSettlementRecovery?.() ?? null,
     });
     if (!result || result.status === "not-applicable") return null;
     if (result.status === "confirmed" || result.status === "rejected") {
@@ -582,6 +720,7 @@ export function createExperienceCommandClient(
         outcome: result.status,
         source: result.source || responseIface,
         reason: result.reason || null,
+        recoveryRequestId: result.recoveryRequestId || null,
       });
       syncRef.current = {
         ...syncRef.current,
@@ -650,7 +789,14 @@ export function createExperienceCommandClient(
     throw new ExperienceGuardStopError(experienceGuard);
   };
 
-  const requestAndMerge = async (iface, arg, token, classification, estimate = null) => {
+  const requestAndMerge = async (
+    iface,
+    arg,
+    token,
+    classification,
+    estimate = null,
+    requestContext = {},
+  ) => {
     const requestId = nextRequestId();
     const eligibleRearmRequestId = experienceLevelGuard
       ?.getPendingRearm?.()?.requestId ?? null;
@@ -669,6 +815,7 @@ export function createExperienceCommandClient(
             requestId,
             iface,
             actionArgs: arg,
+            actionEvidence: requestContext?.experienceActionEvidence || null,
           });
           persistentIntentStarted = true;
         } catch (error) {
@@ -683,7 +830,7 @@ export function createExperienceCommandClient(
         }
       }
       phase = "request-in-flight";
-      const raw = await ws.request(iface, arg, token);
+      const raw = await ws.request(iface, arg, token, requestContext);
       phase = "response-received";
       const merged = mergeSuccessfulResponse(
         iface,
@@ -767,42 +914,74 @@ export function createExperienceCommandClient(
       if (persistentIntentStarted) {
         const sessionExpired = isSessionExpired(error);
         const transportUnknown = isTransportUnknown(error);
-        const category = phase === "post-action-verification"
+        const transportRequestStarted = requestContext?.[TRANSPORT_REQUEST_STATE]?.started === true;
+        const userStoppedBeforeSend = isUserStopped(error) && !transportRequestStarted;
+        if (userStoppedBeforeSend) {
+          try {
+            experienceLevelGuard.cancelProtectedActionBeforeSend({
+              requestId,
+              reason: "user-stopped-before-send",
+              message: error?.message || "用户停止",
+            });
+            persistentIntentStarted = false;
+            annotateAutomationClassification(error, {
+              category: "operator",
+              phase: "before-send",
+              settlement: "not-sent",
+              reason: "user-stopped-before-send",
+              iface,
+              requestId,
+            });
+          } catch (cancellationError) {
+            annotateAutomationClassification(error, {
+              category: "local-error",
+              phase: "cancel-before-send",
+              settlement: "unknown",
+              reason: "pre-send-cancellation-persist-failed",
+              iface,
+              requestId,
+            });
+            error.cancellationError = cancellationError;
+          }
+        }
+        if (!userStoppedBeforeSend && persistentIntentStarted) {
+          const category = phase === "post-action-verification"
           ? "post-action-verification-failed"
           : sessionExpired
             ? "session-expired"
             : transportUnknown || phase === "request-in-flight"
               ? "settlement-unknown"
               : "local-error";
-        try {
-          experienceLevelGuard.markProtectedActionUncertain({
-            requestId,
+          try {
+            experienceLevelGuard.markProtectedActionUncertain({
+              requestId,
+              category,
+              reason: category === "settlement-unknown"
+                ? "request-settlement-unknown"
+                : category,
+              message: error?.message || String(error),
+              phase,
+            });
+          } catch (persistenceError) {
+            annotateAutomationClassification(persistenceError, {
+              category: "local-error",
+              phase: "persist-uncertainty",
+              settlement: "unknown",
+              reason: "uncertainty-persist-failed",
+              iface,
+              requestId,
+            });
+          }
+          persistentIntentStarted = false;
+          annotateAutomationClassification(error, {
             category,
-            reason: category === "settlement-unknown"
-              ? "request-settlement-unknown"
-              : category,
-            message: error?.message || String(error),
             phase,
-          });
-        } catch (persistenceError) {
-          annotateAutomationClassification(persistenceError, {
-            category: "local-error",
-            phase: "persist-uncertainty",
             settlement: "unknown",
-            reason: "uncertainty-persist-failed",
+            reason: category,
             iface,
             requestId,
           });
         }
-        persistentIntentStarted = false;
-        annotateAutomationClassification(error, {
-          category,
-          phase,
-          settlement: category === "local-error" ? "unknown" : "unknown",
-          reason: category,
-          iface,
-          requestId,
-        });
       } else if (businessRejected) {
         annotateAutomationClassification(error, {
           category: "business-rejected",
@@ -868,17 +1047,17 @@ export function createExperienceCommandClient(
         throwPersistentLevelBreach(iface, classification, initialThresholdPercent);
       }
       if (uninterruptibleTeamOrder) {
-        return requestAndMerge(iface, arg, token, classification);
+        return requestAndMerge(iface, arg, token, classification, null, requestContext);
       }
       const activeTeamOrderReward =
         iface === "gs.orderTeam.recvRwd"
         && Number(syncRef.current?.orderTeamTot?.orderTeam?.status) === 3;
       if (classification.kind === "none") {
-        return requestAndMerge(iface, arg, token, classification);
+        return requestAndMerge(iface, arg, token, classification, null, requestContext);
       }
       if (classification.kind === "pending" && !hasActionablePendingRearm) {
         throwUnexpectedSettlement(iface, arg, initialThresholdPercent);
-        return requestAndMerge(iface, arg, token, classification);
+        return requestAndMerge(iface, arg, token, classification, null, requestContext);
       }
 
       return runExperienceExclusive(async () => {
@@ -962,8 +1141,29 @@ export function createExperienceCommandClient(
           throw skip;
         }
         throwPersistentLevelBreach(iface, classification, thresholdPercent, true);
+        if (typeof options.validateActionAfterAuthorityRefresh === "function") {
+          const validation = await options.validateActionAfterAuthorityRefresh({
+            iface,
+            arg,
+            syncValue: syncRef.current,
+            requestContext,
+            cycle: options.cycle ?? null,
+          });
+          if (validation?.ok === false) {
+            const rejected = new Error(
+              validation.reasonText || validation.reason || "Action no longer matches the final authority snapshot",
+            );
+            rejected.code = "ACTION_AUTHORITY_REJECTED";
+            rejected.iface = iface;
+            rejected.authorityValidation = validation;
+            // This is an authority/identity rejection before the protected
+            // request starts; it must not be reported as an experience-guard
+            // block or an unexpected settlement.
+            throw rejected;
+          }
+        }
         if (classification.kind === "pending") {
-          return requestAndMerge(iface, arg, token, classification);
+          return requestAndMerge(iface, arg, token, classification, null, requestContext);
         }
         if (refreshResult.evidence.conflict && !activeTeamOrderReward) {
           const blockedEstimate = estimateExperienceAction({
@@ -1021,6 +1221,7 @@ export function createExperienceCommandClient(
             token,
             classification,
             estimate,
+            requestContext,
           );
         }
         if (isAuthorizedTeamColdStartRequest(iface, requestContext)) {
@@ -1039,6 +1240,7 @@ export function createExperienceCommandClient(
             token,
             classification,
             estimate,
+            requestContext,
           );
         }
         const accountLevel = summarizeAccountLevel(syncRef.current);
@@ -1099,7 +1301,7 @@ export function createExperienceCommandClient(
           throw new ExperienceActionBlockedError(guard);
         }
 
-        return requestAndMerge(iface, arg, token, classification, estimate);
+        return requestAndMerge(iface, arg, token, classification, estimate, requestContext);
       });
     },
     getRateLimitState() {

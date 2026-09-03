@@ -7,11 +7,13 @@ import {
   createAccountCommandGateway,
   isAccountCommandGateway,
 } from "./account-command-gateway.mjs";
+import { estimateExperienceAction } from "./experience-settlement.mjs";
 import {
   isRequestRateLimitedError,
 } from "./rate-limit-guard.mjs";
 import {
   createExperienceGuardRearmRequest,
+  createExperienceGuardSettlementRecoveryRequest,
   createPersistentExperienceLevelGuard,
 } from "./experience-guard-state.mjs";
 
@@ -49,6 +51,415 @@ function createHarvestExperienceConfig() {
     teamOrder: { rewardBaseExperience: 8_000, orders: new Map() },
   };
 }
+
+test("gateway traces an explicit flower-order response without changing its return or merge", async () => {
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?flower-order-response-trace=${Date.now()}`,
+  );
+  const traces = [];
+  const initial = {
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: { finishCnt: 6, cTime: "old-satin", isVideo: 0 },
+        orderDecorate: { finishCnt: 5, cTime: "old-decorate", isVideo: 1 },
+      },
+    },
+  };
+  const response = { v: {
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: { finishCnt: 7, cTime: "new-satin", isVideo: 1 },
+        orderDecorate: { finishCnt: 6, isVideo: 0 },
+      },
+    },
+  } };
+  const gateway = createAutomationAccountCommandGateway({
+    async request() {
+      return response;
+    },
+  }, "token", initial, {
+    cycle: 42,
+    getExperienceGuardThresholdPercent: () => 0,
+    onFlowerOrderSyncTrace: (entry) => traces.push(entry),
+  });
+
+  const returned = await gateway.request("gs.usr.lazySync", {});
+
+  assert.strictEqual(returned, response);
+  assert.equal(gateway.getSyncValue().orderFlowerTot.orderFlower.orderSatin.finishCnt, 7);
+  assert.equal(gateway.getSyncValue().orderFlowerTot.orderFlower.orderDecorate.finishCnt, 6);
+  assert.deepEqual(traces, [{
+    step: "flowerOrderResponseMergeTrace",
+    iface: "gs.usr.lazySync",
+    requestId: "exp-42-1",
+    before: {
+      present: true,
+      satin: { present: true, finishCnt: 6, cTime: "old-satin", isVideo: 0, missing: [] },
+      decorate: { present: true, finishCnt: 5, cTime: "old-decorate", isVideo: 1, missing: [] },
+    },
+    response: {
+      present: true,
+      satin: { present: true, finishCnt: 7, cTime: "new-satin", isVideo: 1, missing: [] },
+      decorate: { present: true, finishCnt: 6, isVideo: 0, missing: ["cTime"] },
+    },
+    after: {
+      present: true,
+      satin: { present: true, finishCnt: 7, cTime: "new-satin", isVideo: 1, missing: [] },
+      decorate: { present: true, finishCnt: 6, isVideo: 0, missing: ["cTime"] },
+    },
+  }]);
+});
+
+test("gateway does not trace a response that omits orderFlowerTot.orderFlower", async () => {
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?flower-order-response-omitted=${Date.now()}`,
+  );
+  const traces = [];
+  const initial = {
+    orderFlowerTot: {
+      orderFlower: { orderSatin: { finishCnt: 6, cTime: "satin", isVideo: 0 } },
+    },
+  };
+  const response = { v: { taskTot: { main: { curTaskId: 9 } } } };
+  const gateway = createAutomationAccountCommandGateway({
+    async request() {
+      return response;
+    },
+  }, "token", initial, {
+    getExperienceGuardThresholdPercent: () => 0,
+    onFlowerOrderSyncTrace: (entry) => traces.push(entry),
+  });
+
+  const returned = await gateway.request("gs.usr.lazySync", {});
+
+  assert.strictEqual(returned, response);
+  assert.equal(gateway.getSyncValue().orderFlowerTot.orderFlower.orderSatin.finishCnt, 6);
+  assert.deepEqual(traces, []);
+});
+
+test("gateway ignores a flower-order trace callback failure", async () => {
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?flower-order-trace-failure=${Date.now()}`,
+  );
+  const response = { v: {
+    orderFlowerTot: {
+      orderFlower: { orderSatin: { finishCnt: 7, cTime: "new", isVideo: 1 } },
+    },
+  } };
+  const gateway = createAutomationAccountCommandGateway({
+    async request() {
+      return response;
+    },
+  }, "token", {
+    orderFlowerTot: {
+      orderFlower: { orderSatin: { finishCnt: 6, cTime: "old", isVideo: 0 } },
+    },
+  }, {
+    getExperienceGuardThresholdPercent: () => 0,
+    onFlowerOrderSyncTrace() {
+      throw new Error("trace sink unavailable");
+    },
+  });
+
+  assert.strictEqual(await gateway.request("gs.usr.lazySync", {}), response);
+  assert.equal(gateway.getSyncValue().orderFlowerTot.orderFlower.orderSatin.finishCnt, 7);
+});
+
+test("gateway traces observeSync flower-order changes without changing the assigned sync", () => {
+  const traces = [];
+  const syncRef = {
+    current: {
+      orderFlowerTot: {
+        orderFlower: { orderSatin: { finishCnt: 6, cTime: "old", isVideo: 0 } },
+      },
+    },
+  };
+  const gateway = createGateway({
+    async request() {
+      return { v: {} };
+    },
+  }, {
+    syncRef,
+    onFlowerOrderSyncTrace: (entry) => traces.push(entry),
+  });
+  const next = {
+    orderFlowerTot: {
+      orderFlower: { orderSatin: { finishCnt: 7, cTime: "new", isVideo: 1 } },
+    },
+  };
+
+  assert.strictEqual(gateway.observeSync(next, {
+    cycle: 9,
+    source: "test-authority",
+    step: "lazySync",
+  }), next);
+  assert.strictEqual(gateway.getSyncValue(), next);
+  assert.deepEqual(traces, [{
+    step: "flowerOrderObserveSyncTrace",
+    context: { cycle: 9, source: "test-authority", step: "lazySync" },
+    before: {
+      present: true,
+      satin: { present: true, finishCnt: 6, cTime: "old", isVideo: 0, missing: [] },
+      decorate: { present: false, missing: ["finishCnt", "cTime", "isVideo"] },
+    },
+    after: {
+      present: true,
+      satin: { present: true, finishCnt: 7, cTime: "new", isVideo: 1, missing: [] },
+      decorate: { present: false, missing: ["finishCnt", "cTime", "isVideo"] },
+    },
+  }]);
+});
+
+test("automation gateway forwards its flower-order trace sink to observeSync", async () => {
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?flower-order-observe-sync-trace=${Date.now()}`,
+  );
+  const traces = [];
+  const gateway = createAutomationAccountCommandGateway({
+    async request() {
+      return { v: {} };
+    },
+  }, "token", {
+    orderFlowerTot: {
+      orderFlower: { orderSatin: { finishCnt: 6, cTime: "old", isVideo: 0 } },
+    },
+  }, {
+    cycle: 10,
+    onFlowerOrderSyncTrace: (entry) => traces.push(entry),
+  });
+
+  gateway.observeSync({
+    orderFlowerTot: {
+      orderFlower: { orderSatin: { finishCnt: 7, cTime: "new", isVideo: 1 } },
+    },
+  }, {
+    cycle: 11,
+    source: "test-wrapper",
+    step: "lazySync",
+  });
+
+  assert.equal(traces.length, 1);
+  assert.equal(traces[0].step, "flowerOrderObserveSyncTrace");
+  assert.deepEqual(traces[0].context, {
+    cycle: 11,
+    source: "test-wrapper",
+    step: "lazySync",
+  });
+  assert.equal(traces[0].before.satin.finishCnt, 6);
+  assert.equal(traces[0].after.satin.finishCnt, 7);
+});
+
+test("gateway rejects a resident-order send when lazySync changes the final authority snapshot", async () => {
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?resident-final-authority=${Date.now()}`,
+  );
+  const calls = [];
+  const oldSatin = {
+    flowers: [[23001, 1]], finishCnt: 1, isVideo: 0,
+    cTime: "2026-09-01T18:50:00.000+08:00",
+    cdTime: "2026-09-01T18:51:00.000+08:00",
+  };
+  const refreshedSatin = {
+    flowers: [[23002, 2]], finishCnt: 2, isVideo: 0,
+    cTime: "2026-09-01T18:52:00.000+08:00",
+    cdTime: "2026-09-01T18:52:00.000+08:00",
+  };
+  const experienceConfig = {
+    ...createHarvestExperienceConfig(),
+    flowers: new Map([
+      [23001, { id: 23001, experience: 10 }],
+      [23002, { id: 23002, experience: 20 }],
+    ]),
+  };
+  const gateway = createAutomationAccountCommandGateway({
+    async request(iface) {
+      calls.push(iface);
+      if (iface === "gs.usr.lazySync") return { v: {
+        $usrTot: { data: { lvl: 19, lvlExp: 1, nextExp: 100_000, bag: { 23002: 2 } } },
+        orderFlowerTot: { orderFlower: { orderSatin: refreshedSatin } },
+      } };
+      throw new Error(`unexpected send: ${iface}`);
+    },
+  }, "token", {
+    $usrTot: { data: { lvl: 19, lvlExp: 1, nextExp: 100_000, bag: { 23001: 1 } } },
+    orderFlowerTot: { orderFlower: { orderSatin: oldSatin } },
+  }, {
+    experienceConfig,
+    getExperienceGuardThresholdPercent: () => 0,
+  });
+
+  await assert.rejects(
+    gateway.request("gs.orderFlower.finishSatinOrder", {}, "token", {
+      specialOrderExpectation: {
+        kind: "satin",
+        iface: "gs.orderFlower.finishSatinOrder",
+        identity: JSON.stringify({
+          requirements: [[23001, 1]], npcId: null, dialogId: null, finishCnt: 1,
+          isVideo: 0, cTime: oldSatin.cTime, cdTime: oldSatin.cdTime,
+        }),
+        nowMs: Date.parse("2026-09-01T18:53:00.000+08:00"),
+      },
+    }),
+    (error) => error?.code === "ACTION_AUTHORITY_REJECTED"
+      && error?.authorityValidation?.reason === "resident-order-final-task-identity-changed",
+  );
+  assert.deepEqual(calls, ["gs.usr.lazySync"]);
+  assert.deepEqual(
+    gateway.getSyncValue().orderFlowerTot.orderFlower.orderSatin.flowers,
+    [[23002, 2]],
+  );
+  assert.equal(estimateExperienceAction({
+    iface: "gs.orderFlower.finishSatinOrder",
+    arg: {},
+    syncValue: gateway.getSyncValue(),
+    config: experienceConfig,
+  }).maxExp, 40);
+});
+
+test("gateway validates ordinary resident orders after lazySync without a ReferenceError", async () => {
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?ordinary-final-authority=${Date.now()}`,
+  );
+  const order = {
+    boxId: 8, flowers: [[23001, 1]], finishCnt: 3, isVideo: 0,
+    cTime: "2026-09-01T18:50:00.000+08:00",
+    cdTime: "2026-09-01T18:51:00.000+08:00",
+  };
+  const calls = [];
+  const gateway = createAutomationAccountCommandGateway({
+    async request(iface) {
+      calls.push(iface);
+      if (iface === "gs.usr.lazySync") return { v: {} };
+      if (iface === "gs.orderFlower.finishOrder") return { v: {} };
+      throw new Error(`unexpected send: ${iface}`);
+    },
+  }, "token", {
+    $usrTot: { data: { lvl: 19, lvlExp: 1, nextExp: 100_000, bag: { 23001: 1 } } },
+    orderFlowerTot: { orderFlower: { orderMap: { 8: order } } },
+  }, {
+    experienceConfig: {
+      ...createHarvestExperienceConfig(),
+      flowers: new Map([[23001, { id: 23001, experience: 10 }]]),
+    },
+    getExperienceGuardThresholdPercent: () => 0,
+  });
+
+  await gateway.request("gs.orderFlower.finishOrder", { boxId: 8 }, "token", {
+    ordinaryOrderExpectation: {
+      boxId: 8,
+      identity: JSON.stringify({
+        boxId: 8, requirements: [[23001, 1]], finishCnt: 3, isVideo: 0,
+        cTime: order.cTime, cdTime: order.cdTime,
+      }),
+      nowMs: Date.parse("2026-09-01T18:53:00.000+08:00"),
+    },
+  });
+  assert.deepEqual(calls, ["gs.usr.lazySync", "gs.orderFlower.finishOrder"]);
+});
+
+test("gateway response projection retains completed order fields through a later response that omits orderFlower", async () => {
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?order-flower-central-projection=${Date.now()}`,
+  );
+  const calls = [];
+  const completed = {
+    orderSatin: { finishCnt: 53, flowers: [[23031, 1]], isVideo: 1 },
+    orderDecorate: { finishCnt: 52, flowers: [[23041, 1]], isVideo: 1 },
+    orderMap: {},
+  };
+  const gateway = createAutomationAccountCommandGateway({
+    async request(iface) {
+      calls.push(iface);
+      if (calls.length === 1) return { v: { orderFlowerTot: { orderFlower: completed } } };
+      if (calls.length === 2) return { v: { taskTot: { main: { curTaskId: 9 } } } };
+      throw new Error(`unexpected request: ${iface}`);
+    },
+  }, "token", {
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: { finishCnt: 52, flowers: [[23030, 1]], isVideo: 0 },
+        orderDecorate: { finishCnt: 51, flowers: [[23040, 1]], isVideo: 0 },
+        orderMap: { 8: { boxId: 8, npcId: 1008 } },
+      },
+    },
+  }, {
+    getExperienceGuardThresholdPercent: () => 0,
+  });
+
+  await gateway.request("gs.usr.lazySync", {});
+  await gateway.request("gs.usr.lazySync", {});
+
+  assert.deepEqual(calls, ["gs.usr.lazySync", "gs.usr.lazySync"]);
+  assert.deepEqual(gateway.getSyncValue().orderFlowerTot.orderFlower, completed);
+  assert.equal(gateway.getSyncValue().orderFlowerTot.orderFlower.orderSatin.finishCnt, 53);
+  assert.equal(gateway.getSyncValue().orderFlowerTot.orderFlower.orderDecorate.finishCnt, 52);
+});
+
+test("gateway keeps the account-5 8/7 then 9/8 order snapshot across missing fields and never replans the old decorate finish", async () => {
+  const [{ createAutomationAccountCommandGateway }, { getAutoSubmitOrderActions, summarizeOrderFlowerStatus }] = await Promise.all([
+    import(`./inspect-garden-dryrun.mjs?account-5-order-flower-regression=${Date.now()}`),
+    import("./order-state.mjs"),
+  ]);
+  const calls = [];
+  const orderAt8And7 = {
+    orderSatin: {
+      flowers: [[23081, 1]], finishCnt: 8, isVideo: 1,
+      cTime: "2026-09-01T18:00:00.000+08:00", cdTime: "2026-09-01T18:00:00.000+08:00",
+    },
+    orderDecorate: {
+      flowers: [[23071, 1]], finishCnt: 7, isVideo: 1,
+      cTime: "2026-09-01T18:00:00.000+08:00", cdTime: "2026-09-01T18:00:00.000+08:00",
+    },
+  };
+  const orderAt9And8 = {
+    orderSatin: { ...orderAt8And7.orderSatin, finishCnt: 9 },
+    orderDecorate: { ...orderAt8And7.orderDecorate, finishCnt: 8 },
+  };
+  const gateway = createAutomationAccountCommandGateway({
+    async request(iface) {
+      calls.push(iface);
+      switch (calls.length) {
+        case 1: return { v: { orderFlowerTot: { orderFlower: orderAt8And7 } } };
+        case 2: return { v: { taskTot: { main: { curTaskId: 5 } } } };
+        case 3: return { v: { orderFlowerTot: { orderFlower: orderAt9And8 } } };
+        case 4: return { v: { $usrTot: { data: { gld: 1 } } } };
+        default: throw new Error(`unexpected request: ${iface}`);
+      }
+    },
+  }, "token", {
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: { ...orderAt8And7.orderSatin, finishCnt: 7, isVideo: 0 },
+        orderDecorate: { ...orderAt8And7.orderDecorate, finishCnt: 6, isVideo: 0 },
+      },
+    },
+  }, {
+    getExperienceGuardThresholdPercent: () => 0,
+  });
+
+  await gateway.request("gs.usr.lazySync", {});
+  await gateway.request("gs.usr.lazySync", {});
+  assert.equal(gateway.getSyncValue().orderFlowerTot.orderFlower.orderSatin.finishCnt, 8);
+  assert.equal(gateway.getSyncValue().orderFlowerTot.orderFlower.orderDecorate.finishCnt, 7);
+
+  await gateway.request("gs.usr.lazySync", {});
+  await gateway.request("gs.usr.lazySync", {});
+  const current = gateway.getSyncValue();
+  assert.equal(current.orderFlowerTot.orderFlower.orderSatin.finishCnt, 9);
+  assert.equal(current.orderFlowerTot.orderFlower.orderDecorate.finishCnt, 8);
+  assert.equal(
+    getAutoSubmitOrderActions(summarizeOrderFlowerStatus(current, {
+      nowMs: Date.parse("2026-09-01T18:01:00.000+08:00"),
+    })).some((action) => action.iface === "gs.orderFlower.finishDecorateOrder"),
+    false,
+  );
+  assert.deepEqual(calls, [
+    "gs.usr.lazySync",
+    "gs.usr.lazySync",
+    "gs.usr.lazySync",
+    "gs.usr.lazySync",
+  ]);
+});
 
 test("AccountCommandGateway serializes every account request and releases the queue after failure", async () => {
   let releaseFirst;
@@ -234,6 +645,11 @@ test("automation session shares one AccountCommandGateway across cycle, wait, te
     source.indexOf("async function waitWithOnlineHeartTick("),
     source.indexOf("function getCustomerOrderGenerationDuringWaitRetryIntervalMs("),
   );
+  const cycleCallStart = source.indexOf("syncValue = await runGardenCycle(");
+  const cycleCallEnd = source.indexOf("        } catch (err) {", cycleCallStart);
+  assert.ok(cycleCallStart >= 0);
+  assert.ok(cycleCallEnd > cycleCallStart);
+  const cycleCallSource = source.slice(cycleCallStart, cycleCallEnd);
 
   assert.match(
     source,
@@ -244,8 +660,8 @@ test("automation session shares one AccountCommandGateway across cycle, wait, te
   assert.match(source, /initialAuthorityEligibleRearmRequestId/);
   assert.match(source, /\{ returnEvidence: true \}/);
   assert.match(
-    source,
-    /runGardenCycle\(ws, gsToken, syncValue, cycle, \{ teamOrderRuntime, accountScheduler \}\)/,
+    cycleCallSource,
+    /runGardenCycle\(\s*ws,\s*gsToken,\s*syncValue,\s*cycle,\s*\{[\s\S]*\bteamOrderRuntime\b[\s\S]*\baccountScheduler\b[\s\S]*\}\s*\)/,
   );
   assert.match(
     source,
@@ -1288,6 +1704,167 @@ test("a land refresh resolves an unknown harvest only when authoritative land st
   await recoveredGateway.request("gs.usrLand.refresh", {});
   assert.equal(restarted.getPendingSettlement(), null);
   assert.equal(restarted.getDecision({ enabled: true }).blocked, false);
+});
+
+test("same mature land clears a confirmed recovery only when its full pre-action snapshot is unchanged", async (t) => {
+  const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-land-recovery-proof-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const statePath = path.join(dir, "main.json");
+  const levelGuard = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+  levelGuard.observeAuthoritative({ level: 20, currentExp: 1, requiredExp: 100_000, enabled: true });
+  const landBefore = {
+    landId: 1001,
+    flowerId: 23001,
+    state: 3,
+    harvestCnt: 1,
+    nextTime: "2026-06-16T00:00:00.000Z",
+  };
+  levelGuard.beginProtectedAction({
+    requestId: "same-land-proof",
+    iface: "gs.usrLand.harvest",
+    actionArgs: { landId: 1001 },
+    actionEvidence: {
+      land: { landId: 1001, snapshot: landBefore },
+    },
+  });
+  levelGuard.markProtectedActionUncertain({ requestId: "same-land-proof" });
+  const recovery = createExperienceGuardSettlementRecoveryRequest({
+    profileId: "main",
+    statePath,
+    pendingRequestId: "same-land-proof",
+    expectedStateRevision: levelGuard.getState().stateRevision,
+    confirmed: true,
+    requestId: "same-land-recovery",
+  });
+  const syncValue = {
+    $usrTot: { data: { lvl: 20, lvlExp: 1, nextExp: 100_000 } },
+    usrLandTot: { usrLand: { landMap: { 1001: landBefore } } },
+  };
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?same-land-recovery=${Date.now()}`
+  );
+  const gateway = createAutomationAccountCommandGateway({
+    async request(iface) {
+      assert.equal(iface, "gs.usrLand.refresh");
+      return { v: { usrLandTot: { usrLand: { landMap: { 1001: landBefore } } } } };
+    },
+  }, "token", syncValue, {
+    profileId: "main",
+    experienceLevelGuard: levelGuard,
+    getExperienceGuardThresholdPercent: () => 1,
+  });
+
+  await gateway.request("gs.usrLand.refresh", {});
+  assert.equal(levelGuard.getPendingSettlement(), null);
+  assert.equal(levelGuard.getPendingSettlementRecovery(), null);
+  assert.equal(levelGuard.getState().settlementResolution.outcome, "rejected");
+  assert.equal(levelGuard.getState().settlementResolution.source, "gs.usrLand.refresh");
+  assert.equal(recovery.pendingRequestId, "same-land-proof");
+});
+
+test("a changed mature land remains unknown even after explicit recovery confirmation", async (t) => {
+  const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-land-recovery-changed-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const statePath = path.join(dir, "main.json");
+  const levelGuard = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+  levelGuard.observeAuthoritative({ level: 20, currentExp: 1, requiredExp: 100_000, enabled: true });
+  const landBefore = {
+    landId: 1001,
+    flowerId: 23001,
+    state: 3,
+    harvestCnt: 1,
+    nextTime: "2026-06-16T00:00:00.000Z",
+  };
+  levelGuard.beginProtectedAction({
+    requestId: "changed-land-proof",
+    iface: "gs.usrLand.harvest",
+    actionArgs: { landId: 1001 },
+    actionEvidence: { land: { landId: 1001, snapshot: landBefore } },
+  });
+  levelGuard.markProtectedActionUncertain({ requestId: "changed-land-proof" });
+  createExperienceGuardSettlementRecoveryRequest({
+    profileId: "main",
+    statePath,
+    pendingRequestId: "changed-land-proof",
+    expectedStateRevision: levelGuard.getState().stateRevision,
+    confirmed: true,
+    requestId: "changed-land-recovery",
+  });
+  const changedLand = { ...landBefore, harvestCnt: 2 };
+  const syncValue = {
+    $usrTot: { data: { lvl: 20, lvlExp: 1, nextExp: 100_000 } },
+    usrLandTot: { usrLand: { landMap: { 1001: landBefore } } },
+  };
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?changed-land-recovery=${Date.now()}`
+  );
+  const gateway = createAutomationAccountCommandGateway({
+    async request(iface) {
+      assert.equal(iface, "gs.usrLand.refresh");
+      return { v: { usrLandTot: { usrLand: { landMap: { 1001: changedLand } } } } };
+    },
+  }, "token", syncValue, {
+    profileId: "main",
+    experienceLevelGuard: levelGuard,
+    getExperienceGuardThresholdPercent: () => 1,
+  });
+
+  await gateway.request("gs.usrLand.refresh", {});
+  assert.equal(levelGuard.getDecision({ enabled: true }).reason, "experience-guard-settlement-unresolved");
+  assert.equal(levelGuard.getPendingSettlement().lastCheckReason, "harvest-land-still-mature-authority-changed");
+  assert.equal(levelGuard.getPendingSettlementRecovery().pendingRequestId, "changed-land-proof");
+});
+
+test("legacy no-fingerprint recovery waits for a matching authority refresh and records the risk", async (t) => {
+  const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.cwd(), "account-gateway-legacy-recovery-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const statePath = path.join(dir, "main.json");
+  const levelGuard = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+  levelGuard.observeAuthoritative({ level: 20, currentExp: 1, requiredExp: 100_000, enabled: true });
+  levelGuard.beginProtectedAction({
+    requestId: "legacy-land-proof",
+    iface: "gs.usrLand.harvest",
+    actionArgs: { landId: 1001 },
+  });
+  levelGuard.markProtectedActionUncertain({ requestId: "legacy-land-proof" });
+  const recovery = createExperienceGuardSettlementRecoveryRequest({
+    profileId: "main",
+    statePath,
+    pendingRequestId: "legacy-land-proof",
+    expectedStateRevision: levelGuard.getState().stateRevision,
+    confirmed: true,
+    legacyUnverified: true,
+    operatorReason: "人工接受历史请求无法核实的远端执行风险",
+    requestId: "legacy-land-recovery",
+  });
+  const syncValue = {
+    $usrTot: { data: { lvl: 20, lvlExp: 1, nextExp: 100_000 } },
+    usrLandTot: { usrLand: { landMap: { 1001: { landId: 1001, state: 3, nextTime: "2099-01-01T00:00:00.000Z" } } } },
+  };
+  const { createAutomationAccountCommandGateway } = await import(
+    `./inspect-garden-dryrun.mjs?legacy-land-recovery=${Date.now()}`
+  );
+  const gateway = createAutomationAccountCommandGateway({
+    async request(iface) {
+      if (iface === "gs.usr.lazySync") return { v: {} };
+      assert.equal(iface, "gs.usrLand.refresh");
+      return { v: { usrLandTot: { usrLand: { landMap: { 1001: { landId: 1001, state: 3, nextTime: "2099-01-01T00:00:00.000Z" } } } } } };
+    },
+  }, "token", syncValue, {
+    profileId: "main",
+    experienceLevelGuard: levelGuard,
+    getExperienceGuardThresholdPercent: () => 1,
+  });
+
+  await gateway.request("gs.usr.lazySync", {});
+  assert.equal(levelGuard.getPendingSettlement().requestId, "legacy-land-proof");
+  await gateway.request("gs.usrLand.refresh", {});
+
+  assert.equal(levelGuard.getPendingSettlement(), null);
+  assert.equal(levelGuard.getDecision({ enabled: true }).blocked, false);
+  assert.equal(levelGuard.getState().settlementResolution.recoveryMode, "legacy-unverified");
+  assert.equal(levelGuard.getState().settlementResolution.operatorReason, recovery.operatorReason);
+  assert.equal(levelGuard.getState().settlementResolution.source, "operator-confirmed-legacy-recovery");
 });
 
 test("gateway rate limit guard observes a server rate-limit error and backoff", async () => {

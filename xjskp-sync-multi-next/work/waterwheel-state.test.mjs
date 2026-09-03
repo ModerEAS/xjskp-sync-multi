@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -8,6 +11,7 @@ import {
   getAutoWaterwheelActions,
   summarizeWaterwheelStatus,
 } from "./waterwheel-state.mjs";
+import { createWaterwheelBucketState } from "./waterwheel-bucket-state.mjs";
 import { mergeGameSync } from "./garden-state.mjs";
 
 function sync({ water = 9, count = 0, advList = [] } = {}) {
@@ -24,9 +28,43 @@ function sync({ water = 9, count = 0, advList = [] } = {}) {
   };
 }
 
+const BUCKET_CONFIG = {
+  bucketCreateCd: 30,
+  bucketExistMax: 2,
+  bucketGetMax: 10,
+  bucketWaterRangeText: "3-7",
+  bucketWaterMin: 3,
+  bucketWaterMax: 7,
+};
+
+const STATUS_BUCKET_CONFIG = {
+  ...BUCKET_CONFIG,
+  bucketExistMax: 8,
+  bucketGetMax: 60,
+};
+
+function generatedBucketState(config = STATUS_BUCKET_CONFIG, storedBucketCount = 1) {
+  return {
+    ...createWaterwheelBucketState({ profileId: "default", nowMs: 0, config }),
+    storedBucketCount,
+    nextGenerationAtMs: null,
+  };
+}
+
+function withBucketStatePath(callback) {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "waterwheel-bucket-state-"));
+  const bucketStatePath = path.join(tempDir, "account-a.json");
+  try {
+    return callback(bucketStatePath);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
 test("summarizes next waterwheel bucket as non-video and creates recv action below threshold", () => {
   const status = summarizeWaterwheelStatus(sync({ water: 15, count: 2, advList: [4] }), {
-    config: { bucketGetMax: 60 },
+    config: STATUS_BUCKET_CONFIG,
+    bucketState: generatedBucketState(),
   });
 
   assert.equal(status.threshold, DEFAULT_WATERWHEEL_THRESHOLD);
@@ -49,7 +87,8 @@ test("summarizes next waterwheel bucket as non-video and creates recv action bel
 
 test("does not touch video bucket below threshold", () => {
   const status = summarizeWaterwheelStatus(sync({ water: 8, count: 2, advList: [3] }), {
-    config: { bucketGetMax: 60 },
+    config: STATUS_BUCKET_CONFIG,
+    bucketState: generatedBucketState(),
   });
 
   assert.equal(status.nextBucketNo, 3);
@@ -62,7 +101,8 @@ test("does not touch video bucket below threshold", () => {
 
 test("models official skip then recv compound action for a video bucket when enabled", () => {
   const status = summarizeWaterwheelStatus(sync({ water: 8, count: 2, advList: [3] }), {
-    config: { bucketGetMax: 60 },
+    config: STATUS_BUCKET_CONFIG,
+    bucketState: generatedBucketState(),
     skipVideoBuckets: true,
   });
 
@@ -95,7 +135,8 @@ test("models official skip then recv compound action for a video bucket when ena
 test("disables all waterwheel receive actions without hiding resource state", () => {
   const status = summarizeWaterwheelStatus(sync({ water: 8, count: 2, advList: [3] }), {
     autoReceiveEnabled: false,
-    config: { bucketGetMax: 60 },
+    config: STATUS_BUCKET_CONFIG,
+    bucketState: generatedBucketState(),
     skipVideoBuckets: true,
   });
 
@@ -184,4 +225,61 @@ test("summarizes minimum normal bucket reward for conservative water credit", ()
   assert.equal(status.bucketWaterMin, 3);
   assert.equal(status.bucketWaterMax, 7);
   assert.equal(status.bucketWaterRangeText, "3-7");
+});
+
+test("regression: disabled receiving does not accumulate locally generated buckets", () => {
+  withBucketStatePath((bucketStatePath) => {
+    const options = {
+      config: BUCKET_CONFIG,
+      profileId: "account-a",
+      bucketStatePath,
+      autoReceiveEnabled: false,
+      nowMs: 0,
+    };
+
+    const before = summarizeWaterwheelStatus(sync({ water: 0 }), options);
+    const afterGenerationInterval = summarizeWaterwheelStatus(sync({ water: 0 }), {
+      ...options,
+      nowMs: 30_000,
+    });
+
+    assert.equal(before.storedBucketCount, 0);
+    assert.equal(afterGenerationInterval.storedBucketCount, 1);
+    assert.equal(afterGenerationInterval.canReceive, false);
+  });
+});
+
+test("regression: no generated bucket cannot schedule a receive", () => {
+  withBucketStatePath((bucketStatePath) => {
+    const status = summarizeWaterwheelStatus(sync({ water: 0 }), {
+      config: BUCKET_CONFIG,
+      profileId: "account-a",
+      bucketStatePath,
+      autoReceiveEnabled: true,
+      nowMs: 0,
+    });
+
+    assert.equal(status.storedBucketCount, 0);
+    assert.equal(status.canReceive, false);
+    assert.deepEqual(getAutoWaterwheelActions(status), []);
+  });
+});
+
+test("regression: daily remaining quota is distinct from stored bucket inventory", () => {
+  withBucketStatePath((bucketStatePath) => {
+    const status = summarizeWaterwheelStatus(sync({ water: 9, count: 2 }), {
+      config: BUCKET_CONFIG,
+      profileId: "account-a",
+      bucketStatePath,
+      autoReceiveEnabled: false,
+      nowMs: 0,
+    });
+
+    assert.equal(status.storedBucketCount, 0);
+    assert.equal(status.storedBucketMax, 2);
+    assert.equal(status.claimedBucketCount, 2);
+    assert.equal(status.remainingDailyBucketCount, 8);
+    assert.equal(status.remainingBucketCount, 8);
+    assert.notEqual(status.remainingBucketCount, status.storedBucketCount);
+  });
 });

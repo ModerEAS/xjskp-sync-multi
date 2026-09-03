@@ -3,344 +3,177 @@ import test from "node:test";
 
 import {
   CYCLIC_NOTE_IFACES,
-  CYCLIC_NOTE_ACTIVITY_TYPE,
-  CYCLIC_NOTE_SCORE_ITEM_ID,
   CYCLIC_NOTE_MAX_TASK_SLOTS,
   summarizeCyclicNoteStatus,
-  getAutoReceiveCyclicNoteActions,
 } from "./cyclic-note-state.mjs";
+import { createTimeAuthority } from "./time-authority.mjs";
 
-const DEFAULT_CYCLIC_NOTE_CONFIG = {
+const NOW_MS = Date.parse("2026-09-01T12:00:00.000Z");
+const CONFIG = {
   actCyclicNote: {
-    1001: { id: 1001, type: 1, group: 1, color: 1, value: 80, reward: [[1107, 1]] },
-    1002: { id: 1002, type: 2, group: 2, color: 2, value: 40, reward: [[1107, 2]] },
-    1003: { id: 1003, type: 3, group: 3, color: 3, value: 20, reward: [[1107, 3]] },
-    1004: { id: 1004, type: 1, group: 4, color: 4, value: 60, reward: [[1107, 4]] },
+    1001: { id: 1001, type: 1009, value: 3, color: 1, reward: [[1107, 1]] },
+    1002: { id: 1002, type: 1010, value: 65, color: 2, reward: [[1107, 2]] },
+    1003: { id: 1003, type: 3014, value: 5, color: 3, reward: [[1107, 3]] },
   },
-  taskType: {
-    1: { desc: "去种植任意鲜花${value}次" },
-    2: { desc: "去浇水${value}次" },
-    3: { desc: "去收获${value}块土地" },
-  },
-};
-
-test("CYCLIC_NOTE_IFACES exposes only supported enter and reward interfaces", () => {
-  assert.equal(CYCLIC_NOTE_IFACES.enter, "gs.actCyclicNote.enter");
-  assert.equal(CYCLIC_NOTE_IFACES.recvTaskRwd, "gs.actCyclicNote.recvTaskRwd");
-});
-
-const DEFAULT_ITEM_NAME_MAP = {
-  1107: "集芳笺",
+  taskType: {},
 };
 
 function makeSync({
-  phase = 2,
-  batchId = 80001,
-  tmpType = CYCLIC_NOTE_ACTIVITY_TYPE,
-  score = 7,
-  taskList,
+  taskList = [1001, 1002, 1003],
   progress,
-  recvMap,
-  includeProgress = true,
-  includeTaskList = true,
+  recvMap = {},
+  authority = "complete",
+  phase = 2,
+  batchId = 329,
+  tmpId = 40020008,
+  score = 35,
+  boxes = [[1, 10], [2, 40], [3, 80]],
 } = {}) {
   const act = {
+    tmpId,
+    tmpType: 4002,
     batchId,
-    tmpId: CYCLIC_NOTE_ACTIVITY_TYPE,
-    tmpType,
     phase,
+    bms: NOW_MS - 1_000,
+    ems: NOW_MS + 60_000,
+    duration_before: 0,
+    duration_after: 0,
     score,
-    ext: {},
+    ext: { cyclicNote: { taskList } },
   };
-  const cyclicNote = {};
-  if (includeTaskList && taskList !== undefined) {
-    cyclicNote.taskList = taskList;
-  }
-  if (includeProgress) {
-    if (progress !== undefined) {
-      cyclicNote.progress = progress;
+  const sync = {
+    actTot: {
+      map: { [batchId]: act },
+      ...(boxes ? { tmpMap: { [tmpId]: { boxes } } } : {}),
+    },
+  };
+  if (authority !== "missing-map") {
+    sync.actTot.taskRcdMap = {};
+    if (authority !== "missing-record") {
+      sync.actTot.taskRcdMap[`${batchId}|0`] = {};
+      if (authority !== "missing-progress") {
+        sync.actTot.taskRcdMap[`${batchId}|0`].progress = progress ?? { 1001: 0, 1002: 0, 1003: 0 };
+      }
+      if (authority !== "missing-recv-map") {
+        sync.actTot.taskRcdMap[`${batchId}|0`].recvMap = recvMap;
+      }
     }
   }
-  if (recvMap !== undefined) {
-    cyclicNote.recvMap = recvMap;
-  }
-  if (Object.keys(cyclicNote).length > 0) {
-    act.ext = { cyclicNote };
-  }
-  return {
-    actTot: {
-      map: {
-        [batchId]: act,
-      },
-    },
-  };
+  return sync;
 }
 
-test("summarizeCyclicNoteStatus marks phase 2 as active and exposes activity metadata", () => {
-  const sync = makeSync({
-    taskList: [1001],
-    progress: { 1001: 80 },
+function summarize(sync) {
+  return summarizeCyclicNoteStatus(sync, {
+    cyclicNoteConfig: CONFIG,
+    itemNameMap: { 1107: "集芳笺" },
+    nowMs: NOW_MS,
+    timeTrusted: true,
   });
+}
 
-  const status = summarizeCyclicNoteStatus(sync, {
-    cyclicNoteConfig: DEFAULT_CYCLIC_NOTE_CONFIG,
-    itemNameMap: DEFAULT_ITEM_NAME_MAP,
-  });
-
-  assert.equal(status.exists, true);
+test("active status exposes phase remaining and exactly three authoritative slots", () => {
+  const status = summarize(makeSync());
   assert.equal(status.active, true);
   assert.equal(status.phase, 2);
-  assert.equal(status.reason, "active");
-  assert.equal(status.batchId, 80001);
-  assert.equal(status.tmpId, CYCLIC_NOTE_ACTIVITY_TYPE);
-  assert.equal(status.scoreItemId, CYCLIC_NOTE_SCORE_ITEM_ID);
-  assert.equal(status.scoreItemName, "集芳笺");
-  assert.equal(status.score, 7);
-  assert.deepEqual(status.pendingReceiveActions.map((action) => action.taskId), [1001]);
-});
-
-test("summarizeCyclicNoteStatus supports nested d activity identity and batch fields", () => {
-  const sync = {
-    actTot: {
-      map: {
-        nested: {
-          d: {
-            batchId: 81002,
-            tmpId: CYCLIC_NOTE_ACTIVITY_TYPE,
-            tmpType: CYCLIC_NOTE_ACTIVITY_TYPE,
-            phase: 2,
-            score: 11,
-            ext: {
-              cyclicNote: {
-                taskList: [1001],
-                progress: { 1001: 80 },
-              },
-            },
-          },
-        },
-      },
-    },
-  };
-
-  const status = summarizeCyclicNoteStatus(sync, {
-    cyclicNoteConfig: DEFAULT_CYCLIC_NOTE_CONFIG,
-    itemNameMap: DEFAULT_ITEM_NAME_MAP,
-  });
-
-  assert.equal(status.exists, true);
-  assert.equal(status.active, true);
-  assert.equal(status.batchId, 81002);
-  assert.equal(status.tmpId, CYCLIC_NOTE_ACTIVITY_TYPE);
-  assert.equal(status.score, 11);
-  assert.deepEqual(getAutoReceiveCyclicNoteActions(status).map((action) => action.taskId), [1001]);
-});
-
-for (const phase of [0, 1, 3, 4, "unknown"]) {
-  test(`summarizeCyclicNoteStatus treats phase ${phase} as inactive`, () => {
-    const sync = makeSync({
-      phase,
-      taskList: [1001],
-      progress: { 1001: 80 },
-    });
-
-    const status = summarizeCyclicNoteStatus(sync, {
-      cyclicNoteConfig: DEFAULT_CYCLIC_NOTE_CONFIG,
-      itemNameMap: DEFAULT_ITEM_NAME_MAP,
-    });
-
-    assert.equal(status.active, false);
-    assert.equal(getAutoReceiveCyclicNoteActions(status).length, 0);
-  });
-}
-
-test("summarizeCyclicNoteStatus slices taskList to at most CYCLIC_NOTE_MAX_TASK_SLOTS", () => {
-  const sync = makeSync({
-    taskList: [1001, 1002, 1003, 1004, 1001],
-    progress: {
-      1001: 80,
-      1002: 40,
-      1003: 20,
-      1004: 60,
-    },
-  });
-
-  const status = summarizeCyclicNoteStatus(sync, {
-    cyclicNoteConfig: DEFAULT_CYCLIC_NOTE_CONFIG,
-    itemNameMap: DEFAULT_ITEM_NAME_MAP,
-  });
-
+  assert.equal(status.phaseRemainingMs, 60_000);
   assert.equal(status.taskSlots.length, CYCLIC_NOTE_MAX_TASK_SLOTS);
-  assert.deepEqual(status.taskSlots.map((slot) => slot.slotIndex), [1, 2, 3]);
+  assert.equal(status.executionSafe, true);
 });
 
-test("summarizeCyclicNoteStatus marks task canReceive when progress reaches value", () => {
-  const sync = makeSync({
-    taskList: [1001, 1002],
-    progress: { 1001: 80, 1002: 42 },
-  });
+test("cyclic-note score progress uses the last official activity reward-box target as its upper limit", () => {
+  const status = summarize(makeSync({
+    score: 35,
+    boxes: [[7001, 10], [7002, 40], [7003, 80]],
+  }));
 
-  const status = summarizeCyclicNoteStatus(sync, {
-    cyclicNoteConfig: DEFAULT_CYCLIC_NOTE_CONFIG,
-    itemNameMap: DEFAULT_ITEM_NAME_MAP,
-  });
-
-  const slot = status.taskSlots[0];
-  assert.equal(slot.status, "canReceive");
-  assert.equal(slot.statusText, "可领取");
-  assert.equal(slot.quality, 1);
-  assert.equal(slot.qualityText, "1星");
-  assert.equal(slot.current, 80);
-  assert.equal(slot.target, 80);
-  assert.equal(slot.progressText, "80/80");
+  assert.equal(status.score, 35);
+  assert.equal(status.scoreLimit, 80);
+  assert.equal(status.scoreLimitSourcePath, 'actTot.tmpMap["40020008"].boxes[2][1]');
 });
 
-test("summarizeCyclicNoteStatus marks task as received when recvMap has taskId", () => {
-  const sync = makeSync({
-    taskList: [1001],
-    progress: { 1001: 80 },
-    recvMap: { 1001: 1 },
-  });
+test("cyclic-note score upper limit stays unknown when the official activity template is absent", () => {
+  const status = summarize(makeSync({ boxes: null }));
 
-  const status = summarizeCyclicNoteStatus(sync, {
-    cyclicNoteConfig: DEFAULT_CYCLIC_NOTE_CONFIG,
-    itemNameMap: DEFAULT_ITEM_NAME_MAP,
-  });
-
-  assert.equal(status.taskSlots.length, 1);
-  assert.equal(status.taskSlots[0].status, "received");
-  assert.equal(status.taskSlots[0].statusText, "已领取");
-  assert.equal(getAutoReceiveCyclicNoteActions(status).length, 0);
+  assert.equal(status.score, 35);
+  assert.equal(status.scoreLimit, null);
+  assert.equal(status.scoreLimitSourcePath, null);
 });
 
-test("summarizeCyclicNoteStatus renders in-progress task status and quality text", () => {
-  const sync = makeSync({
-    taskList: [1002],
-    progress: { 1002: 3 },
+test("a fresh server-validated local time snapshot makes an authoritative active status executable", () => {
+  const authority = createTimeAuthority({ maxAgeMs: 10_000 });
+  authority.beginHeartbeat(NOW_MS - 45);
+  const timeSnapshot = authority.recordHeartbeat({
+    responseAtMs: NOW_MS,
+    serverMs: NOW_MS + 99.5 - (45 / 2),
+  });
+  const status = summarizeCyclicNoteStatus(makeSync({
+    progress: { 1001: 3, 1002: 65, 1003: 5 },
+  }), {
+    cyclicNoteConfig: CONFIG,
+    itemNameMap: { 1107: "集芳笺" },
+    nowMs: timeSnapshot.correctedNowMs,
+    timeTrusted: timeSnapshot.trusted,
+    clockSource: timeSnapshot.clockSource,
   });
 
-  const status = summarizeCyclicNoteStatus(sync, {
-    cyclicNoteConfig: DEFAULT_CYCLIC_NOTE_CONFIG,
-    itemNameMap: DEFAULT_ITEM_NAME_MAP,
-  });
-
-  assert.equal(status.taskSlots[0].status, "inProgress");
-  assert.equal(status.taskSlots[0].statusText, "进行中");
-  assert.equal(status.taskSlots[0].quality, 2);
-  assert.equal(status.taskSlots[0].qualityText, "2星");
+  assert.equal(timeSnapshot.trusted, true);
+  assert.equal(status.timeTrusted, true);
+  assert.equal(status.taskSlots.length, CYCLIC_NOTE_MAX_TASK_SLOTS);
+  assert.equal(status.executionSafe, true);
+  assert.equal(status.phaseRemainingMs, 60_000);
 });
 
-test("summarizeCyclicNoteStatus renders template desc with task value", () => {
-  const sync = makeSync({
-    taskList: [1001],
-    progress: { 1001: 4 },
-  });
-
-  const status = summarizeCyclicNoteStatus(sync, {
-    cyclicNoteConfig: DEFAULT_CYCLIC_NOTE_CONFIG,
-    itemNameMap: DEFAULT_ITEM_NAME_MAP,
-  });
-
-  assert.equal(status.taskSlots[0].desc, "去种植任意鲜花80次");
+test("missing progress keys are zero and completed slots produce normal receive actions", () => {
+  const status = summarize(makeSync({ progress: { 1002: 65 } }));
+  assert.deepEqual(status.taskSlots.map((slot) => slot.current), [0, 65, 0]);
+  assert.deepEqual(status.pendingReceiveActions.map((action) => action.taskId), [1002]);
+  assert.deepEqual(status.pendingReceiveActions[0].args, { batchId: 329, taskId: 1002 });
+  assert.equal(status.pendingReceiveActions[0].iface, CYCLIC_NOTE_IFACES.recvTaskRwd);
 });
 
-test("summarizeCyclicNoteStatus renders rewards from c_actCyclicNote and c_item names", () => {
-  const sync = makeSync({
-    taskList: [1002],
-    progress: { 1002: 40 },
-  });
+test("recvMap uses authoritative present and non-null entries, including zero", () => {
+  for (const recvMap of [{ 1001: 0 }, new Map([[1001, 0]])]) {
+    const status = summarize(makeSync({ progress: { 1001: 3, 1002: 0, 1003: 0 }, recvMap }));
+    assert.equal(status.taskSlots[0].status, "received");
+    assert.equal(status.taskSlots[0].received, true);
+    assert.deepEqual(status.pendingReceiveActions, []);
+  }
 
-  const status = summarizeCyclicNoteStatus(sync, {
-    cyclicNoteConfig: DEFAULT_CYCLIC_NOTE_CONFIG,
-    itemNameMap: DEFAULT_ITEM_NAME_MAP,
-  });
-
-  assert.deepEqual(status.taskSlots[0].rewards, [{ itemId: 1107, name: "集芳笺", count: 2 }]);
-  assert.equal(status.taskSlots[0].rewardText, "集芳笺x2");
+  for (const recvMap of [{ 1001: null }, { 1001: undefined }, new Map([[1001, null]]), new Map([[1001, undefined]])]) {
+    const status = summarize(makeSync({ progress: { 1001: 3, 1002: 0, 1003: 0 }, recvMap }));
+    assert.equal(status.taskSlots[0].received, false);
+    assert.deepEqual(status.pendingReceiveActions.map((action) => action.taskId), [1001]);
+  }
 });
 
-test("summarizeCyclicNoteStatus normalizes injected Map item names", () => {
-  const sync = makeSync({
-    taskList: [1002],
-    progress: { 1002: 40 },
-  });
-  const configWithMapNames = {
-    actCyclicNote: new Map(Object.entries(DEFAULT_CYCLIC_NOTE_CONFIG.actCyclicNote).map(([id, row]) => [Number(id), row])),
-    taskType: new Map(Object.entries(DEFAULT_CYCLIC_NOTE_CONFIG.taskType).map(([id, row]) => [Number(id), row])),
-    itemNames: new Map([[CYCLIC_NOTE_SCORE_ITEM_ID, "集芳笺"]]),
-  };
+test("missing authoritative map, record, progress, or recvMap closes automation and shows waiting data", () => {
+  for (const authority of ["missing-map", "missing-record", "missing-progress", "missing-recv-map"]) {
+    const status = summarize(makeSync({ authority }));
+    assert.equal(status.executionSafe, false, authority);
+    assert.equal(status.pendingReceiveActions.length, 0, authority);
+    assert.equal(status.reasonText, "等待官方数据", authority);
+  }
 
-  const status = summarizeCyclicNoteStatus(sync, {
-    cyclicNoteConfig: configWithMapNames,
-  });
-
-  assert.deepEqual(status.taskSlots[0].rewards, [{ itemId: 1107, name: "集芳笺", count: 2 }]);
-  assert.equal(status.taskSlots[0].rewardText, "集芳笺x2");
+  const legacyOnly = makeSync({ authority: "missing-map", progress: { 1001: 3 } });
+  legacyOnly.actTot.map[329].ext.cyclicNote.progress = { 1001: 3 };
+  legacyOnly.actTot.map[329].ext.cyclicNote.recvMap = {};
+  const status = summarize(legacyOnly);
+  assert.equal(status.taskSlots[0].current, null);
+  assert.deepEqual(status.pendingReceiveActions, []);
 });
 
-test("getAutoReceiveCyclicNoteActions returns only current 3 visible ready slots", () => {
-  const sync = makeSync({
-    taskList: [1001, 1002, 1003, 1004],
-    progress: { 1001: 80, 1002: 40, 1003: 20, 1004: 60 },
-  });
-
-  const status = summarizeCyclicNoteStatus(sync, {
-    cyclicNoteConfig: DEFAULT_CYCLIC_NOTE_CONFIG,
-    itemNameMap: DEFAULT_ITEM_NAME_MAP,
-  });
-  const actions = getAutoReceiveCyclicNoteActions(status);
-
-  assert.equal(actions.length, 3);
-  assert.deepEqual(actions.map((action) => action.taskId), [1001, 1002, 1003]);
+test("invalid raw progress types close automation instead of coercing them", () => {
+  const status = summarize(makeSync({ progress: { 1001: "3", 1002: 0, 1003: 0 } }));
+  assert.equal(status.taskSlots[0].current, null);
+  assert.equal(status.executionSafe, false);
+  assert.equal(status.snapshotError, "invalid-task-slot");
+  assert.deepEqual(status.pendingReceiveActions, []);
 });
 
-test("summarizeCyclicNoteStatus handles missing batchId as unknown/empty and blocks receive actions", () => {
-  const sync = {
-    actTot: {
-      map: {},
-    },
-  };
-
-  const status = summarizeCyclicNoteStatus(sync, {
-    cyclicNoteConfig: DEFAULT_CYCLIC_NOTE_CONFIG,
-    itemNameMap: DEFAULT_ITEM_NAME_MAP,
-  });
-
-  assert.equal(status.active, false);
-  assert.equal(getAutoReceiveCyclicNoteActions(status).length, 0);
-  assert.ok(status.reason === "unknown" || status.reasonText === "活动ID不可用");
-});
-
-test("summarizeCyclicNoteStatus handles missing task config / progress / taskList as no-receive", () => {
-  const missingTaskConfigStatus = summarizeCyclicNoteStatus(
-    makeSync({
-      taskList: [10099],
-      progress: { 10099: 80 },
-    }),
-    { cyclicNoteConfig: DEFAULT_CYCLIC_NOTE_CONFIG, itemNameMap: DEFAULT_ITEM_NAME_MAP },
-  );
-  assert.equal(missingTaskConfigStatus.taskSlots.length, 1);
-  assert.equal(missingTaskConfigStatus.taskSlots[0].status, "unknown");
-  assert.equal(missingTaskConfigStatus.taskSlots[0].statusText, "状态未知");
-  assert.equal(getAutoReceiveCyclicNoteActions(missingTaskConfigStatus).length, 0);
-
-  const missingProgressStatus = summarizeCyclicNoteStatus(
-    makeSync({
-      taskList: [1001],
-      includeProgress: false,
-    }),
-    { cyclicNoteConfig: DEFAULT_CYCLIC_NOTE_CONFIG, itemNameMap: DEFAULT_ITEM_NAME_MAP },
-  );
-  assert.equal(missingProgressStatus.taskSlots.length, 1);
-  assert.equal(missingProgressStatus.taskSlots[0].status, "inProgress");
-  assert.equal(getAutoReceiveCyclicNoteActions(missingProgressStatus).length, 0);
-
-  const missingTaskListStatus = summarizeCyclicNoteStatus(
-    makeSync({
-      includeTaskList: false,
-      progress: { 1001: 80 },
-    }),
-    { cyclicNoteConfig: DEFAULT_CYCLIC_NOTE_CONFIG, itemNameMap: DEFAULT_ITEM_NAME_MAP },
-  );
-  assert.equal(missingTaskListStatus.taskSlots.length, 0);
-  assert.equal(getAutoReceiveCyclicNoteActions(missingTaskListStatus).length, 0);
+test("non-three-slot authoritative task lists close automation", () => {
+  const status = summarize(makeSync({ taskList: [1001, 1002] }));
+  assert.equal(status.taskSlots.length, 2);
+  assert.equal(status.executionSafe, false);
+  assert.equal(status.snapshotError, "invalid-task-slot-count");
+  assert.deepEqual(status.pendingReceiveActions, []);
 });

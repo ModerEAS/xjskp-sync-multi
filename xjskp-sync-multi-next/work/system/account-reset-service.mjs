@@ -198,7 +198,7 @@ export function createAccountResetService(options = {}) {
 
   async function clearControlArtifacts(target) {
     for (const artifact of target.artifacts) {
-      if (!["runtime-settings", "active-task", "last-exit"].includes(artifact.kind)) continue;
+      if (!["runtime-settings", "active-task", "last-exit", "waterwheel-bucket"].includes(artifact.kind)) continue;
       await removePath(artifact.path);
     }
   }
@@ -248,7 +248,7 @@ export function createAccountResetService(options = {}) {
 
   async function verifyTarget(target, operation) {
     for (const artifact of target.artifacts) {
-      if (["runtime-settings", "active-task", "last-exit", "status", "logs"].includes(artifact.kind)) {
+      if (["runtime-settings", "active-task", "last-exit", "waterwheel-bucket", "status", "logs"].includes(artifact.kind)) {
         if (await pathExists(artifact.path)) {
           throw resetError("PROFILE_RESET_VERIFY_FAILED", `Artifact remains after reset: ${artifact.relativePath}`);
         }

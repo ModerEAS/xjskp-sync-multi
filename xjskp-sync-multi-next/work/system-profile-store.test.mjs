@@ -6,11 +6,52 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import {
+  DEFAULT_PROFILE_SETTINGS,
   PROFILE_SETTING_INPUT_KEYS,
   createProfileStore,
   mergeProfileSettings,
   normalizeProfileSettings,
 } from "./system/profile-store.mjs";
+
+test("cyclic-note parent defaults off while retaining the legacy highest-reward child", () => {
+  const normalized = normalizeProfileSettings({
+    autoCompleteCyclicNoteHighestRewardTask: true,
+  });
+  assert.equal(normalized.autoHandleCyclicNote, false);
+  assert.equal(normalized.autoCompleteCyclicNoteHighestRewardTask, true);
+  assert.equal(
+    mergeProfileSettings(normalized, { autoHandleCyclicNote: true }).autoHandleCyclicNote,
+    true,
+  );
+  assert.throws(
+    () => mergeProfileSettings({}, { autoHandleCyclicNote: "true" }),
+    (error) => error?.code === "INVALID_PROFILE_SETTINGS",
+  );
+});
+
+test("customer order reward release mask defaults to 4 and accepts only a 0..7 safe integer", () => {
+  assert.equal(DEFAULT_PROFILE_SETTINGS.customerOrderFlowerCurrencyRewardReleaseMask, 4);
+  assert.equal(
+    normalizeProfileSettings({}).customerOrderFlowerCurrencyRewardReleaseMask,
+    4,
+  );
+  for (const value of [0, 1, 4, 5, 7]) {
+    assert.equal(
+      mergeProfileSettings({}, {
+        customerOrderFlowerCurrencyRewardReleaseMask: value,
+      }).customerOrderFlowerCurrencyRewardReleaseMask,
+      value,
+    );
+  }
+  for (const value of [-1, 8, 1.5, "4", true, null]) {
+    assert.throws(
+      () => mergeProfileSettings({}, {
+        customerOrderFlowerCurrencyRewardReleaseMask: value,
+      }),
+      (error) => error?.code === "INVALID_PROFILE_SETTINGS",
+    );
+  }
+});
 
 test("profile settings normalize waterwheel bucket switches with compatible defaults", () => {
   assert.deepEqual(
@@ -510,6 +551,9 @@ test("profile store encrypts sensitive fields and lists profiles without secrets
           autoSubmitOrdinaryResidentOrdersForLevelUp: false,
           autoSubmitOrdinaryResidentOrders: false,
           autoSubmitCyclicStoryOrders: false,
+          autoHandleCyclicNote: false,
+          autoCompleteCyclicNoteHighestRewardTask: false,
+          customerOrderFlowerCurrencyRewardReleaseMask: 4,
           cyclicStoryOnlyHighestExperienceOrder: false,
           experienceGuardThresholdPercent: 0.5,
           flowerRackTargetArtId: null,
@@ -611,6 +655,9 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitOrdinaryResidentOrdersForLevelUp: false,
       autoSubmitOrdinaryResidentOrders: false,
       autoSubmitCyclicStoryOrders: false,
+      autoHandleCyclicNote: false,
+      autoCompleteCyclicNoteHighestRewardTask: false,
+      customerOrderFlowerCurrencyRewardReleaseMask: 4,
       cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
@@ -633,6 +680,9 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
       autoSubmitCyclicStoryOrders: false,
+      autoHandleCyclicNote: false,
+      autoCompleteCyclicNoteHighestRewardTask: false,
+      customerOrderFlowerCurrencyRewardReleaseMask: 4,
       cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
@@ -650,6 +700,9 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
       autoSubmitCyclicStoryOrders: false,
+      autoHandleCyclicNote: false,
+      autoCompleteCyclicNoteHighestRewardTask: false,
+      customerOrderFlowerCurrencyRewardReleaseMask: 4,
       cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
@@ -672,6 +725,9 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitOrdinaryResidentOrdersForLevelUp: false,
       autoSubmitOrdinaryResidentOrders: false,
       autoSubmitCyclicStoryOrders: false,
+      autoHandleCyclicNote: false,
+      autoCompleteCyclicNoteHighestRewardTask: false,
+      customerOrderFlowerCurrencyRewardReleaseMask: 4,
       cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,

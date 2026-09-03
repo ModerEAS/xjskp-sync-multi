@@ -33,7 +33,7 @@ export function describeCustomerOrderAction(action = {}, order = {}) {
   if (String(action.reason || "").includes("temporary-out-of-stock")) {
     return {
       outcome: "temporary-out-of-stock",
-      outcomeText: "暂时没货处理",
+      outcomeText: "暂时没货：按官方按钮拒绝顾客订单",
     };
   }
   if (
@@ -57,7 +57,7 @@ export function describeCustomerOrderAction(action = {}, order = {}) {
   if (steps.some((step) => step.type === "rejectCustomerOrder")) {
     return {
       outcome: "temporary-out-of-stock",
-      outcomeText: "暂时没货处理",
+      outcomeText: "暂时没货：按官方按钮拒绝顾客订单",
     };
   }
   if (steps.some((step) => step.type === "finishCustomerOrder") || order.canFinish) {
@@ -116,6 +116,11 @@ export function recordCustomerOrderCheck(history, { cycle = null, customerStep =
     doubleGoldRemainingText: customerStatus.doubleGoldGate?.remainingText ?? "-",
     dailyLimit: customerStatus.dailyLimit || null,
     flowerCurrencySelection: customerStatus.flowerCurrencySelection || null,
+    flowerCurrencyHistoricalMaxReward: customerStatus.flowerCurrencySelection?.historicalMaxReward ?? null,
+    flowerCurrencyThreshold: customerStatus.flowerCurrencySelection?.threshold ?? null,
+    flowerCurrencyHistoryStatus: customerStatus.flowerCurrencySelection?.historyRecordStatus ?? null,
+    flowerCurrencyHistorySourceStatus: customerStatus.flowerCurrencySelection?.historySourceStatus ?? null,
+    flowerCurrencyHistoryAccountId: customerStatus.flowerCurrencySelection?.historyAccountId ?? null,
     orders: (customerStatus.orders || []).map((order) => ({
       npcId: order.npcId ?? null,
       artId: order.artId ?? null,
@@ -130,6 +135,16 @@ export function recordCustomerOrderCheck(history, { cycle = null, customerStep =
       flowerCurrencyRewardReason: order.flowerCurrencyRewardReason ?? null,
       flowerCurrencyDecision: order.flowerCurrencyDecision ?? null,
       flowerCurrencyDecisionText: order.flowerCurrencyDecisionText ?? null,
+      flowerStockShortageConfirmed: order.flowerStockShortageConfirmed === true,
+      inactiveArtConfirmed: order.inactiveArtConfirmed === true,
+      customerOrderPriorityReject: order.customerOrderPriorityReject === true,
+      customerOrderPriorityRejectReason: order.customerOrderPriorityRejectReason ?? null,
+      customerOrderPriorityRejectReasonText: order.customerOrderPriorityRejectReasonText ?? null,
+      customerOrderRejectReasonText: order.flowerCurrencyDecision === "temporary-out-of-stock"
+        ? order.actionText ?? null
+        : null,
+      flowerCurrencyHistoricalMaxReward: customerStatus.flowerCurrencySelection?.historicalMaxReward ?? null,
+      flowerCurrencyThreshold: customerStatus.flowerCurrencySelection?.threshold ?? null,
       flowerRequirements: order.flowerRequirements || [],
     })),
   };
@@ -165,6 +180,34 @@ export function recordCustomerOrderSubmission(history, { cycle = null, action = 
     flowerCurrencyReward: order.flowerCurrencyReward ?? null,
     flowerCurrencyRewardKnown: order.flowerCurrencyRewardKnown === true,
     flowerCurrencyDecision: order.flowerCurrencyDecision ?? null,
+    flowerCurrencyDecisionText: order.flowerCurrencyDecisionText ?? null,
+    flowerCurrencyHistoricalMaxReward: order.flowerCurrencyHistoricalMaxReward ?? null,
+    actionText: order.actionText ?? null,
+    flowerStockShortageConfirmed: order.flowerStockShortageConfirmed === true,
+    inactiveArtConfirmed: order.inactiveArtConfirmed === true,
+    customerOrderPriorityReject: action.customerOrderPriorityReject === true
+      || order.customerOrderPriorityReject === true,
+    customerOrderPriorityRejectReason: action.customerOrderPriorityRejectReason
+      ?? order.customerOrderPriorityRejectReason
+      ?? null,
+    customerOrderActionType: action.customerOrderActionType ?? null,
+    customerOrderRejectReasonText: action.customerOrderRejectReasonText ?? null,
+    customerOrderFlowerCurrencyHistoryUpdate: action.customerOrderFlowerCurrencyHistoryUpdate ?? null,
+    customerOrderHistoricalMaxRewardAfter: action.customerOrderHistoricalMaxRewardAfter ?? null,
+    latencyMetricBasis: action.latencyMetricBasis ?? "request-start",
+    generationToFirstActionMs: action.generationToFirstActionMs ?? null,
+    makeToFinishDelayMs: action.makeToFinishDelayMs ?? null,
+    generationToFirstActionRequestStartMs: action.generationToFirstActionRequestStartMs
+      ?? action.generationToFirstActionMs
+      ?? null,
+    makeToFinishRequestStartDelayMs: action.makeToFinishRequestStartDelayMs
+      ?? action.makeToFinishDelayMs
+      ?? null,
+    requestStartedAtMs: action.requestStartedAtMs ?? null,
+    responseAtMs: action.responseAtMs ?? null,
+    requestSequence: action.requestSequence ?? null,
+    failureCategory: action.failureCategory ?? null,
+    experienceEstimateSource: action.experienceEstimateSource ?? null,
     flowerRequirements: order.flowerRequirements || [],
     steps: action.steps || [],
   };

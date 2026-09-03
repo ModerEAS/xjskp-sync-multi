@@ -60,6 +60,23 @@ test("versioned runtime publish writes 13 flat keys plus epoch/revision metadata
   assert.equal(normalizeProfileSettings(raw).pearlHireItemReserveCount, 100);
 });
 
+test("versioned runtime publish carries the customer order reward release mask as a scalar", async (t) => {
+  const { store } = await createFixture(t);
+  const expected = snapshot({
+    settings: {
+      ...DEFAULT_PROFILE_SETTINGS,
+      customerOrderFlowerCurrencyRewardReleaseMask: 5,
+    },
+  });
+  await store.publishVersionedForProtocol("p1", expected);
+  const raw = JSON.parse(await fs.readFile(store.settingsPath("p1"), "utf8"));
+  assert.equal(raw.customerOrderFlowerCurrencyRewardReleaseMask, 5);
+  assert.equal(
+    (await store.compareVersionedForProtocol("p1", expected)).classification,
+    "synced",
+  );
+});
+
 test("versioned runtime comparison distinguishes every synchronization class", async (t) => {
   const { runtimeDir, store } = await createFixture(t);
   const expected = snapshot();

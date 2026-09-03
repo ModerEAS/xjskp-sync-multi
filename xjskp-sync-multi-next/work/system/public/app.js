@@ -16,7 +16,7 @@ import {
   parseExperienceGuardThresholdPercentInput,
 } from "./experience-guard-view.js";
 import { createKeyedCollectionsRenderer } from "./keyed-collections-view.js";
-import { buildCyclicStoryView } from "./cyclic-story-view.js";
+import { buildCyclicStoryView, formatPhaseRemaining } from "./cyclic-story-view.js";
 import { createQueueDashboardRenderer } from "./queue-dashboard-view.js";
 import { buildSpecialOrderCategoryView } from "./special-order-view.js";
 import { createQueueCollectionsRenderer } from "./queue-collections-view.js";
@@ -41,10 +41,10 @@ const QUEUE_MODULE_GROUPS = {
     { label: "经验保护" },
     { label: "土地补种" },
     { label: "主线任务" },
+    { label: "顾客订单" },
   ],
   secondary: [
     { label: "宫廷订单" },
-    { label: "顾客订单" },
     { label: "公会土地" },
     { label: "花架金币" },
     { label: "珍珠采集" },
@@ -55,7 +55,7 @@ const QUEUE_MODULE_GROUPS = {
   ],
 };
 
-const QUEUE_TAB_KEYS = new Set(["common", "secondary", "activities", "team-orders"]);
+const QUEUE_TAB_KEYS = new Set(["common", "secondary", "activities", "cyclic-note", "team-orders"]);
 
 const MATERIAL_SHOP_REFRESH_MAX_COST_OPTIONS = [0, 1, 2, 4, 8, 12, 16];
 const GAME_VERSION_COPY = {
@@ -70,6 +70,15 @@ function getMaterialShopRefreshMaxSpend(maxCostYuanbao) {
   return [1, 2, 4, 8, 12, 16]
     .filter((cost) => cost <= maxCostYuanbao)
     .reduce((total, cost) => total + cost, 0);
+}
+
+function normalizeCustomerOrderRewardReleaseMask(value) {
+  return typeof value === "number"
+    && Number.isSafeInteger(value)
+    && value >= 0
+    && value <= 7
+    ? value
+    : 4;
 }
 
 const state = {
@@ -158,6 +167,9 @@ const PROFILE_SETTINGS_CONTROL_IDS = Object.freeze({
   autoSubmitOrdinaryResidentOrdersForLevelUp: "ordinaryAutoSubmitToggle",
   autoSubmitCyclicStoryOrders: "cyclicStoryAutoSubmitToggle",
   cyclicStoryOnlyHighestExperienceOrder: "cyclicStoryOnlyHighestExperienceToggle",
+  autoHandleCyclicNote: "cyclicNoteAutomationToggle",
+  autoCompleteCyclicNoteHighestRewardTask: "cyclicNoteNaturalCompletionToggle",
+  customerOrderFlowerCurrencyRewardReleaseMask: "customerOrderReward1Toggle",
   teamOrderTriggerProtectionEnabled: "teamOrderProtectionToggle",
   teamOrderPaidRenewProtectionEnabled: "teamOrderPaidRenewProtectionToggle",
   flowerRackTargetArtId: "flowerRackTargetSelect",
@@ -418,6 +430,29 @@ document.addEventListener("change", (event) => {
     guarded(() => updateProfileSettings({ autoSubmitOrdinaryResidentOrdersForLevelUp: event.target.checked }));
     return;
   }
+  const customerRewardMatch = /^customerOrderReward([123])Toggle$/.exec(event.target?.id || "");
+  if (customerRewardMatch) {
+    const profile = currentProfile();
+    if (!profile) {
+      showToast("请先选择账号。");
+      renderQueue({ forceControlIds: [event.target.id] });
+      return;
+    }
+    const effectiveSettings = profileSettingsClient.getEffectiveSettings(profile.id)
+      || profile.settings
+      || {};
+    const currentMask = normalizeCustomerOrderRewardReleaseMask(
+      effectiveSettings.customerOrderFlowerCurrencyRewardReleaseMask,
+    );
+    const reward = Number(customerRewardMatch[1]);
+    const bit = 1 << (reward - 1);
+    const nextMask = event.target.checked ? currentMask | bit : currentMask & ~bit;
+    guarded(() => updateProfileSettings(
+      { customerOrderFlowerCurrencyRewardReleaseMask: nextMask },
+      { successMessage: "顾客订单花坊币收益放行列表已更新，下一轮自动化循环生效。" },
+    ));
+    return;
+  }
   if (event.target?.id === "cyclicStoryAutoSubmitToggle") {
     guarded(() => updateProfileSettings(
       { autoSubmitCyclicStoryOrders: event.target.checked },
@@ -436,6 +471,28 @@ document.addEventListener("change", (event) => {
         successMessage: event.target.checked
           ? "莳花纪闻已切换为只做最高经验订单；任一当前订单冷却时整轮等待，最高经验单缺库存也不会降级。"
           : "莳花纪闻最高经验订单模式已关闭，恢复按当前订单顺序最多提交三单。",
+      },
+    ));
+    return;
+  }
+  if (event.target?.id === "cyclicNoteAutomationToggle") {
+    guarded(() => updateProfileSettings(
+      { autoHandleCyclicNote: event.target.checked },
+      {
+        successMessage: event.target.checked
+          ? "自动进行花笺集芳任务已开启；将按当前子策略推进或领取任务。"
+          : "自动进行花笺集芳任务已关闭；仅展示活动与任务进度。",
+      },
+    ));
+    return;
+  }
+  if (event.target?.id === "cyclicNoteNaturalCompletionToggle") {
+    guarded(() => updateProfileSettings(
+      { autoCompleteCyclicNoteHighestRewardTask: event.target.checked },
+      {
+        successMessage: event.target.checked
+          ? "花笺集芳已切换为只做最高集芳笺任务：仅真实行为推进，绝不使用元宝立即完成。"
+          : "花笺集芳已切换为处理全部可执行未完成任务；仍只使用真实行为推进。",
       },
     ));
     return;
@@ -940,10 +997,97 @@ async function rearmCurrentExperienceGuard() {
       showToast("重新布防已提交，等待实时等级确认。");
       return;
     }
+    if (guardControl?.pendingSettlementRecovery) {
+      state.experienceGuardControl = guardControl;
+      renderQueue();
+      showToast(
+        guardControl.pendingSettlementRecovery.recoveryMode === "legacy-unverified"
+          ? "历史未决锁人工解除已提交；不会自动重试收益。"
+          : "未决结算恢复已提交，等待新鲜土地权威核对；不会自动重试收获。",
+      );
+      return;
+    }
 
     const guardState = guardControl?.state || null;
     if (!Number.isInteger(guardState?.stateRevision)) {
       throw new Error("经验保护状态缺少有效 revision，请刷新后重试。");
+    }
+    const settlementUncertain = guardState?.invalid === true
+      && guardState?.invalidReason === "experience-guard-settlement-unresolved";
+    if (settlementUncertain) {
+      const pendingSettlement = guardControl?.pendingSettlement;
+      if (!pendingSettlement?.requestId) {
+        throw new Error("未决收益请求缺少可核对的账号状态，请刷新后重试。");
+      }
+      if (!isExperienceGuardSettlementRecoveryAvailable(pendingSettlement)) {
+        if (!isExperienceGuardLegacyRecoveryAvailable(pendingSettlement)) {
+          throw new Error("未决收益请求缺少可用的权威核对路径，保护锁保持不变。");
+        }
+        if (currentProfileRun()) {
+          throw new Error("当前账号仍在运行，请先停止账号后再人工解除历史保护锁。");
+        }
+        const legacyConfirmed = confirm(
+          `账号“${actionProfileLabel}”缺少未决请求的执行前快照，无法证明请求未发送。\n\n`
+          + `请求：${pendingSettlement.iface || "未知接口"}，土地：${pendingSettlement.actionArgs?.landId ?? "未知"}\n`
+          + "确认后仅人工解除当前保护锁，并记录远端可能已执行的风险；不会自动重试收获，也不会按时间或重启判定安全。\n"
+          + "请确认账号已停止，且你接受该历史请求无法核实的风险。",
+        );
+        if (!legacyConfirmed || state.selectedProfileId !== actionProfileId) return;
+
+        const legacyOperatorReason = "用户停止后遗留请求缺少执行前快照；人工接受远端可能已执行的不确定性，仅解除当前经验保护锁，不自动重试收益。";
+        const result = await api(`/api/profiles/${encodedProfileId}/experience-guard/resolve-legacy-settlement`, {
+          method: "POST",
+          body: {
+            confirm: true,
+            legacyUnverified: true,
+            expectedStateRevision: guardState.stateRevision,
+            pendingRequestId: pendingSettlement.requestId,
+            operatorReason: legacyOperatorReason,
+          },
+        });
+        if (state.selectedProfileId === actionProfileId) {
+          state.experienceGuardControl = {
+            ...guardControl,
+            state: result?.state || guardControl.state,
+            pendingSettlement: null,
+            pendingSettlementRecovery: null,
+          };
+          renderQueue();
+        }
+        const refreshOk = await refreshAfterAction({ refreshProfiles: true });
+        showToast(refreshOk
+          ? `账号“${actionProfileLabel}”历史保护锁已人工解除；不会自动重试收益。`
+          : `账号“${actionProfileLabel}”历史保护锁已人工解除，但状态刷新失败，请稍后刷新。`);
+        return result;
+      }
+      const confirmed = confirm(
+        `确认核对账号“${actionProfileLabel}”的未决收益请求吗？\n\n`
+        + `请求：${pendingSettlement.iface || "未知接口"}，土地：${pendingSettlement.actionArgs?.landId ?? "未知"}\n`
+        + "系统只会使用新鲜 gs.usrLand.refresh 权威状态；土地仍保持执行前完全相同的成熟快照时，才判定为未发送/未结算。"
+        + "不会自动重试收获，也不会仅按时间或重启解除保护。",
+      );
+      if (!confirmed || state.selectedProfileId !== actionProfileId) return;
+
+      const result = await api(`/api/profiles/${encodedProfileId}/experience-guard/recover-settlement`, {
+        method: "POST",
+        body: {
+          confirm: true,
+          expectedStateRevision: guardState.stateRevision,
+          pendingRequestId: pendingSettlement.requestId,
+        },
+      });
+      if (state.selectedProfileId === actionProfileId) {
+        state.experienceGuardControl = {
+          ...guardControl,
+          pendingSettlementRecovery: result?.request || { requestId: "pending" },
+        };
+        renderQueue();
+      }
+      const refreshOk = await refreshAfterAction({ refreshProfiles: true });
+      showToast(refreshOk
+        ? `账号“${actionProfileLabel}”未决结算恢复已提交，等待土地权威核对；不会自动重试收获。`
+        : `账号“${actionProfileLabel}”未决结算恢复已提交，但状态刷新失败，请稍后刷新。`);
+      return result;
     }
     if (!isExperienceGuardRearmRecoverable(guardState)) {
       throw new Error("当前经验保护状态不能通过重新布防恢复，请先查看异常原因。");
@@ -992,9 +1136,26 @@ async function rearmCurrentExperienceGuard() {
 function isExperienceGuardRearmRecoverable(guardState) {
   if (!guardState) return false;
   if (guardState.invalid === true) {
-    return guardState.invalidReason === "experience-guard-settlement-unresolved";
+    return false;
   }
   return guardState.breached === true;
+}
+
+function isExperienceGuardSettlementRecoveryAvailable(pendingSettlement) {
+  if (!pendingSettlement?.requestId) return false;
+  if (!["gs.usrLand.harvest", "gs.usrLand.harvestOneKey"].includes(String(pendingSettlement.iface || ""))) {
+    return false;
+  }
+  return Boolean(pendingSettlement.actionEvidence?.land?.snapshot);
+}
+
+function isExperienceGuardLegacyRecoveryAvailable(pendingSettlement) {
+  if (!pendingSettlement?.requestId) return false;
+  const iface = String(pendingSettlement.iface || "");
+  return ["gs.usrLand.harvest", "gs.usrLand.harvestOneKey"].includes(iface)
+    || iface.startsWith("gs.orderFlower.finish")
+    || iface === "gs.orderCustomer.finishOrder"
+    || iface === "gs.orderPalace.finishOrder";
 }
 
 async function refreshAfterFailedAction() {
@@ -1668,8 +1829,22 @@ function applyProfileSettingsControlStates() {
     ) || (
       key === "cyclicStoryOnlyHighestExperienceOrder"
       && profile?.settings?.autoSubmitCyclicStoryOrders === false
+    ) || (
+      key === "autoCompleteCyclicNoteHighestRewardTask"
+      && profile?.settings?.autoHandleCyclicNote === false
     );
-    control.disabled = !canMutate || dependencyBlocked;
+    const customerRewardBlocked = key === "customerOrderFlowerCurrencyRewardReleaseMask"
+      && [
+        "conflict",
+        "blocked-runtime-degraded",
+        "profile-committed-runtime-degraded",
+        "blocked-canonical-collision",
+        "blocked-settings-state-invalid",
+        "protocol-incompatible",
+        "profile-missing",
+        "unavailable",
+      ].includes(transactionView.status);
+    control.disabled = !canMutate || dependencyBlocked || customerRewardBlocked;
     control.setAttribute("aria-busy", transactionView.busy ? "true" : "false");
     control.dataset.settingsTransactionState = transactionView.status;
   }
@@ -1733,6 +1908,7 @@ function buildQueueDashboardView(activeTab, byArea) {
   const experienceRow = module("common", 4);
   const landRow = module("common", 5);
   const mainTaskRow = module("common", 6);
+  const customerRow = module("common", 7);
   const cyclicStoryRow = findQueueRow(byArea, QUEUE_MODULE_GROUPS.activities[0]);
   const experienceStop = getExperienceGuardStopInfo();
   const loginStop = experienceStop ? null : getLoginStopInfo();
@@ -1752,14 +1928,14 @@ function buildQueueDashboardView(activeTab, byArea) {
       experienceGuard: buildExperienceGuardQueueView(experienceRow),
       land: buildGenericQueueView(landRow),
       mainTask: buildMainTaskQueueView(mainTaskRow),
+      customer: buildCustomerOrderQueueView(customerRow),
     },
     secondary: {
       palace: buildGenericQueueView(module("secondary", 0)),
-      customer: buildGenericQueueView(module("secondary", 1)),
-      guild: buildGenericQueueView(module("secondary", 2)),
-      flowerRack: buildFlowerRackQueueView(module("secondary", 3)),
-      pearl: buildPearlQueueView(module("secondary", 4)),
-      materialShop: buildMaterialShopQueueView(module("secondary", 5)),
+      guild: buildGenericQueueView(module("secondary", 1)),
+      flowerRack: buildFlowerRackQueueView(module("secondary", 2)),
+      pearl: buildPearlQueueView(module("secondary", 3)),
+      materialShop: buildMaterialShopQueueView(module("secondary", 4)),
       cyclicNoteVisible: shouldShowCyclicNoteQueueCard(byArea),
     },
     cyclicStory: buildCyclicStoryView(cyclicStoryRow, state.gardenData?.cyclicStory, {
@@ -1779,6 +1955,74 @@ function buildGenericQueueView(row) {
     pending: valueOrDash(row?.pending ?? 0),
     status: row?.status || "-",
     rule: row?.rule || "",
+  };
+}
+
+function buildCustomerOrderQueueView(row) {
+  const profile = currentProfile();
+  const profileId = profile?.id || null;
+  const customerOrders = state.gardenData?.customerOrders || {};
+  const dailyLimit = customerOrders.dailyLimit || {};
+  const dailyCompleted = dailyLimit.dailyCountKnown === true
+    && dailyLimit.tdyCompletedCount != null
+    ? dailyLimit.tdyCompletedCount
+    : null;
+  const releaseKey = "customerOrderFlowerCurrencyRewardReleaseMask";
+  const settings = profileId
+    ? profileSettingsClient.getEffectiveSettings(profileId) || profile?.settings || {}
+    : {};
+  const releaseMask = normalizeCustomerOrderRewardReleaseMask(
+    settings[releaseKey],
+  );
+  const transactionView = getProfileSettingsControlState(profileId, releaseKey);
+  const blockedStatuses = new Set([
+    "conflict",
+    "blocked-runtime-degraded",
+    "profile-committed-runtime-degraded",
+    "blocked-canonical-collision",
+    "blocked-settings-state-invalid",
+    "protocol-incompatible",
+    "profile-missing",
+    "unavailable",
+  ]);
+  const settingsBlocked = blockedStatuses.has(transactionView.status);
+  const releaseSummary = !profile
+    ? "选择账号后可设置花坊币收益放行列表。"
+    : releaseMask === 0
+      ? "未放行任何收益，顾客订单自动处理已暂停。"
+      : `当前放行收益：${[1, 2, 3]
+        .filter((reward) => (releaseMask & (1 << (reward - 1))) !== 0)
+        .join("、")}`;
+  const settingsStatus = !profile
+    ? "暂无账号设置"
+    : transactionView.status === "conflict"
+      ? "设置冲突，请在顶部事务面板确认"
+      : transactionView.busy
+        ? "正在保存设置"
+        : settingsBlocked
+          ? "设置暂不可用"
+          : "按账号独立保存，下一轮生效";
+  const pending = customerOrders.pendingAutoSubmitActions?.length
+    || customerOrders.pendingCustomerOrderActions?.length
+    || row?.pending
+    || 0;
+  return {
+    ...buildGenericQueueView(row),
+    state: !profile || releaseMask === 0 ? "blocked" : normalizeQueueState(row),
+    hasData: Boolean(row) || Object.keys(customerOrders).length > 0,
+    pending: valueOrDash(pending),
+    dailyCompleted: valueOrDash(dailyCompleted),
+    dailyLimit: valueOrDash(dailyLimit.dailyLimit),
+    reward1: (releaseMask & 1) !== 0,
+    reward2: (releaseMask & 2) !== 0,
+    reward3: (releaseMask & 4) !== 0,
+    rewardControlsDisabled: !profile || !canMutateProfileSettings(profileId) || settingsBlocked,
+    rewardSettingsBusy: transactionView.busy,
+    rewardSettingsState: transactionView.status,
+    releaseSummary,
+    settingsStatus,
+    rule: row?.rule
+      || "收益按官方 item 1002 与 cPrice×order.num 计算；精确放行 1/2/3，历史最高仅作审计。",
   };
 }
 
@@ -1805,10 +2049,29 @@ function buildWaterwheelQueueView(row) {
       resources.waterDropNextRestoreText || summary.waterDropNextRestoreText,
     ),
     bucketCurrent: valueOrDash(
-      summary.waterwheelRemainingBucketCount ?? waterwheel.remainingBucketCount,
+      summary.waterwheelStoredBucketCount ?? waterwheel.storedBucketCount,
     ),
     bucketMax: valueOrDash(
+      summary.waterwheelStoredBucketMax ?? waterwheel.storedBucketMax,
+    ),
+    claimedToday: valueOrDash(
+      summary.waterwheelClaimedBucketCount ?? waterwheel.claimedBucketCount,
+    ),
+    dailyMax: valueOrDash(
       summary.waterwheelMaxBucketCount ?? waterwheel.maxBucketCount,
+    ),
+    dailyRemaining: valueOrDash(
+      summary.waterwheelRemainingDailyBucketCount
+        ?? summary.waterwheelRemainingBucketCount
+        ?? waterwheel.remainingDailyBucketCount
+        ?? waterwheel.remainingBucketCount,
+    ),
+    nextGeneration: valueOrDash(
+      summary.waterwheelNextBucketGenerationInSeconds != null
+        ? `${summary.waterwheelNextBucketGenerationInSeconds}秒`
+        : waterwheel.nextBucketGenerationInSeconds != null
+          ? `${waterwheel.nextBucketGenerationInSeconds}秒`
+          : null,
     ),
     nextBucket: valueOrDash(
       summary.waterwheelNextBucketNo ?? waterwheel.nextBucketNo,
@@ -1922,16 +2185,33 @@ function buildExperienceGuardQueueView(row) {
     "experienceGuardThresholdPercent",
   ).busy;
   const rearmPending = Boolean(guardControl?.pendingRearm)
+    || Boolean(guardControl?.pendingSettlementRecovery)
     || experienceGuardRearmFlights.has(profile?.id);
   const rearmRecoverable = isExperienceGuardRearmRecoverable(persistentState);
+  const settlementRecoveryPending = Boolean(guardControl?.pendingSettlementRecovery);
+  const settlementRecoveryAvailable = settlementUncertain
+    && isExperienceGuardSettlementRecoveryAvailable(guardControl?.pendingSettlement);
+  const legacySettlementRecoveryAvailable = settlementUncertain
+    && !settlementRecoveryAvailable
+    && isExperienceGuardLegacyRecoveryAvailable(guardControl?.pendingSettlement);
+  const settlementRecoveryLegacy = settlementRecoveryPending
+    && guardControl?.pendingSettlementRecovery?.recoveryMode === "legacy-unverified";
   const rearmLoadFailed = Boolean(state.experienceGuardControlLoadError && guardView.blocked);
   const rearmVisible = rearmPending || rearmRecoverable || rearmLoadFailed || settlementUncertain;
-  const rearmStatus = guardControl?.pendingRearm
+  const rearmStatus = settlementRecoveryPending
+    ? settlementRecoveryLegacy
+      ? "历史未决保护锁人工解除已提交；不会自动重试收益。"
+      : "未决结算恢复已提交，等待新鲜土地权威核对；不会自动重试收获。"
+    : guardControl?.pendingRearm
     ? "重新布防已提交，等待实时等级确认；停止账号将在下次启动时确认。"
     : state.experienceGuardControlLoadError
       ? `重新布防状态读取失败：${state.experienceGuardControlLoadError}`
       : settlementUncertain
-        ? "存在未确认的收益请求；这不是经验保护线命中，需等待权威核对。"
+        ? settlementRecoveryAvailable
+          ? "存在未确认的收益请求；请确认账号后核对新鲜土地权威状态，不会自动重试收获。"
+          : legacySettlementRecoveryAvailable
+            ? "存在缺少执行前快照的历史未决请求；停止账号后可人工解除并记录风险，不会自动重试收益。"
+            : "存在未确认的收益请求；当前未暴露可用的权威核对路径，保持保护锁。"
       : rearmRecoverable
         ? "停止或重启不会解除；请确认当前等级后重新布防。"
         : "";
@@ -1951,9 +2231,16 @@ function buildExperienceGuardQueueView(row) {
     remaining: formatWanNumber(guardView.remainingToProtectionExp),
     rule: row?.rule || "",
     rearmVisible,
-    rearmDisabled: !profile || rearmPending || settlementUncertain || !rearmRecoverable,
+    rearmDisabled: !profile
+      || rearmPending
+      || (settlementUncertain
+        ? !(settlementRecoveryAvailable || legacySettlementRecoveryAvailable)
+        : !rearmRecoverable),
     rearmPending,
     settlementUncertain,
+    settlementRecoveryPending,
+    settlementRecoveryLegacy,
+    legacySettlementRecoveryAvailable,
     rearmStatus,
   };
 }
@@ -2170,7 +2457,8 @@ function normalizeQueueState(row) {
 
 function shouldShowCyclicNoteQueueCard(byArea) {
   const cyclicNote = state.gardenData?.cyclicNote;
-  return cyclicNote?.active === true || byArea.has("花笺集芳");
+  const statusOk = state.status?.ok === true;
+  return statusOk || cyclicNote?.active === true || byArea.has("花笺集芳");
 }
 
 function getExperienceGuardStopInfo() {
@@ -2284,18 +2572,37 @@ function findQueueRow(byArea, module) {
 function buildCyclicNoteQueueView(row) {
   const cyclicNote = row?.cyclicNote || state.gardenData?.cyclicNote || {};
   const taskSlots = Array.isArray(cyclicNote.taskSlots) ? cyclicNote.taskSlots : [];
-  const visibleTasks = taskSlots.slice(0, 3);
+  const visibleTasks = Array.from({ length: 3 }, (_, index) => taskSlots[index] || ({
+    slotIndex: index + 1,
+    status: "empty",
+    statusText: "空槽/等待服务端快照",
+    desc: "暂无任务",
+    progressText: "-",
+    rewardText: "-",
+  }));
   const pendingCount = row?.pending ?? cyclicNote.pendingReceiveActions?.length ?? 0;
-  const phaseText = cyclicNote.phaseText || (cyclicNote.active ? "活动进行中" : "活动未开启");
+  const phaseText = cyclicNote.phaseText || cyclicNotePhaseText(cyclicNote.phase);
   const statusText = row?.status || cyclicNote.reasonText || phaseText;
+  const phaseRemaining = cyclicNote.timeTrusted === true
+    && Number(cyclicNote.phaseEndMs) > 0
+    && Number.isFinite(Number(cyclicNote.phaseRemainingMs))
+    ? formatPhaseRemaining(cyclicNote.phaseRemainingMs)
+    : "--:--";
   return {
     state: pendingCount > 0 ? "pending" : "idle",
     pending: valueOrDash(pendingCount),
     phase: phaseText,
+    phaseRemaining,
     taskCount: String(visibleTasks.length),
-    score: valueOrDash(cyclicNote.score),
+    score: formatPair(cyclicNote.score, cyclicNote.scoreLimit) || "-",
     status: statusText,
     rule: row?.rule || cyclicNote.autoReceiveRule || "",
+    autoHandleEnabled: currentProfile()?.settings?.autoHandleCyclicNote === true,
+    autoHandleDisabled: !currentProfile() || !canMutateProfileSettings(currentProfile()?.id),
+    autoCompleteEnabled: currentProfile()?.settings?.autoCompleteCyclicNoteHighestRewardTask === true,
+    autoCompleteDisabled: !currentProfile()
+      || !canMutateProfileSettings(currentProfile()?.id)
+      || currentProfile()?.settings?.autoHandleCyclicNote !== true,
     tasks: visibleTasks.map((task, index) => ({
       slotIndex: task?.slotIndex ?? index + 1,
       taskId: task?.taskId,
@@ -2307,6 +2614,15 @@ function buildCyclicNoteQueueView(row) {
       statusText: task?.statusText || task?.status || "-",
     })),
   };
+}
+
+function cyclicNotePhaseText(phase) {
+  if (Number(phase) === 0) return "未开放（阶段0）";
+  if (Number(phase) === 1) return "预告期（阶段1）";
+  if (Number(phase) === 2) return "进行期（阶段2）";
+  if (Number(phase) === 3) return "兑换期（阶段3）";
+  if (Number(phase) === 4) return "已结束（阶段4）";
+  return "阶段未知";
 }
 
 function buildOrdinaryResidentSlotsView(orders = [], nowMs = Date.now()) {

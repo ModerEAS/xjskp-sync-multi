@@ -31,20 +31,128 @@ test("flower rack is the first secondary card and occupies half of the desktop r
   const fixture = createFixture();
   createRenderer(fixture);
   const cards = findAllByAttribute(fixture.nodes.queueMatrix, "data-queue-card");
-  assert.deepEqual(cards.slice(7, 13).map((card) => card.getAttribute("data-queue-card")), [
+  assert.deepEqual(cards.slice(0, 8).map((card) => card.getAttribute("data-queue-card")), [
+    "waterwheel",
+    "free-water",
+    "ordinary-resident",
+    "satin-material",
+    "experience-guard",
+    "land-replant",
+    "main-task",
+    "customer-order",
+  ]);
+  assert.deepEqual(cards.slice(8, 13).map((card) => card.getAttribute("data-queue-card")), [
     "flower-rack",
     "palace-order",
-    "customer-order",
     "guild-land",
     "pearl",
     "material-shop",
   ]);
-  assert.equal(cards[7].classList.contains("queue-layout-secondary-1"), true);
+  assert.equal(cards[7].classList.contains("queue-layout-common-8"), true);
+  assert.equal(cards[8].classList.contains("queue-layout-secondary-1"), true);
 
   const styles = await readFile("work/system/public/styles.css", "utf8");
   assert.match(
     styles,
     /\.queue-matrix-secondary \.queue-layout-secondary-1\s*\{\s*grid-column:\s*span 6;/,
+  );
+});
+
+test("cyclic-note uses its dedicated tab, selected state, and collection host", () => {
+  const fixture = createFixture();
+  const renderer = createRenderer(fixture);
+  const view = queueView();
+  view.activeTab = "cyclic-note";
+  view.secondary.cyclicNoteVisible = true;
+
+  renderer.render(view);
+
+  assert.equal(fixture.nodes.queueTabCyclicNote.classList.contains("active"), true);
+  assert.equal(fixture.nodes.queueTabCyclicNote.getAttribute("aria-selected"), "true");
+  assert.equal(fixture.nodes.queueTabCommon.classList.contains("active"), false);
+  assert.equal(fixture.nodes.queueTabCommon.getAttribute("aria-selected"), "false");
+  assert.equal(fixture.nodes.queueMatrix.getAttribute("class"), "queue-matrix queue-matrix-cyclic-note");
+  assert.equal(findById(fixture.nodes.queueMatrix, "cyclicNoteHost").hidden, false);
+
+  renderer.render({ ...view, activeTab: "secondary" });
+
+  assert.equal(fixture.nodes.queueTabCyclicNote.getAttribute("aria-selected"), "false");
+  assert.equal(findById(fixture.nodes.queueMatrix, "cyclicNoteHost").hidden, true);
+});
+
+test("customer order card renders daily count and exact reward release controls", () => {
+  const fixture = createFixture();
+  const renderer = createRenderer(fixture);
+  const view = queueView();
+  view.common.customer = {
+    state: "pending",
+    hasData: true,
+    pending: "2",
+    dailyCompleted: "61",
+    dailyLimit: "350",
+    reward1Enabled: true,
+    reward2Enabled: false,
+    reward3Enabled: true,
+    rewardControlsDisabled: false,
+    rewardReleaseSummary: "放行收益 1、3；未选收益保持待处理或按官方按钮拒绝",
+    settingsStatus: "设置已同步",
+    status: "有 2 项待处理",
+    rule: "按收益精确放行；库存/花艺保护继续生效",
+  };
+
+  renderer.render(view);
+
+  assert.equal(
+    findByAttribute(fixture.document.body, "data-queue-field", "customer-order-daily-completed").textContent,
+    "61",
+  );
+  assert.equal(
+    findByAttribute(fixture.document.body, "data-queue-field", "customer-order-daily-limit").textContent,
+    "350",
+  );
+  assert.equal(findById(fixture.document.body, "customerOrderReward1Toggle").checked, true);
+  assert.equal(findById(fixture.document.body, "customerOrderReward2Toggle").checked, false);
+  assert.equal(findById(fixture.document.body, "customerOrderReward3Toggle").checked, true);
+  const customerCard = findByAttribute(fixture.document.body, "data-queue-card", "customer-order");
+  const dailyMetrics = customerCard.children.find((child) => child.classList.contains("customer-order-daily-metrics"));
+  assert.ok(dailyMetrics);
+  assert.equal(dailyMetrics.children.length, 1);
+  assert.equal(dailyMetrics.children[0].children[0].textContent, "今日完成");
+  assert.deepEqual(
+    Array.from(dailyMetrics.children[0].children[1].children).map((child) => child.textContent),
+    ["61", "/", "350"],
+  );
+  const releasePanel = customerCard.children.find((child) => child.classList.contains("customer-order-reward-switches"));
+  assert.ok(releasePanel);
+  assert.equal(releasePanel.children[0].textContent, "花坊币收益放行");
+  for (const reward of [1, 2, 3]) {
+    const id = `customerOrderReward${reward}Toggle`;
+    const label = findByAttribute(customerCard, "for", id);
+    assert.equal(label.parentNode, releasePanel);
+    assert.equal(label.classList.contains("queue-switch"), true);
+    assert.equal(label.children[0].id, id);
+    assert.equal(label.children[1].textContent, `收益 ${reward}`);
+  }
+  assert.equal(findById(fixture.document.body, "customerOrderReward1Toggle").disabled, false);
+  assert.equal(
+    findByAttribute(fixture.document.body, "data-queue-field", "customer-order-settings-status").textContent,
+    "设置已同步",
+  );
+
+  const unknown = structuredClone(view);
+  unknown.common.customer.dailyCompleted = "-";
+  unknown.common.customer.dailyLimit = "-";
+  unknown.common.customer.rewardControlsDisabled = true;
+  unknown.common.customer.settingsStatus = "设置冲突，已暂停修改";
+  renderer.render(unknown);
+  assert.equal(findById(fixture.document.body, "customerOrderReward1Toggle").disabled, true);
+  assert.equal(
+    findByAttribute(fixture.document.body, "data-queue-field", "customer-order-daily-completed").textContent,
+    "-",
+  );
+  assert.equal(
+    findByAttribute(fixture.document.body, "data-queue-field", "customer-order-daily-limit").textContent,
+    "-",
   );
 });
 
@@ -74,6 +182,33 @@ test("satin and material render independent status and missing detail leaves", (
   assert.equal(
     findByAttribute(fixture.document.body, "data-queue-field", "material-missing")?.textContent,
     "无",
+  );
+});
+
+test("satin material metrics use the stock row followed by silk and material rows", () => {
+  const fixture = createFixture();
+  const renderer = createRenderer(fixture);
+  renderer.render(queueView());
+
+  const card = findByAttribute(fixture.nodes.queueMatrix, "data-queue-card", "satin-material");
+  const metrics = card.children.find((child) => child.classList.contains("satin-material-metrics"));
+  assert.ok(metrics);
+  assert.deepEqual(
+    Array.from(metrics.children).map((metricRoot) => metricRoot.children[0].textContent),
+    ["丝绸", "建材", "丝绸完成", "丝绸状态", "丝绸缺货", "建材完成", "建材状态", "建材缺货"],
+  );
+  assert.deepEqual(
+    Array.from(metrics.children).map((metricRoot) => findAllByAttribute(metricRoot, "data-queue-field")[0]?.getAttribute("data-queue-field")),
+    [
+      "satin-value",
+      "material-value",
+      "satin-completed",
+      "satin-cooldown",
+      "satin-missing",
+      "material-completed",
+      "material-cooldown",
+      "material-missing",
+    ],
   );
 });
 
@@ -388,6 +523,10 @@ test("independent queue values patch only their own dynamic leaf", () => {
     [["common", "waterwheel", "nextDrop"], "waterwheel-next-drop", "1分08秒"],
     [["common", "waterwheel", "bucketCurrent"], "waterwheel-bucket-current", "31"],
     [["common", "waterwheel", "bucketMax"], "waterwheel-bucket-max", "61"],
+    [["common", "waterwheel", "claimedToday"], "waterwheel-claimed-today", "11"],
+    [["common", "waterwheel", "dailyMax"], "waterwheel-daily-max", "61"],
+    [["common", "waterwheel", "dailyRemaining"], "waterwheel-daily-remaining", "50"],
+    [["common", "waterwheel", "nextGeneration"], "waterwheel-next-generation", "29秒"],
     [["common", "waterwheel", "nextBucket"], "waterwheel-next-bucket", "32"],
     [["common", "freeWater", "status"], "free-water-status", "等待同步"],
     [["common", "freeWater", "rule"], "free-water-rule", "新的服务端规则"],
@@ -418,7 +557,7 @@ test("independent queue values patch only their own dynamic leaf", () => {
     [["common", "mainTask", "receiveState"], "main-task-receive-state", "可领取"],
     [["common", "mainTask", "rule"], "main-task-rule", "新的主线规则"],
     [["secondary", "palace", "status"], "palace-order-status", "等待订单"],
-    [["secondary", "customer", "status"], "customer-order-status", "等待顾客"],
+    [["common", "customer", "status"], "customer-order-status", "等待顾客"],
     [["secondary", "guild", "status"], "guild-land-status", "等待土地"],
     [["secondary", "flowerRack", "description"], "flower-rack-description", "新配方说明"],
     [["secondary", "flowerRack", "selectedLabel"], "flower-rack-selected-label", "藤韵花篮"],
@@ -824,6 +963,9 @@ const CONTROL_IDS = [
   "teamOrderGuardMultiplierInput",
   "cyclicStoryAutoSubmitToggle",
   "cyclicStoryOnlyHighestExperienceToggle",
+  "customerOrderReward1Toggle",
+  "customerOrderReward2Toggle",
+  "customerOrderReward3Toggle",
 ];
 
 function createRenderer(fixture, options = {}) {
@@ -858,7 +1000,11 @@ function queueView() {
         waterDrop: "32/65",
         nextDrop: "1分09秒",
         bucketCurrent: "30",
-        bucketMax: "60",
+        bucketMax: "8",
+        claimedToday: "2",
+        dailyMax: "60",
+        dailyRemaining: "58",
+        nextGeneration: "30秒",
         nextBucket: "31",
         nextBucketVideo: false,
       }),
@@ -917,10 +1063,24 @@ function queueView() {
         receiveState: "进行中/未达标",
         rule: "主线服务端规则",
       },
+      customer: {
+        state: "idle",
+        hasData: true,
+        pending: "0",
+        dailyCompleted: "-",
+        dailyLimit: "-",
+        reward1Enabled: false,
+        reward2Enabled: false,
+        reward3Enabled: true,
+        rewardControlsDisabled: false,
+        rewardReleaseSummary: "放行收益 3",
+        settingsStatus: "设置已同步",
+        status: "暂无可执行动作",
+        rule: "按收益精确放行；库存/花艺保护继续生效",
+      },
     },
     secondary: {
       palace: generic(),
-      customer: generic(),
       guild: generic(),
       flowerRack: {
         state: "idle",
@@ -1002,6 +1162,7 @@ function createFixture() {
     "queueTabCommon",
     "queueTabSecondary",
     "queueTabActivities",
+    "queueTabCyclicNote",
     "queueTabTeamOrders",
     "queueCycleValue",
     "queueStepValue",
@@ -1020,6 +1181,7 @@ function createFixture() {
     ["queueTabCommon", "common"],
     ["queueTabSecondary", "secondary"],
     ["queueTabActivities", "activities"],
+    ["queueTabCyclicNote", "cyclic-note"],
     ["queueTabTeamOrders", "team-orders"],
   ]) nodes[id].setAttribute("data-queue-tab", tab);
   writes.length = 0;

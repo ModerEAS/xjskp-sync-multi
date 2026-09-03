@@ -20,6 +20,7 @@ function projectGardenStatus(garden) {
     waterwheel: garden.waterwheel || null,
     flowerRack: garden.flowerRack || null,
     specialOrders: garden.specialOrders || null,
+    customerOrders: garden.customerOrders || null,
     ordinaryResidentOrders: garden.ordinaryResidentOrders || null,
     cyclicStory: garden.cyclicStory || null,
     cyclicNote: garden.cyclicNote || null,

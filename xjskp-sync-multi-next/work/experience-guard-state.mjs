@@ -4,6 +4,10 @@ import path from "node:path";
 
 const EXPERIENCE_GUARD_STATE_VERSION = 1;
 const EXPERIENCE_GUARD_REARM_VERSION = 1;
+const EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_VERSION = 1;
+const SETTLEMENT_RECOVERY_MODE_FINGERPRINT = "fingerprint";
+const SETTLEMENT_RECOVERY_MODE_LEGACY_UNVERIFIED = "legacy-unverified";
+const MAX_SETTLEMENT_OPERATOR_REASON_LENGTH = 500;
 
 function finiteNumber(value, fallback = null) {
   const number = Number(value);
@@ -34,6 +38,25 @@ function normalizeProfileId(profileId) {
     throw new TypeError("Invalid experience guard profile id");
   }
   return value;
+}
+
+function normalizeSettlementRecoveryMode(value) {
+  const mode = value == null || value === ""
+    ? SETTLEMENT_RECOVERY_MODE_FINGERPRINT
+    : String(value).trim();
+  return [
+    SETTLEMENT_RECOVERY_MODE_FINGERPRINT,
+    SETTLEMENT_RECOVERY_MODE_LEGACY_UNVERIFIED,
+  ].includes(mode)
+    ? mode
+    : null;
+}
+
+function normalizeSettlementOperatorReason(value) {
+  if (typeof value !== "string") return null;
+  const reason = value.trim();
+  if (!reason || reason.length > MAX_SETTLEMENT_OPERATOR_REASON_LENGTH) return null;
+  return reason;
 }
 
 function atomicWriteJson(fileSystem, filePath, value, nowFn) {
@@ -83,6 +106,21 @@ export function resolveExperienceGuardRearmPath({
   );
 }
 
+export function resolveExperienceGuardSettlementRecoveryPath({
+  recoveryPath,
+  statePath,
+  settingsPath,
+  profileId,
+} = {}) {
+  if (recoveryPath) return path.resolve(String(recoveryPath));
+  const resolvedStatePath = resolveExperienceGuardStatePath({ statePath, settingsPath, profileId });
+  if (!resolvedStatePath) return null;
+  return path.join(
+    path.dirname(resolvedStatePath),
+    `${normalizeProfileId(profileId)}.settlement-recovery.json`,
+  );
+}
+
 function validateState(value, profileId) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   if (value.version !== EXPERIENCE_GUARD_STATE_VERSION) return false;
@@ -117,6 +155,30 @@ function validateRearmRequest(value, profileId) {
     && Number.isInteger(value.expectedRearmCount)
     && value.expectedRearmCount >= 0
     && value.confirmed === true,
+  );
+}
+
+function validateSettlementRecoveryRequest(value, profileId) {
+  const recoveryMode = normalizeSettlementRecoveryMode(value?.recoveryMode);
+  const operatorReason = normalizeSettlementOperatorReason(value?.operatorReason);
+  return Boolean(
+    value
+    && typeof value === "object"
+    && !Array.isArray(value)
+    && value.version === EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_VERSION
+    && String(value.profileId) === profileId
+    && typeof value.requestId === "string"
+    && value.requestId.length > 0
+    && typeof value.pendingRequestId === "string"
+    && value.pendingRequestId.length > 0
+    && Number.isInteger(value.expectedStateRevision)
+    && value.expectedStateRevision >= 1
+    && value.confirmed === true
+    && recoveryMode != null
+    && (
+      recoveryMode !== SETTLEMENT_RECOVERY_MODE_LEGACY_UNVERIFIED
+      || operatorReason != null
+    ),
   );
 }
 
@@ -169,6 +231,12 @@ export function createExperienceGuardRearmRequest({
     statePath: resolvedStatePath,
     profileId,
   });
+  const settlementPendingPath = `${resolvedStatePath}.settlement-pending.json`;
+  if (fileSystem.existsSync(settlementPendingPath)) {
+    const error = new Error("An unresolved protected settlement requires its dedicated recovery flow");
+    error.code = "EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_REQUIRED";
+    throw error;
+  }
   let state;
   try {
     state = JSON.parse(fileSystem.readFileSync(resolvedStatePath, "utf8"));
@@ -209,6 +277,113 @@ export function createExperienceGuardRearmRequest({
   return clone(request);
 }
 
+export function createExperienceGuardSettlementRecoveryRequest({
+  profileId: rawProfileId,
+  statePath,
+  recoveryPath,
+  pendingRequestId,
+  expectedStateRevision,
+  confirmed = false,
+  legacyUnverified = false,
+  operatorReason = null,
+  requestId = crypto.randomUUID(),
+  nowFn = Date.now,
+  fileSystem = fs,
+} = {}) {
+  const profileId = normalizeProfileId(rawProfileId);
+  if (confirmed !== true) {
+    const error = new Error("Explicit protected settlement recovery confirmation is required");
+    error.code = "EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_CONFIRMATION_REQUIRED";
+    throw error;
+  }
+  const recoveryMode = legacyUnverified === true
+    ? SETTLEMENT_RECOVERY_MODE_LEGACY_UNVERIFIED
+    : SETTLEMENT_RECOVERY_MODE_FINGERPRINT;
+  const normalizedOperatorReason = normalizeSettlementOperatorReason(operatorReason);
+  if (recoveryMode === SETTLEMENT_RECOVERY_MODE_LEGACY_UNVERIFIED && !normalizedOperatorReason) {
+    const error = new Error("Legacy settlement recovery requires an explicit operator reason");
+    error.code = "EXPERIENCE_GUARD_SETTLEMENT_LEGACY_OPERATOR_REASON_REQUIRED";
+    throw error;
+  }
+  const resolvedStatePath = path.resolve(String(statePath));
+  const resolvedRecoveryPath = resolveExperienceGuardSettlementRecoveryPath({
+    recoveryPath,
+    statePath: resolvedStatePath,
+    profileId,
+  });
+  const settlementPendingPath = `${resolvedStatePath}.settlement-pending.json`;
+  let state;
+  try {
+    state = JSON.parse(fileSystem.readFileSync(resolvedStatePath, "utf8"));
+  } catch (error) {
+    const out = new Error("Experience guard must have a valid state before settlement recovery");
+    out.code = "EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_STATE_REQUIRED";
+    out.cause = error;
+    throw out;
+  }
+  if (
+    !validateState(state, profileId)
+    || (
+      state.invalid === true
+      && state.invalidReason !== "experience-guard-settlement-unresolved"
+    )
+  ) {
+    const error = new Error("Experience guard state is not recoverable as a protected settlement");
+    error.code = "EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_STATE_INVALID";
+    throw error;
+  }
+  let pending;
+  try {
+    pending = JSON.parse(fileSystem.readFileSync(settlementPendingPath, "utf8"));
+  } catch (error) {
+    const out = new Error("A matching unresolved protected settlement is required");
+    out.code = "EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_PENDING_REQUIRED";
+    out.cause = error;
+    throw out;
+  }
+  const normalizedPendingRequestId = String(pendingRequestId || "").trim();
+  if (
+    !pending
+    || typeof pending !== "object"
+    || Array.isArray(pending)
+    || String(pending.profileId) !== profileId
+    || typeof pending.requestId !== "string"
+    || pending.requestId !== normalizedPendingRequestId
+  ) {
+    const error = new Error("Settlement recovery must name the current account settlement");
+    error.code = "EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_PENDING_MISMATCH";
+    throw error;
+  }
+  const expectedRevision = Number(expectedStateRevision);
+  if (!Number.isInteger(expectedRevision) || expectedRevision !== state.stateRevision) {
+    const error = new Error("Experience guard state revision changed; refresh before settlement recovery");
+    error.code = "EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_REVISION_CONFLICT";
+    error.currentStateRevision = state.stateRevision;
+    throw error;
+  }
+  if (fileSystem.existsSync(resolvedRecoveryPath)) {
+    const error = new Error("A settlement recovery request is already pending");
+    error.code = "EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_ALREADY_PENDING";
+    throw error;
+  }
+  const requestedAt = timestamp(nowFn);
+  const request = {
+    version: EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_VERSION,
+    profileId,
+    requestId: String(requestId),
+    pendingRequestId: normalizedPendingRequestId,
+    expectedStateRevision: expectedRevision,
+    confirmed: true,
+    recoveryMode,
+    operatorReason: recoveryMode === SETTLEMENT_RECOVERY_MODE_LEGACY_UNVERIFIED
+      ? normalizedOperatorReason
+      : null,
+    requestedAt,
+  };
+  atomicWriteJson(fileSystem, resolvedRecoveryPath, request, nowFn);
+  return clone(request);
+}
+
 export function createPersistentExperienceLevelGuard({
   profileId: rawProfileId = "default",
   statePath = null,
@@ -227,6 +402,12 @@ export function createPersistentExperienceLevelGuard({
     : null;
   const settlementPendingPath = resolvedStatePath
     ? `${resolvedStatePath}.settlement-pending.json`
+    : null;
+  const settlementRecoveryPath = resolvedStatePath
+    ? resolveExperienceGuardSettlementRecoveryPath({
+        statePath: resolvedStatePath,
+        profileId,
+      })
     : null;
   let state = null;
   let lastDiskText = null;
@@ -256,6 +437,7 @@ export function createPersistentExperienceLevelGuard({
         ...parsed,
         status: parsed.status || "in-flight",
         actionArgs: parsed.actionArgs ?? null,
+        actionEvidence: parsed.actionEvidence ?? null,
       };
     } catch (error) {
       if (error?.code === "ENOENT") return null;
@@ -263,6 +445,22 @@ export function createPersistentExperienceLevelGuard({
         invalid: true,
         profileId,
         reason: `experience-guard-settlement-pending-read-failed:${error?.code || error?.message || "unknown"}`,
+      };
+    }
+  };
+
+  const readPendingSettlementRecovery = () => {
+    if (!settlementRecoveryPath) return null;
+    try {
+      const parsed = JSON.parse(fileSystem.readFileSync(settlementRecoveryPath, "utf8"));
+      return validateSettlementRecoveryRequest(parsed, profileId)
+        ? parsed
+        : { invalid: true, reason: "experience-guard-settlement-recovery-invalid" };
+    } catch (error) {
+      if (error?.code === "ENOENT") return null;
+      return {
+        invalid: true,
+        reason: `experience-guard-settlement-recovery-read-failed:${error?.code || error?.message || "unknown"}`,
       };
     }
   };
@@ -452,6 +650,7 @@ export function createPersistentExperienceLevelGuard({
             rearmCount: 0,
           };
     const pending = readPendingRearm();
+    const settlementPending = readPendingSettlement();
     if (previous.invalid) {
       const recoverableInvalidState = String(previous.invalidReason || "").startsWith(
         "experience-guard-settlement-",
@@ -470,8 +669,13 @@ export function createPersistentExperienceLevelGuard({
           : Number(previous.serverIdx) !== normalizedServerIdx
             ? "experience-guard-server-identity-mismatch"
             : null;
+      if (settlementPending && recoveryIdentityReason) {
+        state = invalidState(profileId, recoveryIdentityReason, nowFn, previous);
+        return clone(state);
+      }
       const alreadyCommittedRecovery = Boolean(
         recoverableInvalidState
+        && !settlementPending
         && pending
         && !pending.invalid
         && pending.requestId === eligibleRearmRequestId
@@ -503,6 +707,7 @@ export function createPersistentExperienceLevelGuard({
       }
       if (
         recoverableInvalidState
+        && !settlementPending
         && pending
         && !pending.invalid
         && pending.requestId === eligibleRearmRequestId
@@ -708,7 +913,12 @@ export function createPersistentExperienceLevelGuard({
     };
   };
 
-  const beginProtectedAction = ({ requestId, iface = null, actionArgs = null } = {}) => {
+  const beginProtectedAction = ({
+    requestId,
+    iface = null,
+    actionArgs = null,
+    actionEvidence = null,
+  } = {}) => {
     const normalizedRequestId = String(requestId || "").trim();
     if (!normalizedRequestId) {
       throw new TypeError("Protected action requestId is required");
@@ -740,6 +950,7 @@ export function createPersistentExperienceLevelGuard({
         requestId: normalizedRequestId,
         iface: iface == null ? null : String(iface),
         actionArgs: actionArgs == null ? null : clone(actionArgs),
+        actionEvidence: actionEvidence == null ? null : clone(actionEvidence),
         status: "in-flight",
         stateRevision: state?.stateRevision ?? null,
         startedAt: timestamp(nowFn),
@@ -793,6 +1004,70 @@ export function createPersistentExperienceLevelGuard({
       out.experienceGuardState = clone(state);
       throw out;
     }
+  };
+
+  const cancelProtectedActionBeforeSend = ({
+    requestId,
+    reason = "user-stopped-before-send",
+    message = "用户停止",
+  } = {}) => {
+    if (!settlementPendingPath) return null;
+    const normalizedRequestId = String(requestId || "").trim();
+    const pending = readPendingSettlement();
+    if (
+      !pending
+      || pending.invalid
+      || pending.requestId !== normalizedRequestId
+      || pending.status !== "in-flight"
+    ) {
+      const error = new Error("Only an in-flight protected action can be cancelled before send");
+      error.code = "EXPERIENCE_GUARD_SETTLEMENT_CANCEL_BEFORE_SEND_MISMATCH";
+      throw error;
+    }
+    readDisk();
+    const cancelledAt = timestamp(nowFn);
+    const next = {
+      ...(state || {}),
+      version: EXPERIENCE_GUARD_STATE_VERSION,
+      profileId,
+      stateRevision: Math.max(1, Number(state?.stateRevision) || 1) + 1,
+      invalid: false,
+      invalidReason: null,
+      settlementResolution: {
+        requestId: normalizedRequestId,
+        outcome: "cancelled-before-send",
+        source: "operator-stop-before-send",
+        reason: String(reason || "user-stopped-before-send"),
+        message: String(message || "用户停止"),
+        resolvedAt: cancelledAt,
+      },
+      updatedAt: cancelledAt,
+    };
+    writeFailure = null;
+    writeState(next);
+    if (state?.invalid) {
+      const error = new Error("Cannot persist protected action pre-send cancellation");
+      error.code = "EXPERIENCE_GUARD_SETTLEMENT_CANCEL_WRITE_FAILED";
+      error.experienceGuardState = clone(state);
+      throw error;
+    }
+    try {
+      fileSystem.rmSync(settlementPendingPath, { force: true });
+      ownedSettlementRequestId = null;
+    } catch (error) {
+      state = invalidState(
+        profileId,
+        `experience-guard-settlement-intent-clear-failed:${error?.code || error?.message || "unknown"}`,
+        nowFn,
+        state,
+      );
+      const out = new Error("Cannot clear protected action after pre-send cancellation");
+      out.code = "EXPERIENCE_GUARD_SETTLEMENT_CANCEL_CLEAR_FAILED";
+      out.cause = error;
+      out.experienceGuardState = clone(state);
+      throw out;
+    }
+    return clone(state);
   };
 
   const markProtectedActionUncertain = ({
@@ -886,6 +1161,7 @@ export function createPersistentExperienceLevelGuard({
     outcome,
     source = "explicit-authority",
     reason = null,
+    recoveryRequestId = null,
   } = {}) => {
     if (!settlementPendingPath) return null;
     if (!(["confirmed", "rejected"].includes(String(outcome)))) {
@@ -900,6 +1176,27 @@ export function createPersistentExperienceLevelGuard({
       error.code = "EXPERIENCE_GUARD_SETTLEMENT_RESOLUTION_MISMATCH";
       throw error;
     }
+    const normalizedOutcome = String(outcome);
+    let recovery = null;
+    if (normalizedOutcome === "rejected") {
+      recovery = readPendingSettlementRecovery();
+      if (
+        !recovery
+        || recovery.invalid
+        || recovery.requestId !== String(recoveryRequestId || "").trim()
+        || recovery.pendingRequestId !== normalizedRequestId
+      ) {
+        const error = new Error("A confirmed settlement recovery request is required to reject an unresolved action");
+        error.code = "EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_REQUIRED";
+        throw error;
+      }
+    }
+    const recoveryMode = normalizedOutcome === "rejected"
+      ? normalizeSettlementRecoveryMode(recovery?.recoveryMode)
+      : null;
+    const operatorReason = recoveryMode === SETTLEMENT_RECOVERY_MODE_LEGACY_UNVERIFIED
+      ? normalizeSettlementOperatorReason(recovery?.operatorReason)
+      : null;
     readDisk();
     const resolvedAt = timestamp(nowFn);
     const next = {
@@ -911,9 +1208,11 @@ export function createPersistentExperienceLevelGuard({
       invalidReason: null,
       settlementResolution: {
         requestId: normalizedRequestId,
-        outcome: String(outcome),
+        outcome: normalizedOutcome,
         source: String(source || "explicit-authority"),
         reason: reason == null ? null : String(reason),
+        recoveryMode,
+        operatorReason,
         resolvedAt,
       },
       updatedAt: resolvedAt,
@@ -926,10 +1225,22 @@ export function createPersistentExperienceLevelGuard({
       error.experienceGuardState = clone(state);
       throw error;
     }
+    let settlementPendingCleared = false;
     try {
       fileSystem.rmSync(settlementPendingPath, { force: true });
+      settlementPendingCleared = true;
+      if (settlementRecoveryPath) {
+        fileSystem.rmSync(settlementRecoveryPath, { force: true });
+      }
       ownedSettlementRequestId = null;
     } catch (error) {
+      if (settlementPendingCleared && !fileSystem.existsSync(settlementPendingPath)) {
+        try {
+          writePendingSettlement(pending);
+        } catch {
+          // Keep the invalid state below as the fail-closed fallback if restoration also fails.
+        }
+      }
       state = invalidState(
         profileId,
         `experience-guard-settlement-intent-clear-failed:${error?.code || error?.message || "unknown"}`,
@@ -951,13 +1262,18 @@ export function createPersistentExperienceLevelGuard({
     statePath: resolvedStatePath,
     rearmPath: resolvedRearmPath,
     settlementPendingPath,
+    settlementRecoveryPath,
     observeAuthoritative,
     getDecision,
     beginProtectedAction,
     completeProtectedAction,
+    cancelProtectedActionBeforeSend,
     markProtectedActionUncertain,
     getPendingSettlement() {
       return clone(readPendingSettlement());
+    },
+    getPendingSettlementRecovery() {
+      return clone(readPendingSettlementRecovery());
     },
     recordProtectedActionCheck,
     resolveProtectedAction,

@@ -12,7 +12,9 @@ import { createProfileStore } from "./system/profile-store.mjs";
 import { createProfileOperationCoordinator } from "./system/profile-operation-coordinator.mjs";
 import { writeActiveTask } from "./system/runtime-lock.mjs";
 import { createSystemServer } from "./system/server.mjs";
-import { createPersistentExperienceLevelGuard } from "./experience-guard-state.mjs";
+import {
+  createPersistentExperienceLevelGuard,
+} from "./experience-guard-state.mjs";
 
 test("fixed runtime settings tmp fails when controlled writes overlap", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-fixed-runtime-settings-"));
@@ -562,6 +564,9 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
         autoSubmitOrdinaryResidentOrdersForLevelUp: false,
         autoSubmitCyclicStoryOrders: false,
         cyclicStoryOnlyHighestExperienceOrder: false,
+        autoHandleCyclicNote: false,
+        autoCompleteCyclicNoteHighestRewardTask: false,
+        customerOrderFlowerCurrencyRewardReleaseMask: 4,
         experienceGuardThresholdPercent: 0.5,
         flowerRackTargetArtId: null,
         materialShopMidnightRefreshEnabled: false,
@@ -577,6 +582,8 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
         autoReceiveWaterwheelBuckets: false,
         skipWaterwheelVideoBuckets: true,
         autoSubmitOrdinaryResidentOrdersForLevelUp: true,
+        autoHandleCyclicNote: true,
+        autoCompleteCyclicNoteHighestRewardTask: true,
         experienceGuardThresholdPercent: 0.37,
         flowerRackTargetArtId: null,
         materialShopMidnightRefreshEnabled: true,
@@ -593,6 +600,9 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
         autoSubmitOrdinaryResidentOrdersForLevelUp: true,
         autoSubmitCyclicStoryOrders: false,
         cyclicStoryOnlyHighestExperienceOrder: false,
+        autoHandleCyclicNote: true,
+        autoCompleteCyclicNoteHighestRewardTask: true,
+        customerOrderFlowerCurrencyRewardReleaseMask: 4,
         experienceGuardThresholdPercent: 0.37,
         flowerRackTargetArtId: null,
         materialShopMidnightRefreshEnabled: true,
@@ -605,6 +615,8 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
       });
       assert.equal(savedSettings.settings.teamOrderTriggerProtectionEnabled, false);
       assert.equal(savedSettings.settings.experienceGuardThresholdPercent, 0.37);
+      assert.equal(savedSettings.settings.autoHandleCyclicNote, true);
+      assert.equal(savedSettings.settings.autoCompleteCyclicNoteHighestRewardTask, true);
       const runtimeWaterwheelSettings = JSON.parse(await fsPromises.readFile(
         path.join(dir, "runtime", "settings", "2088.json"),
         "utf8",
@@ -1894,6 +1906,189 @@ test("experience guard API requires explicit revisioned rearm and waits for work
   }
 });
 
+test("experience guard API exposes a settlement residue and requires its account-bound recovery route", async () => {
+  const fixture = await createGuardedServerFixture({ localRequestToken: "test-local-token" });
+  try {
+    const statePath = path.join(
+      fixture.runtimeDir,
+      "system",
+      "experience-guards",
+      "main.json",
+    );
+    const guard = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+    guard.observeAuthoritative({ level: 20, currentExp: 1, requiredExp: 100_000, enabled: true });
+    guard.beginProtectedAction({
+      requestId: "server-pending-harvest",
+      iface: "gs.usrLand.harvest",
+      actionArgs: { landId: 1028 },
+      actionEvidence: {
+        land: {
+          landId: 1028,
+          snapshot: {
+            landId: 1028,
+            flowerId: 23001,
+            state: 3,
+            harvestCnt: 1,
+            nextTime: "2026-06-16T00:00:00.000Z",
+          },
+        },
+      },
+    });
+    guard.markProtectedActionUncertain({ requestId: "server-pending-harvest", message: "用户停止" });
+
+    const beforeRsp = await fetch(`${fixture.base}/api/profiles/main/experience-guard`);
+    assert.equal(beforeRsp.status, 200);
+    const before = await beforeRsp.json();
+    assert.equal(before.pendingSettlement.requestId, "server-pending-harvest");
+    assert.equal(before.pendingSettlementRecovery, null);
+
+    const generic = await postJsonResponse(
+      `${fixture.base}/api/profiles/main/experience-guard`,
+      { expectedStateRevision: before.state.stateRevision, confirm: true },
+      "test-local-token",
+    );
+    assert.equal(generic.status, 409);
+    assert.equal(generic.json.error, "EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_REQUIRED");
+
+    const unconfirmed = await postJsonResponse(
+      `${fixture.base}/api/profiles/main/experience-guard/recover-settlement`,
+      {
+        expectedStateRevision: before.state.stateRevision,
+        pendingRequestId: "server-pending-harvest",
+        confirm: false,
+      },
+      "test-local-token",
+    );
+    assert.equal(unconfirmed.status, 400);
+    assert.equal(
+      unconfirmed.json.error,
+      "EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_CONFIRMATION_REQUIRED",
+    );
+
+    const accepted = await postJsonResponse(
+      `${fixture.base}/api/profiles/main/experience-guard/recover-settlement`,
+      {
+        expectedStateRevision: before.state.stateRevision,
+        pendingRequestId: "server-pending-harvest",
+        confirm: true,
+      },
+      "test-local-token",
+    );
+    assert.equal(accepted.status, 202);
+    assert.equal(accepted.json.recoveryState, "pending-authoritative-settlement-confirmation");
+    assert.equal(accepted.json.request.pendingRequestId, "server-pending-harvest");
+    assert.equal(guard.getDecision({ enabled: true }).blocked, true);
+
+    const afterRsp = await fetch(`${fixture.base}/api/profiles/main/experience-guard`);
+    const after = await afterRsp.json();
+    assert.equal(after.pendingSettlementRecovery.requestId, accepted.json.request.requestId);
+    assert.equal(after.pendingSettlement.requestId, "server-pending-harvest");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("experience guard API resolves a no-fingerprint residue only through stopped-account legacy confirmation", async () => {
+  const fixture = await createGuardedServerFixture({ localRequestToken: "test-local-token" });
+  try {
+    const statePath = path.join(
+      fixture.runtimeDir,
+      "system",
+      "experience-guards",
+      "main.json",
+    );
+    const guard = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+    guard.observeAuthoritative({ level: 20, currentExp: 1, requiredExp: 100_000, enabled: true });
+    guard.beginProtectedAction({
+      requestId: "legacy-server-pending",
+      iface: "gs.usrLand.harvest",
+      actionArgs: { landId: 1028 },
+    });
+    guard.markProtectedActionUncertain({ requestId: "legacy-server-pending", message: "用户停止" });
+    const beforeRsp = await fetch(`${fixture.base}/api/profiles/main/experience-guard`);
+    const before = await beforeRsp.json();
+
+    const missingReason = await postJsonResponse(
+      `${fixture.base}/api/profiles/main/experience-guard/resolve-legacy-settlement`,
+      {
+        confirm: true,
+        legacyUnverified: true,
+        expectedStateRevision: before.state.stateRevision,
+        pendingRequestId: "legacy-server-pending",
+      },
+      "test-local-token",
+    );
+    assert.equal(missingReason.status, 400);
+    assert.equal(
+      missingReason.json.error,
+      "EXPERIENCE_GUARD_SETTLEMENT_LEGACY_OPERATOR_REASON_REQUIRED",
+    );
+
+    const accepted = await postJsonResponse(
+      `${fixture.base}/api/profiles/main/experience-guard/resolve-legacy-settlement`,
+      {
+        confirm: true,
+        legacyUnverified: true,
+        expectedStateRevision: before.state.stateRevision,
+        pendingRequestId: "legacy-server-pending",
+        operatorReason: "历史请求缺少执行前快照，人工接受远端可能已执行的风险",
+      },
+      "test-local-token",
+    );
+    assert.equal(accepted.status, 200);
+    assert.equal(accepted.json.resolutionState, "resolved-operator-confirmed-legacy-recovery");
+    assert.equal(accepted.json.request.recoveryMode, "legacy-unverified");
+    assert.equal(accepted.json.state.invalid, false);
+    assert.equal(accepted.json.state.settlementResolution.recoveryMode, "legacy-unverified");
+    assert.equal(guard.getPendingSettlement(), null);
+    assert.equal(guard.getDecision({ enabled: true }).blocked, false);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("experience guard API refuses legacy resolution while the account is active", async () => {
+  const fixture = await createGuardedServerFixture({
+    localRequestToken: "test-local-token",
+    activeByProfile: { main: { profileId: "main", pid: 321 } },
+  });
+  try {
+    const statePath = path.join(
+      fixture.runtimeDir,
+      "system",
+      "experience-guards",
+      "main.json",
+    );
+    const guard = createPersistentExperienceLevelGuard({ profileId: "main", statePath });
+    guard.observeAuthoritative({ level: 20, currentExp: 1, requiredExp: 100_000, enabled: true });
+    guard.beginProtectedAction({
+      requestId: "active-legacy-server-pending",
+      iface: "gs.usrLand.harvest",
+      actionArgs: { landId: 1028 },
+    });
+    guard.markProtectedActionUncertain({ requestId: "active-legacy-server-pending" });
+    const before = await (await fetch(`${fixture.base}/api/profiles/main/experience-guard`)).json();
+
+    const response = await postJsonResponse(
+      `${fixture.base}/api/profiles/main/experience-guard/resolve-legacy-settlement`,
+      {
+        confirm: true,
+        legacyUnverified: true,
+        expectedStateRevision: before.state.stateRevision,
+        pendingRequestId: "active-legacy-server-pending",
+        operatorReason: "人工接受历史请求无法核实的远端执行风险",
+      },
+      "test-local-token",
+    );
+    assert.equal(response.status, 409);
+    assert.equal(response.json.error, "EXPERIENCE_GUARD_SETTLEMENT_LEGACY_ACCOUNT_RUNNING");
+    assert.equal(guard.getPendingSettlement().requestId, "active-legacy-server-pending");
+    assert.equal(guard.getPendingSettlementRecovery(), null);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("game version POST rejects an invalid profile id before invoking the service", async () => {
   const checkedProfiles = [];
   const fixture = await createGuardedServerFixture({
@@ -1936,7 +2131,12 @@ async function createGuardedServerFixture(options = {}) {
     },
   };
   const runner = {
-    runtime: async () => ({ activeTasks: [], activeByProfile: {}, runningCount: 0, legacyProcesses: [] }),
+    runtime: async () => ({
+      activeTasks: [],
+      activeByProfile: options.activeByProfile || {},
+      runningCount: Object.keys(options.activeByProfile || {}).length,
+      legacyProcesses: [],
+    }),
     startLoop: async () => ({ profileId: "main" }),
     runOnce: async () => ({ exitCode: 0 }),
     stop: async (profileId = null) => {

@@ -1,4 +1,8 @@
+import { getTimeAuthoritySnapshot } from "./time-authority.mjs";
 import { getFlowerLevelInfo, loadFlowerLevelConfig } from "./flower-level-config.mjs";
+import {
+  mergeNobleSessionFields,
+} from "./experience-settlement.mjs";
 
 import { formatWanNumber } from "./status-format.mjs";
 
@@ -11,6 +15,31 @@ function pick(obj, keys) {
 function toNumber(value, fallback = 0) {
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
+}
+
+function resolveNowMs(timeInput, fallbackNowMs = Date.now()) {
+  if (typeof timeInput === "number") {
+    return Number.isFinite(timeInput) ? timeInput : fallbackNowMs;
+  }
+
+  if (timeInput && typeof timeInput === "object") {
+    const timeAuthority = timeInput.timeAuthority && typeof timeInput.timeAuthority === "object"
+      ? timeInput.timeAuthority
+      : timeInput;
+    const localNowMs = Number.isFinite(timeInput.nowMs) ? timeInput.nowMs : fallbackNowMs;
+    const snapshot = getTimeAuthoritySnapshot(timeAuthority, { nowMs: localNowMs });
+    if (snapshot.trusted && Number.isFinite(snapshot.correctedNowMs)) {
+      return snapshot.correctedNowMs;
+    }
+    if (!Object.hasOwn(timeAuthority || {}, "lastAcceptedSample")
+      && timeAuthority.trusted === true
+      && Number.isFinite(timeAuthority.correctedNowMs)) {
+      return timeAuthority.correctedNowMs;
+    }
+    if (Number.isFinite(timeInput.nowMs)) return timeInput.nowMs;
+  }
+
+  return fallbackNowMs;
 }
 
 function toTimeMs(value) {
@@ -190,13 +219,13 @@ function applyDeltaUserItem(data, bag, baseBag, itemId, delta, updateBag = null,
   }
 }
 
-export function summarizeLand(sync) {
+export function summarizeLand(sync, nowMs = Date.now()) {
   const landMap = sync?.usrLandTot?.usrLand?.landMap || {};
-  const now = Date.now();
+  const resolvedNowMs = resolveNowMs(nowMs);
   const rows = Object.entries(landMap)
     .map(([landId, land]) => {
       const nextMs = land?.nextTime ? Date.parse(land.nextTime) : 0;
-      const mature = land?.state === 3 || (land?.state === 2 && nextMs && nextMs <= now);
+      const mature = land?.state === 3 || (land?.state === 2 && nextMs && nextMs <= resolvedNowMs);
       const empty = !land || Object.keys(land).length === 0 || land.state == null || land.state === 0;
       return {
         landId: Number(landId),
@@ -272,6 +301,7 @@ function positiveNumber(value, fallback = 0) {
 }
 
 export function getWaterDropStatus(sync, nowMs = Date.now()) {
+  const resolvedNowMs = resolveNowMs(nowMs);
   const itemId = ITEM_IDS.WATER_DROP;
   const usrData = getUsrData(sync);
   const ext = getItemExt(sync, itemId);
@@ -299,8 +329,8 @@ export function getWaterDropStatus(sync, nowMs = Date.now()) {
 
   let restoreTicks = 0;
   let restoredCount = 0;
-  if (ext && restoreStartMs > 0 && restoreIntervalMs > 0 && nowMs > restoreStartMs) {
-    restoreTicks = Math.floor((nowMs - restoreStartMs) / restoreIntervalMs);
+  if (ext && restoreStartMs > 0 && restoreIntervalMs > 0 && resolvedNowMs > restoreStartMs) {
+    restoreTicks = Math.floor((resolvedNowMs - restoreStartMs) / restoreIntervalMs);
     const restoreCapacity = displayLimit > 0 ? Math.max(0, displayLimit - baseCount) : Infinity;
     restoredCount = Math.min(restoreTicks * restoreAmount, restoreCapacity);
   }
@@ -311,9 +341,9 @@ export function getWaterDropStatus(sync, nowMs = Date.now()) {
   let nextRestoreInSeconds = null;
   let nextRestoreAtMs = null;
   if (ext && count < displayLimit && restoreStartMs > 0 && restoreIntervalMs > 0) {
-    const elapsedMs = Math.max(0, nowMs - restoreStartMs);
+    const elapsedMs = Math.max(0, resolvedNowMs - restoreStartMs);
     nextRestoreAtMs = restoreStartMs + (Math.floor(elapsedMs / restoreIntervalMs) + 1) * restoreIntervalMs;
-    nextRestoreInSeconds = Math.max(0, Math.ceil((nextRestoreAtMs - nowMs) / 1000));
+    nextRestoreInSeconds = Math.max(0, Math.ceil((nextRestoreAtMs - resolvedNowMs) / 1000));
   }
 
   return {
@@ -342,7 +372,8 @@ export function getWaterDropCount(sync, nowMs = Date.now()) {
 }
 
 export function setWaterDropCount(sync, count, nowMs = Date.now()) {
-  const current = getWaterDropStatus(sync, nowMs);
+  const resolvedNowMs = resolveNowMs(nowMs);
+  const current = getWaterDropStatus(sync, resolvedNowMs);
   const target = Math.max(0, Math.floor(toNumber(count, current.count)));
   const out = { ...sync };
   const usrTot = { ...(out.$usrTot || {}) };
@@ -355,7 +386,7 @@ export function setWaterDropCount(sync, count, nowMs = Date.now()) {
   const itemExtMap = { ...(data.itemExtMap || usrTot.itemExtMap || {}) };
   const ext = itemExtMap[ITEM_IDS.WATER_DROP] || itemExtMap[String(ITEM_IDS.WATER_DROP)];
   if (ext) {
-    itemExtMap[ITEM_IDS.WATER_DROP] = { ...ext, lems: nowMs };
+    itemExtMap[ITEM_IDS.WATER_DROP] = { ...ext, lems: resolvedNowMs };
     data.itemExtMap = itemExtMap;
   }
 
@@ -365,16 +396,18 @@ export function setWaterDropCount(sync, count, nowMs = Date.now()) {
 }
 
 export function clampWaterDropCount(sync, maxCount, nowMs = Date.now()) {
-  const current = getWaterDropStatus(sync, nowMs);
+  const resolvedNowMs = resolveNowMs(nowMs);
+  const current = getWaterDropStatus(sync, resolvedNowMs);
   const target = Math.max(0, Math.floor(toNumber(maxCount, current.count)));
   if (current.count <= target) return sync;
-  return setWaterDropCount(sync, target, nowMs);
+  return setWaterDropCount(sync, target, resolvedNowMs);
 }
 
 export function getDoubleGoldStatus(sync, nowMs = Date.now()) {
+  const resolvedNowMs = resolveNowMs(nowMs);
   const videoDouble = sync?.videoDouble || {};
   const eTimeMs = toTimeMs(videoDouble.eTime);
-  const remainingMs = eTimeMs ? Math.max(0, eTimeMs - nowMs) : 0;
+  const remainingMs = eTimeMs ? Math.max(0, eTimeMs - resolvedNowMs) : 0;
   return {
     sourcePath: "videoDouble.eTime",
     exists: Boolean(sync?.videoDouble),
@@ -506,32 +539,26 @@ function mergeSpecialOrder(baseOrder, updateOrder) {
 
 function mergeOrderFlowerTot(baseOrderTot = {}, updateOrderTot = {}) {
   const out = { ...baseOrderTot, ...updateOrderTot };
-  const baseOrderFlower = baseOrderTot.orderFlower || {};
-  const updateOrderFlower = updateOrderTot.orderFlower || {};
+  if (!Object.hasOwn(updateOrderTot, "orderFlower")) return out;
 
-  if (baseOrderTot.orderFlower || updateOrderTot.orderFlower) {
-    out.orderFlower = {
-      ...baseOrderFlower,
-      ...updateOrderFlower,
-    };
-
-    if (baseOrderFlower.orderMap || updateOrderFlower.orderMap) {
-      // orderMap 只包含"当前有订单"的槽位（空槽位不在 map 里），不是 6 槽位的完整快照。
-      // 因此必须浅合并：保留本地有但服务端本轮未返回的订单（避免误删真实订单）。
-      // 本地臆造的 __refillPending 补位标记由服务端覆盖清除（服务端在该 boxId 下发新订单时）
-      // 或由超时逻辑清除（cdTime 过后未补位），不在此删除。
-      out.orderFlower.orderMap = {
-        ...(baseOrderFlower.orderMap || {}),
-        ...(updateOrderFlower.orderMap || {}),
-      };
+  // Official 412.0.10 OrderFlowerCtrl only calls setData when orderFlower is
+  // truthy. Its setData updates the fields that are actually present, so an
+  // explicit orderSatin/orderDecorate/orderMap (including null or {}) replaces
+  // that field, while absent fields retain the controller's prior value.
+  const updateOrderFlower = updateOrderTot.orderFlower;
+  if (!updateOrderFlower || typeof updateOrderFlower !== "object") {
+    if (Object.hasOwn(baseOrderTot, "orderFlower")) {
+      out.orderFlower = baseOrderTot.orderFlower;
+    } else {
+      delete out.orderFlower;
     }
-
-    for (const key of ["orderSatin", "orderDecorate"]) {
-      if (Object.hasOwn(updateOrderFlower, key) || Object.hasOwn(baseOrderFlower, key)) {
-        out.orderFlower[key] = mergeSpecialOrder(baseOrderFlower[key], updateOrderFlower[key]);
-      }
-    }
+    return out;
   }
+
+  out.orderFlower = {
+    ...(baseOrderTot.orderFlower || {}),
+    ...updateOrderFlower,
+  };
 
   return out;
 }
@@ -773,6 +800,23 @@ function mergeActInfo(baseAct = {}, updateAct = {}) {
   return out;
 }
 
+function mergeActTaskRcdMap(baseMap = {}, updateMap = {}) {
+  const out = { ...(baseMap || {}) };
+  for (const [key, updateRecord] of Object.entries(updateMap || {})) {
+    if (!updateRecord || typeof updateRecord !== "object") {
+      // No verified task-record deletion marker exists. Keep an existing record
+      // rather than treating a falsy sparse update as a deletion.
+      if (!hasOwn(out, key)) out[key] = updateRecord;
+      continue;
+    }
+    const baseRecord = out[key] && typeof out[key] === "object" ? out[key] : {};
+    // setData updates only fields present in the response. progress/recvMap are
+    // record fields, so an explicit field replaces that map as a whole.
+    out[key] = { ...baseRecord, ...updateRecord };
+  }
+  return out;
+}
+
 function mergeActTot(baseActTot = {}, updateActTot = {}) {
   const out = { ...baseActTot, ...updateActTot };
   if (baseActTot.map || updateActTot.map) {
@@ -780,6 +824,12 @@ function mergeActTot(baseActTot = {}, updateActTot = {}) {
     for (const [batchId, act] of Object.entries(updateActTot.map || {})) {
       out.map[batchId] = mergeActInfo(out.map[batchId] || {}, act);
     }
+  }
+  if (baseActTot.taskRcdMap || updateActTot.taskRcdMap) {
+    out.taskRcdMap = mergeActTaskRcdMap(
+      baseActTot.taskRcdMap || {},
+      updateActTot.taskRcdMap || {},
+    );
   }
   return out;
 }
@@ -1317,7 +1367,7 @@ function applyResolvedExperience(syncValue, evidence) {
 
 export function mergeExperienceSync(base, update) {
   if (!update) return base;
-  const out = { ...(base || {}) };
+  const out = mergeNobleSessionFields(base, update, { ...(base || {}) });
   if (hasOwn(update, "c_lvl")) out.c_lvl = update.c_lvl;
   return applyResolvedExperience(
     out,
@@ -1327,7 +1377,7 @@ export function mergeExperienceSync(base, update) {
 
 export function mergeGameSync(base, update) {
   if (!update) return base;
-  let out = { ...base, ...update };
+  let out = mergeNobleSessionFields(base, update, { ...base, ...update });
   const experienceEvidence = parseExperienceSettlementEvidence(base, update);
 
   if (base?.$usrTot || update?.$usrTot || update?.itemAddChg || update?.oi) {
@@ -1533,8 +1583,9 @@ export function getCultivatedFlowerInventory(sync, flowerLevelConfig = loadFlowe
     .sort((a, b) => a.count - b.count || a.flowerId - b.flowerId);
 }
 
-export function getState(syncValue) {
-  const land = summarizeLand(syncValue);
+export function getState(syncValue, nowMs = Date.now()) {
+  const resolvedNowMs = resolveNowMs(nowMs);
+  const land = summarizeLand(syncValue, resolvedNowMs);
   const candidates = summarizePlantCandidates(syncValue);
   const recommendation = {
     harvestLandIds: land.mature.map((item) => item.landId),

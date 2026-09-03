@@ -415,12 +415,48 @@ test("external recovery lifecycle schedules, resets, and terminally blocks with 
   const terminal = await harness.coordination.handleRecoveryEvent({
     phase: "terminal",
     profileId: "main",
-    cause: { reason: "session-expired", category: "account" },
+    cause: { reason: "session-expired", category: "login-state" },
     coordinationToken: reset.coordinationToken,
   });
   assert.equal(terminal.status, "blocked");
   assert.equal(harness.desired.get("main").desiredState, "stopped");
   assert.equal(harness.desired.get("main").lastReason, "session-expired");
+});
+
+test("a stale session-expiry token cannot schedule or block a newer desired intent", async () => {
+  const harness = createHarness();
+  await harness.desiredRunStore.writeForProtocol("main", {
+    desiredState: "running",
+    restartAttempt: 0,
+    recoveryStatus: "running",
+    settingsEpoch: EPOCH_A,
+  });
+  const staleToken = coordinationToken(harness.desired.get("main"));
+  await harness.desiredRunStore.writeForProtocol("main", {
+    desiredState: "running",
+    restartAttempt: 0,
+    recoveryStatus: "running",
+    settingsEpoch: EPOCH_A,
+  });
+
+  const scheduled = await harness.coordination.handleRecoveryEvent({
+    phase: "schedule",
+    profileId: "main",
+    cause: { reason: "session-expired", category: "login-state" },
+    coordinationToken: staleToken,
+  });
+  const terminal = await harness.coordination.handleRecoveryEvent({
+    phase: "terminal",
+    profileId: "main",
+    cause: { reason: "session-expired", category: "login-state" },
+    coordinationToken: staleToken,
+  });
+
+  assert.equal(scheduled.status, "skipped");
+  assert.equal(scheduled.reason, "desired-intent-changed");
+  assert.equal(terminal.status, "skipped");
+  assert.equal(terminal.reason, "desired-intent-changed");
+  assert.equal(harness.desired.get("main").desiredState, "running");
 });
 
 test("external restore inspection blocks legacy epochs before runtime and stop uses a conditional transition", async () => {

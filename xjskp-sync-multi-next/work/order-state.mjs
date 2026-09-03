@@ -41,6 +41,8 @@ export const ORDER_CUSTOMER_IFACES = {
 export const FLOWER_CURRENCY_ITEM_ID = 1002;
 // Official game.js calls usrCtrl.getTdyCount(107) for customer-order completion.
 export const CUSTOMER_ORDER_DAILY_COUNT_TYPE = 107;
+export const CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_VALUES = Object.freeze([1, 2, 3]);
+export const DEFAULT_CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_RELEASE_MASK = 4;
 
 export const ORDER_PALACE_IFACES = {
   enter: "gs.orderPalace.enter",
@@ -103,6 +105,48 @@ function parseTimeMs(value) {
   return Number.isFinite(ms) ? ms : 0;
 }
 
+function strictNonNegativeInteger(value) {
+  return value != null
+    && (typeof value !== "string" || value.trim() !== "")
+    && Number.isSafeInteger(Number(value))
+    && Number(value) >= 0
+    ? Number(value)
+    : null;
+}
+
+function strictBinaryFlag(value) {
+  if (value == null || (typeof value === "string" && value.trim() === "")) return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && (parsed === 0 || parsed === 1)
+    ? parsed
+    : null;
+}
+
+function strictTimeMs(value) {
+  if (value == null || (typeof value === "string" && value.trim() === "")) return null;
+  const parsed = parseTimeMs(value);
+  return parsed > 0 ? parsed : null;
+}
+
+function validateResidentOrderAuthority(order, { requireBoxId = false } = {}) {
+  if (!order || typeof order !== "object") return { known: false, reason: "order-missing" };
+  if (order.__specialOrderAuthorityInvalid) {
+    return { known: false, reason: String(order.__specialOrderAuthorityInvalid) };
+  }
+  const finishCnt = strictNonNegativeInteger(order.finishCnt);
+  if (finishCnt == null) return { known: false, reason: "finishCnt-invalid" };
+  const isVideo = strictBinaryFlag(order.isVideo);
+  if (isVideo == null) return { known: false, reason: "isVideo-invalid" };
+  const cTimeMs = strictTimeMs(order.cTime);
+  if (cTimeMs == null) return { known: false, reason: "cTime-invalid" };
+  const cdTimeMs = strictTimeMs(order.cdTime);
+  if (cdTimeMs == null) return { known: false, reason: "cdTime-invalid" };
+  if (requireBoxId && strictNonNegativeInteger(order.boxId ?? order.box ?? order.id) == null) {
+    return { known: false, reason: "boxId-invalid" };
+  }
+  return { known: true, finishCnt, isVideo, cTimeMs, cdTimeMs };
+}
+
 function sameLocalDay(leftMs, rightMs) {
   if (!leftMs || !rightMs) return false;
   const left = new Date(leftMs);
@@ -116,20 +160,143 @@ function getMapValue(map, key) {
   return map?.[key] ?? map?.[String(key)] ?? null;
 }
 
-function getUsrCountInfo(sync, countType, nowMs = Date.now()) {
-  const cntMap = sync?.$usrTot?.cntMap || sync?.usrTot?.cntMap || {};
+function getUsrCountInfo(sync, countType, nowMs = Date.now(), options = {}) {
+  const cntMap = sync?.$usrTot?.cntMap ?? sync?.usrTot?.cntMap ?? null;
+  const hasCountMap = Boolean(cntMap)
+    && typeof cntMap === "object"
+    && !Array.isArray(cntMap);
+  const hasRecord = hasCountMap
+    && (Object.hasOwn(cntMap, countType) || Object.hasOwn(cntMap, String(countType)));
   const info = getMapValue(cntMap, countType);
-  const rTimeMs = parseTimeMs(info?.rTime);
-  const isFreshToday = info ? (!rTimeMs || sameLocalDay(rTimeMs, nowMs)) : false;
+  const validInfo = Boolean(info) && typeof info === "object" && !Array.isArray(info);
+  const rTimeMs = parseTimeMs(validInfo ? info.rTime : null);
+  const rawTdyCnt = validInfo ? info.tdyCnt ?? null : null;
+  const parsedTdyCnt = toNumber(rawTdyCnt, null);
+  const validTdyCnt = parsedTdyCnt != null
+    && Number.isSafeInteger(parsedTdyCnt)
+    && parsedTdyCnt >= 0;
+  const validRTime = rTimeMs > 0;
+  const isFreshToday = validInfo
+    && validTdyCnt
+    && validRTime
+    && sameLocalDay(rTimeMs, nowMs);
+  const isOfficialRefresh = options.officialRefreshZero === true
+    && validInfo
+    && validRTime
+    && !sameLocalDay(rTimeMs, nowMs);
+  const isOfficialMissingRecord = options.officialRefreshZero === true
+    && hasCountMap
+    && !hasRecord;
+  const countKnown = isFreshToday || isOfficialRefresh || isOfficialMissingRecord;
   return {
     type: countType,
     exists: Boolean(info),
-    rawTdyCnt: info?.tdyCnt ?? null,
-    tdyCnt: info && isFreshToday ? toNumber(info.tdyCnt) : 0,
-    totalCount: info ? toNumber(info.totCnt) : null,
-    rTime: info?.rTime ?? null,
-    rTimeText: formatDateTime(info?.rTime),
+    rawTdyCnt,
+    tdyCnt: countKnown ? (isFreshToday ? parsedTdyCnt : 0) : null,
+    totalCount: validInfo ? toNumber(info.totCnt) : null,
+    rTime: validInfo ? info.rTime ?? null : null,
+    rTimeText: formatDateTime(validInfo ? info.rTime : null),
     isFreshToday,
+    countKnown,
+    countSource: isOfficialMissingRecord
+      ? "official-missing-record"
+      : isOfficialRefresh
+        ? "official-refresh-zero"
+        : isFreshToday
+          ? "official-today-count"
+          : hasCountMap
+            ? "panel-invalid"
+            : "panel-missing",
+  };
+}
+
+function getOfficialOrderBoardCountInfo(sync, countType, nowMs = Date.now()) {
+  const cntMap = sync?.$usrTot?.cntMap ?? sync?.usrTot?.cntMap ?? null;
+  const base = {
+    type: countType,
+    exists: false,
+    rawTdyCnt: null,
+    tdyCnt: null,
+    totalCount: null,
+    rTime: null,
+    rTimeText: "-",
+    isFreshToday: false,
+    countKnown: false,
+    countSource: "panel-missing",
+  };
+  if (!cntMap || typeof cntMap !== "object" || Array.isArray(cntMap)) {
+    return base;
+  }
+
+  const info = getMapValue(cntMap, countType);
+  if (info == null) {
+    return {
+      ...base,
+      tdyCnt: 0,
+      countKnown: true,
+      countSource: "official-missing-record",
+    };
+  }
+  if (typeof info !== "object" || Array.isArray(info)) {
+    return {
+      ...base,
+      exists: true,
+      countSource: "panel-invalid",
+    };
+  }
+
+  const rawRTime = info.rTime ?? null;
+  const rTimeMs = parseTimeMs(rawRTime);
+  const common = {
+    ...base,
+    exists: true,
+    rawTdyCnt: info.tdyCnt ?? null,
+    totalCount: toNumber(info.totCnt),
+    rTime: rawRTime,
+    rTimeText: formatDateTime(rawRTime),
+  };
+  if (!rawRTime) {
+    return {
+      ...common,
+      tdyCnt: 0,
+      countKnown: true,
+      countSource: "official-refresh-zero",
+    };
+  }
+  if (!rTimeMs) {
+    return {
+      ...common,
+      countSource: "panel-invalid",
+    };
+  }
+  if (rTimeMs && !sameLocalDay(rTimeMs, nowMs)) {
+    return {
+      ...common,
+      tdyCnt: 0,
+      countKnown: true,
+      countSource: "official-refresh-zero",
+    };
+  }
+
+  const rawTdyCnt = info.tdyCnt;
+  const defaultZero = rawTdyCnt == null || rawTdyCnt === "" || rawTdyCnt === 0 || rawTdyCnt === false;
+  const parsedTdyCnt = defaultZero
+    ? 0
+    : typeof rawTdyCnt === "number" || typeof rawTdyCnt === "string"
+      ? toNumber(rawTdyCnt, null)
+      : null;
+  if (parsedTdyCnt == null || parsedTdyCnt < 0) {
+    return {
+      ...common,
+      countSource: "panel-invalid",
+    };
+  }
+  return {
+    ...common,
+    tdyCnt: parsedTdyCnt,
+    isFreshToday: true,
+    countKnown: true,
+    countSource: "official-today-count",
   };
 }
 
@@ -171,8 +338,8 @@ export function getSpecialOrderCompletionCounts(sync, options = {}) {
   };
 
   for (const kind of ["satin", "decorate"]) {
-    const userCount = getUsrCountInfo(sync, SPECIAL_ORDER_COUNT_TYPES[kind], nowMs);
-    const homePopupCompletedCount = userCount.exists
+    const userCount = getOfficialOrderBoardCountInfo(sync, SPECIAL_ORDER_COUNT_TYPES[kind], nowMs);
+    const homePopupCompletedCount = userCount.countKnown && userCount.tdyCnt != null
       ? Math.max(0, userCount.tdyCnt - 1)
       : null;
     const statField = SPECIAL_ORDER_STAT_FIELDS[kind];
@@ -202,9 +369,10 @@ export function getSpecialOrderCompletionCounts(sync, options = {}) {
     };
   }
 
-  const flowerOrderUserCount = getUsrCountInfo(sync, RESIDENT_BOARD_COUNT_TYPE, nowMs);
-  const homePopupFlowerOrderCount = flowerOrderUserCount.exists
-    ? flowerOrderUserCount.tdyCnt
+  const flowerOrderUserCount = getOfficialOrderBoardCountInfo(sync, RESIDENT_BOARD_COUNT_TYPE, nowMs);
+  const homePopupFlowerOrderCount = flowerOrderUserCount.countKnown
+    && flowerOrderUserCount.tdyCnt != null
+      ? flowerOrderUserCount.tdyCnt
     : null;
   const businessStatsFlowerOrderCount = statistics?.row
     ? toNumber(statistics.row[ORDINARY_ORDER_STAT_FIELD], null)
@@ -524,9 +692,11 @@ export function getCustomerOrderDailyLimitStatus(sync, options = {}) {
   const pendingOrderCount = Object.entries(orderMap || {})
     .filter(([, order]) => order && typeof order === "object" && Object.keys(order).length > 0)
     .length;
-  const userCount = getUsrCountInfo(sync, CUSTOMER_ORDER_DAILY_COUNT_TYPE, nowMs);
+  const userCount = getUsrCountInfo(sync, CUSTOMER_ORDER_DAILY_COUNT_TYPE, nowMs, {
+    officialRefreshZero: true,
+  });
   const dailyLimit = toNumber(config.npcMaxDay, null);
-  const dailyCountKnown = userCount.exists && userCount.isFreshToday;
+  const dailyCountKnown = userCount.countKnown === true && userCount.tdyCnt != null;
   const clientGenerationLimitReached = dailyLimit != null
     && dailyCountKnown
     && userCount.tdyCnt + pendingOrderCount >= dailyLimit;
@@ -860,7 +1030,8 @@ function summarizeSpecialOrder(order, kind, options = {}) {
     };
   }
 
-  const cdMs = parseTimeMs(order.cdTime);
+  const authority = validateResidentOrderAuthority(order);
+  const cdMs = authority.cdTimeMs ?? 0;
   const remainingMs = cdMs > nowMs ? cdMs - nowMs : 0;
   const requirements = (order.flowers || [])
     .map(normalizeFlowerRequirement)
@@ -877,8 +1048,8 @@ function summarizeSpecialOrder(order, kind, options = {}) {
         enough: have >= item.need,
       };
     });
-  const isVideo = toNumber(order.isVideo) !== 0;
-  const hasEnoughItems = requirements.every((item) => item.enough);
+  const isVideo = authority.isVideo === 1;
+  const hasEnoughItems = requirements.length > 0 && requirements.every((item) => item.enough);
   const stockRejection = resolveSpecialOrderStockRejection(
     order,
     requirements,
@@ -887,9 +1058,13 @@ function summarizeSpecialOrder(order, kind, options = {}) {
 
   let status = "ready";
   let statusText = "可完成";
-  let canFinish = hasEnoughItems && !isVideo && remainingMs <= 0;
+  let canFinish = authority.known && hasEnoughItems && !isVideo && remainingMs <= 0;
 
-  if (isVideo) {
+  if (!authority.known) {
+    status = "invalid";
+    statusText = "订单状态不完整";
+    canFinish = false;
+  } else if (isVideo) {
     status = "video";
     statusText = "视频订单";
     canFinish = false;
@@ -926,6 +1101,8 @@ function summarizeSpecialOrder(order, kind, options = {}) {
     npcId: order.npcId ?? null,
     dialogId: order.dialogId ?? null,
     finishCnt: order.finishCnt ?? null,
+    stateKnown: authority.known,
+    stateReason: authority.reason ?? null,
     dailyLimit,
     dailyLimitReached,
     completedCount: completion.completedCount ?? null,
@@ -976,6 +1153,7 @@ function summarizeOrdinaryResidentOrder(entry, options = {}) {
   const nameMap = options.nameMap || {};
   const bag = options.bag || {};
   const order = entry.order || {};
+  const authority = validateResidentOrderAuthority(order);
   const cdMs = parseTimeMs(order.cdTime);
   const remainingMs = cdMs > nowMs ? cdMs - nowMs : 0;
   const requirements = (order.flowers || [])
@@ -1037,11 +1215,14 @@ function summarizeOrdinaryResidentOrder(entry, options = {}) {
     statusText,
     canFinish,
     isVideo,
+    stateKnown: authority.known,
+    stateReason: authority.reason ?? null,
     refillPending,
     refillCooldownSeconds: order.refillCooldownSeconds ?? null,
     refillSource: order.refillSource ?? null,
     npcId: order.npcId ?? null,
     dialogId: order.dialogId ?? null,
+    finishCnt: order.finishCnt ?? null,
     cdTime: order.cdTime ?? null,
     cdTimeText: formatDateTime(order.cdTime),
     remainingMs,
@@ -1301,6 +1482,16 @@ function getCustomerOrderMap(sync) {
   return sync?.orderCustomerTot?.orderCustomer?.orderMap || sync?.orderCustomer?.orderMap || {};
 }
 
+function hasBagSnapshot(sync) {
+  const usrTot = sync?.$usrTot;
+  const roots = [usrTot?.data, usrTot?.usr, usrTot];
+  return roots.some((root) => (
+    root
+    && typeof root === "object"
+    && (Object.hasOwn(root, "bag") || Object.hasOwn(root, "itemMap"))
+  ));
+}
+
 function getCultivateMap(sync) {
   return sync?.cultivateTot?.cultivateMap
     || sync?.cultivate?.cultivateMap
@@ -1412,6 +1603,7 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
   const cultivateMap = options.cultivateMap || {};
   const flowerArtConfig = options.flowerArtConfig || {};
   const flowerArtActivation = options.flowerArtActivation || { known: false, activeArtIds: new Set(), sourcePath: null };
+  const bagSnapshotKnown = options.bagSnapshotKnown === true;
   const npcIdNum = toNumber(npcId, null);
   const artId = toNumber(entry?.artId, null);
   const needArt = toNumber(entry?.num, null);
@@ -1449,15 +1641,12 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
   const missingVase = haveVase != null ? Math.max(0, needVase - haveVase) : null;
   const hasEnoughFlowers = missingArt === 0 || (hasRecipe && flowerRequirements.every((item) => item.enough));
   const hasEnoughVase = missingArt === 0 || (hasRecipe && haveVase >= needVase);
+  const orderDataKnown = Number.isSafeInteger(npcIdNum)
+    && Number.isSafeInteger(artId)
+    && Number.isSafeInteger(needArt)
+    && needArt > 0;
   const cultivateKnown = Object.keys(cultivateMap || {}).length > 0;
   const plantableFlowerIds = cultivateKnown ? getPlantableFlowerIds(cultivateMap) : new Set();
-  const recipeFlowerStocks = hasRecipe
-    ? [...new Set(artConfig.flowerIds || [])].map((flowerId) => ({
-      flowerId,
-      have: toNumber(bag[flowerId] ?? bag[String(flowerId)], 0),
-    }))
-    : [];
-  const inactiveArtHasZeroRecipeFlower = !artActivated && hasRecipe && recipeFlowerStocks.some((item) => item.have === 0);
   const uncultivatedFlowers = cultivateKnown && hasRecipe && missingArt > 0
     ? [...new Set(artConfig.flowerIds || [])]
       .map((flowerId) => {
@@ -1475,6 +1664,37 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
       .filter((item) => item.have === 0 && !item.plantable)
     : [];
   const hasUncultivatedFlowers = uncultivatedFlowers.length > 0;
+  const flowerStockShortageConfirmed = Boolean(
+    orderDataKnown
+      && bagSnapshotKnown
+      && hasRecipe
+      && missingArt > 0
+      && flowerRequirements.length > 0
+      && flowerRequirements.some((item) => item.missing > 0),
+  );
+  const inactiveArtConfirmed = Boolean(
+    orderDataKnown
+      && hasRecipe
+      && artActivationKnown
+      && !artActivated,
+  );
+  const customerOrderPriorityRejectReason = inactiveArtConfirmed && flowerStockShortageConfirmed
+    ? "inactive-art-and-flower-stock-insufficient"
+    : inactiveArtConfirmed
+      ? "inactive-art"
+      : flowerStockShortageConfirmed
+        ? "flower-stock-insufficient"
+        : null;
+  const customerOrderPriorityRejectReasonText = customerOrderPriorityRejectReason === "inactive-art-and-flower-stock-insufficient"
+    ? "花艺未激活且制作所需花朵库存不足"
+    : customerOrderPriorityRejectReason === "inactive-art"
+      ? "花艺未激活"
+      : customerOrderPriorityRejectReason === "flower-stock-insufficient"
+        ? "制作所需花朵库存不足"
+        : null;
+  const customerOrderPriorityReject = Boolean(
+    flowerCurrencyReward.known && customerOrderPriorityRejectReason,
+  );
   const canMakeArt = artActivated && !hasEnoughArt && missingArt > 0 && hasRecipe && hasEnoughFlowers;
   const waitingForArtSync = Boolean(
     pendingArtSync
@@ -1493,10 +1713,10 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
     statusText = "数据不完整";
     actionText = "跳过：订单数据不完整";
     canFinish = false;
-  } else if (inactiveArtHasZeroRecipeFlower) {
+  } else if (inactiveArtConfirmed) {
     status = "temporary-out-of-stock";
     statusText = "暂时没货";
-    actionText = "会执行暂时没货：花艺未激活且配方花库存为0";
+    actionText = `会执行暂时没货：${customerOrderPriorityRejectReasonText}`;
     canFinish = false;
   } else if (!artActivated) {
     status = "inactive-art";
@@ -1512,6 +1732,11 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
     status = "waiting-art-sync";
     statusText = "等待花艺库存同步";
     actionText = "跳过：等待花艺库存同步";
+    canFinish = false;
+  } else if (flowerStockShortageConfirmed) {
+    status = "temporary-out-of-stock";
+    statusText = "暂时没货";
+    actionText = "会执行暂时没货：制作所需花朵库存不足";
     canFinish = false;
   } else if (hasUncultivatedFlowers) {
     status = "temporary-out-of-stock";
@@ -1566,6 +1791,11 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
     flowerCurrencyRewardKnown: flowerCurrencyReward.known,
     flowerCurrencyRewardReason: flowerCurrencyReward.reason,
     flowerCurrencyRewardSourcePath: flowerCurrencyReward.sourcePath,
+    flowerStockShortageConfirmed,
+    inactiveArtConfirmed,
+    customerOrderPriorityReject,
+    customerOrderPriorityRejectReason,
+    customerOrderPriorityRejectReasonText,
     automationPendingArtSync: pendingArtSync,
     flowerIds: artConfig?.flowerIds || [],
     status,
@@ -1586,15 +1816,78 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
   };
 }
 
+export function normalizeCustomerOrderFlowerCurrencyRewardReleaseMask(
+  value,
+  fallback = DEFAULT_CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_RELEASE_MASK,
+) {
+  return typeof value === "number"
+    && Number.isSafeInteger(value)
+    && value >= 0
+    && value <= 7
+    ? value
+    : fallback;
+}
+
+export function getCustomerOrderFlowerCurrencyRewardReleaseRewards(mask) {
+  const normalizedMask = normalizeCustomerOrderFlowerCurrencyRewardReleaseMask(mask);
+  return CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_VALUES.filter(
+    (reward) => (normalizedMask & (1 << (reward - 1))) !== 0,
+  );
+}
+
 function applyFlowerCurrencySelection(orders, options = {}) {
-  const minimumReward = toNumber(options.minimumFlowerCurrencyReward, null);
+  const suppliedHistory = options.customerOrderFlowerCurrencyHistory;
+  const history = suppliedHistory
+    ? {
+      available: suppliedHistory.available !== false,
+      accountId: suppliedHistory.accountId ?? null,
+      historicalMaxReward: toNumber(suppliedHistory.historicalMaxReward, null),
+      sourceStatus: suppliedHistory.sourceStatus || "unknown",
+      recordStatus: suppliedHistory.recordStatus || "unknown",
+      historyPath: suppliedHistory.historyPath || null,
+    }
+    : options.requireCustomerOrderFlowerCurrencyHistory === true
+      ? {
+        available: false,
+        accountId: null,
+        historicalMaxReward: null,
+        sourceStatus: "unavailable",
+        recordStatus: "history-unavailable",
+        historyPath: null,
+      }
+      : {
+        available: true,
+        accountId: null,
+        historicalMaxReward: null,
+        sourceStatus: "not-loaded",
+        recordStatus: "not-loaded",
+        historyPath: null,
+      };
+  const releaseMask = normalizeCustomerOrderFlowerCurrencyRewardReleaseMask(
+    options.customerOrderFlowerCurrencyRewardReleaseMask,
+  );
+  const releaseRewards = getCustomerOrderFlowerCurrencyRewardReleaseRewards(releaseMask);
   const selection = {
     itemId: FLOWER_CURRENCY_ITEM_ID,
     itemName: itemName(FLOWER_CURRENCY_ITEM_ID, options.itemNameMap || {}),
     sourcePath: "c_item[1002].id + c_flowerArt[artId].cPrice * order.num",
-    minimumFlowerCurrencyReward: minimumReward,
+    releaseMask,
+    releaseRewards,
+    releaseValues: [...CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_VALUES],
+    historicalMaxReward: history.historicalMaxReward,
+    historyAvailable: history.available,
+    historyEnforced: false,
+    historyUsedForDecision: false,
+    historySourceStatus: history.sourceStatus,
+    historyRecordStatus: history.recordStatus,
+    historyAccountId: history.accountId,
+    historyPath: history.historyPath,
     maxReward: null,
     highestRewardOrderCount: 0,
+    eligibleOrderCount: 0,
+    eligibleNpcIds: [],
+    priorityRejectNpcIds: [],
+    priorityRejectSuppressedReason: null,
     selectedNpcId: null,
     status: orders.length ? "unknown" : "no-orders",
     reason: orders.length ? "flower-currency-selection-not-ready" : "no-customer-orders",
@@ -1607,63 +1900,94 @@ function applyFlowerCurrencySelection(orders, options = {}) {
 
   if (!orders.length) return selection;
 
-  const unknownOrders = orders.filter((order) => !order.flowerCurrencyRewardKnown);
+  const unknownOrders = orders.filter((order) => (
+    order.flowerCurrencyRewardKnown !== true
+    || !Number.isFinite(Number(order.flowerCurrencyReward))
+  ));
   if (unknownOrders.length) {
     selection.status = "unknown";
     selection.reason = "flower-currency-reward-unknown";
     for (const order of orders) {
       setDecision(order, "fail-closed-unknown-reward", "跳过：花坊币收益未知，保持待处理");
       order.actionText = "跳过：花坊币收益未知，保持待处理";
-    }
-    return selection;
-  }
-
-  selection.maxReward = Math.max(...orders.map((order) => order.flowerCurrencyReward));
-  if (minimumReward != null && selection.maxReward < minimumReward) {
-    selection.status = "below-cycle-maximum";
-    selection.reason = "flower-currency-reward-below-established-cycle-maximum";
-    for (const order of orders) {
-      order.flowerCurrencyOriginalStatus = order.status;
-      order.flowerCurrencyOriginalStatusText = order.statusText;
-      order.status = "temporary-out-of-stock";
-      order.statusText = "暂时没货";
-      order.actionText = `跳过：花坊币收益 ${order.flowerCurrencyReward} 低于本周期已确认最高值 ${minimumReward}，保留待处理`;
       order.canFinish = false;
       order.canMakeArt = false;
-      setDecision(order, "temporary-out-of-stock", "收益低于本周期已确认最高值，保持待处理");
     }
     return selection;
   }
 
-  const highestOrders = orders.filter((order) => order.flowerCurrencyReward === selection.maxReward);
-  selection.highestRewardOrderCount = highestOrders.length;
-  if (highestOrders.length !== 1) {
-    selection.status = "tied-highest";
-    selection.reason = "flower-currency-reward-tied-highest";
+  const knownRewards = orders.map((order) => Number(order.flowerCurrencyReward));
+  selection.maxReward = Math.max(...knownRewards);
+  selection.highestRewardOrderCount = knownRewards.filter(
+    (reward) => reward === selection.maxReward,
+  ).length;
+  if (releaseMask === 0) {
+    selection.status = "release-disabled";
+    selection.reason = "customer-order-flower-currency-release-disabled";
     for (const order of orders) {
-      setDecision(order, "fail-closed-tied-highest", "跳过：花坊币最高收益并列，保持待处理");
-      order.actionText = "跳过：花坊币最高收益并列，保持待处理";
+      setDecision(order, "fail-closed-release-disabled", "跳过：顾客订单花坊币收益放行列表为空，保持待处理");
+      order.actionText = "跳过：顾客订单花坊币收益放行列表为空，保持待处理";
+      order.canFinish = false;
+      order.canMakeArt = false;
     }
     return selection;
   }
 
-  const selectedOrder = highestOrders[0];
+  const selectedOrders = orders.filter((order) => (
+    releaseRewards.includes(Number(order.flowerCurrencyReward))
+  ));
+  const unselectedOrders = orders.filter((order) => !selectedOrders.includes(order));
+  const selectionDataUnknown = (order) => (
+    ["invalid", "waiting-art-sync", "missing-recipe"].includes(order.status)
+    || (order.status === "inactive-art" && order.artActivationKnown !== true)
+  );
+  const unselectedDataUnknownOrders = unselectedOrders.filter(selectionDataUnknown);
+  const rejectableUnselectedOrders = unselectedOrders.filter(
+    (order) => !selectionDataUnknown(order),
+  );
   selection.status = "ready";
-  selection.reason = "unique-current-highest-flower-currency-reward";
-  selection.selectedNpcId = selectedOrder.npcId;
-  for (const order of orders) {
-    if (order === selectedOrder) {
-      setDecision(order, "highest-current-reward", `当前花坊币最高收益 ${selection.maxReward}，按既有库存/制作规则处理`);
-      continue;
-    }
+  selection.reason = "customer-order-flower-currency-release-list";
+  selection.eligibleOrderCount = selectedOrders.length;
+  selection.eligibleNpcIds = selectedOrders.map((order) => order.npcId);
+  selection.selectedNpcId = selectedOrders[0]?.npcId ?? null;
+
+  for (const order of selectedOrders) {
+    setDecision(
+      order,
+      "selected-reward",
+      `花坊币收益 ${order.flowerCurrencyReward} 在当前放行列表（${releaseRewards.join("、")}）中，按既有库存/制作规则处理`,
+    );
+  }
+  for (const order of unselectedDataUnknownOrders) {
+    setDecision(order, "fail-closed-order-data-unknown", "跳过：顾客订单数据或花艺配置不足，保持待处理");
+    order.actionText = "跳过：顾客订单数据或花艺配置不足，保持待处理";
+    order.canFinish = false;
+    order.canMakeArt = false;
+  }
+  for (const order of rejectableUnselectedOrders) {
     order.flowerCurrencyOriginalStatus = order.status;
     order.flowerCurrencyOriginalStatusText = order.statusText;
     order.status = "temporary-out-of-stock";
     order.statusText = "暂时没货";
-    order.actionText = `跳过：花坊币收益 ${order.flowerCurrencyReward} 低于当前最高值 ${selection.maxReward}，保留待处理`;
+    order.actionText = `暂时没货：收益 ${order.flowerCurrencyReward} 未在当前放行列表（1/2/3）中，按官方按钮拒绝顾客订单`;
     order.canFinish = false;
     order.canMakeArt = false;
-    setDecision(order, "temporary-out-of-stock", "收益非当前最高，保持待处理");
+    setDecision(order, "not-selected-reward", "收益未在当前放行列表中，暂时没货：按官方按钮拒绝顾客订单");
+  }
+
+  const priorityOrders = selectedOrders.filter(
+    (order) => order.customerOrderPriorityReject === true,
+  );
+  selection.priorityRejectNpcIds = priorityOrders.map((order) => order.npcId);
+  for (const order of priorityOrders) {
+    order.flowerCurrencyOriginalStatus = order.status;
+    order.flowerCurrencyOriginalStatusText = order.statusText;
+    order.status = "temporary-out-of-stock";
+    order.statusText = "暂时没货";
+    order.actionText = `暂时没货：${order.customerOrderPriorityRejectReasonText}，按官方按钮拒绝顾客订单`;
+    order.canFinish = false;
+    order.canMakeArt = false;
+    setDecision(order, "temporary-out-of-stock", `${order.customerOrderPriorityRejectReasonText}，暂时没货：按官方按钮拒绝顾客订单`);
   }
   return selection;
 }
@@ -1672,7 +1996,9 @@ export function summarizeOrderCustomerStatus(sync, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
   const nameMap = options.nameMap || {};
   const itemNameMap = safeLoadItemNameMap(options);
-  const bag = options.bag || getBag(sync);
+  const bag = Object.hasOwn(options, "bag") ? options.bag || {} : getBag(sync);
+  const bagSnapshotKnown = options.bagSnapshotKnown
+    ?? (Object.hasOwn(options, "bag") || hasBagSnapshot(sync));
   const cultivateMap = options.cultivateMap || getCultivateMap(sync);
   const flowerArtConfig = safeLoadFlowerArtConfig(options);
   const orderMap = getCustomerOrderMap(sync);
@@ -1684,6 +2010,7 @@ export function summarizeOrderCustomerStatus(sync, options = {}) {
       nameMap,
       itemNameMap,
       bag,
+      bagSnapshotKnown,
       cultivateMap,
       flowerArtConfig,
       flowerArtActivation,
@@ -1691,7 +2018,10 @@ export function summarizeOrderCustomerStatus(sync, options = {}) {
     }));
   const flowerCurrencySelection = applyFlowerCurrencySelection(normalizedOrders, {
     itemNameMap,
-    minimumFlowerCurrencyReward: options.minimumFlowerCurrencyReward,
+    customerOrderFlowerCurrencyRewardReleaseMask:
+      options.customerOrderFlowerCurrencyRewardReleaseMask,
+    customerOrderFlowerCurrencyHistory: options.customerOrderFlowerCurrencyHistory,
+    requireCustomerOrderFlowerCurrencyHistory: options.requireCustomerOrderFlowerCurrencyHistory,
   });
   const dailyLimit = getCustomerOrderDailyLimitStatus(sync, {
     ...options,
@@ -1721,6 +2051,7 @@ export function summarizeOrderCustomerStatus(sync, options = {}) {
     doubleGoldGate,
     dailyLimit,
     flowerCurrencySelection,
+    customerOrderFlowerCurrencyHistory: options.customerOrderFlowerCurrencyHistory || null,
     total: orders.length,
     readyCount: orders.filter((order) => order.status === "ready").length,
     makeArtReadyCount: orders.filter((order) => order.status === "make-art-ready").length,
@@ -1738,6 +2069,9 @@ export function summarizeOrderCustomerStatus(sync, options = {}) {
       flowerCurrencyItemId: FLOWER_CURRENCY_ITEM_ID,
       flowerCurrencyItemName: itemName(FLOWER_CURRENCY_ITEM_ID, itemNameMap),
       flowerCurrencySourcePath: "c_item[1002].id + c_flowerArt[artId].cPrice * order.num",
+      flowerCurrencyRewardValues: [...CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_VALUES],
+      flowerCurrencyRewardReleaseMask: flowerCurrencySelection.releaseMask,
+      flowerCurrencyRewardReleaseValues: flowerCurrencySelection.releaseRewards,
       artActivationKnown: flowerArtActivation.known,
       artActivationSource: flowerArtActivation.sourcePath,
       activeArtCount: flowerArtActivation.activeCount,
@@ -1772,11 +2106,16 @@ export function getAutoSubmitOrderActions(orderStatus, options = {}) {
   );
 
   const residentBoardCount = orderStatus?.residentBoard?.completedCount;
-  if (residentBoardCount == null || !Number.isFinite(Number(residentBoardCount))) {
-    return [...readyActions, ...ordinaryActions];
+  const currentCount = typeof residentBoardCount === "number"
+    ? residentBoardCount
+    : typeof residentBoardCount === "string" && residentBoardCount.trim() !== ""
+      ? Number(residentBoardCount)
+      : null;
+  if (currentCount == null || !Number.isFinite(currentCount)) {
+    return [];
   }
 
-  const currentCount = Number(residentBoardCount);
+  if (!Number.isSafeInteger(currentCount) || currentCount < 0) return [];
   const nextTriggerCount = RESIDENT_BOARD_TEAM_TRIGGER_COUNTS.find((count) => currentCount < count);
   if (nextTriggerCount == null) {
     return [
@@ -1870,17 +2209,56 @@ export function getAutoSubmitOrdinaryResidentOrderActions(orderStatus, _mainTask
 
 export function getAutoSubmitCustomerOrderActions(customerStatus, options = {}) {
   const selection = customerStatus?.flowerCurrencySelection;
-  if (!selection || selection.status !== "ready") return [];
-  const minimumReward = toNumber(
-    options.minimumFlowerCurrencyReward ?? selection.minimumFlowerCurrencyReward,
-    null,
+  if (!selection) return [];
+  if (selection.status === "release-disabled" || selection.status === "unknown" || selection.status === "no-orders") {
+    return [];
+  }
+  const standardRejectAllowed = selection.status === "ready";
+  const rejectActions = (customerStatus?.orders || [])
+    .filter((order) => {
+      if (order.status === "waiting-art-sync") return false;
+      if (!order.flowerCurrencyRewardKnown) return false;
+      const priorityReject = standardRejectAllowed && order.customerOrderPriorityReject === true;
+      const standardReject = standardRejectAllowed
+        && order.flowerCurrencyDecision === "not-selected-reward";
+      return priorityReject || standardReject;
+    })
+    .map((order) => {
+      const priorityReject = standardRejectAllowed && order.customerOrderPriorityReject === true;
+      const action = {
+        kind: "customer",
+        npcId: order.npcId,
+        artId: order.artId,
+        reason: priorityReject
+          ? `customer-order-confirmed-${order.customerOrderPriorityRejectReason}`
+          : "customer-order-flower-currency-reward-not-selected",
+        reasonText: order.actionText,
+        finalizesOrder: true,
+        steps: [
+          {
+            type: "rejectCustomerOrder",
+            iface: ORDER_CUSTOMER_IFACES.rejectOrder,
+            args: { npcId: order.npcId },
+          },
+        ],
+      };
+      if (priorityReject) {
+        action.customerOrderPriorityReject = true;
+        action.customerOrderPriorityRejectReason = order.customerOrderPriorityRejectReason;
+      }
+      return action;
+    });
+  if (selection.status !== "ready") return rejectActions;
+  const eligibleNpcIds = new Set(
+    Array.isArray(selection.eligibleNpcIds) && selection.eligibleNpcIds.length
+      ? selection.eligibleNpcIds.map((npcId) => Number(npcId))
+      : [selection.selectedNpcId].filter((npcId) => npcId != null).map((npcId) => Number(npcId)),
   );
-  return (customerStatus?.orders || [])
+  const selectedActions = (customerStatus?.orders || [])
     .filter((order) => (
-      order.npcId === selection.selectedNpcId
-      && order.flowerCurrencyDecision === "highest-current-reward"
+      eligibleNpcIds.has(Number(order.npcId))
+      && order.flowerCurrencyDecision === "selected-reward"
       && order.flowerCurrencyRewardKnown
-      && (minimumReward == null || order.flowerCurrencyReward >= minimumReward)
       && order.canFinish
     ))
     .map((order) => {
@@ -1920,4 +2298,5 @@ export function getAutoSubmitCustomerOrderActions(customerStatus, options = {}) 
         steps,
       };
     });
+  return [...rejectActions, ...selectedActions];
 }

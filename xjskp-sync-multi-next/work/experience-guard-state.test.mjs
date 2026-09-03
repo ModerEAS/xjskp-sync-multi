@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
   createExperienceGuardRearmRequest,
+  createExperienceGuardSettlementRecoveryRequest,
   createPersistentExperienceLevelGuard,
   resolveExperienceGuardStatePath,
 } from "./experience-guard-state.mjs";
@@ -379,7 +380,7 @@ test("a managed guard waits fail-closed for complete authority identity before f
   assert.equal(guard.getState().serverIdx, 1);
 });
 
-test("an unresolved protected settlement can recover only through explicit rearm and fresh authority", (t) => {
+test("an unresolved protected settlement requires dedicated recovery and explicit outcome", (t) => {
   const { create, statePath } = withTempGuard(t, "main");
   const guard = create();
   guard.observeAuthoritative({
@@ -398,29 +399,139 @@ test("an unresolved protected settlement can recover only through explicit rearm
   assert.equal(guard.getDecision({ enabled: true }).reason, "experience-guard-settlement-unresolved");
   assert.equal(fs.existsSync(guard.settlementPendingPath), true);
 
+  assert.throws(
+    () => guard.resolveProtectedAction({
+      requestId: "reward-1",
+      outcome: "rejected",
+      source: "untrusted-test",
+    }),
+    (error) => error?.code === "EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_REQUIRED",
+  );
+
   const persisted = JSON.parse(fs.readFileSync(statePath, "utf8"));
-  const request = createExperienceGuardRearmRequest({
+  assert.throws(
+    () => createExperienceGuardRearmRequest({
+      profileId: "main",
+      statePath,
+      expectedStateRevision: persisted.stateRevision,
+      confirmed: true,
+      requestId: "generic-rearm-forbidden",
+    }),
+    (error) => error?.code === "EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_REQUIRED",
+  );
+  const request = createExperienceGuardSettlementRecoveryRequest({
     profileId: "main",
     statePath,
+    pendingRequestId: "reward-1",
     expectedStateRevision: persisted.stateRevision,
     confirmed: true,
     requestId: "recover-settlement",
   });
+  guard.resolveProtectedAction({
+    requestId: "reward-1",
+    outcome: "rejected",
+    recoveryRequestId: request.requestId,
+    source: "fresh-land-authority",
+    reason: "harvest-land-still-mature-matches-before-action",
+  });
+
+  assert.equal(guard.getDecision({ enabled: true }).blocked, false);
+  assert.equal(guard.getState().settlementResolution.outcome, "rejected");
+  assert.equal(guard.getPendingSettlementRecovery(), null);
+  assert.equal(fs.existsSync(guard.settlementPendingPath), false);
+});
+
+test("legacy settlement recovery requires an operator reason and records its unverified mode", (t) => {
+  const { create } = withTempGuard(t, "main");
+  const guard = create();
   guard.observeAuthoritative({
     level: 70,
-    currentExp: 101,
+    currentExp: 100,
     requiredExp: 1_000,
     accountUid: "account-a",
     serverIdx: 1,
     enabled: true,
-    source: "post-rearm-authority",
-    eligibleRearmRequestId: request.requestId,
+  });
+  guard.beginProtectedAction({
+    requestId: "legacy-reward",
+    iface: "gs.usrLand.harvest",
+    actionArgs: { landId: 1028 },
+  });
+  guard.markProtectedActionUncertain({ requestId: "legacy-reward", message: "用户停止" });
+  const stateRevision = guard.getState().stateRevision;
+
+  assert.throws(
+    () => createExperienceGuardSettlementRecoveryRequest({
+      profileId: "main",
+      statePath: guard.statePath,
+      pendingRequestId: "legacy-reward",
+      expectedStateRevision: stateRevision,
+      confirmed: true,
+      legacyUnverified: true,
+      requestId: "legacy-recovery-without-reason",
+    }),
+    (error) => error?.code === "EXPERIENCE_GUARD_SETTLEMENT_LEGACY_OPERATOR_REASON_REQUIRED",
+  );
+
+  const operatorReason = "历史请求缺少执行前快照，人工接受远端可能已执行的风险";
+  const recovery = createExperienceGuardSettlementRecoveryRequest({
+    profileId: "main",
+    statePath: guard.statePath,
+    pendingRequestId: "legacy-reward",
+    expectedStateRevision: stateRevision,
+    confirmed: true,
+    legacyUnverified: true,
+    operatorReason,
+    requestId: "legacy-recovery",
+  });
+  assert.equal(recovery.recoveryMode, "legacy-unverified");
+  assert.equal(recovery.operatorReason, operatorReason);
+
+  guard.resolveProtectedAction({
+    requestId: "legacy-reward",
+    outcome: "rejected",
+    recoveryRequestId: recovery.requestId,
+    source: "operator-confirmed-legacy-recovery",
+    reason: operatorReason,
+  });
+
+  assert.equal(guard.getPendingSettlement(), null);
+  assert.equal(guard.getDecision({ enabled: true }).blocked, false);
+  const resolution = guard.getState().settlementResolution;
+  assert.equal(resolution.requestId, "legacy-reward");
+  assert.equal(resolution.outcome, "rejected");
+  assert.equal(resolution.source, "operator-confirmed-legacy-recovery");
+  assert.equal(resolution.reason, operatorReason);
+  assert.equal(resolution.recoveryMode, "legacy-unverified");
+  assert.equal(resolution.operatorReason, operatorReason);
+  assert.match(resolution.resolvedAt, /^2026-08-11T00:00:00\.\d{3}Z$/);
+});
+
+test("a user stop before transport send cancels only the durable intent", (t) => {
+  const { create } = withTempGuard(t, "main");
+  const guard = create();
+  guard.observeAuthoritative({
+    level: 70,
+    currentExp: 100,
+    requiredExp: 1_000,
+    accountUid: "account-a",
+    serverIdx: 1,
+    enabled: true,
+  });
+  guard.beginProtectedAction({
+    requestId: "pre-send-stop",
+    iface: "gs.usrLand.harvest",
+    actionArgs: { landId: 1028 },
+  });
+  guard.cancelProtectedActionBeforeSend({
+    requestId: "pre-send-stop",
+    reason: "user-stopped-before-send",
+    message: "用户停止",
   });
 
   assert.equal(guard.getDecision({ enabled: true }).blocked, false);
-  assert.equal(guard.getState().lastAppliedRearmRequestId, "recover-settlement");
-  assert.equal(guard.getPendingRearm(), null);
-  assert.equal(fs.existsSync(guard.settlementPendingPath), false);
+  assert.equal(guard.getPendingSettlement(), null);
+  assert.equal(guard.getState().settlementResolution.outcome, "cancelled-before-send");
 });
 
 test("settlement recovery cannot rebind a persistent guard to another account", (t) => {
@@ -438,9 +549,10 @@ test("settlement recovery cannot rebind a persistent guard to another account", 
   guard.markProtectedActionUncertain({ requestId: "reward-a" });
   const persistedBefore = fs.readFileSync(statePath, "utf8");
   const persisted = JSON.parse(persistedBefore);
-  const request = createExperienceGuardRearmRequest({
+  const request = createExperienceGuardSettlementRecoveryRequest({
     profileId: "main",
     statePath,
+    pendingRequestId: "reward-a",
     expectedStateRevision: persisted.stateRevision,
     confirmed: true,
     requestId: "cross-account-rearm",
@@ -459,7 +571,7 @@ test("settlement recovery cannot rebind a persistent guard to another account", 
   assert.equal(guard.getDecision({ enabled: true }).blocked, true);
   assert.equal(guard.getDecision({ enabled: true }).reason, "experience-guard-account-identity-mismatch");
   assert.equal(fs.readFileSync(statePath, "utf8"), persistedBefore);
-  assert.equal(guard.getPendingRearm().requestId, "cross-account-rearm");
+  assert.equal(guard.getPendingSettlementRecovery().requestId, "cross-account-rearm");
   assert.equal(fs.existsSync(guard.settlementPendingPath), true);
 });
 
@@ -477,9 +589,10 @@ test("a committed recovery idempotently finishes sidecar cleanup after a crash w
   guard.beginProtectedAction({ requestId: "reward-crash", iface: "gs.usrLand.harvest" });
   guard.markProtectedActionUncertain({ requestId: "reward-crash" });
   const persisted = JSON.parse(fs.readFileSync(statePath, "utf8"));
-  createExperienceGuardRearmRequest({
+  const recovery = createExperienceGuardSettlementRecoveryRequest({
     profileId: "main",
     statePath,
+    pendingRequestId: "reward-crash",
     expectedStateRevision: persisted.stateRevision,
     confirmed: true,
     requestId: "rearm-crash-window",
@@ -500,18 +613,16 @@ test("a committed recovery idempotently finishes sidecar cleanup after a crash w
 
   const restarted = create();
   assert.equal(restarted.getDecision({ enabled: true }).blocked, true);
-  restarted.observeAuthoritative({
-    level: 90,
-    currentExp: 101,
-    requiredExp: 1_000,
-    accountUid: "account-a",
-    serverIdx: 1,
-    enabled: true,
-    eligibleRearmRequestId: "rearm-crash-window",
+  restarted.resolveProtectedAction({
+    requestId: "reward-crash",
+    outcome: "rejected",
+    recoveryRequestId: recovery.requestId,
+    source: "recovery-authority",
+    reason: "same-land-mature-fingerprint",
   });
 
   assert.equal(restarted.getDecision({ enabled: true }).blocked, false);
-  assert.equal(restarted.getPendingRearm(), null);
+  assert.equal(restarted.getPendingSettlementRecovery(), null);
   assert.equal(fs.existsSync(restarted.settlementPendingPath), false);
 });
 
@@ -548,40 +659,40 @@ test("rearm stays fail-closed and retryable when recovery sidecar cleanup fails"
   guard.beginProtectedAction({ requestId: "reward-clear", iface: "gs.usrLand.harvest" });
   guard.markProtectedActionUncertain({ requestId: "reward-clear" });
   const persisted = JSON.parse(fs.readFileSync(statePath, "utf8"));
-  createExperienceGuardRearmRequest({
+  const recovery = createExperienceGuardSettlementRecoveryRequest({
     profileId: "main",
     statePath,
+    pendingRequestId: "reward-clear",
     expectedStateRevision: persisted.stateRevision,
     confirmed: true,
     requestId: "rearm-clear-retry",
   });
 
   failSettlementClear = true;
-  guard.observeAuthoritative({
-    level: 91,
-    currentExp: 101,
-    requiredExp: 1_000,
-    accountUid: "account-a",
-    serverIdx: 1,
-    enabled: true,
-    eligibleRearmRequestId: "rearm-clear-retry",
-  });
+  assert.throws(
+    () => guard.resolveProtectedAction({
+      requestId: "reward-clear",
+      outcome: "rejected",
+      recoveryRequestId: recovery.requestId,
+      source: "recovery-authority",
+      reason: "same-land-mature-fingerprint",
+    }),
+    (error) => error?.code === "EXPERIENCE_GUARD_SETTLEMENT_INTENT_CLEAR_FAILED",
+  );
   assert.equal(guard.getDecision({ enabled: true }).blocked, true);
-  assert.match(guard.getDecision({ enabled: true }).reason, /experience-guard-rearm-clear-failed:EACCES/);
-  assert.equal(guard.getPendingRearm().requestId, "rearm-clear-retry");
+  assert.match(guard.getDecision({ enabled: true }).reason, /experience-guard-settlement-unresolved|experience-guard-settlement-intent-clear-failed:EACCES/);
+  assert.equal(guard.getPendingSettlementRecovery().requestId, "rearm-clear-retry");
 
   failSettlementClear = false;
-  guard.observeAuthoritative({
-    level: 91,
-    currentExp: 102,
-    requiredExp: 1_000,
-    accountUid: "account-a",
-    serverIdx: 1,
-    enabled: true,
-    eligibleRearmRequestId: "rearm-clear-retry",
+  guard.resolveProtectedAction({
+    requestId: "reward-clear",
+    outcome: "rejected",
+    recoveryRequestId: recovery.requestId,
+    source: "recovery-authority",
+    reason: "same-land-mature-fingerprint",
   });
   assert.equal(guard.getDecision({ enabled: true }).blocked, false);
-  assert.equal(guard.getPendingRearm(), null);
+  assert.equal(guard.getPendingSettlementRecovery(), null);
   assert.equal(fs.existsSync(settlementPath), false);
 });
 

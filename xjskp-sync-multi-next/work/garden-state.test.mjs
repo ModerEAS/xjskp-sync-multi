@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 
 import {
@@ -1063,6 +1064,175 @@ test("getDoubleGoldStatus reports inactive when missing or expired", () => {
   assert.equal(getDoubleGoldStatus({ videoDouble: { eTime: "2026-06-16T02:30:00.000Z" } }, nowMs).active, false);
 });
 
+test("land, water, and double-gold decisions accept a trusted corrected clock", () => {
+  const serverNowMs = Date.parse("2026-06-16T10:00:00.000Z");
+  const slowLocalNowMs = serverNowMs - 60_000;
+  const fastLocalNowMs = serverNowMs + 60_000;
+  const trustedClock = (localNowMs) => ({
+    nowMs: localNowMs,
+    timeAuthority: {
+      trusted: true,
+      correctedNowMs: serverNowMs,
+    },
+  });
+
+  const slowLand = summarizeLand({
+    usrLandTot: {
+      usrLand: {
+        landMap: {
+          1001: {
+            state: 2,
+            flowerId: 23001,
+            nextTime: new Date(serverNowMs - 30_000).toISOString(),
+          },
+        },
+      },
+    },
+  }, trustedClock(slowLocalNowMs));
+  assert.deepEqual(slowLand.mature.map((item) => item.landId), [1001]);
+  assert.deepEqual(
+    summarizeLand({
+      usrLandTot: {
+        usrLand: {
+          landMap: {
+            1001: {
+              state: 2,
+              flowerId: 23001,
+              nextTime: new Date(serverNowMs - 30_000).toISOString(),
+            },
+          },
+        },
+      },
+    }, slowLocalNowMs).mature,
+    [],
+  );
+
+  const slowWater = getWaterDropStatus({
+    $usrTot: {
+      data: {
+        cTime: new Date(serverNowMs - 3_600_000).toISOString(),
+        bag: { 7: 10 },
+        itemExtMap: {
+          7: {
+            lems: serverNowMs - 90_000,
+            cd: 60_000,
+            resetNum: 65,
+          },
+        },
+      },
+    },
+  }, trustedClock(slowLocalNowMs));
+  assert.equal(slowWater.count, 11);
+  assert.equal(getWaterDropStatus({
+    $usrTot: {
+      data: {
+        cTime: new Date(serverNowMs - 3_600_000).toISOString(),
+        bag: { 7: 10 },
+        itemExtMap: {
+          7: { lems: serverNowMs - 90_000, cd: 60_000, resetNum: 65 },
+        },
+      },
+    },
+  }, slowLocalNowMs).count, 10);
+
+  const slowDoubleGold = getDoubleGoldStatus({
+    videoDouble: { eTime: new Date(serverNowMs - 30_000).toISOString() },
+  }, trustedClock(slowLocalNowMs));
+  assert.equal(slowDoubleGold.active, false);
+  assert.equal(slowDoubleGold.remainingMs, 0);
+  assert.equal(getDoubleGoldStatus({
+    videoDouble: { eTime: new Date(serverNowMs - 30_000).toISOString() },
+  }, slowLocalNowMs).active, true);
+
+  const fastLandSync = {
+    usrLandTot: {
+      usrLand: {
+        landMap: {
+          1001: {
+            state: 2,
+            flowerId: 23001,
+            nextTime: new Date(serverNowMs + 30_000).toISOString(),
+          },
+        },
+      },
+    },
+  };
+  assert.deepEqual(summarizeLand(fastLandSync, trustedClock(fastLocalNowMs)).growing.map((item) => item.landId), [1001]);
+  assert.deepEqual(summarizeLand(fastLandSync, fastLocalNowMs).mature.map((item) => item.landId), [1001]);
+
+  const fastWaterSync = {
+    $usrTot: {
+      data: {
+        cTime: new Date(serverNowMs - 3_600_000).toISOString(),
+        bag: { 7: 10 },
+        itemExtMap: {
+          7: { lems: serverNowMs + 30_000, cd: 20_000, resetNum: 65 },
+        },
+      },
+    },
+  };
+  assert.equal(getWaterDropStatus(fastWaterSync, trustedClock(fastLocalNowMs)).count, 10);
+  assert.equal(getWaterDropStatus(fastWaterSync, fastLocalNowMs).count, 11);
+
+  const fastDoubleGoldSync = {
+    videoDouble: { eTime: new Date(serverNowMs + 30_000).toISOString() },
+  };
+  assert.equal(getDoubleGoldStatus(fastDoubleGoldSync, trustedClock(fastLocalNowMs)).active, true);
+  assert.equal(getDoubleGoldStatus(fastDoubleGoldSync, trustedClock(fastLocalNowMs)).remainingMs, 30_000);
+  assert.equal(getDoubleGoldStatus(fastDoubleGoldSync, fastLocalNowMs).active, false);
+});
+
+test("missing or untrusted time authority keeps the explicit local clock", () => {
+  const localNowMs = Date.parse("2026-06-16T10:00:00.000Z");
+  const futureMs = localNowMs + 30_000;
+  const sync = {
+    usrLandTot: {
+      usrLand: {
+        landMap: {
+          1001: { state: 2, nextTime: new Date(futureMs).toISOString() },
+        },
+      },
+    },
+    $usrTot: {
+      data: {
+        bag: { 7: 10 },
+        itemExtMap: { 7: { lems: futureMs, cd: 60_000, resetNum: 65 } },
+      },
+    },
+    videoDouble: { eTime: new Date(futureMs).toISOString() },
+  };
+  const localInput = {
+    nowMs: localNowMs,
+    timeAuthority: { trusted: false, correctedNowMs: localNowMs + 60_000 },
+  };
+
+  assert.deepEqual(summarizeLand(sync, localInput).growing.map((item) => item.landId), [1001]);
+  assert.equal(getWaterDropStatus(sync, localInput).count, 10);
+  assert.equal(getDoubleGoldStatus(sync, localInput).active, true);
+
+  const expiredInput = {
+    nowMs: localNowMs,
+    timeAuthority: {
+      trusted: true,
+      correctedNowMs: localNowMs + 60_000,
+      serverOffsetMs: 60_000,
+      sampleMaxAgeMs: 1_000,
+      lastAcceptedSample: {
+        serverMs: localNowMs + 57_800,
+        correctedServerMs: localNowMs + 58_000,
+        requestStartedAtMs: localNowMs - 2_400,
+        responseAtMs: localNowMs - 2_000,
+        rttMs: 400,
+        serverOffsetMs: 60_000,
+        acceptedAtMs: localNowMs - 2_000,
+      },
+    },
+  };
+  assert.deepEqual(summarizeLand(sync, expiredInput).growing.map((item) => item.landId), [1001]);
+  assert.equal(getWaterDropStatus(sync, expiredInput).count, 10);
+  assert.equal(getDoubleGoldStatus(sync, expiredInput).active, true);
+});
+
 test("summarizePlantCandidates chooses flowers by owned inventory count first", () => {
   const sync = {
     $usrTot: {
@@ -1330,7 +1500,7 @@ test("mergeGameSync preserves cultivated flowers when sparse sync sends an empty
   assert.equal(summarizePlantCandidates(afterSparseSync)[0].flowerId, 23001);
 });
 
-test("mergeGameSync preserves existing satin/decorate order when partial order sync omits or empties it", () => {
+test("mergeGameSync preserves omitted order fields and replaces explicitly empty order fields", () => {
   const base = {
     orderFlowerTot: {
       orderFlower: {
@@ -1338,12 +1508,14 @@ test("mergeGameSync preserves existing satin/decorate order when partial order s
           flowers: [[23001, 1]],
           finishCnt: 10,
           isVideo: 0,
+          cTime: "2026-06-16T02:00:00.000Z",
           cdTime: "2026-06-16T02:00:00.000Z",
         },
         orderDecorate: {
           flowers: [[23002, 2]],
           finishCnt: 11,
           isVideo: 1,
+          cTime: "2026-06-16T02:35:44.621Z",
           cdTime: "2026-06-16T02:35:44.621Z",
         },
       },
@@ -1356,6 +1528,7 @@ test("mergeGameSync preserves existing satin/decorate order when partial order s
           flowers: [[23003, 3]],
           finishCnt: 11,
           isVideo: 1,
+          cTime: "2026-06-16T02:35:44.621Z",
           cdTime: "2026-06-16T02:35:44.621Z",
         },
         orderDecorate: {},
@@ -1367,9 +1540,161 @@ test("mergeGameSync preserves existing satin/decorate order when partial order s
 
   assert.deepEqual(merged.orderFlowerTot.orderFlower.orderSatin.flowers, [[23003, 3]]);
   assert.equal(merged.orderFlowerTot.orderFlower.orderSatin.finishCnt, 11);
-  assert.deepEqual(merged.orderFlowerTot.orderFlower.orderDecorate.flowers, [[23002, 2]]);
-  assert.equal(merged.orderFlowerTot.orderFlower.orderDecorate.finishCnt, 11);
-  assert.equal(merged.orderFlowerTot.orderFlower.orderDecorate.isVideo, 1);
+  assert.deepEqual(merged.orderFlowerTot.orderFlower.orderDecorate, {});
+});
+
+test("mergeGameSync projects explicit OrderFlowerCtrl fields and preserves only fields absent from the response", () => {
+  const completedSatin = {
+    flowers: [[23031, 3]],
+    finishCnt: 53,
+    isVideo: 0,
+    cTime: "2026-09-01T18:53:00.000+08:00",
+    cdTime: "2026-09-01T18:54:00.000+08:00",
+  };
+  const completedDecorate = {
+    flowers: [[23041, 2]],
+    finishCnt: 52,
+    isVideo: 0,
+    cTime: "2026-09-01T18:53:00.000+08:00",
+    cdTime: "2026-09-01T18:54:00.000+08:00",
+  };
+  const previous = {
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: { ...completedSatin, finishCnt: 52, flowers: [[23030, 1]] },
+        orderDecorate: { ...completedDecorate, finishCnt: 51, flowers: [[23040, 1]] },
+        orderMap: {
+          1: { boxId: 1, npcId: 101, finishCnt: 4 },
+        },
+      },
+    },
+  };
+
+  const afterFinish = mergeGameSync(previous, {
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: completedSatin,
+        orderDecorate: completedDecorate,
+      },
+    },
+  });
+  const afterUnrelatedResponse = mergeGameSync(afterFinish, {
+    $usrTot: { data: { bag: { 23031: 0 } } },
+  });
+  assert.equal(afterUnrelatedResponse.orderFlowerTot.orderFlower.orderSatin.finishCnt, 53);
+  assert.equal(afterUnrelatedResponse.orderFlowerTot.orderFlower.orderDecorate.finishCnt, 52);
+  assert.deepEqual(afterUnrelatedResponse.orderFlowerTot.orderFlower.orderMap, {
+    1: { boxId: 1, npcId: 101, finishCnt: 4 },
+  });
+
+  const afterExplicitSnapshot = mergeGameSync(afterUnrelatedResponse, {
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: { ...completedSatin, finishCnt: 54, flowers: [[23032, 2]] },
+        orderDecorate: null,
+        orderMap: {},
+      },
+    },
+  });
+  assert.deepEqual(afterExplicitSnapshot.orderFlowerTot.orderFlower.orderSatin, {
+    ...completedSatin, finishCnt: 54, flowers: [[23032, 2]],
+  });
+  assert.equal(afterExplicitSnapshot.orderFlowerTot.orderFlower.orderDecorate, null);
+  assert.deepEqual(afterExplicitSnapshot.orderFlowerTot.orderFlower.orderMap, {});
+});
+
+test("mergeGameSync replaces a special order when its field is explicitly present", () => {
+  const oldSatin = {
+    flowers: [[23006, 3], [23016, 3]],
+    finishCnt: 11,
+    isVideo: 0,
+    cTime: "2026-09-01T18:50:49.000+08:00",
+    cdTime: "2026-09-01T18:51:49.000+08:00",
+  };
+  const currentSatin = {
+    flowers: [[23003, 2], [23122, 3], [23002, 1]],
+    finishCnt: 12,
+    isVideo: 0,
+    cTime: "2026-09-01T18:51:52.000+08:00",
+    cdTime: "2026-09-01T18:52:52.000+08:00",
+  };
+  const mergedCurrent = mergeGameSync(
+    { orderFlowerTot: { orderFlower: { orderSatin: oldSatin } } },
+    { orderFlowerTot: { orderFlower: { orderSatin: currentSatin } } },
+  );
+  const afterStaleResponse = mergeGameSync(mergedCurrent, {
+    orderFlowerTot: { orderFlower: { orderSatin: oldSatin } },
+  });
+
+  assert.deepEqual(afterStaleResponse.orderFlowerTot.orderFlower.orderSatin, oldSatin);
+});
+
+test("mergeGameSync projects an explicit special-order snapshot without local time heuristics", () => {
+  const base = {
+    flowers: [[23001, 1]], finishCnt: 12, isVideo: 0,
+    cTime: "2026-09-01T18:51:52.000+08:00",
+    cdTime: "2026-09-01T18:52:52.000+08:00",
+  };
+  const merged = mergeGameSync(
+    { orderFlowerTot: { orderFlower: { orderSatin: base } } },
+    { orderFlowerTot: { orderFlower: { orderSatin: {
+      ...base, finishCnt: 13, cdTime: "not-a-time",
+    } } } },
+  );
+  const satin = merged.orderFlowerTot.orderFlower.orderSatin;
+  assert.equal(satin.cdTime, "not-a-time");
+  assert.equal(satin.finishCnt, 13);
+});
+
+test("mergeGameSync accepts a later-day special order reset and same-task video state", () => {
+  const base = {
+    flowers: [[23001, 1]],
+    finishCnt: 63,
+    isVideo: 0,
+    cTime: "2026-09-01T23:59:00.000+08:00",
+    cdTime: "2026-09-01T23:59:30.000+08:00",
+  };
+  const dailyReset = {
+    flowers: [[23002, 1]],
+    finishCnt: 0,
+    isVideo: 1,
+    cTime: "2026-09-02T00:01:00.000+08:00",
+    cdTime: "2026-09-02T00:01:00.000+08:00",
+  };
+  const afterReset = mergeGameSync(
+    { orderFlowerTot: { orderFlower: { orderSatin: base } } },
+    { orderFlowerTot: { orderFlower: { orderSatin: dailyReset } } },
+  );
+  const afterVideoState = mergeGameSync(afterReset, {
+    orderFlowerTot: { orderFlower: { orderSatin: { ...dailyReset, isVideo: 0 } } },
+  });
+
+  assert.deepEqual(afterReset.orderFlowerTot.orderFlower.orderSatin, dailyReset);
+  assert.equal(afterVideoState.orderFlowerTot.orderFlower.orderSatin.isVideo, 0);
+  assert.deepEqual(afterVideoState.orderFlowerTot.orderFlower.orderSatin.flowers, [[23002, 1]]);
+});
+
+test("mergeGameSync keeps Shanghai business-day special-order resets timezone independent", () => {
+  const moduleUrl = new URL("./garden-state.mjs", import.meta.url).href;
+  const script = `
+    import { mergeGameSync } from ${JSON.stringify(moduleUrl)};
+    const base = { orderFlowerTot: { orderFlower: { orderSatin: {
+      flowers: [[23001, 1]], finishCnt: 63, isVideo: 0,
+      cTime: "2026-09-01T23:59:00.000+08:00", cdTime: "2026-09-01T23:59:30.000+08:00"
+    } } } };
+    const update = { orderFlowerTot: { orderFlower: { orderSatin: {
+      flowers: [[23002, 1]], finishCnt: 0, isVideo: 0,
+      cTime: "2026-09-02T00:01:00.000+08:00", cdTime: "2026-09-02T00:01:00.000+08:00"
+    } } } };
+    process.stdout.write(JSON.stringify(mergeGameSync(base, update).orderFlowerTot.orderFlower.orderSatin));
+  `;
+  const run = (TZ) => execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: process.cwd(), encoding: "utf8", env: { ...process.env, TZ },
+  });
+  const utc = run("UTC");
+  const shanghai = run("Asia/Shanghai");
+  assert.equal(utc, shanghai);
+  assert.equal(JSON.parse(utc).finishCnt, 0);
 });
 
 test("mergeGameSync preserves sparse team order fields and replaces explicit stored orders", () => {
@@ -1646,6 +1971,44 @@ test("mergeGameSync merges activity map batches and nested cyclic story fields",
   assert.equal(merged.actTot.map[90001].score, 1);
   assert.equal(merged.actTot.map[90001].ext.cyclicStory.expOrderNum, 1);
   assert.equal(merged.actTot.map[90001].ext.cyclicStory.orderInfo[0].flowerId, 23001);
+});
+
+test("mergeGameSync sparsely merges activity taskRcdMap records by key and field", () => {
+  const base = {
+    actTot: {
+      taskRcdMap: {
+        "329|0": { batchId: 329, idx: 0, progress: { 1001: 1, 1002: 2 }, recvMap: {} },
+        "401|0": { batchId: 401, idx: 0, progress: { 2001: 2 }, recvMap: { 2001: 1 } },
+      },
+    },
+  };
+  const recvOnlyUpdate = {
+    actTot: {
+      taskRcdMap: {
+        "329|0": { recvMap: { 1001: 1 } },
+      },
+    },
+  };
+
+  const mergedAfterRecv = mergeGameSync(base, recvOnlyUpdate);
+  const merged = mergeGameSync(mergedAfterRecv, {
+    actTot: {
+      taskRcdMap: {
+        "329|0": { progress: { 1001: 80 } },
+      },
+    },
+  });
+
+  assert.deepEqual(merged.actTot.taskRcdMap["401|0"], base.actTot.taskRcdMap["401|0"]);
+  assert.deepEqual(
+    mergedAfterRecv.actTot.taskRcdMap["329|0"].progress,
+    base.actTot.taskRcdMap["329|0"].progress,
+  );
+  assert.deepEqual(mergedAfterRecv.actTot.taskRcdMap["329|0"].recvMap, { 1001: 1 });
+  assert.equal(merged.actTot.taskRcdMap["329|0"].batchId, 329);
+  assert.equal(merged.actTot.taskRcdMap["329|0"].idx, 0);
+  assert.deepEqual(merged.actTot.taskRcdMap["329|0"].progress, { 1001: 80 });
+  assert.deepEqual(merged.actTot.taskRcdMap["329|0"].recvMap, { 1001: 1 });
 });
 
 test("mergeGameSync replaces cyclic note taskList with explicit list from update", () => {
@@ -2021,11 +2384,9 @@ test("harvested flower is not repeatedly selected after its inventory increases"
   assert.equal(summarizePlantCandidates(afterHarvest)[0].flowerId, 23002);
 });
 
-test("mergeGameSync keeps local orders via shallow merge when the server refresh omits a boxId", () => {
-  // 普通居民订单提交后，本地给 boxId 2 打 __refillPending 标记。
-  // 服务端 orderFlower.enter 刷新返回的新 orderMap 不含 boxId 2（服务端未在该位置补位）。
-  // orderMap 只包含"当前有订单"的槽位（空槽位不在 map 里），不是完整快照：
-  // 浅合并保留本地有但服务端本轮未返回的订单（避免误删真实订单导致空位）。
+test("mergeGameSync replaces orderMap when the server explicitly supplies it", () => {
+  // Official OrderFlowerCtrl.setData receives orderMap as one controller field.
+  // An explicit map is therefore a replacement snapshot, not a per-box patch.
   const base = {
     orderFlowerTot: {
       orderFlower: {
@@ -2037,7 +2398,7 @@ test("mergeGameSync keeps local orders via shallow merge when the server refresh
       },
     },
   };
-  // 服务端刷新：orderMap 只含 1、3（boxId 2 未被补位，服务端不返回）
+  // 服务端快照只含 1、3，boxId 2 已不在该次快照。
   const update = {
     orderFlowerTot: {
       orderFlower: {
@@ -2052,10 +2413,7 @@ test("mergeGameSync keeps local orders via shallow merge when the server refresh
   const merged = mergeGameSync(base, update);
 
   const orderMap = merged.orderFlowerTot.orderFlower.orderMap;
-  // 浅合并保留 boxId 2（不误删本地订单），补位标记由 order-state 的超时逻辑处理
-  assert.ok(orderMap[2], "boxId 2 应保留（浅合并不误删本地订单）");
-  assert.equal(orderMap[2].npcId, 3, "boxId 2 的原订单数据应保留");
-  assert.equal(orderMap[2].__refillPending, true, "补位标记保留（由超时逻辑失效）");
+  assert.equal(orderMap[2], undefined, "显式服务器快照不得残留旧 boxId 2");
   assert.equal(orderMap[1].npcId, 8);
   assert.equal(orderMap[3].npcId, 8);
 });

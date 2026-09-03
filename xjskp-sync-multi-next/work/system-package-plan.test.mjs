@@ -46,6 +46,7 @@ test("buildPackagePlan keeps the portable package focused on runtime files", () 
   assert(destinations.includes("work/system/public/game-version-view.js"));
   assert(destinations.includes("work/package-system.ps1"));
   assert(destinations.includes("work/inspect-garden-dryrun.mjs"));
+  assert(destinations.includes("work/waterwheel-bucket-state.mjs"));
   assert(destinations.includes("work/game-data-version.mjs"));
   assert(destinations.includes("work/game-data-compatibility.mjs"));
   assert(destinations.includes("work/game-data-candidate-sync.mjs"));
@@ -181,6 +182,7 @@ test("createGreenPackage preserves runtime settings and desired loops when overw
     "g-data.2f3f6.text",
   );
   const experienceGuardPath = path.join(outputDir, "runtime", "system", "experience-guards", "main.json");
+  const waterwheelBucketPath = path.join(outputDir, "runtime", "system", "waterwheel-buckets", "main.json");
   const experienceGuardSidecars = [
     `${experienceGuardPath}.initialized.json`,
     `${experienceGuardPath}.settlement-pending.json`,
@@ -228,6 +230,12 @@ test("createGreenPackage preserves runtime settings and desired loops when overw
     stateRevision: 2,
     breached: true,
   }), "utf8");
+  await fs.mkdir(path.dirname(waterwheelBucketPath), { recursive: true });
+  await fs.writeFile(waterwheelBucketPath, JSON.stringify({
+    version: 1,
+    profileId: "main",
+    storedBucketCount: 1,
+  }), "utf8");
   for (const [index, sidecarPath] of experienceGuardSidecars.entries()) {
     await fs.writeFile(sidecarPath, JSON.stringify({ marker: index + 1 }), "utf8");
   }
@@ -253,6 +261,7 @@ test("createGreenPackage preserves runtime settings and desired loops when overw
   );
   assert.equal(await fs.readFile(activeGameDataConfigPath, "utf8"), "active-game-data");
   assert.equal(JSON.parse(await fs.readFile(experienceGuardPath, "utf8")).breached, true);
+  assert.equal(JSON.parse(await fs.readFile(waterwheelBucketPath, "utf8")).storedBucketCount, 1);
   for (const [index, sidecarPath] of experienceGuardSidecars.entries()) {
     assert.equal(JSON.parse(await fs.readFile(sidecarPath, "utf8")).marker, index + 1);
   }

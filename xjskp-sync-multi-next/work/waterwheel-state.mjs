@@ -5,6 +5,9 @@ import {
 } from "./flower-level-config.mjs";
 import { getWaterDropStatus } from "./garden-state.mjs";
 import { getDefaultStaticConfigPath } from "./static-config-path.mjs";
+import {
+  readAndAdvanceWaterwheelBucketState,
+} from "./waterwheel-bucket-state.mjs";
 
 export const WATERWHEEL_IFACES = {
   enter: "gs.waterwheel.enter",
@@ -17,13 +20,13 @@ export const DEFAULT_WATERWHEEL_THRESHOLD = 16;
 const DEFAULT_STATIC_CONFIG_PATH = getDefaultStaticConfigPath();
 const WATERWHEEL_CFG_TABLE = "c_waterwheel";
 const DEFAULT_WATERWHEEL_CONFIG = {
-  bucketCreateCd: 30,
-  bucketExistMax: 8,
-  bucketGetMax: 60,
-  bucketWaterRangeText: "3-7",
-  bucketWaterMin: 3,
-  bucketWaterMax: 7,
-  bucketShareId: 9,
+  bucketCreateCd: null,
+  bucketExistMax: null,
+  bucketGetMax: null,
+  bucketWaterRangeText: null,
+  bucketWaterMin: null,
+  bucketWaterMax: null,
+  bucketShareId: null,
 };
 
 const configCache = new Map();
@@ -54,9 +57,9 @@ function normalizeWaterReward(bucketWaterNum) {
     .filter((item) => item != null);
   if (!values.length) {
     return {
-      bucketWaterMin: DEFAULT_WATERWHEEL_CONFIG.bucketWaterMin,
-      bucketWaterMax: DEFAULT_WATERWHEEL_CONFIG.bucketWaterMax,
-      bucketWaterRangeText: DEFAULT_WATERWHEEL_CONFIG.bucketWaterRangeText,
+      bucketWaterMin: null,
+      bucketWaterMax: null,
+      bucketWaterRangeText: null,
     };
   }
   const min = Math.min(...values);
@@ -76,13 +79,13 @@ export function loadWaterwheelConfig(filePath = DEFAULT_STATIC_CONFIG_PATH) {
   const loaded = {
     sourcePath: filePath,
     tableName: WATERWHEEL_CFG_TABLE,
-    bucketCreateCd: toNumber(meta.$bucketCreateCd, DEFAULT_WATERWHEEL_CONFIG.bucketCreateCd),
-    bucketExistMax: toNumber(meta.$bucketExistMax, DEFAULT_WATERWHEEL_CONFIG.bucketExistMax),
-    bucketGetMax: toNumber(meta.$bucketGetMax, DEFAULT_WATERWHEEL_CONFIG.bucketGetMax),
+    bucketCreateCd: toNumber(meta.$bucketCreateCd, null),
+    bucketExistMax: toNumber(meta.$bucketExistMax, null),
+    bucketGetMax: toNumber(meta.$bucketGetMax, null),
     bucketWaterRangeText: reward.bucketWaterRangeText,
     bucketWaterMin: reward.bucketWaterMin,
     bucketWaterMax: reward.bucketWaterMax,
-    bucketShareId: toNumber(meta.$bucketShareId, DEFAULT_WATERWHEEL_CONFIG.bucketShareId),
+    bucketShareId: toNumber(meta.$bucketShareId, null),
   };
   configCache.set(filePath, loaded);
   return loaded;
@@ -94,9 +97,9 @@ function safeLoadWaterwheelConfig(options = {}) {
     const reward = config.bucketWaterNum
       ? normalizeWaterReward(config.bucketWaterNum)
       : {
-          bucketWaterMin: toNumber(config.bucketWaterMin, DEFAULT_WATERWHEEL_CONFIG.bucketWaterMin),
-          bucketWaterMax: toNumber(config.bucketWaterMax, DEFAULT_WATERWHEEL_CONFIG.bucketWaterMax),
-          bucketWaterRangeText: config.bucketWaterRangeText || DEFAULT_WATERWHEEL_CONFIG.bucketWaterRangeText,
+          bucketWaterMin: toNumber(config.bucketWaterMin, null),
+          bucketWaterMax: toNumber(config.bucketWaterMax, null),
+          bucketWaterRangeText: config.bucketWaterRangeText || null,
         };
     return { ...DEFAULT_WATERWHEEL_CONFIG, ...config, ...reward };
   }
@@ -125,12 +128,36 @@ export function summarizeWaterwheelStatus(sync, options = {}) {
   const requiresPlantWaterRefill = Boolean(plantWaterRefill);
   const hasPlantWaterNeed = !requiresPlantWaterRefill || Boolean(plantWaterRefill.needsPlanting);
   const claimedBucketCount = Math.max(0, toNumber(state.count, 0));
-  const maxBucketCount = Math.max(0, toNumber(config.bucketGetMax, DEFAULT_WATERWHEEL_CONFIG.bucketGetMax));
-  const remainingBucketCount = Math.max(0, maxBucketCount - claimedBucketCount);
-  const nextBucketNo = remainingBucketCount > 0 ? claimedBucketCount + 1 : null;
+  const maxBucketCount = Math.max(0, toNumber(config.bucketGetMax, 0));
+  const remainingDailyBucketCount = Math.max(0, maxBucketCount - claimedBucketCount);
+  const bucketState = readAndAdvanceWaterwheelBucketState(sync, {
+    ...options,
+    config,
+    claimedBucketCount,
+    nowMs,
+  });
+  const storedBucketCount = Math.max(0, toNumber(bucketState.storedBucketCount, 0));
+  const storedBucketMax = Math.max(0, toNumber(config.bucketExistMax, 0));
+  const storedBucketCapacity = Math.max(0, toNumber(bucketState.storageCapacity, 0));
+  const storedBucketAvailable = Math.max(0, storedBucketCapacity - storedBucketCount);
+  const nextBucketNo = storedBucketCount > 0 && remainingDailyBucketCount > 0
+    ? claimedBucketCount + 1
+    : null;
   const videoBucketList = normalizeNumberList(state.advList);
   const nextBucketIsVideo = nextBucketNo != null && videoBucketList.includes(nextBucketNo);
   const waterDropLow = hasPlantWaterNeed && waterDrop.count < threshold;
+  const nextBucketGenerationAtMs = Number.isSafeInteger(bucketState.state?.nextGenerationAtMs)
+    ? bucketState.state.nextGenerationAtMs
+    : null;
+  const nextBucketGenerationInMs = nextBucketGenerationAtMs == null
+    ? null
+    : Math.max(0, nextBucketGenerationAtMs - nowMs);
+  const nextBucketGenerationInSeconds = nextBucketGenerationInMs == null
+    ? null
+    : Math.ceil(nextBucketGenerationInMs / 1000);
+  const nextBucketGenerationAt = nextBucketGenerationAtMs == null
+    ? null
+    : new Date(nextBucketGenerationAtMs).toISOString();
 
   let reason = "ready";
   let reasonText = "可领取普通水桶";
@@ -146,9 +173,12 @@ export function summarizeWaterwheelStatus(sync, options = {}) {
   } else if (!waterDropLow) {
     reason = "water-drop-not-low";
     reasonText = `当前水滴 ${waterDrop.count} >= ${threshold}`;
-  } else if (remainingBucketCount <= 0) {
+  } else if (remainingDailyBucketCount <= 0) {
     reason = "no-bucket-remaining";
     reasonText = "今日水桶已到上限";
+  } else if (storedBucketCount <= 0) {
+    reason = "no-generated-bucket";
+    reasonText = "暂无已生成水桶，等待本地生成";
   } else if (nextBucketIsVideo && !skipVideoBucketsEnabled) {
     reason = "next-bucket-video-retained";
     reasonText = "下一桶是视频桶，保留不领取";
@@ -197,13 +227,26 @@ export function summarizeWaterwheelStatus(sync, options = {}) {
     skipVideoBucketsEnabled,
     claimedBucketCount,
     maxBucketCount,
-    remainingBucketCount,
+    remainingDailyBucketCount,
+    // Compatibility alias: this is today's server claim quota, never local storage.
+    remainingBucketCount: remainingDailyBucketCount,
+    storedBucketCount,
+    storedBucketMax,
+    storedBucketCapacity,
+    storedBucketAvailable,
+    bucketStatePath: bucketState.statePath,
+    bucketStatePersistenceStatus: bucketState.persistenceStatus,
+    bucketStateInvalidReason: bucketState.invalidReason,
+    nextBucketGenerationAtMs,
+    nextBucketGenerationAt,
+    nextBucketGenerationInMs,
+    nextBucketGenerationInSeconds,
     nextBucketNo,
     nextBucketIsVideo,
     nextBucketVideoText: nextBucketNo == null ? "-" : nextBucketIsVideo ? "是" : "否",
     videoBucketList,
     plantWaterRefill,
-    bucketWaterRangeText: config.bucketWaterRangeText,
+    bucketWaterRangeText: config.bucketWaterRangeText || "-",
     bucketWaterMin: config.bucketWaterMin,
     bucketWaterMax: config.bucketWaterMax,
     bucketExistMax: config.bucketExistMax,
@@ -229,8 +272,14 @@ export function getWaterwheelReceiveSyncState(beforeStatus, afterStatus) {
 
   const beforeClaimed = toNumber(beforeStatus?.claimedBucketCount, 0);
   const afterClaimed = toNumber(afterStatus?.claimedBucketCount, 0);
-  const beforeRemaining = toNumber(beforeStatus?.remainingBucketCount, 0);
-  const afterRemaining = toNumber(afterStatus?.remainingBucketCount, 0);
+  const beforeRemaining = toNumber(
+    beforeStatus?.remainingDailyBucketCount ?? beforeStatus?.remainingBucketCount,
+    0,
+  );
+  const afterRemaining = toNumber(
+    afterStatus?.remainingDailyBucketCount ?? afterStatus?.remainingBucketCount,
+    0,
+  );
   if (afterClaimed > beforeClaimed || afterRemaining < beforeRemaining) {
     return "pending-water-sync";
   }

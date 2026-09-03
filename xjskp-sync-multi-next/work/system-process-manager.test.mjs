@@ -591,6 +591,7 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
       autoSubmitCyclicStoryOrders: false,
+      customerOrderFlowerCurrencyRewardReleaseMask: 4,
       cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: 302003,
@@ -1142,8 +1143,10 @@ test("createAutomationRunner keeps session-expired classification when killing o
 
     const main = await runner.startLoop(makeProfile("main"));
     const alt = await runner.startLoop(makeProfile("alt"));
+    const mainTask = await readActiveTask(runtimeDir, "main");
     await mkdir(main.statusDir, { recursive: true });
     await writeFile(path.join(main.statusDir, "garden-status.json"), JSON.stringify({
+      automationRunId: mainTask.runId,
       summary: {
         automationStopped: {
           stopped: true,
@@ -1152,6 +1155,7 @@ test("createAutomationRunner keeps session-expired classification when killing o
           message: "session expired",
           exitCode: 42,
           stoppedAt: "2026-07-04 14:40:00",
+          runId: mainTask.runId,
         },
       },
     }), "utf8");
@@ -1785,7 +1789,7 @@ test("desired run store removes its temp file after rename retries are exhausted
   }
 });
 
-test("recovery policy allows network and stalled exits but rejects operator and account state exits", () => {
+test("recovery policy allows one session-expired relogin but rejects a second before the health reset", () => {
   for (const exit of [
     { mode: "loop", category: "network", reason: "ws-timeout" },
     { mode: "loop", category: "stalled", reason: "stalled" },
@@ -1793,9 +1797,11 @@ test("recovery policy allows network and stalled exits but rejects operator and 
   ]) {
     assert.equal(shouldAutoRecover(exit, { desiredState: "running" }), true);
   }
+  const sessionExpired = { mode: "loop", category: "login-state", reason: "session-expired" };
+  assert.equal(shouldAutoRecover(sessionExpired, { desiredState: "running", restartAttempt: 0 }), true);
+  assert.equal(shouldAutoRecover(sessionExpired, { desiredState: "running", restartAttempt: 1 }), false);
   for (const exit of [
     { mode: "loop", category: "operator", reason: "user-stopped" },
-    { mode: "loop", category: "login-state", reason: "session-expired" },
     { mode: "loop", category: "experience-guard", reason: "experience-guard" },
     { mode: "loop", category: "runtime", reason: "missing-account-server" },
     { mode: "once", category: "network", reason: "ws-timeout" },
@@ -1852,7 +1858,7 @@ test("createAutomationRunner turns a stalled watchdog exit into scheduled recove
   }
 });
 
-test("createAutomationRunner preserves a structured session expiry when watchdog finds the worker stale", async () => {
+test("createAutomationRunner schedules exactly one fresh-worker relogin after session expiry", async () => {
   let currentTime = new Date("2026-07-30T03:00:00.000Z");
   const fixture = await createRecoveryRunnerFixture({
     now: () => currentTime,
@@ -1876,8 +1882,151 @@ test("createAutomationRunner preserves a structured session expiry when watchdog
     await fixture.runner.runtime();
 
     assert.equal((await readLastTaskExit(fixture.runtimeDir, "expired-stale")).reason, "session-expired");
-    assert.equal((await fixture.store.read("expired-stale")).desiredState, "stopped");
+    const scheduled = fixture.nextTimer();
+    assert.equal(scheduled.delayMs, 2_000);
+    assert.equal((await fixture.store.read("expired-stale")).restartAttempt, 1);
+    await scheduled.run();
+    assert.equal(fixture.workers.length, 2);
+    assert.equal(fixture.workers[1].profileId, "expired-stale");
+    assert.deepEqual(fixture.workers[0].messages, []);
+    assert.deepEqual(fixture.workers[1].messages, []);
     assert.equal(fixture.pendingTimers().length, 0);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("createAutomationRunner ignores an old session-expired status after relogin and stops only the matching generation", async () => {
+  const fixture = await createRecoveryRunnerFixture();
+  try {
+    await fixture.runner.startLoop(makeProfile("expired-generation"));
+    const statusDir = path.join(fixture.runtimeDir, "status", "expired-generation");
+    fixture.workers[0].emit("message", {
+      type: "automationExit",
+      classification: {
+        reason: "session-expired",
+        category: "login-state",
+        message: "first generation session expired",
+        exitCode: 42,
+      },
+    });
+    fixture.workers[0].exit(42);
+    await fixture.runner.runtime();
+    await writeFile(path.join(statusDir, "garden-status.json"), JSON.stringify({
+      automationRunId: fixture.workers[0].runId,
+      summary: {
+        automationStopped: {
+          stopped: true,
+          reason: "session-expired",
+          category: "login-state",
+          exitCode: 42,
+          runId: fixture.workers[0].runId,
+        },
+      },
+    }), "utf8");
+
+    await fixture.nextTimer().run();
+    assert.equal(fixture.workers.length, 2);
+    assert.notEqual(fixture.workers[1].runId, fixture.workers[0].runId);
+
+    await fixture.runner.runtime();
+    assert.equal(fixture.workers[1].exited, false);
+    fixture.workers[1].emit("message", { type: "automationReady", step: "ready" });
+    await fixture.runner.runtime();
+    assert.equal(fixture.workers[1].exited, false);
+
+    await writeFile(path.join(statusDir, "garden-status.json"), JSON.stringify({
+      automationRunId: fixture.workers[1].runId,
+      summary: {
+        automationStopped: {
+          stopped: true,
+          reason: "session-expired",
+          category: "login-state",
+          exitCode: 42,
+          runId: fixture.workers[1].runId,
+        },
+      },
+    }), "utf8");
+    fixture.workers[1].exit(1);
+    await fixture.runner.runtime();
+    const desired = await fixture.store.read("expired-generation");
+    assert.equal(desired.desiredState, "stopped");
+    assert.equal(desired.recoveryStatus, "blocked");
+    assert.equal(fixture.pendingTimers().length, 0);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("createAutomationRunner blocks a second session expiry before the health-reset window", async () => {
+  const fixture = await createRecoveryRunnerFixture();
+  try {
+    await fixture.runner.startLoop(makeProfile("expired-twice"));
+    fixture.workers[0].emit("message", {
+      type: "automationExit",
+      classification: {
+        reason: "session-expired",
+        category: "login-state",
+        message: "session expired",
+        exitCode: 42,
+      },
+    });
+    fixture.workers[0].exit(42);
+    await fixture.runner.runtime();
+    await fixture.nextTimer().run();
+
+    fixture.workers[1].emit("message", {
+      type: "automationExit",
+      classification: {
+        reason: "session-expired",
+        category: "login-state",
+        message: "session expired again",
+        exitCode: 42,
+      },
+    });
+    fixture.workers[1].exit(42);
+    await fixture.runner.runtime();
+
+    const desired = await fixture.store.read("expired-twice");
+    assert.equal(desired.desiredState, "stopped");
+    assert.equal(desired.recoveryStatus, "blocked");
+    assert.equal(desired.lastReason, "session-expired");
+    assert.equal(fixture.pendingTimers().length, 0);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("createAutomationRunner resets the session-expiry allowance only after healthy progress", async () => {
+  let currentTime = new Date("2026-07-30T03:00:00.000Z");
+  const fixture = await createRecoveryRunnerFixture({ now: () => currentTime });
+  try {
+    await fixture.runner.startLoop(makeProfile("expired-healthy"));
+    fixture.workers[0].emit("message", {
+      type: "automationExit",
+      classification: { reason: "session-expired", category: "login-state", message: "expired", exitCode: 42 },
+    });
+    fixture.workers[0].exit(42);
+    await fixture.runner.runtime();
+    await fixture.nextTimer().run();
+
+    currentTime = new Date("2026-07-30T03:10:00.001Z");
+    fixture.workers[1].emit("message", {
+      type: "automationProgress",
+      at: currentTime.toISOString(),
+      step: "authoritative-sync",
+    });
+    await fixture.runner.runtime();
+    assert.equal((await fixture.store.read("expired-healthy")).restartAttempt, 0);
+
+    fixture.workers[1].emit("message", {
+      type: "automationExit",
+      classification: { reason: "session-expired", category: "login-state", message: "expired", exitCode: 42 },
+    });
+    fixture.workers[1].exit(42);
+    await fixture.runner.runtime();
+    assert.equal(fixture.nextTimer().delayMs, 2_000);
+    assert.equal((await fixture.store.read("expired-healthy")).restartAttempt, 1);
   } finally {
     await fixture.close();
   }
@@ -1934,8 +2083,8 @@ test("createAutomationRunner distinguishes user stop, session expiry, and contro
     });
     fixture.workers[1].exit(42);
     await fixture.runner.runtime();
-    assert.equal((await fixture.store.read("expired")).desiredState, "stopped");
-    assert.equal(fixture.pendingTimers().length, 0);
+    assert.equal((await fixture.store.read("expired")).desiredState, "running");
+    assert.equal(fixture.nextTimer().delayMs, 2_000);
 
     await fixture.runner.startLoop(makeProfile("shutdown"));
     await fixture.runner.shutdown();
@@ -2630,7 +2779,9 @@ async function createRecoveryRunnerFixture(options = {}) {
       this.threadId = workers.length + 80;
       this.pid = process.pid;
       this.profileId = data.profileId;
+      this.runId = data.env.XJSKP_AUTOMATION_RUN_ID;
       this.exited = false;
+      this.messages = [];
     }
 
     exit(code = 0) {
@@ -2642,6 +2793,10 @@ async function createRecoveryRunnerFixture(options = {}) {
     async terminate() {
       this.exit(1);
       return 1;
+    }
+
+    postMessage(message) {
+      this.messages.push(message);
     }
   }
 

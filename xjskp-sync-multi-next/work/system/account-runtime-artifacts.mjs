@@ -31,6 +31,13 @@ export const ACCOUNT_RUNTIME_ARTIFACT_REGISTRY = Object.freeze([
     ]),
   }),
   Object.freeze({
+    kind: "waterwheel-bucket",
+    stores: Object.freeze([{ type: "record-json-dir", relativePath: "system/waterwheel-buckets" }]),
+    evidence: Object.freeze([
+      Object.freeze({ file: "./waterwheel-bucket-state.mjs", pattern: '"system",\\s*"waterwheel-buckets"' }),
+    ]),
+  }),
+  Object.freeze({
     kind: "active-task",
     stores: Object.freeze([
       { type: "record-json-dir", relativePath: "system/active-tasks" },

@@ -28,6 +28,9 @@ export const DEFAULT_PROFILE_SETTINGS = {
   autoSubmitOrdinaryResidentOrdersForLevelUp: false,
   autoSubmitCyclicStoryOrders: false,
   cyclicStoryOnlyHighestExperienceOrder: false,
+  autoHandleCyclicNote: false,
+  autoCompleteCyclicNoteHighestRewardTask: false,
+  customerOrderFlowerCurrencyRewardReleaseMask: 4,
   experienceGuardThresholdPercent: DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
   flowerRackTargetArtId: null,
   materialShopMidnightRefreshEnabled: false,
@@ -52,6 +55,9 @@ export const PROFILE_SETTING_INPUT_KEYS = Object.freeze([
   "autoSubmitOrdinaryResidentOrders",
   "autoSubmitCyclicStoryOrders",
   "cyclicStoryOnlyHighestExperienceOrder",
+  "autoHandleCyclicNote",
+  "autoCompleteCyclicNoteHighestRewardTask",
+  "customerOrderFlowerCurrencyRewardReleaseMask",
   "experienceGuardThresholdPercent",
   "flowerRackTargetArtId",
   "materialShopMidnightRefreshEnabled",
@@ -65,6 +71,15 @@ export const PROFILE_SETTING_INPUT_KEYS = Object.freeze([
 
 export function normalizePearlHireItemReserveCount(value, fallback = 100) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+}
+
+export function normalizeCustomerOrderFlowerCurrencyRewardReleaseMask(value, fallback = 4) {
+  return typeof value === "number"
+    && Number.isSafeInteger(value)
+    && value >= 0
+    && value <= 7
+    ? value
+    : fallback;
 }
 
 export function normalizeMaterialShopRefreshWindowStart(value, fallback = "23:50") {
@@ -496,6 +511,13 @@ export function normalizeProfileSettings(settings = {}) {
     autoSubmitCyclicStoryOrders: settings?.autoSubmitCyclicStoryOrders === true,
     cyclicStoryOnlyHighestExperienceOrder:
       settings?.cyclicStoryOnlyHighestExperienceOrder === true,
+    autoHandleCyclicNote: settings?.autoHandleCyclicNote === true,
+    autoCompleteCyclicNoteHighestRewardTask:
+      settings?.autoCompleteCyclicNoteHighestRewardTask === true,
+    customerOrderFlowerCurrencyRewardReleaseMask:
+      normalizeCustomerOrderFlowerCurrencyRewardReleaseMask(
+        settings?.customerOrderFlowerCurrencyRewardReleaseMask,
+      ),
     experienceGuardThresholdPercent: isValidExperienceGuardThresholdPercent(
       settings?.experienceGuardThresholdPercent,
     )
@@ -586,6 +608,35 @@ export function mergeProfileSettings(existing = {}, input = {}) {
     }
     settings.cyclicStoryOnlyHighestExperienceOrder =
       input.cyclicStoryOnlyHighestExperienceOrder;
+  }
+  if (Object.hasOwn(input || {}, "autoCompleteCyclicNoteHighestRewardTask")) {
+    if (typeof input.autoCompleteCyclicNoteHighestRewardTask !== "boolean") {
+      const err = new Error("Invalid autoCompleteCyclicNoteHighestRewardTask");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.autoCompleteCyclicNoteHighestRewardTask =
+      input.autoCompleteCyclicNoteHighestRewardTask;
+  }
+  if (Object.hasOwn(input || {}, "autoHandleCyclicNote")) {
+    if (typeof input.autoHandleCyclicNote !== "boolean") {
+      const err = new Error("Invalid autoHandleCyclicNote");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.autoHandleCyclicNote = input.autoHandleCyclicNote;
+  }
+  if (Object.hasOwn(input || {}, "customerOrderFlowerCurrencyRewardReleaseMask")) {
+    const value = input.customerOrderFlowerCurrencyRewardReleaseMask;
+    if (normalizeCustomerOrderFlowerCurrencyRewardReleaseMask(value, null) == null) {
+      const err = new Error("Invalid customerOrderFlowerCurrencyRewardReleaseMask");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.customerOrderFlowerCurrencyRewardReleaseMask = value;
   }
   if (Object.hasOwn(input || {}, "experienceGuardThresholdPercent")) {
     const value = input.experienceGuardThresholdPercent;

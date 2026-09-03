@@ -6,7 +6,11 @@ import os from "node:os";
 import path from "node:path";
 
 import { commitCompatibleGameCodeBundle } from "./game-code-version.mjs";
-import { commitCompatibleGameDataBundle } from "./game-data-version.mjs";
+import {
+  commitCompatibleGameDataBundle,
+  readActiveGameDataPointerSnapshot,
+  writeActiveGameDataPointer,
+} from "./game-data-version.mjs";
 import {
   readActiveGameRelease,
   readActiveGameReleasePointerSnapshot,
@@ -107,6 +111,61 @@ test("a newer compatible code release can reuse byte-identical active data", asy
   assert.equal(active.code.appVersion, "401.0.7");
   assert.equal(active.data.dataVersion, "aaa01");
   assert.equal(active.data.sourceCodeVersion, "400.0.1");
+});
+
+test("joint release sync uses joint active data when the legacy data pointer is stale", async (t) => {
+  const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "xjskp-stale-data-pointer-"));
+  t.after(() => fs.rm(rootDir, { recursive: true, force: true }));
+  await fs.mkdir(path.join(rootDir, "runtime", "status"), { recursive: true });
+
+  const legacyData = await commitData(rootDir, "f0e8e", "411.0.10", "legacy-data");
+  const jointData = await commitData(rootDir, "d2ea9", "411.0.22", "joint-data");
+  await writeActiveGameDataPointer({ rootDir, dataVersion: legacyData.dataVersion });
+  const oldCode = await commitCode(rootDir, "411.0.22", "old-code", "old-joint-code");
+  await writeActiveGameReleasePointer({
+    rootDir,
+    codeBundleId: oldCode.bundleId,
+    dataVersion: jointData.dataVersion,
+  });
+
+  const packageDir = await writePackage(rootDir, "411.0.23", "new-code", "new-joint-code");
+  let seenBaselinePath = null;
+  const result = await syncGameReleaseCandidate({
+    rootDir,
+    sourceCodeVersion: "411.0.23",
+    discoverCandidate: async ({ candidateDir }) => {
+      const configPath = path.join(candidateDir, "g-data.d2ea9.text");
+      await fs.mkdir(candidateDir, { recursive: true });
+      await fs.writeFile(configPath, "joint-data", "utf8");
+      return {
+        dataVersion: "d2ea9",
+        sourceCodeVersion: "411.0.23",
+        configPath,
+        packageDir,
+        gameJsPath: path.join(packageDir, "tar", "game.js"),
+        calls: ["static-file"],
+      };
+    },
+    auditCandidate: ({ baselinePath }) => {
+      seenBaselinePath = baselinePath;
+      return {
+        status: "compatible",
+        reasons: [],
+        flowerNames: { 1: "测试花" },
+        loaderAudit: { compatible: true, loaderCount: 17, results: [] },
+        diff: { tables: {} },
+      };
+    },
+    auditCodeCandidate: () => ({ status: "compatible", reasons: [], schemaAudit: {} }),
+  });
+
+  assert.equal(result.status, "latest");
+  assert.equal(result.activeCodeVersion, "411.0.23");
+  assert.equal(result.activeDataVersion, "d2ea9");
+  assert.equal(seenBaselinePath, jointData.staticConfigPath);
+  const activePointer = readActiveGameReleasePointerSnapshot({ rootDir });
+  assert.equal(activePointer.dataRevalidatedForCodeVersion, "411.0.23");
+  assert.equal(readActiveGameDataPointerSnapshot({ rootDir }).activeDataVersion, "f0e8e");
 });
 
 async function createFixture(t) {

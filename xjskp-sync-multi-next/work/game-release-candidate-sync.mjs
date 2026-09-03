@@ -20,7 +20,10 @@ export async function syncGameReleaseCandidate(options = {}) {
   const activeBefore = readActiveGameRelease({ rootDir });
   const baselineCode = activeBefore?.code || readActiveGameCodeBundle({ rootDir }) || await registerLegacyCodeBaseline(rootDir, options);
   const pointerBefore = readActiveGameReleasePointerSnapshot({ rootDir });
-  const preparedData = await (options.prepareDataCandidate || prepareGameDataCandidate)(options);
+  const preparedData = await (options.prepareDataCandidate || prepareGameDataCandidate)({
+    ...options,
+    jointActiveDataBundle: activeBefore?.data || null,
+  });
   const candidate = preparedData.candidate;
   const candidateGameJsPath = path.resolve(String(candidate?.gameJsPath || path.join(candidate?.packageDir || "", "tar", "game.js")));
   const codeAudit = (options.auditCodeCandidate || auditGameCodeCompatibility)({

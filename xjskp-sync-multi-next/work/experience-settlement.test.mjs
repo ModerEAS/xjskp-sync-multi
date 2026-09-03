@@ -37,6 +37,31 @@ function syncWithAccount({
   };
 }
 
+test("estimateExperienceAction keeps the exact 345 satin calculation", () => {
+  const estimate = estimateExperienceAction({
+    iface: "gs.orderFlower.finishSatinOrder",
+    arg: {},
+    syncValue: {
+      ...syncWithAccount(),
+      orderFlowerTot: {
+        orderFlower: {
+          orderSatin: {
+            flowers: [[23003, 2], [23122, 3], [23002, 1]],
+            finishCnt: 12,
+            isVideo: 0,
+            cTime: "2026-09-01T14:00:00.000Z",
+            cdTime: "2026-09-01T14:00:00.000Z",
+          },
+        },
+      },
+    },
+    config: loadExperienceSettlementConfig(CONFIG_PATH),
+  });
+
+  assert.equal(estimate.known, true);
+  assert.equal(estimate.maxExp, 345);
+});
+
 test("classifyExperienceInterface matches the current client settlement points", () => {
   for (const iface of [
     "gs.usrLand.harvest",
@@ -275,7 +300,7 @@ test("estimateExperienceAction predicts ordinary resident order with flower skil
   );
 });
 
-test("estimateExperienceAction excludes cultivation experience skill from satin and decorate orders", () => {
+test("estimateExperienceAction applies cultivation experience skill to satin and decorate orders", () => {
   const config = loadExperienceSettlementConfig(CONFIG_PATH);
   const syncValue = {
     ...syncWithAccount(),
@@ -314,11 +339,11 @@ test("estimateExperienceAction excludes cultivation experience skill from satin 
     });
 
     assert.equal(estimate.known, true, iface);
-    assert.equal(estimate.maxExp, 50, iface);
+    assert.equal(estimate.maxExp, 52, iface);
     assert.equal(estimate.source, "resident-order-config", iface);
     assert.equal(estimate.details.iface, iface);
     assert.equal(estimate.details.nobleAdd, 0);
-    assert.equal(estimate.details.flowerSkillApplied, false, iface);
+    assert.equal(estimate.details.flowerSkillApplied, true, iface);
     assert.deepEqual(
       estimate.details.rows.map(({
         flowerId,
@@ -335,10 +360,35 @@ test("estimateExperienceAction excludes cultivation experience skill from satin 
         flowerId: 23001,
         count: 2,
         hasCultivationExperienceSkill: true,
-        skillExp: 0,
+        skillExp: 1,
       }],
       iface,
     );
+  }
+});
+
+test("estimateExperienceAction preserves official per-component rounding across noble additions", () => {
+  const baseConfig = loadExperienceSettlementConfig(CONFIG_PATH);
+  for (const [nobleAdd, expectedMaxExp] of [[0, 52], [0.25, 65], [0.5, 78]]) {
+    const estimate = estimateExperienceAction({
+      iface: "gs.orderFlower.finishSatinOrder",
+      arg: {},
+      config: { ...baseConfig, monthCardExpAdd: nobleAdd },
+      syncValue: {
+        ...syncWithAccount({ noble: nobleAdd > 0 }),
+        orderFlowerTot: { orderFlower: { orderSatin: { flowers: [[23001, 2]] } } },
+        cultivateTot: { cultivateMap: {
+          23001: {
+            flowerId: 23001,
+            lvl: 1,
+            advanceSlotMap: { 1: { slotId: 1, skillId: 2001 } },
+          },
+        } },
+      },
+    });
+    assert.equal(estimate.known, true);
+    assert.equal(estimate.details.nobleAdd, nobleAdd);
+    assert.equal(estimate.maxExp, expectedMaxExp);
   }
 });
 
@@ -378,9 +428,9 @@ test("estimateExperienceAction matches calibrated satin and decorate server samp
     },
   };
 
-  for (const [iface, expectedExp, expectedSkillValue] of [
-    ["gs.orderFlower.finishSatinOrder", 685, 0.1],
-    ["gs.orderFlower.finishDecorateOrder", 648, 0.31],
+  for (const [iface, expectedExp, expectedSkillValue, expectedSkillExp] of [
+    ["gs.orderFlower.finishSatinOrder", 704, 0.1, 19],
+    ["gs.orderFlower.finishDecorateOrder", 828, 0.31, 180],
   ]) {
     const estimate = estimateExperienceAction({
       iface,
@@ -391,7 +441,7 @@ test("estimateExperienceAction matches calibrated satin and decorate server samp
 
     assert.equal(estimate.known, true, iface);
     assert.equal(estimate.maxExp, expectedExp, iface);
-    assert.equal(estimate.details.flowerSkillApplied, false, iface);
+    assert.equal(estimate.details.flowerSkillApplied, true, iface);
     assert.equal(
       estimate.details.rows.reduce((sum, row) => sum + row.skillValue, 0),
       expectedSkillValue,
@@ -402,7 +452,7 @@ test("estimateExperienceAction matches calibrated satin and decorate server samp
         (sum, row) => sum + row.skillExp * row.count,
         0,
       ),
-      0,
+      expectedSkillExp,
       iface,
     );
   }

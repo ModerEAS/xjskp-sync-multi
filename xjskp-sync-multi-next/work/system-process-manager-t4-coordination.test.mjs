@@ -465,9 +465,9 @@ test("persisted coordination token survives active-task reconciliation and recov
   }
 });
 
-test("persisted session expiry settles only loop intent with its persisted token", async () => {
+test("a second persisted session expiry settles only loop intent with its persisted token", async () => {
   const calls = [];
-  const token = { profileId: "expired-loop", epoch: 14, status: "running" };
+  const token = { profileId: "expired-loop", epoch: 14, status: "running", restartAttempt: 1 };
   const fixture = await createFixture({
     recoveryCoordinator: async (request) => {
       calls.push(request);
@@ -509,6 +509,48 @@ test("persisted session expiry settles only loop intent with its persisted token
     assert.equal(calls[0].phase, "terminal");
     assert.equal(calls[0].profileId, "expired-loop");
     assert.deepEqual(calls[0].coordinationToken, token);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("a first persisted session expiry schedules one relogin with its persisted token", async () => {
+  const calls = [];
+  const token = { profileId: "expired-first", epoch: 15, status: "running", restartAttempt: 0 };
+  const fixture = await createFixture({
+    recoveryCoordinator: async (request) => {
+      calls.push(request);
+      return request.phase === "schedule"
+        ? { ...scheduledRecovery(request, 1), coordinationToken: request.coordinationToken }
+        : { status: "settled" };
+    },
+  });
+  try {
+    const profileId = "expired-first";
+    const statusDir = path.join(fixture.runtimeDir, "status", profileId);
+    await mkdir(statusDir, { recursive: true });
+    await writeFile(path.join(statusDir, "garden-status.json"), JSON.stringify({
+      summary: { automationStopped: { reason: "session-expired", category: "login-state" } },
+    }), "utf8");
+    await writeActiveTask(fixture.runtimeDir, {
+      profileId,
+      mode: "loop",
+      runtimeMode: "process",
+      pid: 987657,
+      rootDir: fixture.tempRoot,
+      statusDir,
+      logDir: path.join(fixture.runtimeDir, "logs", profileId),
+      logPath: path.join(fixture.runtimeDir, "logs", profileId, "auto.log"),
+      startedAt: "2026-08-09T23:00:00.000Z",
+      coordinationToken: token,
+    });
+
+    await fixture.runner.runtime();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].phase, "schedule");
+    assert.deepEqual(calls[0].coordinationToken, token);
+    assert.equal(fixture.recoveryTimers.length, 1);
+    assert.equal(fixture.recoveryTimers[0].delayMs, 2_000);
   } finally {
     await fixture.cleanup();
   }

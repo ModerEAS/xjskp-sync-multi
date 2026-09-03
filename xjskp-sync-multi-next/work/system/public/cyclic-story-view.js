@@ -337,7 +337,7 @@ function formatRemaining(value) {
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-function formatPhaseRemaining(value) {
+export function formatPhaseRemaining(value) {
   if (value == null) return "--:--";
   const seconds = Number(value) <= 0 ? 0 : Math.ceil(Number(value) / 1_000);
   if (!Number.isFinite(seconds)) return "--:--";

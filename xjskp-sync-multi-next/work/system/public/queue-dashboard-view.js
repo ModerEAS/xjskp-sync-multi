@@ -8,7 +8,7 @@ import {
 import { createCyclicStoryRenderer } from "./cyclic-story-view.js";
 
 const QUEUE_STATES = ["pending", "idle", "blocked"];
-const TAB_KEYS = ["common", "secondary", "activities", "team-orders"];
+const TAB_KEYS = ["common", "secondary", "activities", "cyclic-note", "team-orders"];
 
 export function createQueueDashboardRenderer(getNode, options = {}) {
   const document = getNode("queueMatrix").ownerDocument;
@@ -16,6 +16,7 @@ export function createQueueDashboardRenderer(getNode, options = {}) {
     ["common", getNode("queueTabCommon")],
     ["secondary", getNode("queueTabSecondary")],
     ["activities", getNode("queueTabActivities")],
+    ["cyclic-note", getNode("queueTabCyclicNote")],
     ["team-orders", getNode("queueTabTeamOrders")],
   ]);
   const shell = {
@@ -72,7 +73,7 @@ export function createQueueDashboardRenderer(getNode, options = {}) {
       setBooleanPropertyIfChanged(
         cyclicNoteHost,
         "hidden",
-        activeTab !== "secondary" || !view.statusOk || !view.secondary.cyclicNoteVisible,
+        activeTab !== "cyclic-note" || !view.statusOk || !view.secondary.cyclicNoteVisible,
       );
       setBooleanPropertyIfChanged(empty, "hidden", activeTab === "team-orders" || view.statusOk);
 
@@ -89,19 +90,11 @@ function createCommonCards(document, options) {
     waterwheel: createWaterwheelCard(document, "queue-layout-common-1"),
     freeWater: createGenericCard(document, "free-water", "挑水工水滴", "queue-layout-common-2"),
     ordinary: createOrdinaryCard(document, "queue-layout-common-3"),
-    satin: createGenericCard(document, "satin-material", "丝绸建材", "queue-layout-common-4", [
-      metric("丝绸", "satin-value"),
-      metric("建材", "material-value"),
-      pairMetric("丝绸完成", "satin-completed", "satin-limit"),
-      pairMetric("建材完成", "material-completed", "material-limit"),
-      metric("丝绸状态", "satin-cooldown"),
-      metric("丝绸缺货", "satin-missing"),
-      metric("建材状态", "material-cooldown"),
-      metric("建材缺货", "material-missing"),
-    ]),
+    satin: createSatinMaterialCard(document, "queue-layout-common-4"),
     experienceGuard: createExperienceGuardCard(document, "queue-layout-common-5", options),
     land: createGenericCard(document, "land-replant", "土地补种", "queue-layout-common-6"),
     mainTask: createMainTaskCard(document, "queue-layout-common-7"),
+    customer: createCustomerOrderCard(document, "queue-layout-common-8"),
   };
 }
 
@@ -109,12 +102,11 @@ function createSecondaryCards(document, options) {
   return {
     flowerRack: createFlowerRackCard(document, "queue-layout-secondary-1"),
     palace: createGenericCard(document, "palace-order", "宫廷订单", "queue-layout-secondary-2"),
-    customer: createGenericCard(document, "customer-order", "顾客订单", "queue-layout-secondary-3"),
-    guild: createGenericCard(document, "guild-land", "公会土地", "queue-layout-secondary-4"),
-    pearl: createPearlCard(document, "queue-layout-secondary-5"),
+    guild: createGenericCard(document, "guild-land", "公会土地", "queue-layout-secondary-3"),
+    pearl: createPearlCard(document, "queue-layout-secondary-4"),
     materialShop: createMaterialShopCard(
       document,
-      "queue-layout-secondary-6",
+      "queue-layout-secondary-5",
       options.materialShopCostOptions || [],
     ),
   };
@@ -130,21 +122,21 @@ function patchCommon(records, view, document, options) {
     ["material-value", view.satin.material],
     ["satin-completed", view.satin.satinCompleted],
     ["satin-limit", view.satin.satinLimit],
-    ["material-completed", view.satin.materialCompleted],
-    ["material-limit", view.satin.materialLimit],
     ["satin-cooldown", view.satin.satinCooldown],
     ["satin-missing", view.satin.satinMissing],
+    ["material-completed", view.satin.materialCompleted],
+    ["material-limit", view.satin.materialLimit],
     ["material-cooldown", view.satin.materialCooldown],
     ["material-missing", view.satin.materialMissing],
   ]) patchMetric(records.satin.metrics, field, value);
   patchExperienceGuardCard(records.experienceGuard, view.experienceGuard, document, options);
   patchGenericCard(records.land, view.land);
   patchMainTaskCard(records.mainTask, view.mainTask);
+  patchCustomerOrderCard(records.customer, view.customer);
 }
 
 function patchSecondary(records, view, document, options) {
   patchGenericCard(records.palace, view.palace);
-  patchGenericCard(records.customer, view.customer);
   patchGenericCard(records.guild, view.guild);
   patchFlowerRackCard(records.flowerRack, view.flowerRack, document, options);
   patchPearlCard(records.pearl, view.pearl, document, options);
@@ -156,6 +148,21 @@ function createGenericCard(document, key, title, layoutClass, metricDefinitions 
   record.metrics = createMetrics(document, metricDefinitions);
   if (record.metrics.root) record.root.append(record.metrics.root);
   record.root.append(record.status, record.rule);
+  return record;
+}
+
+function createSatinMaterialCard(document, layoutClass) {
+  const record = createGenericCard(document, "satin-material", "丝绸建材", layoutClass, [
+    metric("丝绸", "satin-value"),
+    metric("建材", "material-value"),
+    pairMetric("丝绸完成", "satin-completed", "satin-limit"),
+    metric("丝绸状态", "satin-cooldown"),
+    metric("丝绸缺货", "satin-missing"),
+    pairMetric("建材完成", "material-completed", "material-limit"),
+    metric("建材状态", "material-cooldown"),
+    metric("建材缺货", "material-missing"),
+  ]);
+  record.metrics.root.classList.add("satin-material-metrics");
   return record;
 }
 
@@ -215,7 +222,10 @@ function createWaterwheelCard(document, layoutClass) {
   const metrics = createMetrics(document, [
     metric("水滴", "waterwheel-water-drop"),
     metric("下一滴", "waterwheel-next-drop"),
-    pairMetric("水桶", "waterwheel-bucket-current", "waterwheel-bucket-max"),
+    pairMetric("已储存水桶", "waterwheel-bucket-current", "waterwheel-bucket-max"),
+    pairMetric("今日已领取", "waterwheel-claimed-today", "waterwheel-daily-max"),
+    metric("今日剩余", "waterwheel-daily-remaining"),
+    metric("下一桶生成", "waterwheel-next-generation"),
     videoMetric("下一桶", "waterwheel-next-bucket", "waterwheel-next-video"),
   ]);
   record.root.append(
@@ -248,6 +258,10 @@ function patchWaterwheelCard(record, view) {
   patchMetric(record.metrics, "waterwheel-next-drop", view.nextDrop);
   patchMetric(record.metrics, "waterwheel-bucket-current", view.bucketCurrent);
   patchMetric(record.metrics, "waterwheel-bucket-max", view.bucketMax);
+  patchMetric(record.metrics, "waterwheel-claimed-today", view.claimedToday);
+  patchMetric(record.metrics, "waterwheel-daily-max", view.dailyMax);
+  patchMetric(record.metrics, "waterwheel-daily-remaining", view.dailyRemaining);
+  patchMetric(record.metrics, "waterwheel-next-generation", view.nextGeneration);
   patchMetric(record.metrics, "waterwheel-next-bucket", view.nextBucket);
   patchMetric(record.metrics, "waterwheel-next-video", "视频");
   setBooleanPropertyIfChanged(
@@ -331,6 +345,60 @@ function patchOrdinaryCard(record, view) {
   patchMetric(record.metrics, "ordinary-gate", view.gateReason);
 }
 
+function createCustomerOrderCard(document, layoutClass) {
+  const record = createCardShell(
+    document,
+    "customer-order",
+    "顾客订单",
+    layoutClass,
+    { pending: true, status: true, rule: true },
+  );
+  const metrics = createMetrics(document, [
+    pairMetric("今日完成", "customer-order-daily-completed", "customer-order-daily-limit"),
+  ]);
+  metrics.root.classList.add("customer-order-daily-metrics");
+  const releasePanel = createElement(document, "div", ["customer-order-reward-switches"]);
+  releasePanel.append(createTextLeaf(document, "strong", "花坊币收益放行"));
+  const controls = {};
+  for (const reward of [1, 2, 3]) {
+    const id = `customerOrderReward${reward}Toggle`;
+    const label = createElement(document, "label", ["queue-switch"]);
+    setAttributeIfChanged(label, "for", id);
+    const input = createControl(document, "input", id, { type: "checkbox" });
+    label.append(input, createTextLeaf(document, "span", `收益 ${reward}`));
+    releasePanel.append(label);
+    controls[reward] = { label, input };
+  }
+  const releaseSummary = createTextLeaf(document, "small", "", "customer-order-release-summary");
+  const settingsStatus = createTextLeaf(document, "small", "", "customer-order-settings-status");
+  record.root.append(metrics.root, releasePanel, releaseSummary, settingsStatus, record.status, record.rule);
+  return { ...record, metrics, releasePanel, controls, releaseSummary, settingsStatus };
+}
+
+function patchCustomerOrderCard(record, view) {
+  patchQueueState(record.root, view.state);
+  patchPending(record, view.hasData, view.pending);
+  patchMetric(record.metrics, "customer-order-daily-completed", view.dailyCompleted);
+  patchMetric(record.metrics, "customer-order-daily-limit", view.dailyLimit);
+  for (const reward of [1, 2, 3]) {
+    const control = record.controls[reward];
+    const enabled = view[`reward${reward}`] ?? view[`reward${reward}Enabled`];
+    setBooleanPropertyIfChanged(control.input, "checked", enabled === true);
+    setBooleanPropertyIfChanged(control.input, "disabled", view.rewardControlsDisabled === true);
+    setAttributeIfChanged(control.input, "aria-busy", view.rewardSettingsBusy ? "true" : "false");
+    setAttributeIfChanged(
+      control.input,
+      "data-settings-transaction-state",
+      view.rewardSettingsState || "idle",
+    );
+  }
+  setTextIfChanged(record.releaseSummary, view.releaseSummary || view.rewardReleaseSummary || "");
+  setTextIfChanged(record.settingsStatus, view.settingsStatus || "");
+  setTextIfChanged(record.status, view.status || "-");
+  setTextIfChanged(record.rule, view.rule || "");
+  setBooleanPropertyIfChanged(record.rule, "hidden", !view.rule);
+}
+
 function createExperienceGuardCard(document, layoutClass, options = {}) {
   const record = createCardShell(
     document,
@@ -400,7 +468,15 @@ function patchExperienceGuardCard(record, view, document, options) {
   setTextIfChanged(
     record.rearmButton,
     view.settlementUncertain
-      ? "待核对未决请求"
+      ? view.settlementRecoveryPending
+        ? view.settlementRecoveryLegacy
+          ? "等待历史锁解除生效"
+          : "等待未决结算核对"
+        : view.legacySettlementRecoveryAvailable
+          ? "人工解除历史锁"
+          : view.rearmDisabled
+            ? "待核对未决请求"
+          : "确认恢复未决收益"
       : view.rearmPending ? "等待权威确认" : "重新布防当前等级",
   );
   setTextIfChanged(record.rearmStatus, view.rearmStatus || "");

@@ -152,6 +152,73 @@ test("cyclic-note card is conditionally added and removed without replacing its 
   assert.equal(card.parentNode, null);
 });
 
+test("cyclic-note uses a full-width keyed card with three spacious task panels", async () => {
+  const fixture = createFixture();
+  const renderer = createQueueCollectionsRenderer(fixture.getNode);
+  renderer.renderCyclicNote(cyclicNoteView());
+  const card = findByAttribute(fixture.nodes.cyclicNoteHost, "data-queue-card", "cyclic-note");
+  assert.equal(card.classList.contains("cyclic-note-queue-card"), true);
+  assert.equal(card.children[0].classList.contains("cyclic-story-auto-submit-switch"), true);
+  assert.equal(card.children[1].classList.contains("cyclic-story-highest-experience-switch"), true);
+  assert.equal(card.children[2].classList.contains("cyclic-note-card-header"), true);
+  assert.equal(findByAttribute(card, "id", "cyclicNoteAutomationToggle").checked, true);
+  assert.equal(findByAttribute(card, "id", "cyclicNoteNaturalCompletionToggle").disabled, false);
+  assert.ok(findByAttribute(card, "data-cyclic-note-field", "phase-remaining"));
+  assert.equal(findByAttribute(card, "data-cyclic-note-field", "score").textContent, "21/80");
+  assert.equal(
+    findByAttribute(card, "data-cyclic-note-task-list", "true").classList.contains("cyclic-note-task-grid"),
+    true,
+  );
+
+  const [view, styles] = await Promise.all([
+    readFile("work/system/public/queue-collections-view.js", "utf8"),
+    readFile("work/system/public/styles.css", "utf8"),
+  ]);
+
+  assert.match(view, /\["queue-card",\s*"cyclic-note-queue-card"\]/);
+  assert.match(view, /\["cyclic-note-card-header"\]/);
+  assert.match(view, /\["cyclic-note-task-list",\s*"cyclic-note-task-grid"\]/);
+  assert.match(view, /\["queue-switch",\s*"cyclic-story-auto-submit-switch"\]/);
+  assert.match(view, /\["queue-switch",\s*"cyclic-story-highest-experience-switch"\]/);
+  assert.doesNotMatch(view, /cyclic-note-automation-switches|cyclic-note-parent-switch|cyclic-note-child-switch/);
+  assert.doesNotMatch(view, /innerHTML|outerHTML|insertAdjacentHTML|replaceChildren/);
+  assert.match(
+    styles,
+    /#queueMatrix\.queue-matrix-cyclic-note\s+\.queue-card\.cyclic-note-queue-card\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/s,
+  );
+  assert.match(
+    styles,
+    /\.cyclic-note-task-list\.cyclic-note-task-grid\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/s,
+  );
+  assert.match(
+    styles,
+    /\.cyclic-note-card-header\s*>\s*\.queue-stats\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/s,
+  );
+  assert.match(
+    styles,
+    /@media\s*\(max-width:\s*900px\)[\s\S]*?\.cyclic-note-task-list\.cyclic-note-task-grid\s*\{[^}]*grid-template-columns:\s*1fr/s,
+  );
+});
+
+test("cyclic-note child strategy is disabled when the parent automation is off", () => {
+  const fixture = createFixture();
+  const renderer = createQueueCollectionsRenderer(fixture.getNode);
+  renderer.renderCyclicNote(cyclicNoteView({
+    autoHandleEnabled: false,
+    autoCompleteEnabled: true,
+    autoCompleteDisabled: true,
+  }));
+  const parent = findByAttribute(fixture.nodes.cyclicNoteHost, "id", "cyclicNoteAutomationToggle");
+  const child = findByAttribute(fixture.nodes.cyclicNoteHost, "id", "cyclicNoteNaturalCompletionToggle");
+  assert.equal(parent.checked, false);
+  assert.equal(child.checked, true);
+  assert.equal(child.disabled, true);
+  assert.equal(
+    findByAttribute(fixture.nodes.cyclicNoteHost, "data-cyclic-note-field", "automation-enabled").textContent,
+    "自动执行已关闭",
+  );
+});
+
 test("cyclic-note task changes only the requested dynamic leaf", () => {
   const fixture = createFixture();
   const renderer = createQueueCollectionsRenderer(fixture.getNode);
@@ -310,10 +377,15 @@ function cyclicNoteView(overrides = {}) {
     state: "idle",
     pending: "0",
     phase: "活动进行中",
+    phaseRemaining: "0天00时01分00秒",
     taskCount: "0",
-    score: "21",
+    score: "21/80",
     status: "暂无可领取任务",
     rule: "达标后自动领取",
+    autoHandleEnabled: true,
+    autoHandleDisabled: false,
+    autoCompleteEnabled: true,
+    autoCompleteDisabled: false,
     tasks: [],
     ...overrides,
   };

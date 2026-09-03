@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -66,6 +67,7 @@ export function buildAutomationEnv({
   baseEnv = process.env,
   loopMinIntervalSeconds = 30,
   loopMaxIntervalSeconds = 58,
+  automationRunId = null,
 }) {
   const action = getActionForMode(mode);
   const env = {
@@ -81,6 +83,7 @@ export function buildAutomationEnv({
     ORDER_STATUS_JSON_PATH: path.join(statusDir, "order-status.json"),
     TEAM_ORDER_STOP_PATH: path.join(statusDir, "team-order-stop.json"),
     ...(profileId ? { PROFILE_ID: profileId } : {}),
+    ...(automationRunId ? { XJSKP_AUTOMATION_RUN_ID: automationRunId } : {}),
     ...(settingsPath ? { PROFILE_SETTINGS_PATH: settingsPath, FLOWER_RACK_SETTINGS_PATH: settingsPath } : {}),
     ...(profileId && runtimeDir ? {
       EXPERIENCE_GUARD_STATE_PATH: path.join(
@@ -649,6 +652,7 @@ export function createAutomationRunner(options = {}) {
       await runtimeSettingsStore.write(profileId, profile.settings);
       await runtimeSettingsStore.drain(profileId);
     }
+    const runId = randomUUID();
     const env = buildAutomationEnv({
       profileEnv: profile.env,
       profileId,
@@ -657,6 +661,7 @@ export function createAutomationRunner(options = {}) {
       mode,
       statusDir,
       logPath,
+      automationRunId: runId,
       baseEnv: process.env,
     });
     await clearAutomationStopRequest(env.TEAM_ORDER_STOP_PATH);
@@ -665,8 +670,8 @@ export function createAutomationRunner(options = {}) {
     await fsp.writeFile(logPath, "", "utf8");
     const logWriter = createRotatingLogWriter(logPath);
     const run = runtimeMode === "process"
-      ? startProcessAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter })
-      : startWorkerAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter });
+      ? startProcessAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter, runId })
+      : startWorkerAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter, runId });
     run.coordinationToken = spawnOptions.coordinationToken;
     run.startupOrigin = spawnOptions.startupOrigin || "legacy";
     run.startupConfirmed = false;
@@ -694,7 +699,7 @@ export function createAutomationRunner(options = {}) {
     return run;
   }
 
-  function startProcessAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter }) {
+  function startProcessAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter, runId }) {
     const child = spawnFn(nodeExe, [nodeScriptPath], {
       cwd: rootDir,
       env,
@@ -719,6 +724,7 @@ export function createAutomationRunner(options = {}) {
       statusDir,
       logDir,
       logPath,
+      runId,
       startedAt: now().toISOString(),
       handle: child,
       child,
@@ -741,7 +747,7 @@ export function createAutomationRunner(options = {}) {
     return run;
   }
 
-  function startWorkerAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter }) {
+  function startWorkerAutomation({ profileId, mode, statusDir, logDir, logPath, env, logWriter, runId }) {
     const workerData = { rootDir, env, profileId, mode };
     const worker = workerFactory(workerData);
     const run = {
@@ -753,6 +759,7 @@ export function createAutomationRunner(options = {}) {
       statusDir,
       logDir,
       logPath,
+      runId,
       startedAt: now().toISOString(),
       handle: worker,
       worker,
@@ -822,7 +829,7 @@ export function createAutomationRunner(options = {}) {
       reportRuntimePersistenceWarning("clean runtime artifact temp files", run.profileId, err, run)
     ));
     const statusStopped = stopped
-      || await readAutomationStopped(run.statusDir)
+      || await readAutomationStoppedForRun(run.statusDir, run)
       || run.exitClassification;
     const exit = buildLastTaskExit(run, statusStopped);
     run.exitRecord = exit;
@@ -839,10 +846,17 @@ export function createAutomationRunner(options = {}) {
     if (run.mode !== "loop") return;
     if (recoveryCoordinator) {
       if (!recoveryOptions.startupOwnershipOverride && !run.startupRecoveryOwnedByProcessManager) {
+        if (isInitialCoordinatedStartupSessionExpiry(run, exit)) {
+          await scheduleRecovery(run.profileId, exit, {
+            resetAttempt: false,
+            coordinationToken: run.coordinationToken,
+          });
+          return;
+        }
         run.deferredRecoveryExit = exit;
         return;
       }
-      if (shouldAutoRecover(exit, { desiredState: "running" })) {
+      if (shouldAutoRecover(exit, recoveryIntentFromToken(run.coordinationToken))) {
         await scheduleRecovery(run.profileId, exit, {
           resetAttempt: didRunStayHealthy(run),
           coordinationToken: run.coordinationToken,
@@ -1316,7 +1330,7 @@ export function createAutomationRunner(options = {}) {
   async function reconcileSessionExpiredActiveRuns() {
     for (const run of Array.from(activeRuns.values())) {
       const stopped = await readSessionExpiredStop(run.statusDir);
-      if (!stopped) continue;
+      if (!matchesAutomationStoppedRun(stopped, run)) continue;
       run.forcedStop = stopped;
       try {
         await stopActiveRun(run);
@@ -1328,7 +1342,7 @@ export function createAutomationRunner(options = {}) {
   async function reconcileSessionExpiredPersistedTask(activeTask) {
     if (!activeTask?.exists || !activeTask.task) return activeTask;
     const stopped = await readSessionExpiredStop(activeTask.task.statusDir);
-    if (!stopped) return activeTask;
+    if (!matchesAutomationStoppedRun(stopped, activeTask.task)) return activeTask;
     if (activeTask.healthy && activeTask.task.pid) {
       await killProcessFn(Number(activeTask.task.pid));
     }
@@ -1342,16 +1356,7 @@ export function createAutomationRunner(options = {}) {
     await safeWriteLastTaskExit(exit, activeTask.task);
     await safeClearActiveTask(activeTask.task.profileId, activeTask.task);
     if (activeTask.task.mode === "loop") {
-      if (recoveryCoordinator) {
-        await coordinateRecoveryPhase({
-          phase: "terminal",
-          profileId: activeTask.task.profileId,
-          cause: exit,
-          coordinationToken: exit.coordinationToken,
-        });
-      } else {
-        await blockDesiredRecovery(activeTask.task.profileId, "session-expired");
-      }
+      await handlePersistedExitRecovery(exit);
     }
     return { exists: false, healthy: false, reason: "session-expired", task: activeTask.task };
   }
@@ -1359,7 +1364,7 @@ export function createAutomationRunner(options = {}) {
   async function observePersistedTask(activeTask) {
     if (!activeTask?.exists || !activeTask.task) return activeTask;
     const stopped = await readSessionExpiredStop(activeTask.task.statusDir);
-    return stopped
+    return matchesAutomationStoppedRun(stopped, activeTask.task)
       ? { ...activeTask, healthy: false, reason: "session-expired" }
       : activeTask;
   }
@@ -1394,7 +1399,7 @@ export function createAutomationRunner(options = {}) {
   async function handlePersistedExitRecovery(exit) {
     if (exit.mode !== "loop") return;
     if (recoveryCoordinator) {
-      if (shouldAutoRecover(exit, { desiredState: "running" })) {
+      if (shouldAutoRecover(exit, recoveryIntentFromToken(exit.coordinationToken))) {
         await scheduleRecovery(exit.profileId, exit, {
           coordinationToken: exit.coordinationToken,
         });
@@ -1668,6 +1673,7 @@ export function createAutomationRunner(options = {}) {
       statusDir: run.statusDir,
       logDir: run.logDir,
       logPath: run.logPath,
+      runId: run.runId,
       startedAt: run.startedAt,
       startupState: run.startupState || "starting",
       startupOrigin: run.startupOrigin || "legacy",
@@ -1797,6 +1803,23 @@ function isScheduledRecoveryResult(result) {
     && result.delayMs >= 0
     && typeof result.nextRetryAt === "string"
     && Number.isFinite(Date.parse(result.nextRetryAt)),
+  );
+}
+
+function recoveryIntentFromToken(token) {
+  return {
+    desiredState: "running",
+    restartAttempt: token?.restartAttempt ?? 0,
+  };
+}
+
+function isInitialCoordinatedStartupSessionExpiry(run, exit) {
+  return Boolean(
+    run?.coordinationToken
+    && !run.startupConfirmed
+    && exit?.reason === "session-expired"
+    && exit?.category === "login-state"
+    && shouldAutoRecover(exit, recoveryIntentFromToken(run.coordinationToken)),
   );
 }
 
@@ -2173,6 +2196,23 @@ async function readSessionExpiredStop(statusDir) {
   return readAutomationStopped(statusDir, "session-expired");
 }
 
+async function readAutomationStoppedForRun(statusDir, run) {
+  const stopped = await readAutomationStopped(statusDir);
+  return matchesAutomationStoppedRun(stopped, run) ? stopped : null;
+}
+
+function matchesAutomationStoppedRun(stopped, run) {
+  if (!stopped?.reason || !run) return false;
+  const expectedRunId = normalizeAutomationRunId(run.runId);
+  const observedRunId = normalizeAutomationRunId(stopped.runId);
+  return expectedRunId ? observedRunId === expectedRunId : !observedRunId;
+}
+
+function normalizeAutomationRunId(value) {
+  const runId = String(value || "").trim();
+  return runId || null;
+}
+
 async function readAutomationStopped(statusDir, expectedReason = null) {
   if (!statusDir) return null;
   try {
@@ -2181,7 +2221,10 @@ async function readAutomationStopped(statusDir, expectedReason = null) {
     const stopped = json?.summary?.automationStopped || json?.automationStopped || null;
     if (!stopped?.reason) return null;
     if (expectedReason && stopped.reason !== expectedReason) return null;
-    return stopped;
+    return {
+      ...stopped,
+      runId: normalizeAutomationRunId(stopped.runId || json?.automationRunId || json?.runId),
+    };
   } catch (err) {
     if (err.code === "ENOENT") return null;
     return null;

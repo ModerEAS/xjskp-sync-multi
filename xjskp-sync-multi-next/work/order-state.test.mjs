@@ -32,6 +32,19 @@ function customerArt(id, currencyAmount, overrides = {}) {
   };
 }
 
+function historicalCustomerOrderHistory(accountId, historicalMaxReward = null) {
+  return {
+    available: true,
+    accountId,
+    minimumReward: 3,
+    historicalMaxReward,
+    threshold: Math.max(3, historicalMaxReward ?? 3),
+    recordStatus: historicalMaxReward == null ? "missing-account" : "recorded",
+    sourceStatus: "loaded",
+    historyPath: "fixture:customer-order-history",
+  };
+}
+
 test("loadOrderCustomerNpcConfig decodes the optional global npcMaxDay field", async (t) => {
   const rootDir = await fsp.mkdtemp(path.join(os.tmpdir(), "xjskp-customer-npc-"));
   t.after(() => fsp.rm(rootDir, { recursive: true, force: true }));
@@ -118,13 +131,159 @@ test("getCustomerOrderDailyLimitStatus exposes the official client generation bo
   assert.equal(getAutoSubmitCustomerOrderActions(readyStatus).length, 1);
 });
 
-test("customer order auto submit selects the dynamic flower-shop-coin maximum and skips lower rewards", () => {
+test("customer order reward release mask defaults to only 3 and allows exact multi-select", () => {
+  const sync = {
+    $usrTot: { data: { bag: { 300101: 1, 300102: 1, 300103: 1 } } },
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          8: { artId: 300101, num: 1 },
+          9: { artId: 300102, num: 1 },
+          10: { artId: 300103, num: 1 },
+        },
+      },
+    },
+  };
+  const arts = {
+    300101: customerArt(300101, 1),
+    300102: customerArt(300102, 2),
+    300103: customerArt(300103, 3),
+  };
+
+  const defaultStatus = summarizeOrderCustomerStatus(sync, {
+    nowMs: NOW,
+    flowerArtConfig: { arts },
+  });
+  assert.equal(defaultStatus.flowerCurrencySelection.releaseMask, 4);
+  assert.deepEqual(
+    getAutoSubmitCustomerOrderActions(defaultStatus).map((action) => [
+      action.npcId,
+      action.steps[0].type,
+    ]),
+    [[8, "rejectCustomerOrder"], [9, "rejectCustomerOrder"], [10, "finishCustomerOrder"]],
+  );
+
+  const multiStatus = summarizeOrderCustomerStatus(sync, {
+    nowMs: NOW,
+    flowerArtConfig: { arts },
+    customerOrderFlowerCurrencyRewardReleaseMask: 5,
+  });
+  assert.deepEqual(
+    multiStatus.flowerCurrencySelection.releaseRewards,
+    [1, 3],
+  );
+  assert.deepEqual(
+    getAutoSubmitCustomerOrderActions(multiStatus).map((action) => [
+      action.npcId,
+      action.steps[0].type,
+    ]),
+    [[9, "rejectCustomerOrder"], [8, "finishCustomerOrder"], [10, "finishCustomerOrder"]],
+  );
+
+  const pausedStatus = summarizeOrderCustomerStatus(sync, {
+    nowMs: NOW,
+    flowerArtConfig: { arts },
+    customerOrderFlowerCurrencyRewardReleaseMask: 0,
+  });
+  assert.equal(pausedStatus.flowerCurrencySelection.status, "release-disabled");
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(pausedStatus), []);
+});
+
+test("customer order reward selection ignores historical availability and rejects known future values", () => {
+  const baseSync = {
+    $usrTot: { data: { bag: { 300101: 1 } } },
+    orderCustomerTot: { orderCustomer: { orderMap: { 8: { artId: 300101, num: 1 } } } },
+  };
+  const unavailableStatus = summarizeOrderCustomerStatus(baseSync, {
+    nowMs: NOW,
+    customerOrderFlowerCurrencyHistory: {
+      available: false,
+      accountId: "account-a",
+      recordStatus: "history-unavailable",
+    },
+    requireCustomerOrderFlowerCurrencyHistory: true,
+    flowerArtConfig: { arts: { 300101: customerArt(300101, 3) } },
+    customerOrderFlowerCurrencyRewardReleaseMask: 4,
+  });
+  assert.equal(unavailableStatus.flowerCurrencySelection.historyAvailable, false);
+  assert.equal(unavailableStatus.flowerCurrencySelection.status, "ready");
+  assert.equal(getAutoSubmitCustomerOrderActions(unavailableStatus)[0].steps[0].type, "finishCustomerOrder");
+
+  const futureStatus = summarizeOrderCustomerStatus(baseSync, {
+    nowMs: NOW,
+    flowerArtConfig: { arts: { 300101: customerArt(300101, 4) } },
+    customerOrderFlowerCurrencyRewardReleaseMask: 4,
+  });
+  assert.equal(futureStatus.orders[0].flowerCurrencyReward, 4);
+  assert.equal(futureStatus.orders[0].flowerCurrencyDecision, "not-selected-reward");
+  assert.equal(getAutoSubmitCustomerOrderActions(futureStatus)[0].steps[0].type, "rejectCustomerOrder");
+});
+
+test("customer order daily count is unknown when the official count value is missing", () => {
+  const status = getCustomerOrderDailyLimitStatus({
+    $usrTot: { cntMap: { 107: { rTime: "2026-06-16T01:00:00.000Z" } } },
+  }, {
+    nowMs: NOW,
+    orderCustomerNpcConfig: { npcMaxDay: 350 },
+  });
+  assert.equal(status.dailyCountKnown, false);
+  assert.equal(status.tdyCompletedCount, null);
+  assert.equal(status.clientGenerationLimitReached, false);
+});
+
+test("customer order daily count fails closed for malformed count records", () => {
+  for (const sync of [
+    { $usrTot: { cntMap: { 107: { tdyCnt: 349, rTime: "not-a-date" } } } },
+    { $usrTot: { cntMap: { 107: null } } },
+    { $usrTot: { cntMap: [] } },
+  ]) {
+    const status = getCustomerOrderDailyLimitStatus(sync, {
+      nowMs: NOW,
+      orderCustomerNpcConfig: { npcMaxDay: 350 },
+    });
+    assert.equal(status.dailyCountKnown, false);
+    assert.equal(status.tdyCompletedCount, null);
+    assert.equal(status.clientGenerationLimitReached, false);
+  }
+});
+
+test("customer order daily count treats a missing official record as zero", () => {
+  const status = getCustomerOrderDailyLimitStatus({
+    $usrTot: { cntMap: {} },
+  }, {
+    nowMs: NOW,
+    orderCustomerNpcConfig: { npcMaxDay: 350 },
+  });
+  assert.equal(status.userCount.countSource, "official-missing-record");
+  assert.equal(status.tdyCompletedCount, 0);
+  assert.equal(status.dailyCountKnown, true);
+});
+
+test("selected customer rewards still use the existing priority rejection for confirmed shortages", () => {
+  const status = summarizeOrderCustomerStatus({
+    $usrTot: { data: { bag: { 300101: 0 } } },
+    orderCustomerTot: { orderCustomer: { orderMap: { 8: { artId: 300101, num: 1 } } } },
+    flowerArtTot: { flowerArt: { makeList: [300101] } },
+  }, {
+    nowMs: NOW,
+    bag: { 300101: 0 },
+    bagSnapshotKnown: true,
+    flowerArtConfig: {
+      arts: { 300101: customerArt(300101, 3, { vaseId: 3001, flowerIds: [23001] }) },
+    },
+    customerOrderFlowerCurrencyRewardReleaseMask: 4,
+  });
+  assert.equal(status.orders[0].customerOrderPriorityRejectReason, "flower-stock-insufficient");
+  assert.equal(getAutoSubmitCustomerOrderActions(status)[0].steps[0].type, "rejectCustomerOrder");
+});
+
+test("customer order auto submit uses the exact release list while retaining historical audit data", () => {
   const sync = {
     $usrTot: { data: { bag: { 300101: 2, 300102: 2 } } },
     orderCustomerTot: {
       orderCustomer: {
         orderMap: {
-          8: { artId: 300101, num: 2 },
+          8: { artId: 300101, num: 1 },
           9: { artId: 300102, num: 2 },
         },
       },
@@ -132,9 +291,11 @@ test("customer order auto submit selects the dynamic flower-shop-coin maximum an
   };
   const status = summarizeOrderCustomerStatus(sync, {
     nowMs: NOW,
+    requireCustomerOrderFlowerCurrencyHistory: true,
+    customerOrderFlowerCurrencyHistory: historicalCustomerOrderHistory("account-a", 4),
     flowerArtConfig: {
       arts: {
-        300101: customerArt(300101, 2),
+        300101: customerArt(300101, 3),
         300102: customerArt(300102, 1),
       },
     },
@@ -142,46 +303,52 @@ test("customer order auto submit selects the dynamic flower-shop-coin maximum an
 
   assert.equal(status.config.flowerCurrencyItemId, FLOWER_CURRENCY_ITEM_ID);
   assert.equal(status.flowerCurrencySelection.status, "ready");
-  assert.equal(status.flowerCurrencySelection.maxReward, 4);
+  assert.equal(status.flowerCurrencySelection.maxReward, 3);
   assert.equal(status.flowerCurrencySelection.selectedNpcId, 8);
-  assert.equal(status.orders.find((order) => order.npcId === 8).flowerCurrencyReward, 4);
-  assert.equal(status.orders.find((order) => order.npcId === 9).flowerCurrencyDecision, "temporary-out-of-stock");
+  assert.equal(status.flowerCurrencySelection.historicalMaxReward, 4);
+  assert.equal(status.orders.find((order) => order.npcId === 8).flowerCurrencyReward, 3);
+  assert.equal(status.orders.find((order) => order.npcId === 9).flowerCurrencyDecision, "not-selected-reward");
   assert.equal(status.orders.find((order) => order.npcId === 9).statusText, "暂时没货");
+  assert.match(status.orders.find((order) => order.npcId === 9).actionText, /按官方按钮拒绝顾客订单/);
 
   const actions = getAutoSubmitCustomerOrderActions(status);
-  assert.deepEqual(actions.map((action) => action.npcId), [8]);
-  assert.equal(actions.some((action) => action.steps.some((step) => step.type === "rejectCustomerOrder")), false);
-  assert.equal(status.flowerCurrencySelection.maxReward > 3, true);
+  assert.deepEqual(actions.map((action) => action.npcId), [9, 8]);
+  assert.equal(actions.some((action) => action.steps.some((step) => step.type === "rejectCustomerOrder")), true);
+  assert.deepEqual(status.flowerCurrencySelection.releaseRewards, [3]);
 });
 
-test("customer order auto submit has no action when the current reward is below an established cycle maximum", () => {
+test("customer order auto submit rejects a known reward outside the release list when history has no record", () => {
   const sync = {
     $usrTot: { data: { bag: { 300101: 1 } } },
     orderCustomerTot: {
       orderCustomer: {
-        orderMap: { 8: { artId: 300101, num: 2 } },
+        orderMap: { 8: { artId: 300101, num: 1 } },
       },
     },
   };
   const status = summarizeOrderCustomerStatus(sync, {
     nowMs: NOW,
-    minimumFlowerCurrencyReward: 3,
+    requireCustomerOrderFlowerCurrencyHistory: true,
+    customerOrderFlowerCurrencyHistory: historicalCustomerOrderHistory("account-a"),
     flowerArtConfig: { arts: { 300101: customerArt(300101, 1) } },
   });
 
-  assert.equal(status.flowerCurrencySelection.maxReward, 2);
-  assert.equal(status.flowerCurrencySelection.status, "below-cycle-maximum");
+  assert.equal(status.flowerCurrencySelection.maxReward, 1);
+  assert.equal(status.flowerCurrencySelection.status, "ready");
   assert.equal(status.orders[0].status, "temporary-out-of-stock");
-  assert.equal(status.orders[0].flowerCurrencyDecision, "temporary-out-of-stock");
-  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), []);
+  assert.equal(status.orders[0].flowerCurrencyDecision, "not-selected-reward");
+  assert.match(status.orders[0].actionText, /按官方按钮拒绝顾客订单/);
+  assert.equal(getAutoSubmitCustomerOrderActions(status)[0].steps[0].type, "rejectCustomerOrder");
 });
 
-test("customer order auto submit fails closed when flower-shop-coin reward is unknown or tied", () => {
+test("customer order auto submit fails closed when flower-shop-coin reward is unknown and allows tied eligible rewards", () => {
   const unknownStatus = summarizeOrderCustomerStatus({
     $usrTot: { data: { bag: { 300101: 1 } } },
     orderCustomerTot: { orderCustomer: { orderMap: { 8: { artId: 300101, num: 1 } } } },
   }, {
     nowMs: NOW,
+    requireCustomerOrderFlowerCurrencyHistory: true,
+    customerOrderFlowerCurrencyHistory: historicalCustomerOrderHistory("account-a"),
     flowerArtConfig: {
       arts: { 300101: customerArt(300101, 1, { cPrice: [[11, 1]] }) },
     },
@@ -202,6 +369,8 @@ test("customer order auto submit fails closed when flower-shop-coin reward is un
     },
   }, {
     nowMs: NOW,
+    requireCustomerOrderFlowerCurrencyHistory: true,
+    customerOrderFlowerCurrencyHistory: historicalCustomerOrderHistory("account-a"),
     flowerArtConfig: {
       arts: {
         300101: customerArt(300101, 3),
@@ -209,8 +378,178 @@ test("customer order auto submit fails closed when flower-shop-coin reward is un
       },
     },
   });
-  assert.equal(tiedStatus.flowerCurrencySelection.status, "tied-highest");
-  assert.deepEqual(getAutoSubmitCustomerOrderActions(tiedStatus), []);
+  assert.equal(tiedStatus.flowerCurrencySelection.status, "ready");
+  assert.deepEqual(tiedStatus.flowerCurrencySelection.eligibleNpcIds, [8, 9]);
+  assert.deepEqual(
+    tiedStatus.orders.map((order) => [order.npcId, order.flowerCurrencyDecision]),
+    [[8, "selected-reward"], [9, "selected-reward"]],
+  );
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(tiedStatus).map((action) => action.npcId), [8, 9]);
+});
+
+test("customer order auto submit allows every selected reward and rejects lower unselected rewards", () => {
+  const status = summarizeOrderCustomerStatus({
+    $usrTot: { data: { bag: { 300104: 1, 300105: 1, 300106: 1 } } },
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          4: { artId: 300104, num: 1 },
+          5: { artId: 300105, num: 1 },
+          8: { artId: 300106, num: 1 },
+        },
+      },
+    },
+  }, {
+    nowMs: NOW,
+    requireCustomerOrderFlowerCurrencyHistory: true,
+    customerOrderFlowerCurrencyHistory: historicalCustomerOrderHistory("account-a", 3),
+    flowerArtConfig: {
+      arts: {
+        300104: customerArt(300104, 3),
+        300105: customerArt(300105, 3),
+        300106: customerArt(300106, 1),
+      },
+    },
+  });
+
+  assert.equal(status.flowerCurrencySelection.status, "ready");
+  assert.deepEqual(status.flowerCurrencySelection.eligibleNpcIds, [4, 5]);
+  assert.equal(status.flowerCurrencySelection.eligibleOrderCount, 2);
+  assert.deepEqual(
+    status.orders.map((order) => [order.npcId, order.flowerCurrencyDecision, order.status]),
+    [
+      [4, "selected-reward", "ready"],
+      [5, "selected-reward", "ready"],
+      [8, "not-selected-reward", "temporary-out-of-stock"],
+    ],
+  );
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(status).map((action) => action.npcId), [8, 4, 5]);
+  assert.deepEqual(
+    getAutoSubmitCustomerOrderActions(status)
+      .filter((action) => action.npcId !== 8)
+      .map((action) => action.steps[0].type),
+    ["finishCustomerOrder", "finishCustomerOrder"],
+  );
+});
+
+test("customer order auto submit allows the configured selected rewards when history has no maximum", () => {
+  const status = summarizeOrderCustomerStatus({
+    $usrTot: { data: { bag: { 300107: 1, 300108: 1, 300109: 1 } } },
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          4: { artId: 300107, num: 1 },
+          5: { artId: 300108, num: 1 },
+          8: { artId: 300109, num: 1 },
+        },
+      },
+    },
+  }, {
+    nowMs: NOW,
+    requireCustomerOrderFlowerCurrencyHistory: true,
+    customerOrderFlowerCurrencyHistory: historicalCustomerOrderHistory("account-a"),
+    flowerArtConfig: {
+      arts: {
+        300107: customerArt(300107, 3),
+        300108: customerArt(300108, 2),
+        300109: customerArt(300109, 1),
+      },
+    },
+    customerOrderFlowerCurrencyRewardReleaseMask: 6,
+  });
+
+  assert.equal(status.flowerCurrencySelection.historicalMaxReward, null);
+  assert.equal(status.flowerCurrencySelection.threshold, undefined);
+  assert.deepEqual(status.flowerCurrencySelection.eligibleNpcIds, [4, 5]);
+  assert.deepEqual(status.orders.map((order) => [order.npcId, order.status]), [
+    [4, "ready"],
+    [5, "ready"],
+    [8, "temporary-out-of-stock"],
+  ]);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(status).map((action) => action.npcId), [8, 4, 5]);
+});
+
+test("customer order release list rejects unselected rewards and allows selected values", () => {
+  const lowStatus = summarizeOrderCustomerStatus({
+    $usrTot: { data: { bag: { 300101: 1 } } },
+    orderCustomerTot: { orderCustomer: { orderMap: { 8: { artId: 300101, num: 1 } } } },
+  }, {
+    nowMs: NOW,
+    requireCustomerOrderFlowerCurrencyHistory: true,
+    customerOrderFlowerCurrencyHistory: historicalCustomerOrderHistory("account-a"),
+    flowerArtConfig: { arts: { 300101: customerArt(300101, 1) } },
+  });
+  assert.equal(lowStatus.flowerCurrencySelection.threshold, undefined);
+  assert.equal(lowStatus.flowerCurrencySelection.historyEnforced, false);
+  assert.equal(lowStatus.flowerCurrencySelection.status, "ready");
+  assert.equal(lowStatus.orders[0].flowerCurrencyDecision, "not-selected-reward");
+  assert.equal(lowStatus.orders[0].status, "temporary-out-of-stock");
+  assert.match(lowStatus.orders[0].actionText, /收益 1 未在当前放行列表/);
+  assert.match(lowStatus.orders[0].actionText, /按官方按钮拒绝顾客订单/);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(lowStatus), [{
+    kind: "customer",
+    npcId: 8,
+    artId: 300101,
+    reason: "customer-order-flower-currency-reward-not-selected",
+    reasonText: lowStatus.orders[0].actionText,
+    finalizesOrder: true,
+    steps: [{
+      type: "rejectCustomerOrder",
+      iface: "gs.orderCustomer.rejectOrder",
+      args: { npcId: 8 },
+    }],
+  }]);
+
+  const equalStatus = summarizeOrderCustomerStatus({
+    $usrTot: { data: { bag: { 300101: 1 } } },
+    orderCustomerTot: { orderCustomer: { orderMap: { 8: { artId: 300101, num: 1 } } } },
+  }, {
+    nowMs: NOW,
+    requireCustomerOrderFlowerCurrencyHistory: true,
+    customerOrderFlowerCurrencyHistory: historicalCustomerOrderHistory("account-a", 4),
+    flowerArtConfig: { arts: { 300101: customerArt(300101, 3) } },
+  });
+  assert.equal(equalStatus.flowerCurrencySelection.status, "ready");
+  assert.equal(equalStatus.flowerCurrencySelection.historicalMaxReward, 4);
+  assert.equal(equalStatus.orders[0].flowerCurrencyDecision, "selected-reward");
+  assert.equal(getAutoSubmitCustomerOrderActions(equalStatus).length, 1);
+  assert.equal(getAutoSubmitCustomerOrderActions(equalStatus)[0].steps[0].type, "finishCustomerOrder");
+});
+
+test("customer order history availability does not block the selected release list", () => {
+  const aboveStatus = summarizeOrderCustomerStatus({
+    $usrTot: { data: { bag: { 300101: 1 } } },
+    orderCustomerTot: { orderCustomer: { orderMap: { 8: { artId: 300101, num: 1 } } } },
+  }, {
+    nowMs: NOW,
+    requireCustomerOrderFlowerCurrencyHistory: true,
+    customerOrderFlowerCurrencyHistory: historicalCustomerOrderHistory("account-a", 4),
+    flowerArtConfig: { arts: { 300101: customerArt(300101, 3) } },
+  });
+  assert.equal(aboveStatus.flowerCurrencySelection.status, "ready");
+  assert.equal(aboveStatus.orders[0].flowerCurrencyReward, 3);
+  assert.equal(aboveStatus.orders[0].flowerCurrencyDecision, "selected-reward");
+  assert.equal(getAutoSubmitCustomerOrderActions(aboveStatus).length, 1);
+  assert.equal(getAutoSubmitCustomerOrderActions(aboveStatus)[0].steps[0].type, "finishCustomerOrder");
+
+  const unavailableStatus = summarizeOrderCustomerStatus({
+    $usrTot: { data: { bag: { 300101: 1 } } },
+    orderCustomerTot: { orderCustomer: { orderMap: { 8: { artId: 300101, num: 1 } } } },
+  }, {
+    nowMs: NOW,
+    requireCustomerOrderFlowerCurrencyHistory: true,
+    customerOrderFlowerCurrencyHistory: {
+      available: false,
+      accountId: "account-a",
+      sourceStatus: "damaged",
+      recordStatus: "history-unavailable",
+    },
+    flowerArtConfig: { arts: { 300101: customerArt(300101, 3) } },
+  });
+  assert.equal(unavailableStatus.flowerCurrencySelection.historyAvailable, false);
+  assert.equal(unavailableStatus.flowerCurrencySelection.status, "ready");
+  assert.equal(unavailableStatus.orders[0].flowerCurrencyDecision, "selected-reward");
+  assert.equal(getAutoSubmitCustomerOrderActions(unavailableStatus)[0].steps[0].type, "finishCustomerOrder");
 });
 
 test("summarizeOrderPalaceStatus submits when double gold and flower stock are enough", () => {
@@ -774,8 +1113,8 @@ test("summarizeOrderFlowerStatus falls back to business statistics when daily co
     },
     orderFlowerTot: {
       orderFlower: {
-        orderSatin: { flowers: [[23001, 3]], finishCnt: 9, isVideo: 0, cdTime: "2026-06-16T01:00:00.000Z" },
-        orderDecorate: { flowers: [[23001, 3]], finishCnt: 7, isVideo: 0, cdTime: "2026-06-16T01:00:00.000Z" },
+        orderSatin: { flowers: [[23001, 3]], finishCnt: 9, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
+        orderDecorate: { flowers: [[23001, 3]], finishCnt: 7, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
       },
     },
   };
@@ -793,6 +1132,174 @@ test("summarizeOrderFlowerStatus falls back to business statistics when daily co
   assert.equal(status.ordinary.businessStatsCompletedCount, 56);
 });
 
+test("official order-board counts reset cross-day popup records and customer count uses refresh zero", () => {
+  const dayId = Date.parse("2026-06-16T00:00:00.000Z");
+  const sync = {
+    $usrTot: {
+      cntMap: {
+        105: { type: 105, tdyCnt: 27, rTime: "2026-06-15T01:00:00.000Z" },
+        107: { type: 107, tdyCnt: 349, rTime: "2026-06-15T01:00:00.000Z" },
+        109: { type: 109, tdyCnt: 12, rTime: "2026-06-15T01:00:00.000Z" },
+        116: { type: 116, tdyCnt: 4, rTime: "2026-06-15T01:00:00.000Z" },
+      },
+    },
+    statisticsTot: {
+      statisticsMap: {
+        [dayId]: {
+          dayId,
+          orderSatinFinishNum: 21,
+          orderDecorateFinishNum: 34,
+          orderFlowerFinishNum: 56,
+        },
+      },
+    },
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: { flowers: [[23001, 3]], finishCnt: 9, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
+        orderDecorate: { flowers: [[23001, 3]], finishCnt: 7, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
+      },
+    },
+  };
+
+  const status = summarizeOrderFlowerStatus(sync, {
+    nowMs: NOW,
+    nameMap: { 23001: "白百合" },
+  });
+
+  for (const kind of ["satin", "decorate"]) {
+    assert.equal(status[kind].userCount.isFreshToday, false);
+    assert.equal(status[kind].userCount.countKnown, true);
+    assert.equal(status[kind].homePopupCompletedCount, 0);
+    assert.equal(status[kind].completedCount, 0);
+    assert.equal(status[kind].completedCountSource, "home-popup");
+  }
+  assert.equal(status.completionCounts.ordinary.userCount.isFreshToday, false);
+  assert.equal(status.completionCounts.ordinary.userCount.countKnown, true);
+  assert.equal(status.ordinary.homePopupCompletedCount, 0);
+  assert.equal(status.ordinary.completedCount, 0);
+  assert.equal(status.ordinary.completedCountSource, "home-popup");
+  assert.equal(status.residentBoard.completedCount, 0);
+  assert.equal(status.residentBoard.completedCountSource, "home-popup");
+
+  const customerStatus = getCustomerOrderDailyLimitStatus(sync, {
+    nowMs: NOW,
+    orderCustomerNpcConfig: { npcMaxDay: 350 },
+  });
+  assert.equal(customerStatus.userCount.isFreshToday, false);
+  assert.equal(customerStatus.userCount.tdyCnt, 0);
+  assert.equal(customerStatus.tdyCompletedCount, 0);
+  assert.equal(customerStatus.dailyCountKnown, true);
+});
+
+test("official order-board count treats missing 105/109/116 records as zero", () => {
+  const status = summarizeOrderFlowerStatus({
+    $usrTot: { cntMap: {} },
+  }, { nowMs: NOW });
+
+  assert.equal(status.residentBoard.completedCount, 0);
+  assert.equal(status.residentBoard.completedCountSource, "home-popup");
+  for (const kind of ["ordinary", "satin", "decorate"]) {
+    const userCount = kind === "ordinary"
+      ? status.completionCounts.ordinary.userCount
+      : status[kind].userCount;
+    assert.equal(userCount.countKnown, true);
+    assert.equal(userCount.countSource, "official-missing-record");
+    assert.equal(status[kind].completedCount, 0);
+    assert.equal(status[kind].completedCountSource, "home-popup");
+  }
+});
+
+test("official order-board count treats a missing 105 rTime as refreshed zero", () => {
+  const status = summarizeOrderFlowerStatus({
+    $usrTot: {
+      cntMap: {
+        105: { type: 105, tdyCnt: 27 },
+      },
+    },
+  }, { nowMs: NOW });
+
+  assert.equal(status.completionCounts.ordinary.userCount.countSource, "official-refresh-zero");
+  assert.equal(status.completionCounts.ordinary.userCount.tdyCnt, 0);
+  assert.equal(status.ordinary.completedCount, 0);
+  assert.equal(status.residentBoard.completedCount, 0);
+});
+
+test("malformed order-board count fails closed without a statistics fallback", () => {
+  const sync = {
+    $usrTot: {
+      data: { bag: { 23001: 99 } },
+      cntMap: {
+        105: { type: 105, tdyCnt: Number.NaN, rTime: "2026-06-16T01:00:00.000Z" },
+        109: { type: 109, tdyCnt: 2, rTime: "2026-06-16T01:00:00.000Z" },
+        116: { type: 116, tdyCnt: 2, rTime: "2026-06-16T01:00:00.000Z" },
+      },
+    },
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: { flowers: [[23001, 3]], finishCnt: 9, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
+        orderDecorate: { flowers: [[23001, 3]], finishCnt: 7, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
+      },
+    },
+  };
+
+  const status = summarizeOrderFlowerStatus(sync, { nowMs: NOW });
+
+  assert.equal(status.residentBoard.completedCount, null);
+  assert.deepEqual(getAutoSubmitOrderActions(status), []);
+});
+
+test("cross-day resident-board count still reaches the experience decision before 99", () => {
+  const decisions = [];
+  const capability = {
+    ready: true,
+    realValidated: false,
+    teamOrderTriggerProtectionEnabled: false,
+    requiresExperienceTriggerDecision: true,
+    evaluateTrigger(action) {
+      decisions.push(action);
+      return {
+        blocked: true,
+        forceTriggerProtectionEnabled: true,
+        reason: "insufficient-experience-space",
+      };
+    },
+  };
+  const sync = {
+    $usrTot: {
+      data: { bag: { 23001: 99 } },
+      cntMap: {
+        105: { type: 105, tdyCnt: 27, rTime: "2026-06-15T01:00:00.000Z" },
+        109: { type: 109, tdyCnt: 51, rTime: "2026-06-16T01:00:00.000Z" },
+        116: { type: 116, tdyCnt: 50, rTime: "2026-06-16T01:00:00.000Z" },
+      },
+    },
+    videoDouble: {
+      eTime: new Date(NOW + 180_001).toISOString(),
+    },
+    orderFlowerTot: {
+      orderFlower: {
+        orderSatin: { flowers: [[23001, 3]], finishCnt: 9, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
+        orderDecorate: { flowers: [[23001, 3]], finishCnt: 7, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
+      },
+    },
+  };
+
+  const status = summarizeOrderFlowerStatus(sync, {
+    nowMs: NOW,
+    nameMap: { 23001: "Flower" },
+    teamOrderCapability: capability,
+  });
+  const actions = getAutoSubmitOrderActions(status, {
+    teamOrderCapability: capability,
+  });
+
+  assert.equal(status.residentBoard.completedCount, 99);
+  assert.equal(status.satin.canFinish, true);
+  assert.equal(status.decorate.canFinish, true);
+  assert.equal(decisions.length, 2);
+  assert.deepEqual(actions, []);
+});
+
 test("summarizeOrderFlowerStatus blocks satin and decorate orders at the daily limit", () => {
   const dayId = Date.parse("2026-06-16T00:00:00.000Z");
   const sync = {
@@ -800,6 +1307,7 @@ test("summarizeOrderFlowerStatus blocks satin and decorate orders at the daily l
       data: { bag: { 23001: 99 } },
       cntMap: {
         109: { type: 109, tdyCnt: 121, totCnt: 220, rTime: "2026-06-16T01:00:00.000Z" },
+        116: { type: 116, tdyCnt: 121, totCnt: 220, rTime: "2026-06-16T01:00:00.000Z" },
       },
     },
     statisticsTot: {
@@ -812,8 +1320,8 @@ test("summarizeOrderFlowerStatus blocks satin and decorate orders at the daily l
     },
     orderFlowerTot: {
       orderFlower: {
-        orderSatin: { flowers: [[23001, 3]], finishCnt: 9, isVideo: 0, cdTime: "2026-06-16T01:00:00.000Z" },
-        orderDecorate: { flowers: [[23001, 3]], finishCnt: 7, isVideo: 0, cdTime: "2026-06-16T01:00:00.000Z" },
+        orderSatin: { flowers: [[23001, 3]], finishCnt: 9, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
+        orderDecorate: { flowers: [[23001, 3]], finishCnt: 7, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
       },
     },
   };
@@ -848,8 +1356,8 @@ test("summarizeOrderFlowerStatus pauses satin and decorate at resident board tri
       },
       orderFlowerTot: {
         orderFlower: {
-          orderSatin: { flowers: [[23001, 3]], finishCnt: 9, isVideo: 0, cdTime: "2026-06-16T01:00:00.000Z" },
-          orderDecorate: { flowers: [[23001, 3]], finishCnt: 7, isVideo: 0, cdTime: "2026-06-16T01:00:00.000Z" },
+          orderSatin: { flowers: [[23001, 3]], finishCnt: 9, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
+          orderDecorate: { flowers: [[23001, 3]], finishCnt: 7, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
         },
       },
     };
@@ -871,21 +1379,25 @@ test("summarizeOrderFlowerStatus reports video orders before resident board stop
     $usrTot: {
       data: { bag: { 23001: 99 } },
       cntMap: {
-        105: { type: 105, tdyCnt: 42 },
-        109: { type: 109, tdyCnt: 4 },
-        116: { type: 116, tdyCnt: 5 },
+        105: { type: 105, tdyCnt: 42, rTime: "2026-06-16T01:00:00.000Z" },
+        109: { type: 109, tdyCnt: 4, rTime: "2026-06-16T01:00:00.000Z" },
+        116: { type: 116, tdyCnt: 5, rTime: "2026-06-16T01:00:00.000Z" },
       },
     },
     orderFlowerTot: {
       orderFlower: {
         orderSatin: {
           flowers: [[23001, 3]],
+          finishCnt: 0,
           isVideo: 1,
+          cTime: "2026-06-16T01:00:00.000Z",
           cdTime: "2026-06-16T01:00:00.000Z",
         },
         orderDecorate: {
           flowers: [[23001, 3]],
+          finishCnt: 0,
           isVideo: 1,
+          cTime: "2026-06-16T01:00:00.000Z",
           cdTime: "2026-06-16T01:00:00.000Z",
         },
       },
@@ -907,15 +1419,15 @@ function syncAtResidentTotal(total, doubleGoldRemainingMs = null) {
     $usrTot: {
       data: { bag: { 23001: 99 } },
       cntMap: {
-        105: { type: 105, tdyCnt: total - 7 },
-        109: { type: 109, tdyCnt: 4 },
-        116: { type: 116, tdyCnt: 5 },
+        105: { type: 105, tdyCnt: total - 7, rTime: "2026-06-16T01:00:00.000Z" },
+        109: { type: 109, tdyCnt: 4, rTime: "2026-06-16T01:00:00.000Z" },
+        116: { type: 116, tdyCnt: 5, rTime: "2026-06-16T01:00:00.000Z" },
       },
     },
     orderFlowerTot: {
       orderFlower: {
-        orderSatin: { flowers: [[23001, 3]], finishCnt: 9, isVideo: 0 },
-        orderDecorate: { flowers: [[23001, 3]], finishCnt: 7, isVideo: 0 },
+        orderSatin: { flowers: [[23001, 3]], finishCnt: 9, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
+        orderDecorate: { flowers: [[23001, 3]], finishCnt: 7, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
       },
     },
   };
@@ -930,6 +1442,7 @@ function syncAtResidentTotal(total, doubleGoldRemainingMs = null) {
 test("default trigger protection keeps the 49 and 99 stops", () => {
   for (const total of [49, 99]) {
     const status = summarizeOrderFlowerStatus(syncAtResidentTotal(total), {
+      nowMs: NOW,
       teamOrderCapability: { ready: true },
     });
 
@@ -1020,6 +1533,7 @@ test("unrelated version and config notices cannot change the user protection set
 test("failed team capability keeps the 49 and 99 stop even when the user disables protection", () => {
   for (const total of [49, 99]) {
     const status = summarizeOrderFlowerStatus(syncAtResidentTotal(total), {
+      nowMs: NOW,
       teamOrderCapability: {
         ready: false,
         teamOrderTriggerProtectionEnabled: false,
@@ -1068,8 +1582,8 @@ test("getAutoSubmitOrderActions caps special orders before team-order trigger to
       },
       orderFlowerTot: {
         orderFlower: {
-          orderSatin: { flowers: [[23001, 3]], finishCnt: 9, isVideo: 0, cdTime: "2026-06-16T01:00:00.000Z" },
-          orderDecorate: { flowers: [[23001, 3]], finishCnt: 7, isVideo: 0, cdTime: "2026-06-16T01:00:00.000Z" },
+          orderSatin: { flowers: [[23001, 3]], finishCnt: 9, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
+          orderDecorate: { flowers: [[23001, 3]], finishCnt: 7, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
         },
       },
     };
@@ -1103,8 +1617,8 @@ test("summarizeOrderFlowerStatus uses business statistics for resident board sto
     },
     orderFlowerTot: {
       orderFlower: {
-        orderSatin: { flowers: [[23001, 3]], finishCnt: 9, isVideo: 0, cdTime: "2026-06-16T01:00:00.000Z" },
-        orderDecorate: { flowers: [[23001, 3]], finishCnt: 7, isVideo: 0, cdTime: "2026-06-16T01:00:00.000Z" },
+        orderSatin: { flowers: [[23001, 3]], finishCnt: 9, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
+        orderDecorate: { flowers: [[23001, 3]], finishCnt: 7, isVideo: 0, cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z" },
       },
     },
   };
@@ -1130,6 +1644,7 @@ test("summarizeOrderFlowerStatus handles missing orders", () => {
 
 test("getAutoSubmitOrderActions submits only ready non-video special orders", () => {
   const actions = getAutoSubmitOrderActions({
+    residentBoard: { completedCount: 0 },
     satin: {
       kind: "satin",
       status: "ready",
@@ -1149,8 +1664,35 @@ test("getAutoSubmitOrderActions submits only ready non-video special orders", ()
       kind: "satin",
       iface: "gs.orderFlower.finishSatinOrder",
       reason: "ready-non-video",
+      residentBoardTotalBefore: 0,
+      residentBoardTotalAfter: 1,
+      residentBoardNextTeamTriggerCount: 50,
+      teamTriggerAvoided: false,
     },
   ]);
+});
+
+test("summarizeOrderFlowerStatus fails closed for incomplete special-order authority fields", () => {
+  const base = {
+    $usrTot: { data: { bag: { 23001: 3 } } },
+    orderFlowerTot: { orderFlower: { orderSatin: {
+      flowers: [[23001, 3]], finishCnt: 1, isVideo: 0,
+      cTime: "2026-06-16T01:00:00.000Z", cdTime: "2026-06-16T01:00:00.000Z",
+    } } },
+  };
+  for (const [field, value] of [
+    ["finishCnt", null], ["isVideo", " "], ["cTime", "invalid"], ["cdTime", Number.NaN],
+  ]) {
+    const status = summarizeOrderFlowerStatus({
+      ...base,
+      orderFlowerTot: { orderFlower: { orderSatin: {
+        ...base.orderFlowerTot.orderFlower.orderSatin,
+        [field]: value,
+      } } },
+    }, { nowMs: NOW });
+    assert.equal(status.satin.status, "invalid");
+    assert.equal(status.satin.canFinish, false);
+  }
 });
 
 test("summarizeOrderFlowerStatus parses ordinary resident orderMap entries", () => {
@@ -1663,6 +2205,7 @@ test("getAutoSubmitOrderActions submits ordinary resident orders only when the t
 
 test("ordinary resident auto-submit uses its total switch independently of main-task status", () => {
   const orderStatus = {
+    residentBoard: { completedCount: 0 },
     satin: { dailyLimitReached: true },
     decorate: { dailyLimitReached: true },
     ordinary: {
@@ -1697,6 +2240,7 @@ test("ordinary resident auto-submit uses its total switch independently of main-
 
 test("ordinary resident total switch preserves stock, video, cooldown, refill, and daily-limit gates", () => {
   const orderStatus = {
+    residentBoard: { completedCount: 0 },
     satin: { dailyLimitReached: true },
     decorate: { dailyLimitReached: true },
     ordinary: {
@@ -1750,6 +2294,7 @@ test("summarizeOrderCustomerStatus submits stocked customer art without double g
 
   const status = summarizeOrderCustomerStatus(sync, {
     nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 1,
     flowerArtConfig: {
       arts: {
         300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
@@ -1811,6 +2356,7 @@ test("summarizeOrderCustomerStatus makes customer art without double gold gate w
 
   const status = summarizeOrderCustomerStatus(sync, {
     nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 2,
     flowerArtConfig: {
       arts: {
         300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
@@ -1842,7 +2388,7 @@ test("summarizeOrderCustomerStatus makes customer art without double gold gate w
   ]);
 });
 
-test("getAutoSubmitCustomerOrderActions keeps inactive customer art pending when any recipe flower stock is zero", () => {
+test("getAutoSubmitCustomerOrderActions rejects inactive customer art when recipe flower stock is zero", () => {
   const sync = {
     $usrTot: {
       data: {
@@ -1874,6 +2420,7 @@ test("getAutoSubmitCustomerOrderActions keeps inactive customer art pending when
 
   const status = summarizeOrderCustomerStatus(sync, {
     nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 2,
     nameMap: { 23058: "明黄矮牵牛" },
     flowerArtConfig: {
       arts: {
@@ -1885,8 +2432,10 @@ test("getAutoSubmitCustomerOrderActions keeps inactive customer art pending when
   assert.equal(status.doubleGoldGate.ready, false);
   assert.equal(status.orders[0].status, "temporary-out-of-stock");
   assert.equal(status.orders[0].statusText, "暂时没货");
-  assert.equal(status.orders[0].actionText, "会执行暂时没货：花艺未激活且配方花库存为0");
-  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), []);
+  assert.match(status.orders[0].actionText, /花艺未激活且制作所需花朵库存不足/);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(status).map((action) => [action.npcId, action.steps[0].type]), [
+    [8, "rejectCustomerOrder"],
+  ]);
 });
 
 test("getAutoSubmitCustomerOrderActions directly submits customer order when art stock is enough", () => {
@@ -1908,6 +2457,7 @@ test("getAutoSubmitCustomerOrderActions directly submits customer order when art
 
   const status = summarizeOrderCustomerStatus(sync, {
     nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 1,
     nameMap: { 23057: "风梨花" },
     flowerArtConfig: {
       arts: {
@@ -1957,6 +2507,7 @@ test("getAutoSubmitCustomerOrderActions submits customer order when double gold 
 
   const status = summarizeOrderCustomerStatus(sync, {
     nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 1,
     flowerArtConfig: {
       arts: {
         300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
@@ -2011,6 +2562,7 @@ test("getAutoSubmitCustomerOrderActions only makes flower art and waits before c
 
   const status = summarizeOrderCustomerStatus(sync, {
     nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 2,
     flowerArtConfig: {
       arts: {
         300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
@@ -2074,6 +2626,7 @@ test("getAutoSubmitCustomerOrderActions waits for confirmed customer art sync af
 
   const status = summarizeOrderCustomerStatus(sync, {
     nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 2,
     flowerArtConfig: {
       arts: {
         300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
@@ -2100,6 +2653,7 @@ test("getAutoSubmitCustomerOrderActions waits for confirmed customer art sync af
     },
   }, {
     nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 2,
     flowerArtConfig: {
       arts: {
         300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
@@ -2152,6 +2706,7 @@ test("getAutoSubmitCustomerOrderActions makes flower art when flowers are enough
 
   const status = summarizeOrderCustomerStatus(sync, {
     nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 2,
     flowerArtConfig: {
       arts: {
         300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
@@ -2182,7 +2737,7 @@ test("getAutoSubmitCustomerOrderActions makes flower art when flowers are enough
   ]);
 });
 
-test("getAutoSubmitCustomerOrderActions skips inactive customer art even when flowers are enough", () => {
+test("getAutoSubmitCustomerOrderActions rejects inactive customer art even when flowers are enough", () => {
   const sync = {
     $usrTot: {
       data: {
@@ -2214,6 +2769,7 @@ test("getAutoSubmitCustomerOrderActions skips inactive customer art even when fl
 
   const status = summarizeOrderCustomerStatus(sync, {
     nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 2,
     flowerArtConfig: {
       arts: {
         300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
@@ -2221,16 +2777,18 @@ test("getAutoSubmitCustomerOrderActions skips inactive customer art even when fl
     },
   });
 
-  assert.equal(status.orders[0].status, "inactive-art");
-  assert.equal(status.orders[0].statusText, "花艺未激活");
-  assert.equal(status.orders[0].actionText, "跳过：花艺未激活");
+  assert.equal(status.orders[0].status, "temporary-out-of-stock");
+  assert.equal(status.orders[0].statusText, "暂时没货");
+  assert.match(status.orders[0].actionText, /花艺未激活/);
   assert.equal(status.orders[0].artActivated, false);
   assert.equal(status.orders[0].canMakeArt, false);
   assert.equal(status.orders[0].canFinish, false);
-  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), []);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(status).map((action) => [action.npcId, action.steps[0].type]), [
+    [8, "rejectCustomerOrder"],
+  ]);
 });
 
-test("getAutoSubmitCustomerOrderActions does not reject inactive customer art when stock is short", () => {
+test("getAutoSubmitCustomerOrderActions rejects inactive customer art when stock is short", () => {
   const sync = {
     $usrTot: {
       data: {
@@ -2261,6 +2819,7 @@ test("getAutoSubmitCustomerOrderActions does not reject inactive customer art wh
 
   const status = summarizeOrderCustomerStatus(sync, {
     nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 2,
     flowerArtConfig: {
       arts: {
         300101: { id: 300101, vaseId: 3061, flowerIds: [23057, 23058, 23059], cPrice: [[1002, 1]] },
@@ -2268,13 +2827,15 @@ test("getAutoSubmitCustomerOrderActions does not reject inactive customer art wh
     },
   });
 
-  assert.equal(status.orders[0].status, "inactive-art");
-  assert.equal(status.orders[0].statusText, "花艺未激活");
-  assert.equal(status.orders[0].actionText, "跳过：花艺未激活");
+  assert.equal(status.orders[0].status, "temporary-out-of-stock");
+  assert.equal(status.orders[0].statusText, "暂时没货");
+  assert.match(status.orders[0].actionText, /花艺未激活且制作所需花朵库存不足/);
   assert.equal(status.orders[0].artActivated, false);
-  assert.equal(status.temporaryOutOfStockCount, 0);
-  assert.equal(status.pendingWaitCount, 1);
-  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), []);
+  assert.equal(status.temporaryOutOfStockCount, 1);
+  assert.equal(status.pendingWaitCount, 0);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(status).map((action) => [action.npcId, action.steps[0].type]), [
+    [8, "rejectCustomerOrder"],
+  ]);
 });
 
 test("summarizeOrderCustomerStatus counts only script-waiting customer orders as pending wait", () => {
@@ -2340,10 +2901,14 @@ test("summarizeOrderCustomerStatus counts only script-waiting customer orders as
     ],
   );
   assert.equal(status.flowerCurrencySelection.maxReward, 3);
-  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), []);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(status).map((action) => [action.npcId, action.steps[0].type]), [
+    [8, "rejectCustomerOrder"],
+    [9, "rejectCustomerOrder"],
+    [10, "rejectCustomerOrder"],
+  ]);
 });
 
-test("getAutoSubmitCustomerOrderActions keeps customer order pending when required flowers are missing from plantable list", () => {
+test("getAutoSubmitCustomerOrderActions rejects customer order when required flowers are missing from plantable list", () => {
   const sync = {
     $usrTot: {
       data: {
@@ -2397,10 +2962,12 @@ test("getAutoSubmitCustomerOrderActions keeps customer order pending when requir
   assert.deepEqual(status.orders[0].uncultivatedFlowers.map((item) => item.plantable), [false]);
   assert.equal(status.temporaryOutOfStockCount, 1);
   assert.equal(status.inactiveArtCount, 0);
-  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), []);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(status).map((action) => [action.npcId, action.steps[0].type]), [
+    [8, "rejectCustomerOrder"],
+  ]);
 });
 
-test("getAutoSubmitCustomerOrderActions keeps temporary out-of-stock customer order pending", () => {
+test("getAutoSubmitCustomerOrderActions rejects temporary out-of-stock customer order", () => {
   const sync = {
     $usrTot: {
       data: {
@@ -2439,6 +3006,189 @@ test("getAutoSubmitCustomerOrderActions keeps temporary out-of-stock customer or
   assert.equal(status.orders[0].canFinish, false);
   assert.equal(status.orders[0].flowerRequirements[1].name, "明黄矮牵牛");
   assert.equal(status.orders[0].flowerRequirements[1].missing, 1);
-  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), []);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(status).map((action) => [action.npcId, action.steps[0].type]), [
+    [8, "rejectCustomerOrder"],
+  ]);
+});
+
+test("customer order priority rejects a non-highest order with confirmed flower shortage", () => {
+  const status = summarizeOrderCustomerStatus({
+    $usrTot: {
+      data: {
+        bag: {
+          3001: 2,
+          300101: 0,
+          300102: 1,
+          23001: 0,
+        },
+      },
+    },
+    flowerArtTot: { flowerArt: { makeList: [300101, 300102] } },
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          8: { artId: 300101, num: 1 },
+          9: { artId: 300102, num: 1 },
+        },
+      },
+    },
+  }, {
+    nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 6,
+    requireCustomerOrderFlowerCurrencyHistory: true,
+    customerOrderFlowerCurrencyHistory: historicalCustomerOrderHistory("account-a", 3),
+    flowerArtConfig: {
+      arts: {
+        300101: customerArt(300101, 3, { vaseId: 3001, flowerIds: [23001] }),
+        300102: customerArt(300102, 2, { vaseId: 3001, flowerIds: [23001] }),
+      },
+    },
+  });
+
+  const shortage = status.orders.find((order) => order.npcId === 8);
+  assert.equal(shortage.flowerCurrencyReward, 3);
+  assert.equal(shortage.flowerStockShortageConfirmed, true);
+  assert.equal(shortage.customerOrderPriorityReject, true);
+  assert.equal(shortage.flowerCurrencyDecision, "temporary-out-of-stock");
+  assert.match(shortage.actionText, /制作所需花朵库存不足/);
+  assert.deepEqual(
+    getAutoSubmitCustomerOrderActions(status).map((action) => [action.npcId, action.steps[0].type]),
+    [[8, "rejectCustomerOrder"], [9, "finishCustomerOrder"]],
+  );
+});
+
+test("customer order priority rejects a non-highest inactive art before making or submitting", () => {
+  const status = summarizeOrderCustomerStatus({
+    $usrTot: {
+      data: {
+        bag: {
+          3001: 2,
+          300101: 0,
+          300102: 1,
+          23001: 2,
+        },
+      },
+    },
+    flowerArtTot: { flowerArt: { makeList: [300102] } },
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          8: { artId: 300101, num: 1 },
+          9: { artId: 300102, num: 1 },
+        },
+      },
+    },
+  }, {
+    nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 6,
+    requireCustomerOrderFlowerCurrencyHistory: true,
+    customerOrderFlowerCurrencyHistory: historicalCustomerOrderHistory("account-a", 3),
+    flowerArtConfig: {
+      arts: {
+        300101: customerArt(300101, 3, { vaseId: 3001, flowerIds: [23001] }),
+        300102: customerArt(300102, 2, { vaseId: 3001, flowerIds: [23001] }),
+      },
+    },
+  });
+
+  const inactive = status.orders.find((order) => order.npcId === 8);
+  assert.equal(inactive.artActivated, false);
+  assert.equal(inactive.inactiveArtConfirmed, true);
+  assert.equal(inactive.customerOrderPriorityReject, true);
+  assert.equal(inactive.status, "temporary-out-of-stock");
+  assert.match(inactive.actionText, /花艺未激活/);
+  assert.deepEqual(
+    getAutoSubmitCustomerOrderActions(status).map((action) => [action.npcId, action.steps[0].type]),
+    [[8, "rejectCustomerOrder"], [9, "finishCustomerOrder"]],
+  );
+});
+
+test("customer order priority preserves selected actions and fails closed for unknown data", () => {
+  const readyStatus = summarizeOrderCustomerStatus({
+    $usrTot: { data: { bag: { 300101: 2, 300102: 1 } } },
+    flowerArtTot: { flowerArt: { makeList: [300101, 300102] } },
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          8: { artId: 300101, num: 1 },
+          9: { artId: 300102, num: 1 },
+        },
+      },
+    },
+  }, {
+    nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 6,
+    requireCustomerOrderFlowerCurrencyHistory: true,
+    customerOrderFlowerCurrencyHistory: historicalCustomerOrderHistory("account-a", 3),
+    flowerArtConfig: {
+      arts: {
+        300101: customerArt(300101, 3, { vaseId: 3001, flowerIds: [23001] }),
+        300102: customerArt(300102, 2, { vaseId: 3001, flowerIds: [23001] }),
+      },
+    },
+  });
+  assert.deepEqual(
+    getAutoSubmitCustomerOrderActions(readyStatus).map((action) => [action.npcId, action.steps[0].type]),
+    [[8, "finishCustomerOrder"], [9, "finishCustomerOrder"]],
+  );
+  assert.equal(getAutoSubmitCustomerOrderActions(readyStatus).some((action) => action.steps[0].type === "rejectCustomerOrder"), false);
+
+  const unknownRecipeStatus = summarizeOrderCustomerStatus({
+    $usrTot: { data: { bag: { 300101: 0 } } },
+    flowerArtTot: { flowerArt: { makeList: [300101] } },
+    orderCustomerTot: { orderCustomer: { orderMap: { 8: { artId: 300101, num: 2 } } } },
+  }, {
+    nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 6,
+    requireCustomerOrderFlowerCurrencyHistory: true,
+    customerOrderFlowerCurrencyHistory: historicalCustomerOrderHistory("account-a", 3),
+    flowerArtConfig: { arts: { 300101: customerArt(300101, 3, { vaseId: null, flowerIds: [] }) } },
+  });
+  assert.equal(unknownRecipeStatus.orders[0].customerOrderPriorityReject, false);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(unknownRecipeStatus), []);
+
+  const unknownRewardStatus = summarizeOrderCustomerStatus({
+    $usrTot: { data: { bag: { 300101: 0, 23001: 0 } } },
+    flowerArtTot: { flowerArt: { makeList: [300101] } },
+    orderCustomerTot: { orderCustomer: { orderMap: { 8: { artId: 300101, num: 2 } } } },
+  }, {
+    nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 6,
+    requireCustomerOrderFlowerCurrencyHistory: true,
+    customerOrderFlowerCurrencyHistory: historicalCustomerOrderHistory("account-a", 3),
+    flowerArtConfig: {
+      arts: { 300101: customerArt(300101, 3, { vaseId: 3001, flowerIds: [23001], cPrice: [[11, 1]] }) },
+    },
+  });
+  assert.equal(unknownRewardStatus.orders[0].flowerStockShortageConfirmed, true);
+  assert.equal(unknownRewardStatus.orders[0].flowerCurrencyRewardKnown, false);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(unknownRewardStatus), []);
+
+  const tiedStatus = summarizeOrderCustomerStatus({
+    $usrTot: { data: { bag: { 300101: 1, 300102: 1, 3001: 2, 23001: 0 } } },
+    flowerArtTot: { flowerArt: { makeList: [300101, 300102] } },
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          8: { artId: 300101, num: 1 },
+          9: { artId: 300102, num: 1 },
+        },
+      },
+    },
+  }, {
+    nowMs: NOW,
+    customerOrderFlowerCurrencyRewardReleaseMask: 4,
+    flowerArtConfig: {
+      arts: {
+        300101: customerArt(300101, 3, { vaseId: 3001, flowerIds: [23001] }),
+        300102: customerArt(300102, 3, { vaseId: 3001, flowerIds: [23001] }),
+      },
+    },
+  });
+  assert.equal(tiedStatus.flowerCurrencySelection.status, "ready");
+  assert.deepEqual(
+    getAutoSubmitCustomerOrderActions(tiedStatus).map((action) => action.steps[0].type),
+    ["finishCustomerOrder", "finishCustomerOrder"],
+  );
 });
 

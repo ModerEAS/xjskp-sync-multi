@@ -85,6 +85,6 @@ test("run history records only entries appended after this script start", () => 
   assert.equal(history.customerOrderSubmissions[1].timeText, "2026-06-16 10:01:30");
   assert.equal(history.customerOrderSubmissions[1].npcId, 9);
   assert.equal(history.customerOrderSubmissions[1].outcome, "temporary-out-of-stock");
-  assert.equal(history.customerOrderSubmissions[1].outcomeText, "暂时没货处理");
+  assert.equal(history.customerOrderSubmissions[1].outcomeText, "暂时没货：按官方按钮拒绝顾客订单");
   assert.equal(Object.hasOwn(history, "cyclicStorySubmissions"), false);
 });
