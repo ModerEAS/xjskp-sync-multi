@@ -333,6 +333,10 @@ export function createAutomationRunner(options = {}) {
         ...(stoppedLegacyProcesses.length ? { stoppedLegacyProcesses } : {}),
       };
     } catch (err) {
+      // 启动阶段失败（未就绪 / spawn 后异常）时先停掉已经拉起的实例，避免留下
+      // “desired=stopped/blocked + 实例仍在跑”的不一致状态。
+      const failedRun = activeRuns.get(profile.id);
+      if (failedRun) await abortSpawnedRun(failedRun);
       if (
         !startOptions.recovery
         && desiredWritten
@@ -432,6 +436,8 @@ export function createAutomationRunner(options = {}) {
         active: summarizeActive(run),
         confirmStartup: () => confirmStartup(run),
         waitForExit: () => waitForExit(run),
+        // 供协调层在“启动确认失败”时收尾：不能把启动失败的实例留在后台继续跑。
+        abortStart: () => abortSpawnedRun(run),
         updateCoordinationToken: (coordinationToken) => updateRunCoordinationToken(run, coordinationToken),
         flushDeferredRecovery: () => handleDeferredRunExitRecovery(run),
       };
@@ -1480,6 +1486,34 @@ export function createAutomationRunner(options = {}) {
         .map((run) => run.progressWritePromise)
         .filter(Boolean),
     );
+  }
+
+  // 启动失败（未就绪、spawn 后报错等）时，必须把已经拉起的执行实例停掉：
+  // 否则会留下“desired=stopped/blocked + 实例仍在跑 + 后续启动被 ACTIVE_AUTOMATION_RUNNING 拒绝”。
+  async function abortSpawnedRun(run) {
+    if (!run || run.finalized) return false;
+    // 登记失败 + 清理也失败时，运行实例需要保持“受管可见”，由运维处理，
+    // 这里不能盲目再终止一次，否则会丢掉这条需要人工确认的残留实例。
+    if (run.registrationStatus === "startup-persistence-failed-pending-cleanup") return false;
+    if (!run.stopOverride) {
+      run.stopOverride = {
+        reason: "start-failed",
+        category: "startup",
+        message: "启动失败，已停止未完成启动的执行实例。",
+        stoppedAt: formatDateTime(now()),
+      };
+    }
+    try {
+      await stopActiveRun(run, run.stopOverride);
+      await Promise.race([
+        waitForExit(run),
+        delay(Math.max(gracefulStopMs, 2_000) * 3),
+      ]);
+    } catch (err) {
+      warnFn(`[runtime-warning] abort failed startup for profile ${run.profileId}: ${err?.code || ""} ${err?.message || err}`);
+      return false;
+    }
+    return true;
   }
 
   function attachRunReadyState(run) {

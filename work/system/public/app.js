@@ -21,6 +21,7 @@ import { createQueueDashboardRenderer } from "./queue-dashboard-view.js";
 import { buildSpecialOrderCategoryView } from "./special-order-view.js";
 import { createQueueCollectionsRenderer } from "./queue-collections-view.js";
 import { createTeamOrderArchiveRenderer } from "./team-order-archive-view.js";
+import { buildActionLogView, createActionLogRenderer } from "./action-log-view.js";
 import { createUpperDashboardRenderer } from "./upper-dashboard-view.js";
 import {
   formatAllowedHostsInput,
@@ -101,6 +102,19 @@ const state = {
   gardenData: null,
   orderData: null,
   logs: [],
+  actionLog: {
+    profileId: null,
+    entries: [],
+    includeChecks: false,
+    loading: false,
+    inflight: false,
+    error: null,
+    generatedAt: null,
+    totalEntries: 0,
+    limit: 200,
+    truncated: false,
+    revision: null,
+  },
   teamOrders: {
     items: [],
     page: 1,
@@ -138,11 +152,13 @@ const queueDashboard = createQueueDashboardRenderer($, {
 });
 const queueCollections = createQueueCollectionsRenderer($);
 const teamOrderArchive = createTeamOrderArchiveRenderer($);
+const actionLogView = createActionLogRenderer($);
 
 const START_CONFIRM_POLL_ATTEMPTS = 8;
 const START_CONFIRM_POLL_INTERVAL_MS = 500;
 const ORDINARY_RESIDENT_ORDER_SLOT_COUNT = 6;
 const TEAM_ORDER_FETCH_PAGE_SIZE = 50;
+const ACTION_LOG_LIMIT = 200;
 const FULL_READ_TRIGGER_LABELS = Object.freeze({
   "first-open": "首次打开",
   "manual-refresh": "手动刷新",
@@ -157,10 +173,14 @@ let localSessionToken = null;
 let lastQueueProfileId = null;
 const experienceGuardRearmFlights = new Set();
 const queueControlDrafts = new Map();
+// 与 work/order-state.mjs（RESIDENT_ORDER_DAILY_TARGET_MAX/DEFAULT）及服务端设置校验保持一致。
+const RESIDENT_ORDER_DAILY_TARGET_MAX = 1000;
+const RESIDENT_ORDER_DAILY_TARGET_DEFAULT = 200;
 const QUEUE_VALUE_CONTROL_IDS = new Set([
   "experienceGuardThresholdInput",
   "flowerRackTargetSelect",
   "pearlHireItemReserveInput",
+  "residentOrderDailyTargetInput",
   "materialShopRefreshWindowStartInput",
   "materialShopRefreshMaxCostSelect",
   "teamOrderGuardMultiplierInput",
@@ -179,6 +199,7 @@ const PROFILE_SETTINGS_CONTROL_IDS = Object.freeze({
   teamOrderPaidRenewProtectionEnabled: "teamOrderPaidRenewProtectionToggle",
   flowerRackTargetArtId: "flowerRackTargetSelect",
   pearlHireItemReserveCount: "pearlHireItemReserveInput",
+  residentOrderDailyTarget: "residentOrderDailyTargetInput",
   materialShopMidnightRefreshEnabled: "materialShopMidnightRefreshToggle",
   materialShopRefreshWindowStart: "materialShopRefreshWindowStartInput",
   materialShopRefreshMaxCostYuanbao: "materialShopRefreshMaxCostSelect",
@@ -217,7 +238,9 @@ $("alipayLoginQr").addEventListener("load", () => {
   $("alipayLoginQr").hidden = false;
   $("alipayLoginPlaceholder").hidden = true;
 });
+on("actionLogToggleChecks", "change", () => toggleActionLogChecks());
 on("resetCredentialsButton", "click", () => guarded(resetCredentials));
+on("deleteProfileButton", "click", () => guarded(deleteCurrentProfile));
 on("startButton", "click", () => guarded(() => runProfileAction("start")));
 on("stopButton", "click", () => guarded(() => runProfileAction("stop")));
 on("onceButton", "click", () => guarded(() => runProfileAction("once")));
@@ -541,7 +564,38 @@ document.addEventListener("change", (event) => {
       { successMessage: "珍珠雇佣卡保留量已更新。" },
     ));
   }
+  if (event.target?.id === "residentOrderDailyTargetInput") {
+    queueControlDrafts.delete(event.target.id);
+    const targetText = event.target.value.trim();
+    const residentOrderDailyTarget = Number(targetText);
+    if (
+      !targetText
+      || !Number.isSafeInteger(residentOrderDailyTarget)
+      || residentOrderDailyTarget < 0
+      || residentOrderDailyTarget > RESIDENT_ORDER_DAILY_TARGET_MAX
+    ) {
+      showToast(`每日居民订单上限必须是 0～${RESIDENT_ORDER_DAILY_TARGET_MAX} 的整数；填 0 表示关闭上限。`);
+      renderQueue({ forceControlIds: [event.target.id] });
+      return;
+    }
+    event.target.value = String(residentOrderDailyTarget);
+    guarded(() => updateProfileSettings(
+      { residentOrderDailyTarget },
+      {
+        successMessage: residentOrderDailyTarget === 0
+          ? "每日居民订单上限已关闭（不限制），下一轮自动化循环生效。"
+          : `每日居民订单上限已更新为 ${residentOrderDailyTarget} 单，下一轮自动化循环生效。`,
+      },
+    ));
+    return;
+  }
 });
+
+// 扫码登录常量必须在模块顶层 await 之前初始化：首屏刷新会让出执行权，刷新失败还会中断
+// 模块求值，而此时绑在“扫码登录”按钮上的处理器已经生效；常量若仍在 TDZ，点击会抛
+// "Cannot access 'ALIPAY_LOGIN_TERMINAL_PHASES' before initialization"。
+const ALIPAY_LOGIN_POLL_MS = 1300;
+const ALIPAY_LOGIN_TERMINAL_PHASES = new Set(["success", "failed", "expired", "canceled", "idle"]);
 
 await initializeProfileSettingsProtocol();
 await guardedRefreshAll({ fullReadReason: "first-open" });
@@ -687,6 +741,10 @@ async function refreshLive() {
     recoveredAt: wasOffline ? new Date().toISOString() : state.runtimeTransport?.recoveredAt || null,
   };
   renderAll();
+  // 操作日志跟随 5s 轮询节奏，与 runtime 刷新在同一 tick 内串行请求。
+  if (isCurrentRefreshGeneration(generation) && state.selectedProfileId === profileId) {
+    await loadActionLog().catch(() => {});
+  }
   if (wasOffline && profileId) {
     const loaded = await loadProfileStatus(profileId, {
       generation,
@@ -928,15 +986,17 @@ async function validateProfile() {
     return;
   }
   const actionProfileId = profile.id;
-  setPendingAction("validate", actionProfileId);
   try {
+    setPendingAction("validate", actionProfileId);
     const data = await api(`/api/profiles/${encodeURIComponent(profile.id)}/validate`, {
       method: "POST",
       body: {},
     });
     state.selectedProfileId = data.profile.id;
     state.validationError = null;
-    const refreshOk = await refreshAfterAction();
+    // 验证会补写 serverIdx，只刷 runtime 不会更新 state.profiles，
+    // 启动按钮的 canRunNow 会一直是 false（必须整页刷新才恢复）。
+    const refreshOk = await refreshAfterAction({ refreshProfiles: true });
     showToast(refreshOk ? "验证账号通过，已更新最近验证时间。" : "验证账号已提交成功，状态刷新失败，请稍后刷新。");
   } catch (err) {
     state.validationError = formatValidationErrorMessage(err);
@@ -947,9 +1007,6 @@ async function validateProfile() {
     clearPendingAction("validate", actionProfileId);
   }
 }
-
-const ALIPAY_LOGIN_POLL_MS = 1300;
-const ALIPAY_LOGIN_TERMINAL_PHASES = new Set(["success", "failed", "expired", "canceled", "idle"]);
 
 function alipayLoginStatusCopy(phase) {
   switch (phase) {
@@ -1063,6 +1120,12 @@ async function pollAlipayLogin() {
     state.validationError = null;
     if ($("alipayLoginDialog").open) $("alipayLoginDialog").close();
     await refreshAfterAction({ refreshProfiles: true });
+    // 扫码只读到部分字段时不能对外宣称“成功”：缺 BABI_TOKEN / OPEN_ID 的账号按钮全禁、无法启动。
+    const missingCredentialFields = data.credentialSummary?.missingFields || [];
+    if (missingCredentialFields.length) {
+      showToast(`凭据已写入，但缺少 ${missingCredentialFields.join(" / ")}，账号无法启动，请先补齐凭据`);
+      return;
+    }
     showToast(`扫码登录成功：${data.profile?.label || "凭据已更新"}，正在验证账号…`);
     guarded(validateProfile);
     return;
@@ -1097,6 +1160,34 @@ async function resetCredentials() {
   showToast("凭据已重置。");
 }
 
+async function deleteCurrentProfile() {
+  const profile = currentProfile();
+  if (!profile) {
+    showToast("请先选择账号。");
+    return;
+  }
+  const confirmed = confirm(
+    `确定删除账号“${profile.label || profile.id}”？\n\n`
+    + "日志/状态会归档到 runtime/system/account-delete/ 可人工找回；正在运行的任务会被先停止。",
+  );
+  if (!confirmed) return;
+  try {
+    await api(`/api/profiles/${encodeURIComponent(profile.id)}/delete`, {
+      method: "POST",
+      body: { confirm: true },
+    });
+    if (state.selectedProfileId === profile.id) {
+      state.selectedProfileId = null;
+      clearSelectedProfileView();
+    }
+    state.validationError = null;
+    await refreshAfterAction({ refreshProfiles: true });
+    showToast("账号已删除，日志/状态已归档到 runtime/system/account-delete/。");
+  } catch (err) {
+    showToast(err?.message || "删除失败");
+  }
+}
+
 async function runProfileAction(action) {
   const profile = currentProfile();
   if (!profile?.hasCredentials) {
@@ -1104,8 +1195,10 @@ async function runProfileAction(action) {
     return;
   }
   const actionProfileId = profile.id;
-  setPendingAction(action, actionProfileId);
   try {
+    setPendingAction(action, actionProfileId);
+    // 启动实测需要 6~12 秒；pending 期间按钮全灰，必须给出明确进度文案，避免用户以为卡死。
+    showToast(pendingActionToastText(action));
     const result = await api(`/api/profiles/${encodeURIComponent(actionProfileId)}/${action}`, {
       method: "POST",
       body: {},
@@ -1413,6 +1506,38 @@ function formatValidationErrorMessage(err) {
   return data.message || err?.message || "验证失败，请重新导入凭据。";
 }
 
+function pendingActionText(pending = state.pendingAction) {
+  switch (pending?.action) {
+    case "start":
+      return "正在启动…";
+    case "stop":
+      return "正在停止…";
+    case "once":
+      return "正在执行一轮…";
+    case "orders":
+      return "正在查询订单…";
+    case "validate":
+      return "正在验证账号…";
+    default:
+      return "正在处理…";
+  }
+}
+
+function pendingActionToastText(action) {
+  switch (action) {
+    case "start":
+      return "正在启动任务，约需 10 秒，请稍候…";
+    case "stop":
+      return "正在停止任务，请稍候…";
+    case "once":
+      return "正在执行一轮，请稍候…";
+    case "orders":
+      return "正在查询订单，请稍候…";
+    default:
+      return "正在处理，请稍候…";
+  }
+}
+
 function setPendingAction(action, profileId) {
   beginRefreshGeneration();
   state.pendingAction = { action, profileId };
@@ -1685,6 +1810,7 @@ function renderAll() {
   renderAccountLevelSummary();
   renderArtifactLinks();
   renderTeamOrders();
+  renderActionLog();
 }
 
 function renderRuntime() {
@@ -1831,6 +1957,9 @@ function renderTask() {
   const currentRun = currentProfileRun();
   const canOperate = Boolean(profile?.hasCredentials);
   const actionPending = Boolean(state.pendingAction);
+  const pendingText = actionPending && state.pendingAction?.profileId === profile?.id
+    ? pendingActionText(state.pendingAction)
+    : "";
   const canRunNow = canOperate && !currentRun && Boolean(profile?.serverIdx);
   const canRunOnceNow = canOperate && !currentRun && Boolean(profile?.serverIdx);
   const canRunOrdersNow = canOperate && !currentRun && Boolean(profile?.serverIdx);
@@ -1839,7 +1968,7 @@ function renderTask() {
     profileName: profile ? profile.label || profile.id : "未选择账号",
     profileId: profile?.id || "",
     hasProfile: Boolean(profile),
-    mode: currentRun ? modeText(currentRun.mode) : "待命",
+    mode: pendingText || (currentRun ? modeText(currentRun.mode) : "待命"),
     pid: currentRun?.pid || "-",
     startedAt: currentRun?.startedAt ? formatDateTime(currentRun.startedAt) : "-",
     doubleGoldRemaining: state.status?.resources?.doubleGoldRemainingText
@@ -1850,6 +1979,7 @@ function renderTask() {
     ordersDisabled: actionPending || !canRunOrdersNow,
     stopDisabled: actionPending || !currentRun,
     resetDisabled: !profile,
+    deleteDisabled: !profile || Boolean(state.pendingAction),
   });
 }
 
@@ -1950,6 +2080,100 @@ function renderQueue({ forceControlIds = [] } = {}) {
   );
   applyProfileSettingsControlStates();
   renderProfileSettingsTransactionPanel();
+}
+
+function resetActionLogForProfile(profileId) {
+  state.actionLog = {
+    profileId,
+    entries: [],
+    includeChecks: state.actionLog.includeChecks === true,
+    loading: false,
+    inflight: false,
+    error: null,
+    generatedAt: null,
+    totalEntries: 0,
+    limit: ACTION_LOG_LIMIT,
+    truncated: false,
+    revision: null,
+  };
+}
+
+// 操作日志轮询：失败只显示错误文案，保留上一次成功读到的日志。
+async function loadActionLog() {
+  const profileId = state.selectedProfileId;
+  if (!profileId) {
+    if (state.actionLog.profileId !== null) resetActionLogForProfile(null);
+    renderActionLog();
+    return false;
+  }
+  if (state.actionLog.profileId !== profileId) resetActionLogForProfile(profileId);
+  if (state.actionLog.inflight) return false;
+  const generation = refreshGeneration;
+  state.actionLog.inflight = true;
+  if (state.actionLog.entries.length === 0) {
+    state.actionLog.loading = true;
+    renderActionLog();
+  }
+  try {
+    const query = new URLSearchParams({
+      limit: String(ACTION_LOG_LIMIT),
+      includeChecks: state.actionLog.includeChecks ? "1" : "0",
+    });
+    const data = await api("/api/profiles/" + encodeURIComponent(profileId) + "/action-log?" + query.toString());
+    if (state.selectedProfileId !== profileId || generation !== refreshGeneration) return false;
+    state.actionLog = {
+      profileId,
+      entries: Array.isArray(data.entries) ? data.entries : [],
+      includeChecks: state.actionLog.includeChecks,
+      loading: false,
+      inflight: false,
+      error: null,
+      generatedAt: data.generatedAt || null,
+      totalEntries: Number(data.totalEntries) || 0,
+      limit: Number(data.limit) || ACTION_LOG_LIMIT,
+      truncated: data.truncated === true,
+      revision: data.revision || null,
+    };
+    renderActionLog();
+    return true;
+  } catch (error) {
+    if (state.selectedProfileId !== profileId) return false;
+    state.actionLog = {
+      ...state.actionLog,
+      loading: false,
+      inflight: false,
+      error: "操作日志读取失败：" + errorMessage(error),
+    };
+    renderActionLog();
+    return false;
+  }
+}
+
+function toggleActionLogChecks() {
+  const includeChecks = $("actionLogToggleChecks")?.checked === true;
+  state.actionLog.includeChecks = includeChecks;
+  state.actionLog.entries = [];
+  state.actionLog.error = null;
+  state.actionLog.loading = true;
+  renderActionLog();
+  guarded(loadActionLog, { silent: true }).catch(() => {});
+}
+
+function renderActionLog() {
+  const profileId = currentProfile()?.id || "";
+  const logState = state.actionLog;
+  const sameProfile = Boolean(profileId) && logState.profileId === profileId;
+  actionLogView.render(buildActionLogView({
+    profileId,
+    entries: sameProfile ? logState.entries : [],
+    includeChecks: logState.includeChecks,
+    loading: logState.loading,
+    error: logState.error || "",
+    generatedAt: logState.generatedAt,
+    totalEntries: sameProfile ? logState.totalEntries : 0,
+    limit: logState.limit,
+    truncated: sameProfile ? logState.truncated : false,
+  }));
 }
 
 function getProfileSettingsControlState(profileId, key) {
@@ -2296,6 +2520,7 @@ function buildOrdinaryResidentQueueView(row) {
     || row?.ordinaryResidentOrderGateReason
     || row?.gateReason
     || "";
+  const configuredDailyTarget = profile?.settings?.residentOrderDailyTarget;
   const blocked = !enabled || (Number(ready || 0) > 0 && pending === 0);
   return {
     state: pending > 0 ? "pending" : blocked ? "blocked" : "idle",
@@ -2306,6 +2531,12 @@ function buildOrdinaryResidentQueueView(row) {
     ready: valueOrDash(ready),
     total: valueOrDash(total),
     gateReason: valueOrDash(formatOrdinaryResidentGateReason(gateReason)),
+    dailyTarget: String(
+      Number.isSafeInteger(configuredDailyTarget)
+        ? configuredDailyTarget
+        : RESIDENT_ORDER_DAILY_TARGET_DEFAULT,
+    ),
+    dailyTargetDisabled: !profile,
   };
 }
 
@@ -2837,6 +3068,7 @@ function getMainTaskStatus() {
 
 function formatOrdinaryResidentGateReason(reason) {
   if (reason === "ordinary-auto-submit-disabled") return "自动提交普通居民订单开关关闭";
+  if (reason === "resident-order-daily-target-reached") return "已达每日居民订单目标，当天停单（视频单仍领取）";
   if (reason === "ordinary-order-ready") return "订单自身条件满足";
   if (reason === "special-order-still-actionable") return "丝绸/建材还有可做的订单，先让路";
   if (reason === "special-order-daily-limit-not-reached") return "丝绸/建材每日上限未达到";

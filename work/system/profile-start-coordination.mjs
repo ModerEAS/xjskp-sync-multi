@@ -384,6 +384,11 @@ export function createProfileStartCoordination(options = {}) {
           confirmed = await ticket.confirmStartup();
         } catch (error) {
           if (ticketOptions.recovery && isRetryableRecoveryError(error)) throw error;
+          // 启动确认失败时必须把已经拉起的执行实例停掉：否则会留下
+          // “desired=stopped/blocked，但实例仍在跑、后续启动被 ACTIVE_AUTOMATION_RUNNING 拒绝”的死局。
+          if (typeof ticket.abortStart === "function") {
+            await ticket.abortStart().catch(() => {});
+          }
           await runCanonical(canonicalId, () => settleIntent(canonicalId, intent, {
             desiredState: "stopped",
             recoveryStatus: "blocked",
