@@ -3,6 +3,18 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 
+const actionLogNodeIds = [
+  "actionLogPanel",
+  "actionLogTitle",
+  "actionLogCount",
+  "actionLogUpdatedAt",
+  "actionLogToggleChecks",
+  "actionLogEmpty",
+  "actionLogError",
+  "actionLogLoading",
+  "actionLogList",
+];
+
 const canonicalSettingsControls = {
   autoReceiveWaterwheelBuckets: "waterwheelBucketReceiveToggle",
   skipWaterwheelVideoBuckets: "waterwheelVideoBucketSkipToggle",
@@ -16,6 +28,7 @@ const canonicalSettingsControls = {
   teamOrderPaidRenewProtectionEnabled: "teamOrderPaidRenewProtectionToggle",
   flowerRackTargetArtId: "flowerRackTargetSelect",
   pearlHireItemReserveCount: "pearlHireItemReserveInput",
+  residentOrderDailyTarget: "residentOrderDailyTargetInput",
   materialShopMidnightRefreshEnabled: "materialShopMidnightRefreshToggle",
   materialShopRefreshWindowStart: "materialShopRefreshWindowStartInput",
   materialShopRefreshMaxCostYuanbao: "materialShopRefreshMaxCostSelect",
@@ -78,7 +91,7 @@ test("special order UI projects category states and exact missing item details",
   assert.match(app, /materialMissing:\s*materialView\.missing/);
 });
 
-test("system UI v2 settings boundary covers all 16 controls without the legacy snapshot path", async () => {
+test("system UI v2 settings boundary covers all 17 controls without the legacy snapshot path", async () => {
   const app = await readFile("work/system/public/app.js", "utf8");
   for (const [key, controlId] of Object.entries(canonicalSettingsControls)) {
     assert.match(app, new RegExp(`${key}: \\\"${controlId}\\\"`));
@@ -220,6 +233,41 @@ test("system UI renders and validates per-profile pearl hire item reserve", asyn
   assert.match(queueView, /珍珠雇佣卡保留量/);
   assert.match(queueView, /min:\s*"0"/);
   assert.match(queueView, /step:\s*"1"/);
+  assert.match(styles, /\.queue-switch input\[type="number"\]/);
+});
+
+test("system UI renders and validates the account resident order daily target", async () => {
+  const [app, queueView, styles] = await Promise.all([
+    readFile("work/system/public/app.js", "utf8"),
+    readFile("work/system/public/queue-dashboard-view.js", "utf8"),
+    readFile("work/system/public/styles.css", "utf8"),
+  ]);
+
+  assert.match(queueView, /function createOrdinaryCard\(/);
+  assert.match(queueView, /function patchOrdinaryCard\(/);
+  assert.match(queueView, /residentOrderDailyTargetInput/);
+  assert.match(queueView, /每日完成上限/);
+  assert.match(queueView, /填 0 表示不限制，默认 200 单/);
+  assert.match(queueView, /min:\s*"0"/);
+  assert.match(queueView, /max:\s*"1000"/);
+  assert.match(queueView, /step:\s*"1"/);
+  assert.match(queueView, /patchDraftValue\(document, record\.dailyTargetInput, view\.dailyTarget, options\)/);
+
+  assert.match(app, /const RESIDENT_ORDER_DAILY_TARGET_MAX = 1000/);
+  assert.match(app, /const RESIDENT_ORDER_DAILY_TARGET_DEFAULT = 200/);
+  assert.match(app, /"residentOrderDailyTargetInput"/);
+  assert.match(app, /residentOrderDailyTarget: "residentOrderDailyTargetInput"/);
+  assert.match(app, /event\.target\?\.id === "residentOrderDailyTargetInput"/);
+  assert.match(app, /每日居民订单上限必须是 0～\$\{RESIDENT_ORDER_DAILY_TARGET_MAX\} 的整数/);
+  assert.match(app, /每日居民订单上限已更新为/);
+  assert.match(app, /每日居民订单上限已关闭（不限制）/);
+  assert.match(app, /已达每日居民订单目标，当天停单（视频单仍领取）/);
+  assert.match(
+    app,
+    /updateProfileSettings\(\s*\{\s*residentOrderDailyTarget\s*\}/s,
+  );
+  assert.match(app, /dailyTarget: String\(/);
+  assert.match(app, /dailyTargetDisabled: !profile/);
   assert.match(styles, /\.queue-switch input\[type="number"\]/);
 });
 
@@ -1096,7 +1144,7 @@ test("5000ms silent polling callback absorbs refresh promise rejection", async (
   await assert.doesNotReject(() => polling);
 });
 
-test("5000ms polling refreshes only runtime", async (t) => {
+test("5000ms polling refreshes runtime and the operation log together", async (t) => {
   const harness = await createRefreshRaceHarness(t, {
     profiles: [refreshRaceProfile("p1")],
   });
@@ -1105,7 +1153,8 @@ test("5000ms polling refreshes only runtime", async (t) => {
   await harness.intervals[0].callback();
   const polled = harness.requests.slice(baselineCount).map((request) => request.pathname);
 
-  assert.deepEqual(polled, ["/api/runtime"]);
+  // 操作日志与 runtime 在同一 tick 内串行刷新，不额外读 status。
+  assert.deepEqual(polled, ["/api/runtime", "/api/profiles/p1/action-log"]);
 });
 
 test("steady polling does not request selected profile status", async (t) => {
@@ -1118,7 +1167,7 @@ test("steady polling does not request selected profile status", async (t) => {
 
   assert.deepEqual(
     harness.requests.slice(baselineCount).map((request) => request.pathname),
-    ["/api/runtime"],
+    ["/api/runtime", "/api/profiles/p1/action-log"],
   );
 });
 
@@ -1320,6 +1369,90 @@ test("failed profile action schedules a fresh recovery after an invalidated poll
   );
 });
 
+test("validate success refreshes the profile list so start recovers without a page reload", async (t) => {
+  // 回归：扫码/验证只刷 runtime 时，state.profiles 里的 serverIdx 一直是旧值，
+  // canRunNow 恒为 false → “启动循环”按钮永久灰，必须整页刷新才恢复。
+  const staleProfile = refreshRaceProfile("p1");
+  delete staleProfile.serverIdx;
+  const harness = await createRefreshRaceHarness(t, {
+    profilesResponses: [[staleProfile], [refreshRaceProfile("p1")]],
+  });
+  const startButton = harness.document.getElementById("startButton");
+  const validateButton = harness.document.getElementById("validateProfileButton");
+  assert.equal(startButton.disabled, true, "缺少 serverIdx 时“启动循环”应为禁用态");
+  assert.equal(validateButton.disabled, false, "凭据完整的账号应允许验证");
+
+  const baselineCount = harness.requests.length;
+  validateButton.click();
+  for (let index = 0; index < 8; index += 1) await flushRefreshRaceTasks();
+
+  const actionRequests = harness.requests.slice(baselineCount);
+  const validateIndex = actionRequests.findIndex((request) => (
+    request.pathname === "/api/profiles/p1/validate" && request.method === "POST"
+  ));
+  assert.ok(validateIndex >= 0, "验证按钮必须 POST /api/profiles/:id/validate");
+  const profilesRefreshIndex = actionRequests.findIndex((request, index) => (
+    index > validateIndex && request.pathname === "/api/profiles" && request.method === "GET"
+  ));
+  assert.ok(
+    profilesRefreshIndex > validateIndex,
+    "验证成功后必须重新拉取 /api/profiles：只刷 runtime 不会更新 serverIdx，启动按钮会永久灰",
+  );
+  assert.equal(startButton.disabled, false, "验证成功后“启动循环”应恢复可用，无需整页刷新");
+  assert.match(harness.document.getElementById("toast").textContent, /验证账号通过/);
+});
+
+test("long start shows pending copy, disables every action, and clears pending at the confirmation timeout", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    holdStartAction: true,
+    runTimersImmediately: true,
+  });
+  const startButton = harness.document.getElementById("startButton");
+  const stopButton = harness.document.getElementById("stopButton");
+  const onceButton = harness.document.getElementById("onceButton");
+  const ordersButton = harness.document.getElementById("ordersButton");
+  const taskMode = harness.document.getElementById("taskMode");
+  assert.equal(startButton.disabled, false, "有 serverIdx 且未运行时启动按钮应可用");
+
+  startButton.click();
+  await flushRefreshRaceTasks();
+
+  assert.equal(startButton.disabled, true, "启动请求进行中必须禁用启动按钮");
+  assert.equal(stopButton.disabled, true, "启动请求进行中必须禁用停止按钮");
+  assert.equal(onceButton.disabled, true, "启动请求进行中必须禁用执行一轮");
+  assert.equal(ordersButton.disabled, true, "启动请求进行中必须禁用查询订单");
+  assert.equal(taskMode.textContent, "正在启动…", "状态行必须提示正在启动，避免用户以为卡死");
+  assert.match(
+    harness.document.getElementById("toast").textContent,
+    /正在启动任务，约需 10 秒/,
+    "启动期间必须给出耗时提示",
+  );
+
+  harness.releaseHeldStart();
+  for (let index = 0; index < 30; index += 1) await flushRefreshRaceTasks();
+
+  assert.notEqual(taskMode.textContent, "正在启动…", "启动确认超时后必须清理 pending 文案");
+  assert.equal(stopButton.disabled, false, "pending 清理后必须能停止已启动的任务");
+  assert.equal(startButton.disabled, true, "已有运行中的任务时启动按钮保持禁用");
+});
+
+test("failed start clears pending state and restores the action buttons", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    failStartAction: true,
+  });
+  const startButton = harness.document.getElementById("startButton");
+  const taskMode = harness.document.getElementById("taskMode");
+
+  startButton.click();
+  for (let index = 0; index < 8; index += 1) await flushRefreshRaceTasks();
+
+  assert.notEqual(taskMode.textContent, "正在启动…", "启动失败后必须清理 pending 文案");
+  assert.equal(startButton.disabled, false, "启动失败后按钮必须恢复可用，不能永久灰");
+  assert.match(harness.document.getElementById("toast").textContent, /start request failed/);
+});
+
 test("full queue render keeps the cyclic-note child disabled when its parent is off", async (t) => {
   const profile = refreshRaceProfile("p1", {
     autoHandleCyclicNote: false,
@@ -1340,6 +1473,299 @@ test("full queue render keeps the cyclic-note child disabled when its parent is 
   assert.equal(child.disabled, true);
 });
 
+test("console account delete button confirms, posts the delete endpoint, and clears the selected account", async () => {
+  const [app, index, upperDashboardView] = await Promise.all([
+    readFile("work/system/public/app.js", "utf8"),
+    readFile("work/system/public/index.html", "utf8"),
+    readFile("work/system/public/upper-dashboard-view.js", "utf8"),
+  ]);
+
+  assert.match(index, /<button id="deleteProfileButton" class="danger">删除当前账号<\/button>/);
+  assert.match(index, /id="resetCredentialsButton"[\s\S]{0,200}?id="deleteProfileButton"/);
+
+  assert.match(app, /on\("deleteProfileButton", "click", \(\) => guarded\(deleteCurrentProfile\)\)/);
+  assert.match(app, /async function deleteCurrentProfile\(\)/);
+  assert.match(app, /deleteDisabled: !profile \|\| Boolean\(state\.pendingAction\)/);
+  assert.match(
+    app,
+    /async function deleteCurrentProfile\(\)[\s\S]*?确定删除账号[\s\S]*?runtime\/system\/account-delete\/[\s\S]*?\/api\/profiles\/\$\{encodeURIComponent\(profile\.id\)\}\/delete[\s\S]*?body: \{ confirm: true \}[\s\S]*?state\.selectedProfileId = null[\s\S]*?clearSelectedProfileView\(\)[\s\S]*?refreshAfterAction\(\{ refreshProfiles: true \}\)[\s\S]*?showToast\(/,
+  );
+
+  assert.match(upperDashboardView, /"deleteProfileButton"/);
+  assert.match(
+    upperDashboardView,
+    /setBooleanPropertyIfChanged\(nodes\.deleteProfileButton, "disabled", view\.deleteDisabled\)/,
+  );
+});
+
+test("alipay login constants initialize before the module top-level await so early clicks never hit TDZ", async (t) => {
+  // 回归：app.js 顶层 await（首屏初始化）之后才声明的 const，会在模块初始化挂起/中断期间
+  // 被已绑定的事件处理器访问，抛 "Cannot access 'X' before initialization"。
+  const app = await readFile("work/system/public/app.js", "utf8");
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  const originalSetInterval = globalThis.setInterval;
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const document = new RefreshRaceDocument();
+  const requests = [];
+  globalThis.document = document;
+  globalThis.setInterval = () => 0;
+  globalThis.setTimeout = () => 0;
+  globalThis.clearTimeout = () => {};
+  globalThis.fetch = async (url, init = {}) => {
+    const rawUrl = String(url);
+    const [pathname] = rawUrl.split("?", 1);
+    const method = init.method || "GET";
+    requests.push({ pathname, method });
+    if (pathname === "/api/session") return refreshRaceJsonResponse({ token: "test-session" });
+    if (pathname === "/api/runtime") throw new Error("runtime unavailable");
+    if (pathname === "/api/profiles") {
+      return refreshRaceJsonResponse({ settingsProtocolVersion: 2, profiles: [] });
+    }
+    if (pathname === "/api/migration/legacy-credentials") {
+      return refreshRaceJsonResponse({ exists: false, complete: false, missingFields: [] });
+    }
+    if (pathname === "/api/system/game-version") {
+      return refreshRaceJsonResponse({ checking: false, comparison: "unknown" });
+    }
+    if (pathname === "/api/alipay-login/start" && method === "POST") {
+      return refreshRaceJsonResponse({ sessionId: "session-1", phase: "opening", hasQr: false });
+    }
+    return refreshRaceJsonResponse({ message: `unexpected request ${method} ${pathname}` }, 404);
+  };
+  t.after(() => {
+    globalThis.document = originalDocument;
+    globalThis.fetch = originalFetch;
+    globalThis.setInterval = originalSetInterval;
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  });
+
+  // 首屏刷新会让模块顶层 await 挂起或抛错（后续顶层语句不再执行），
+  // 但事件绑定已在 await 之前完成，此时点击扫码登录仍必须可用。
+  await assert.rejects(
+    import(`./system/public/app.js?tdz-regression=${Date.now()}-${Math.random()}`),
+    /runtime unavailable/,
+  );
+
+  document.getElementById("alipayLoginButton").click();
+  await flushRefreshRaceTasks();
+
+  assert.doesNotMatch(
+    document.getElementById("toast").textContent,
+    /before initialization/,
+    "模块初始化中断后点击扫码登录不应抛 TDZ 错误",
+  );
+  assert.ok(
+    requests.some((request) => request.pathname === "/api/alipay-login/start" && request.method === "POST"),
+    "扫码登录按钮应走通到启动接口",
+  );
+
+  const pollConstIndex = app.indexOf("const ALIPAY_LOGIN_POLL_MS");
+  const terminalPhasesConstIndex = app.indexOf("const ALIPAY_LOGIN_TERMINAL_PHASES");
+  const firstTopLevelAwaitIndex = app.search(/^await /m);
+  assert.ok(pollConstIndex > 0, "缺少 ALIPAY_LOGIN_POLL_MS 常量");
+  assert.ok(terminalPhasesConstIndex > pollConstIndex, "缺少 ALIPAY_LOGIN_TERMINAL_PHASES 常量");
+  assert.ok(firstTopLevelAwaitIndex > 0, "缺少模块顶层 await 初始化语句");
+  assert.ok(
+    terminalPhasesConstIndex < firstTopLevelAwaitIndex,
+    "扫码登录常量必须声明在模块顶层 await 之前，否则点击扫码登录会命中 TDZ",
+  );
+});
+
+test("console exposes the operation log panel wired to the shared action log view", async () => {
+  const [html, app, styles] = await Promise.all([
+    readFile("work/system/public/index.html", "utf8"),
+    readFile("work/system/public/app.js", "utf8"),
+    readFile("work/system/public/styles.css", "utf8"),
+  ]);
+
+  for (const id of actionLogNodeIds) {
+    const matches = html.match(new RegExp('id="' + id + '"', "g")) || [];
+    assert.equal(matches.length, 1, id + " must exist exactly once");
+  }
+  assert.match(html, /<section id="actionLogPanel" class="action-log-panel"/);
+  assert.match(html, /操作日志/);
+  assert.match(html, /包含检查\/跳过/);
+  assert.ok(
+    html.indexOf('id="actionLogPanel"') > html.indexOf('class="monitor-panel"'),
+    "操作日志面板必须排在自动化监控面板之后",
+  );
+
+  assert.match(app, /import \{ buildActionLogView, createActionLogRenderer \} from "\.\/action-log-view\.js"/);
+  assert.match(app, /const actionLogView = createActionLogRenderer\(\$\)/);
+  assert.match(app, /async function loadActionLog\(/);
+  assert.match(app, /function renderActionLog\(/);
+  assert.match(app, /function toggleActionLogChecks\(/);
+  assert.match(app, /\/action-log\?/);
+  assert.match(app, /includeChecks: state\.actionLog\.includeChecks \? "1" : "0"/);
+  assert.match(app, /on\("actionLogToggleChecks", "change"/);
+  assert.doesNotMatch(app, /\$\("actionLogList"\)[^\n]*innerHTML/);
+
+  const renderAllBody = app.slice(app.indexOf("function renderAll()"));
+  assert.match(
+    renderAllBody.slice(0, 600),
+    /renderActionLog\(\);/,
+    "renderAll 必须渲染操作日志",
+  );
+  assert.match(styles, /\.action-log-panel\s*\{/);
+  assert.match(styles, /\.action-log-row\[data-status="error"\] \.action-log-status/);
+  assert.match(styles, /\.action-log-raw\s*\{/);
+});
+
+test("console stacks the wizard, task workspace, and operation log into three columns", async () => {
+  const [html, styles] = await Promise.all([
+    readFile("work/system/public/index.html", "utf8"),
+    readFile("work/system/public/styles.css", "utf8"),
+  ]);
+
+  const gridStart = html.indexOf('<section class="dashboard-grid">');
+  const accountColumnStart = html.indexOf('<div class="console-column console-column-account">');
+  const mainColumnStart = html.indexOf('<div class="console-column console-column-main">');
+  const logColumnStart = html.indexOf('<div class="console-column console-column-log">');
+  const actionLogStart = html.indexOf('id="actionLogPanel"');
+
+  assert.ok(gridStart >= 0, "三栏容器 dashboard-grid 必须存在");
+  assert.ok(accountColumnStart > gridStart, "左栏容器必须位于三栏容器内");
+  assert.ok(mainColumnStart > accountColumnStart, "中栏容器必须排在左栏之后");
+  assert.ok(logColumnStart > mainColumnStart, "右栏容器必须排在中栏之后");
+  assert.ok(actionLogStart > logColumnStart, "操作日志面板必须放在右栏容器内");
+
+  const leftColumn = html.slice(accountColumnStart, mainColumnStart);
+  const middleColumn = html.slice(mainColumnStart, logColumnStart);
+  const rightColumn = html.slice(logColumnStart, html.indexOf("</main>"));
+
+  // 左栏：账号启动向导，保持原有 id 与内部结构
+  assert.match(leftColumn, /<aside class="panel account-panel">/);
+  for (const id of ["wizardPanel", "wizardBadge", "wizardTitle", "profiles", "profileItems"]) {
+    assert.ok(leftColumn.includes('id="' + id + '"'), "左栏必须包含账号启动向导节点 " + id);
+  }
+  assert.doesNotMatch(
+    leftColumn,
+    /class="panel task-panel"|class="panel summary-panel"|class="monitor-panel"|id="actionLogPanel"/,
+  );
+
+  // 中栏：任务控制 → 状态摘要 → 自动化监控，自上而下
+  const taskIndex = middleColumn.indexOf('<section class="panel task-panel">');
+  const summaryIndex = middleColumn.indexOf('<aside class="panel summary-panel">');
+  const monitorIndex = middleColumn.indexOf('<section class="monitor-panel">');
+  assert.ok(taskIndex >= 0, "中栏必须包含任务控制面板");
+  assert.ok(summaryIndex > taskIndex, "状态摘要必须排在任务控制之后");
+  assert.ok(monitorIndex > summaryIndex, "自动化监控必须排在状态摘要之后");
+  assert.doesNotMatch(middleColumn, /id="wizardPanel"|id="actionLogPanel"/);
+
+  // 右栏：只放操作日志
+  assert.match(rightColumn, /<section id="actionLogPanel" class="action-log-panel"/);
+  assert.doesNotMatch(
+    rightColumn,
+    /class="panel account-panel"|class="panel task-panel"|class="panel summary-panel"|class="monitor-panel"/,
+  );
+
+  // 三栏网格：三条列轨道、栏间与栏内留白一致
+  assert.match(
+    styles,
+    /\.dashboard-grid\s*{[^}]*grid-template-columns:\s*minmax\(280px,\s*clamp\(300px,\s*22vw,\s*360px\)\)\s+minmax\(0,\s*1fr\)\s+minmax\(320px,\s*clamp\(340px,\s*26vw,\s*480px\)\)/s,
+  );
+  assert.match(styles, /\.dashboard-grid\s*{[^}]*gap:\s*16px/s);
+  assert.match(styles, /\.console-column\s*{[^}]*display:\s*grid[^}]*gap:\s*16px/s);
+
+  // 操作日志栏限高并在面板内部滚动，避免整页被日志条数拉长
+  assert.match(styles, /\.action-log-panel\s*{[^}]*max-height:\s*min\(760px,\s*calc\(100vh - 96px\)\)/s);
+  assert.match(styles, /\.action-log-panel\s*{[^}]*margin-top:\s*0/s);
+  assert.match(styles, /\.action-log-list\s*{[^}]*flex:\s*1\s+1\s+auto[^}]*overflow-y:\s*auto/s);
+  // 右栏只有 360-480px 宽，日志行必须可换行，否则时间/状态等 nowrap 字段会被裁剪
+  assert.match(styles, /\.action-log-row > summary\s*{[^}]*flex-wrap:\s*wrap/s);
+
+  // 响应式降级：中屏左+中两栏、右栏通栏下移；窄屏单列堆叠
+  const mediumStart = styles.indexOf("@media (max-width: 1399px)");
+  const narrowStart = styles.indexOf("@media (max-width: 899px)", mediumStart);
+  assert.ok(mediumStart > 0, "必须有 900-1400px 中屏降级 media query");
+  assert.ok(narrowStart > mediumStart, "必须有 <900px 窄屏降级 media query");
+  const mediumRules = styles.slice(mediumStart, narrowStart);
+  const narrowRules = styles.slice(narrowStart);
+  assert.match(
+    mediumRules,
+    /\.dashboard-grid\s*{[^}]*grid-template-columns:\s*minmax\(280px,\s*clamp\(300px,\s*30vw,\s*360px\)\)\s+minmax\(0,\s*1fr\)/s,
+  );
+  assert.match(mediumRules, /\.console-column-log\s*{[^}]*grid-column:\s*1\s*\/\s*-1/s);
+  assert.match(narrowRules, /\.dashboard-grid\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s);
+  assert.match(narrowRules, /\.action-log-panel\s*{[^}]*max-height:\s*min\(/s);
+});
+
+test("operation log polling asks for the newest entries and tolerates a failing endpoint", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+  });
+  const baselineCount = harness.requests.length;
+
+  await harness.intervals[0].callback();
+
+  const requests = harness.requests.slice(baselineCount);
+  assert.deepEqual(requests.map((request) => request.pathname), [
+    "/api/runtime",
+    "/api/profiles/p1/action-log",
+  ]);
+  assert.match(requests[1].search, /limit=200/);
+  assert.match(requests[1].search, /includeChecks=0/);
+  const errorNode = harness.document.getElementById("actionLogError");
+  assert.equal(errorNode.hidden, false);
+  assert.match(errorNode.textContent, /操作日志读取失败/);
+});
+
+test("operation log keeps the last rows when a later refresh fails", async (t) => {
+  const entry = {
+    key: "log#1",
+    timeText: "21:54:11",
+    cycle: 5,
+    kindText: "丝绸订单",
+    label: "提交装饰订单",
+    status: "ok",
+    statusText: "成功",
+    check: false,
+    effectsText: "经验 +495",
+    raw: "{\"step\":\"specialOrderSubmitted\"}",
+  };
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    actionLogResponses: [
+      { body: { entries: [entry], totalEntries: 1, limit: 200, truncated: false, generatedAt: new Date().toISOString() } },
+      { status: 500, message: "action log failed" },
+    ],
+  });
+
+  await harness.intervals[0].callback();
+  const list = harness.document.getElementById("actionLogList");
+  assert.equal(list.children.length, 1);
+
+  await harness.intervals[0].callback();
+
+  assert.equal(list.children.length, 1, "失败刷新不得清空已读到的日志");
+  const errorNode = harness.document.getElementById("actionLogError");
+  assert.equal(errorNode.hidden, false);
+  assert.match(errorNode.textContent, /操作日志读取失败/);
+});
+
+test("operation log checkbox reloads the same account with checks included", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    actionLogResponses: [{ body: { entries: [], totalEntries: 0, limit: 200, truncated: false } }],
+  });
+  await harness.intervals[0].callback();
+  const baselineCount = harness.requests.length;
+
+  const toggle = harness.document.getElementById("actionLogToggleChecks");
+  toggle.checked = true;
+  for (const handler of toggle.listeners.get("change") || []) handler({ target: toggle });
+  await flushRefreshRaceTasks();
+
+  const request = harness.requests
+    .slice(baselineCount)
+    .find((item) => item.pathname === "/api/profiles/p1/action-log");
+  assert.ok(request, "勾选后必须重新请求操作日志");
+  assert.match(request.search, /includeChecks=1/);
+});
+
 async function createRefreshRaceHarness(t, options = {}) {
   const originalDocument = globalThis.document;
   const originalFetch = globalThis.fetch;
@@ -1353,6 +1779,7 @@ async function createRefreshRaceHarness(t, options = {}) {
   const confirmMessages = [];
   const confirmAnswers = [...(options.confirmAnswers || [true])];
   const heldRuntime = refreshRaceDeferred();
+  const heldStart = refreshRaceDeferred();
   let runtimeCalls = 0;
   let profilesCalls = 0;
   let guardGetCalls = 0;
@@ -1414,6 +1841,15 @@ async function createRefreshRaceHarness(t, options = {}) {
     }
     if (pathname === "/api/system/game-version") {
       return refreshRaceJsonResponse({ checking: false, comparison: "unknown" });
+    }
+    if (pathname === "/api/profiles/p1/action-log") {
+      const responses = options.actionLogResponses || [];
+      const next = responses.length > 1 ? responses.shift() : responses[0];
+      if (!next) return refreshRaceJsonResponse({ message: "action log unavailable" }, 404);
+      if (next.status && next.status >= 400) {
+        return refreshRaceJsonResponse({ message: next.message || "action log failed" }, next.status);
+      }
+      return refreshRaceJsonResponse(next.body || {});
     }
     if (pathname === "/api/profiles/p1/status") {
       return refreshRaceJsonResponse({
@@ -1491,8 +1927,18 @@ async function createRefreshRaceHarness(t, options = {}) {
       if (options.failOnceAction) throw new Error("once request failed");
       return refreshRaceJsonResponse({ exitCode: 0 });
     }
+    if (pathname === "/api/profiles/p1/validate" && method === "POST") {
+      return refreshRaceJsonResponse({
+        valid: true,
+        settingsProtocolVersion: 2,
+        profile: options.validateProfileResult || refreshRaceProfile("p1"),
+        result: { exitCode: 0 },
+      });
+    }
     if (pathname === "/api/profiles/p1/start" && method === "POST") {
+      if (options.failStartAction) throw new Error("start request failed");
       startRequested = true;
+      if (options.holdStartAction) return heldStart.promise;
       return refreshRaceJsonResponse({
         startedAt: "2026-08-14T12:00:00.000Z",
         pid: 321,
@@ -1520,6 +1966,12 @@ async function createRefreshRaceHarness(t, options = {}) {
     guardGetCallCount: () => guardGetCalls,
     releaseHeldRuntime() {
       heldRuntime.resolve(refreshRaceJsonResponse(refreshRaceRuntime()));
+    },
+    releaseHeldStart() {
+      heldStart.resolve(refreshRaceJsonResponse({
+        startedAt: "2026-08-14T12:00:00.000Z",
+        pid: 321,
+      }));
     },
   };
 }
@@ -1586,6 +2038,16 @@ class RefreshRaceElement {
         else this.classes.delete(name);
       },
     };
+  }
+
+  get firstChild() {
+    return this.children[0] || null;
+  }
+
+  get nextSibling() {
+    const parent = this.parentNode;
+    if (!parent) return null;
+    return parent.children[parent.children.indexOf(this) + 1] || null;
   }
 
   get textContent() {
@@ -1681,6 +2143,7 @@ function refreshRaceProfile(id, settingOverrides = {}) {
     teamOrderTriggerProtectionEnabled: false,
     teamOrderPaidRenewProtectionEnabled: false,
     teamOrderGuardMultiplier: 2,
+    residentOrderDailyTarget: 200,
   };
   Object.assign(settings, settingOverrides);
   return {

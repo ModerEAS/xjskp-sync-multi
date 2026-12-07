@@ -67,58 +67,60 @@
     </section>
 
     <section class="dashboard-grid">
-      <aside class="panel account-panel">
-        <div class="panel-header">
-          <div>
-            <h2>账号启动向导</h2>
-          </div>
-          <button id="reloadProfilesButton">刷新账号</button>
-        </div>
-
-        <section id="wizardPanel" class="wizard-panel">
-          <div class="wizard-heading">
-            <span id="wizardBadge" class="status-badge neutral">检查中</span>
+      <div class="console-column console-column-account">
+        <aside class="panel account-panel">
+          <div class="panel-header">
             <div>
-              <h3 id="wizardTitle">正在检查账号凭据</h3>
-              <p id="wizardText">
-                <span id="wizardCopyLoading">控制台会优先检查绿色包账号；若发现旧 work/game-secrets.json，会引导一键迁移。</span>
-                <span id="wizardCopyMissing" hidden>粘贴 cURL / HAR / 请求头，或手动补齐 CTOKEN、PC_USER_ID、PC_TOKEN、BABI_TOKEN、OPEN_ID。</span>
-                <span id="wizardCopyInvalid" hidden><span id="wizardValidationError"></span></span>
-                <span id="wizardCopyReadyValidated" hidden>凭据完整，已验证 <span id="wizardValidatedAt">-</span>。建议先查订单，再启动循环。</span>
-                <span id="wizardCopyReadyUnvalidated" hidden>凭据完整。建议先点击“验证账号”执行一次只读订单查询。</span>
-                <span id="wizardCopyLegacyFound" hidden>已在旧 work/game-secrets.json 中发现完整凭据，可迁移为绿色包账号：<span id="wizardMigrationProfileId">旧账号</span>。</span>
-                <span id="wizardCopyProfileMissing" hidden>账号档案存在，但凭据不完整。可重新导入，或先迁移旧凭据。</span>
-                <span id="wizardCopyLegacyIncomplete" hidden>检测到旧 game-secrets.json，但字段不完整，请重新粘贴请求凭据。</span>
-              </p>
+              <h2>账号启动向导</h2>
             </div>
+            <button id="reloadProfilesButton">刷新账号</button>
           </div>
-          <div id="wizardMissing" class="missing-fields" hidden>
-            <strong>缺少字段</strong>
-            <div id="wizardMissingItems" class="missing-field-items"></div>
-          </div>
-          <div class="wizard-actions">
-            <button id="migrateLegacyButton" class="primary">一键迁移旧账号</button>
-            <button id="alipayLoginButton" class="primary">支付宝扫码登录</button>
-            <button id="validateProfileButton">验证账号</button>
-            <button id="openImportButton">粘贴 cURL / HAR / 请求头</button>
-          </div>
-        </section>
 
-        <div class="profile-toolbar">
-          <p class="eyebrow">ACCOUNTS</p>
-          <span id="profileCount"><span id="profileCountValue">0</span> 个账号</span>
-        </div>
-        <div id="profiles" class="profile-list">
-          <div id="profilesEmpty" class="empty-state">暂无绿色包账号。可迁移旧凭据，或粘贴 cURL / HAR / 请求头导入。</div>
-          <div id="profileItems" class="profile-items"></div>
-        </div>
-        <div class="account-actions">
-          <button id="resetCredentialsButton">重置当前账号凭据</button>
-        </div>
-      </aside>
+          <section id="wizardPanel" class="wizard-panel">
+            <div class="wizard-heading">
+              <span id="wizardBadge" class="status-badge neutral">检查中</span>
+              <div>
+                <h3 id="wizardTitle">正在检查账号凭据</h3>
+                <p id="wizardText">
+                  <span id="wizardCopyLoading">控制台会优先检查绿色包账号；若发现旧 work/game-secrets.json，会引导一键迁移。</span>
+                  <span id="wizardCopyMissing" hidden>粘贴 cURL / HAR / 请求头，或手动补齐 CTOKEN、PC_USER_ID、PC_TOKEN、BABI_TOKEN、OPEN_ID。</span>
+                  <span id="wizardCopyInvalid" hidden><span id="wizardValidationError"></span></span>
+                  <span id="wizardCopyReadyValidated" hidden>凭据完整，已验证 <span id="wizardValidatedAt">-</span>。建议先查订单，再启动循环。</span>
+                  <span id="wizardCopyReadyUnvalidated" hidden>凭据完整。建议先点击“验证账号”执行一次只读订单查询。</span>
+                  <span id="wizardCopyLegacyFound" hidden>已在旧 work/game-secrets.json 中发现完整凭据，可迁移为绿色包账号：<span id="wizardMigrationProfileId">旧账号</span>。</span>
+                  <span id="wizardCopyProfileMissing" hidden>账号档案存在，但凭据不完整。可重新导入，或先迁移旧凭据。</span>
+                  <span id="wizardCopyLegacyIncomplete" hidden>检测到旧 game-secrets.json，但字段不完整，请重新粘贴请求凭据。</span>
+                </p>
+              </div>
+            </div>
+            <div id="wizardMissing" class="missing-fields" hidden>
+              <strong>缺少字段</strong>
+              <div id="wizardMissingItems" class="missing-field-items"></div>
+            </div>
+            <div class="wizard-actions">
+              <button id="migrateLegacyButton" class="primary">一键迁移旧账号</button>
+              <button id="alipayLoginButton" class="primary">支付宝扫码登录</button>
+              <button id="validateProfileButton">验证账号</button>
+              <button id="openImportButton">粘贴 cURL / HAR / 请求头</button>
+            </div>
+          </section>
 
-      <section class="right-workspace">
-        <section class="top-workspace">
+          <div class="profile-toolbar">
+            <p class="eyebrow">ACCOUNTS</p>
+            <span id="profileCount"><span id="profileCountValue">0</span> 个账号</span>
+          </div>
+          <div id="profiles" class="profile-list">
+            <div id="profilesEmpty" class="empty-state">暂无绿色包账号。可迁移旧凭据，或粘贴 cURL / HAR / 请求头导入。</div>
+            <div id="profileItems" class="profile-items"></div>
+          </div>
+          <div class="account-actions">
+            <button id="resetCredentialsButton">重置当前账号凭据</button>
+            <button id="deleteProfileButton" class="danger">删除当前账号</button>
+          </div>
+        </aside>
+      </div>
+
+      <div class="console-column console-column-main">
         <section class="panel task-panel">
           <div class="panel-header">
             <div>
@@ -222,7 +224,6 @@
             </section>
           </div>
         </aside>
-        </section>
 
         <section class="monitor-panel">
       <div class="monitor-header">
@@ -265,7 +266,30 @@
       </section>
 
         </section>
-      </section>
+      </div>
+
+      <div class="console-column console-column-log">
+        <section id="actionLogPanel" class="action-log-panel" aria-labelledby="actionLogTitle">
+          <div class="action-log-header">
+            <div class="action-log-heading">
+              <h2 id="actionLogTitle">操作日志</h2>
+              <p class="action-log-hint">按时间倒序显示这个账号实际执行了哪些动作，以及动作带来的变化；检查/跳过默认收起，点击某一行可展开原始日志。</p>
+            </div>
+            <div class="action-log-meta">
+              <label class="action-log-toggle">
+                <input id="actionLogToggleChecks" type="checkbox">
+                包含检查/跳过
+              </label>
+              <span id="actionLogCount" class="action-log-count">暂无记录</span>
+              <span class="action-log-updated">更新 <strong id="actionLogUpdatedAt">-</strong></span>
+            </div>
+          </div>
+          <div id="actionLogError" class="action-log-error" role="status" hidden></div>
+          <div id="actionLogLoading" class="action-log-loading" hidden>正在加载操作日志…</div>
+          <div id="actionLogEmpty" class="action-log-empty" hidden>先在左侧选择一个账号。</div>
+          <div id="actionLogList" class="action-log-list" role="list" aria-live="polite"></div>
+        </section>
+      </div>
     </section>
   </main>
 

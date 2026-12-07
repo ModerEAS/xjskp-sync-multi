@@ -79,7 +79,8 @@ npm run prune-logs
 - 手机支付宝扫码后，脚本自动读取 `CTOKEN` / `PC_USER_ID` / `PC_TOKEN`，用 DPAPI 写回当前账号，并顺手跑一次「验证账号」；
 - 二维码直接取自登录页 canvas，扫码过程约 5 分钟有效，超时可点「重新开始」；
 - 前置条件：本机装了 ego lite（默认路径 `C:\Program Files\Citro Labs\ego lite\Application\Current\ego-browser.exe`，可用环境变量 `EGO_BROWSER_PATH` 覆盖），且账号没有正在运行的任务；
-- 依赖 `BABI_TOKEN` / `OPEN_ID` 的老流程不受影响：扫码只更新上面三个字段，其余字段保留。
+- 依赖 `BABI_TOKEN` / `OPEN_ID` 的老流程不受影响：扫码只更新上面三个字段，其余字段保留（页面读不到的字段一律沿用档案旧值，不会被空值覆盖）；
+- 若档案本来就缺 `BABI_TOKEN` / `OPEN_ID`，扫码会用 PC 三项现场换发补齐；**新建账号时若换发失败会中止写回并提示**，不会写入只有三个字段的半成品账号；已存在的老账号仍会保留旧值（只用读到的字段覆盖），缺的字段可用「导入凭据」补齐。
 
 ## 校验
 

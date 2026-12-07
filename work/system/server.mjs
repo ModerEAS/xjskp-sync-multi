@@ -14,11 +14,14 @@ import { createGameDataOperationCoordinator } from "./game-data-operation-coordi
 import { createGameDataSyncService } from "./game-data-sync-service.mjs";
 import { createLocalRequestGuard } from "./local-request-guard.mjs";
 import { createAlipayLoginService, resolveEgoBrowserPath } from "./alipay-login-service.mjs";
+import { planCapturedCredentialWrite } from "./alipay-credential-merge.mjs";
+import { REQUIRED_CREDENTIAL_FIELDS } from "./credentials.mjs";
 import { deriveBabiCredentials } from "../derive-babi-credentials.mjs";
 import { createAutomationRunner, normalizeMaxParallelTasks } from "./process-manager.mjs";
 import { createProfileOperationCoordinator } from "./profile-operation-coordinator.mjs";
 import { createDesiredRunStore } from "./automation-recovery.mjs";
 import { createAccountResetService } from "./account-reset-service.mjs";
+import { createAccountDeleteService } from "./account-delete-service.mjs";
 import {
   createProfileStore,
 } from "./profile-store.mjs";
@@ -53,6 +56,7 @@ import {
   resolveServerGuardIdentity,
 } from "./server-singleton-guard.mjs";
 import { isSafeLogName, listLogFiles, readJsonFileSafe, readLogFile } from "./status-store.mjs";
+import { readProfileActionLog } from "./action-log-service.mjs";
 import { buildProfileStatusSummary } from "./status-summary.mjs";
 import { buildProfileStatusProjection } from "./status-projection.mjs";
 import {
@@ -64,6 +68,14 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PORT = 43722;
 const DEFAULT_STARTUP_CONFIRM_MS = 10000;
+const DELETE_QUIESCENCE_TIMEOUT_MS = 20000;
+const DELETE_QUIESCENCE_POLL_MS = 250;
+// 删除账号期间的单步等待上限。删除操作会占用该 profile 的串行队列，
+// 任何一步无限等待都会让 /api/profiles 等共用同一队列的接口一起卡死，
+// 因此 stop、静止探测、整体协调都必须有明确超时。
+const DELETE_STOP_TIMEOUT_MS = 15000;
+const DELETE_QUIESCENCE_PROBE_TIMEOUT_MS = 5000;
+const DELETE_OPERATION_TIMEOUT_MS = 60000;
 const SESSION_EXPIRED_EXIT_CODE = 42;
 const VALIDATION_SESSION_EXPIRED_MESSAGE = "验证失败：会话已过期，请重新导入最新凭据。";
 const VALIDATION_MISSING_SERVER_MESSAGE = "验证失败：未能确认账号区服，请重新导入最新凭据。";
@@ -80,6 +92,28 @@ export function createSystemServer(options = {}) {
     runtimeDir,
     profileStore,
   });
+  const accountDeleteService = options.accountDeleteService || createAccountDeleteService({
+    runtimeDir,
+    profileStore,
+  });
+  const deleteQuiescenceTimeoutMs = Number(options.profileDeleteQuiescenceTimeoutMs) > 0
+    ? Number(options.profileDeleteQuiescenceTimeoutMs)
+    : DELETE_QUIESCENCE_TIMEOUT_MS;
+  const deleteQuiescencePollMs = Number(options.profileDeleteQuiescencePollMs) > 0
+    ? Number(options.profileDeleteQuiescencePollMs)
+    : DELETE_QUIESCENCE_POLL_MS;
+  const deleteStopTimeoutMs = positiveTimeoutMs(
+    options.profileDeleteStopTimeoutMs,
+    DELETE_STOP_TIMEOUT_MS,
+  );
+  const deleteQuiescenceProbeTimeoutMs = positiveTimeoutMs(
+    options.profileDeleteQuiescenceProbeTimeoutMs,
+    DELETE_QUIESCENCE_PROBE_TIMEOUT_MS,
+  );
+  const deleteOperationTimeoutMs = positiveTimeoutMs(
+    options.profileDeleteOperationTimeoutMs,
+    DELETE_OPERATION_TIMEOUT_MS,
+  );
   const gameDataOperationCoordinator = options.gameDataOperationCoordinator
     || createGameDataOperationCoordinator();
   const gameVersionService = options.gameVersionService || createGameVersionService({
@@ -112,6 +146,8 @@ export function createSystemServer(options = {}) {
     onWriteQueued: options.onSystemSettingsWriteQueued,
   });
   const profileOperationCoordinator = options.profileOperationCoordinator || createProfileOperationCoordinator();
+  // 换发 BABI 凭据需要真实网络与游戏登录；允许测试注入，避免单测打外网
+  const deriveBabiCredentialValues = options.deriveBabiCredentials || deriveBabiCredentials;
   const desiredRunStore = options.desiredRunStore || createDesiredRunStore({
     runtimeDir,
     fs: options.desiredRunFs || fs,
@@ -243,6 +279,7 @@ export function createSystemServer(options = {}) {
         recovery: err.recovery || undefined,
         desiredState: err.desiredState || undefined,
         operationId: err.operationId || undefined,
+        missingFields: Array.isArray(err.missingFields) ? err.missingFields : undefined,
         completedSteps: err.completedSteps || undefined,
         activeDataVersion: err.activeDataVersion ?? undefined,
         candidateDataVersion: err.candidateDataVersion ?? undefined,
@@ -603,7 +640,7 @@ export function createSystemServer(options = {}) {
       return;
     }
 
-    const profileRoute = url.pathname.match(/^\/api\/profiles\/([^/]+)\/(start|stop|once|orders|status|logs|reset|validate|settings|team-orders|experience-guard)\/?$/);
+    const profileRoute = url.pathname.match(/^\/api\/profiles\/([^/]+)\/(start|stop|once|orders|status|logs|action-log|reset|validate|settings|team-orders|experience-guard|delete)\/?$/);
     if (!profileRoute) {
       sendJson(res, 404, { error: "NOT_FOUND", message: "Unknown API route" });
       return;
@@ -795,6 +832,58 @@ export function createSystemServer(options = {}) {
       return;
     }
 
+    if (req.method === "POST" && action === "delete") {
+      const body = await requestGuard.readJsonBody(req);
+      if (body?.confirm !== true) {
+        sendJson(res, 400, {
+          error: "PROFILE_DELETE_CONFIRMATION_REQUIRED",
+          message: "删除账号需要确认（confirm: true）",
+        });
+        return;
+      }
+      if (!profileStore.deleteProfile || !accountDeleteService) {
+        sendJson(res, 501, {
+          error: "NOT_SUPPORTED",
+          message: "Profile deletion is not supported by this store",
+        });
+        return;
+      }
+      await accountResetService.assertProfileReady(profileId);
+      try {
+        await profileStore.getProfile(profileId);
+      } catch (error) {
+        if (error?.code === "ENOENT" || error?.code === "PROFILE_NOT_FOUND") {
+          error.statusCode = 404;
+          error.code = "PROFILE_NOT_FOUND";
+        }
+        throw error;
+      }
+      // 必须在进入 profileOperationCoordinator 之前停止任务：runner.stop 内部会经
+      // recoveryCoordinator 回调 handleRecoveryEvent("stop")，后者再次进入同一个
+      // profile 的串行队列（process-manager stopDesiredRun → profile-start-coordination
+      // runForProfile → runCanonical）。若在队列内调用就会自锁，删除请求永不返回，
+      // 且共用同一队列的 GET /api/profiles 一起卡死。
+      await stopProfileForDelete(profileId);
+      const result = await withTimeout(
+        profileOperationCoordinator.runCanonical(profileId, async () => {
+          await waitForProfileDeleteQuiescence(profileId);
+          const deletePlan = await accountDeleteService.plan([profileId]);
+          return await accountDeleteService.execute(deletePlan, {
+            validateQuiescent: async (plan) => assertProfileDeleteQuiescent(profileId, plan),
+          });
+        }),
+        deleteOperationTimeoutMs,
+        () => profileDeleteOperationTimeoutError(),
+      );
+      sendJson(res, 200, {
+        deleted: true,
+        profileId,
+        operationId: result.operationId,
+        archivePath: result.targets?.[0]?.archivePath || null,
+      });
+      return;
+    }
+
     if (req.method === "GET" && action === "team-orders") {
       sendJson(res, 200, await listProfileTeamOrderArtifacts(profileId, {
         page: url.searchParams.get("page"),
@@ -883,15 +972,35 @@ export function createSystemServer(options = {}) {
       return;
     }
 
+    // 操作日志：只读解析最近的自动化日志，给人看的执行时间线。
+    if (req.method === "GET" && action === "action-log") {
+      const logDir = resolveWithinRoot(runtimeDir, "logs", profileId);
+      sendJson(res, 200, await readProfileActionLog({
+        profileId,
+        logDir,
+        limit: url.searchParams.get("limit"),
+        includeChecks: url.searchParams.get("includeChecks"),
+      }));
+      return;
+    }
+
     sendJson(res, 405, { error: "METHOD_NOT_ALLOWED", message: "Unsupported method" });
   }
 
   async function loadExecutableProfile(profileId, options = {}) {
     await accountResetService.assertProfileReady(profileId);
-    const [profile, env] = await Promise.all([
-      profileStore.getProfile(profileId),
-      profileStore.loadProfileEnv(profileId),
-    ]);
+    const profile = await profileStore.getProfile(profileId);
+    // 先做完整性检查再解密：否则 loadProfileEnv 只会抛一句英文 "missing credentials"，
+    // 控制台既拿不到 missingFields，也无法给出可读提示。
+    const missingFields = Array.isArray(profile.missingFields) ? profile.missingFields : [];
+    if (missingFields.length) {
+      const err = new Error(`账号凭据不全：缺少 ${missingFields.join(" / ")}，请重新扫码或导入完整凭据后再试。`);
+      err.code = "PROFILE_CREDENTIALS_INCOMPLETE";
+      err.statusCode = 422;
+      err.missingFields = missingFields;
+      throw err;
+    }
+    const env = await profileStore.loadProfileEnv(profileId);
     if (options.requireServer && !profile.serverIdx) {
       const err = new Error("账号信息缺少区服，请先验证账号。");
       err.code = "MISSING_ACCOUNT_SERVER";
@@ -955,18 +1064,22 @@ export function createSystemServer(options = {}) {
       }
     }
 
-    const credentials = { PC_USER_ID: pcUserId, PC_TOKEN: pcToken };
-    if (ctoken) credentials.CTOKEN = ctoken;
+    // 扫码只能读到 PC 三项；BABI_TOKEN / OPEN_ID 不驻留在网页上。
+    // 写回规则：页面读到的字段才覆盖，读不到的一律沿用档案旧值，绝不用空值覆盖；
+    // 旧值也缺失时才现场换发（deriveBabiCredentials），并且只在缺字段时才换发，
+    // 避免每次扫码都多建一次游戏会话。
+    const existing = target?.id
+      ? await profileStore
+        .loadProfileCredentialFields(target.id, REQUIRED_CREDENTIAL_FIELDS)
+        .catch(() => ({}))
+      : {};
 
-    // BABI token 与 open_id 不驻留在网页上：它们是游戏登录接口每次下发的
-    // （在响应 url 的查询串里）。扫码只能拿到 PC 三项，所以这里用 PC 三项现场换发，
-    // 否则账号会缺 BABI_TOKEN / OPEN_ID 而无法启动。
-    // 换发失败时保留档案里已有的值，避免把原本可用的账号写坏。
     let derived = null;
     let deriveError = null;
-    if (ctoken) {
+    const needsDerived = !existing.BABI_TOKEN || !existing.OPEN_ID;
+    if (needsDerived && ctoken) {
       try {
-        derived = await deriveBabiCredentials({
+        derived = await deriveBabiCredentialValues({
           CTOKEN: ctoken,
           PC_TOKEN: pcToken,
           PC_USER_ID: pcUserId,
@@ -975,25 +1088,48 @@ export function createSystemServer(options = {}) {
         deriveError = error;
       }
     }
-    if (derived) {
-      credentials.BABI_TOKEN = derived.babiToken;
-      credentials.OPEN_ID = derived.openId;
-    } else if (target?.id) {
-      const existing = await profileStore
-        .loadProfileCredentialFields(target.id, ["BABI_TOKEN", "OPEN_ID"])
-        .catch(() => ({}));
-      if (existing?.BABI_TOKEN) credentials.BABI_TOKEN = existing.BABI_TOKEN;
-      if (existing?.OPEN_ID) credentials.OPEN_ID = existing.OPEN_ID;
-    }
+
+    const plan = planCapturedCredentialWrite({
+      captured: { ctoken, pcUserId, pcToken },
+      existing,
+      derived,
+    });
+
     if (deriveError) {
       console.error(JSON.stringify({
         step: "alipayCredentialDeriveFailed",
         profileId: target?.id || pcUserId,
         code: deriveError.code || null,
         message: String(deriveError.message || deriveError).slice(0, 300),
-        keptExisting: Boolean(credentials.BABI_TOKEN || credentials.OPEN_ID),
+        missingFields: plan.missingFields,
       }));
     }
+    if (plan.missingFields.length) {
+      console.warn(JSON.stringify({
+        step: "alipayCredentialFieldsMissing",
+        profileId: target?.id || pcUserId,
+        missingFields: plan.missingFields,
+        preservedFields: plan.preservedFields,
+        creatingNewProfile: !target?.id,
+      }));
+      // 新建档案缺字段会直接把账号锁死在「凭据不全」，宁可本次扫码失败也不写半个档案
+      if (!target?.id) {
+        const error = new Error(
+          `扫码只拿到 ${plan.capturedFields.join(" / ")}，`
+          + `无法补齐 ${plan.missingFields.join(" / ")}（换发失败或未执行）；已中止写回，请改用「导入凭据」补齐后再启动。`,
+        );
+        error.code = "ALIPAY_LOGIN_MISSING_DERIVED_CREDENTIALS";
+        error.missingFields = plan.missingFields;
+        throw error;
+      }
+    }
+
+    const credentialSummary = {
+      capturedFields: plan.capturedFields,
+      preservedFields: plan.preservedFields,
+      derivedFields: plan.derivedFields,
+      missingFields: plan.missingFields,
+    };
 
     return await profileOperationCoordinator.runCanonical(
       target?.id || pcUserId,
@@ -1001,11 +1137,11 @@ export function createSystemServer(options = {}) {
         const imported = await profileStore.importProfile({
           id: target?.id || pcUserId,
           label: target?.label || `账号 ${pcUserId.slice(-4)}`,
-          credentials,
+          credentials: plan.credentials,
         });
         // importProfile 的返回值只按本次传入的字段判定完整性，这里重新读一次完整档案
         const profile = await profileStore.getProfile(imported.id).catch(() => imported);
-        return { profile };
+        return { profile, credentialSummary };
       },
     );
   }
@@ -1259,6 +1395,112 @@ export function createSystemServer(options = {}) {
     error.recovery = recovery || undefined;
     error.desiredState = desiredState || undefined;
     throw error;
+  }
+
+  async function inspectProfileDeleteQuiescence(profileId, deletePlan) {
+    const runtime = await (runner.snapshot ? runner.snapshot() : runner.runtime());
+    const target = deletePlan?.targets?.find((candidate) => candidate.profileId === profileId) || null;
+    const unresolvedActiveArtifact = target?.artifacts?.find((artifact) => artifact.kind === "active-task") || null;
+    const desiredArtifact = target?.artifacts?.find((artifact) => artifact.kind === "desired-run") || null;
+    let persistedDesired = null;
+    if (desiredArtifact) {
+      try {
+        persistedDesired = JSON.parse(await fs.readFile(desiredArtifact.path, "utf8"));
+      } catch (error) {
+        if (error?.code !== "ENOENT") persistedDesired = { desiredState: "unresolved" };
+      }
+    }
+    const active = runtime.activeByProfile?.[profileId]
+      || runtime.activeTasks?.find((task) => task.profileId === profileId)
+      || (runtime.active?.profileId === profileId ? runtime.active : null)
+      || (runtime.activeTask?.task?.profileId === profileId ? runtime.activeTask : null);
+    const recovery = runtime.recoveryByProfile?.[profileId]
+      || runtime.desiredRuns?.find((record) => record.profileId === profileId)
+      || null;
+    const desiredState = recovery?.desiredState || persistedDesired?.desiredState || null;
+    const recoveryStatus = String(recovery?.recoveryStatus || "").toLowerCase();
+    const recoveryBlocking = recovery?.recoveryPending === true
+      || ["scheduled", "starting", "running"].includes(recoveryStatus);
+    const quiescent = !active
+      && !unresolvedActiveArtifact
+      && desiredState !== "running"
+      && desiredState !== "unresolved"
+      && !recoveryBlocking;
+    return { quiescent, active: active || null, recovery, desiredState };
+  }
+
+  async function assertProfileDeleteQuiescent(profileId, deletePlan) {
+    const state = await inspectProfileDeleteQuiescenceBounded(profileId, deletePlan);
+    if (state.quiescent) return;
+    throw profileDeleteRequiresStopError(state);
+  }
+
+  async function waitForProfileDeleteQuiescence(profileId) {
+    const deadline = Date.now() + deleteQuiescenceTimeoutMs;
+    for (;;) {
+      const state = await inspectProfileDeleteQuiescenceBounded(profileId, null);
+      if (state.quiescent) return;
+      if (Date.now() >= deadline) throw profileDeleteRequiresStopError(state);
+      await new Promise((resolve) => setTimeout(resolve, deleteQuiescencePollMs));
+    }
+  }
+
+  // runner.snapshot() 会枚举系统进程；底层调用若卡住，这里必须有上限，
+  // 否则删除请求会一直持有该 profile 的串行队列。
+  async function inspectProfileDeleteQuiescenceBounded(profileId, deletePlan) {
+    return await withTimeout(
+      inspectProfileDeleteQuiescence(profileId, deletePlan),
+      deleteQuiescenceProbeTimeoutMs,
+      () => profileDeleteQuiescenceTimeoutError(),
+    );
+  }
+
+  async function stopProfileForDelete(profileId) {
+    try {
+      await withTimeout(
+        Promise.resolve().then(() => runner.stop(profileId)),
+        deleteStopTimeoutMs,
+        () => {
+          const error = new Error("停止账号任务超时");
+          error.code = "PROFILE_DELETE_STOP_TIMEOUT";
+          return error;
+        },
+      );
+    } catch (error) {
+      // 与原有行为一致：停止失败不直接中断删除，交给静止检查判定；
+      // 超时只记录告警，避免删除请求无限等待。
+      if (error?.code === "PROFILE_DELETE_STOP_TIMEOUT") {
+        console.warn(JSON.stringify({
+          step: "profileDeleteStopTimeout",
+          profileId,
+          timeoutMs: deleteStopTimeoutMs,
+        }));
+      }
+    }
+  }
+
+  function profileDeleteQuiescenceTimeoutError() {
+    const error = new Error("检查账号运行状态超时，无法确认账号已静止，请稍后重试");
+    error.statusCode = 503;
+    error.code = "PROFILE_DELETE_QUIESCENCE_TIMEOUT";
+    return error;
+  }
+
+  function profileDeleteOperationTimeoutError() {
+    const error = new Error("删除账号超时，操作未完成，请稍后重试");
+    error.statusCode = 503;
+    error.code = "PROFILE_DELETE_TIMEOUT";
+    return error;
+  }
+
+  function profileDeleteRequiresStopError(state) {
+    const error = new Error("请先停止账号任务，并等待运行状态完全收敛后再删除账号");
+    error.statusCode = 409;
+    error.code = "PROFILE_DELETE_REQUIRES_STOP";
+    error.active = state.active || undefined;
+    error.recovery = state.recovery || undefined;
+    error.desiredState = state.desiredState || undefined;
+    return error;
   }
 
   async function getGameVersionStatus() {
@@ -1551,6 +1793,24 @@ export function createSystemServer(options = {}) {
     }
     return realProfileStatusDir;
   }
+}
+
+function positiveTimeoutMs(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? Math.floor(number) : fallback;
+}
+
+// 给可能永不 settle 的等待加一个明确上限；超时抛出调用方提供的错误。
+function withTimeout(promise, timeoutMs, createError) {
+  if (!(timeoutMs > 0)) return Promise.resolve(promise);
+  let timer = null;
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(createError()), timeoutMs);
+    timer.unref?.();
+  });
+  return Promise.race([Promise.resolve(promise), timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 function sendJson(res, statusCode, data, headers = {}) {

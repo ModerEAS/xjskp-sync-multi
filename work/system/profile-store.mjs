@@ -19,6 +19,10 @@ import {
   DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
   isValidTeamOrderGuardMultiplier,
 } from "../experience-settlement.mjs";
+import {
+  RESIDENT_ORDER_DAILY_TARGET_DEFAULT,
+  RESIDENT_ORDER_DAILY_TARGET_MAX,
+} from "../order-state.mjs";
 
 const SENSITIVE_FIELDS = ["CTOKEN", "PC_TOKEN", "BABI_TOKEN", "OPEN_ID"];
 const CREDENTIAL_FIELDS = new Set(["CTOKEN", "PC_USER_ID", "PC_TOKEN", "BABI_TOKEN", "OPEN_ID"]);
@@ -40,6 +44,7 @@ export const DEFAULT_PROFILE_SETTINGS = {
   teamOrderTriggerProtectionEnabled: true,
   teamOrderPaidRenewProtectionEnabled: true,
   teamOrderGuardMultiplier: DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
+  residentOrderDailyTarget: RESIDENT_ORDER_DAILY_TARGET_DEFAULT,
 };
 const PROFILE_SETTINGS_CANONICAL_KEYS = Object.freeze(
   Object.keys(DEFAULT_PROFILE_SETTINGS),
@@ -67,10 +72,27 @@ export const PROFILE_SETTING_INPUT_KEYS = Object.freeze([
   "teamOrderTriggerProtectionEnabled",
   "teamOrderPaidRenewProtectionEnabled",
   "teamOrderGuardMultiplier",
+  "residentOrderDailyTarget",
 ]);
 
 export function normalizePearlHireItemReserveCount(value, fallback = 100) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+}
+
+// 每日居民订单目标上限设置：0 表示关闭该上限（沿用 RESIDENT_ORDER_DAILY_TARGET=0 的既有语义），
+// 其余取 1..RESIDENT_ORDER_DAILY_TARGET_MAX 的整数；非整数、负数、超大值或非数字一律回退默认值 200。
+export { RESIDENT_ORDER_DAILY_TARGET_MAX };
+
+export function normalizeResidentOrderDailyTarget(
+  value,
+  fallback = RESIDENT_ORDER_DAILY_TARGET_DEFAULT,
+) {
+  return typeof value === "number"
+    && Number.isSafeInteger(value)
+    && value >= 0
+    && value <= RESIDENT_ORDER_DAILY_TARGET_MAX
+    ? value
+    : fallback;
 }
 
 export function normalizeCustomerOrderFlowerCurrencyRewardReleaseMask(value, fallback = 4) {
@@ -431,6 +453,14 @@ export function createProfileStore(options = {}) {
     });
   }
 
+  async function deleteProfile(id) {
+    return enqueueProfileWrite(id, async () => {
+      const record = await readProfileFile(id);
+      await fileSystem.rm(profilePath(id), { force: true });
+      return toProfileSummary(record);
+    });
+  }
+
   async function readProfileFile(id) {
     const raw = await fileSystem.readFile(profilePath(id), "utf8");
     return JSON.parse(raw);
@@ -477,6 +507,7 @@ export function createProfileStore(options = {}) {
     loadProfileEnv,
     markValidated,
     resetCredentials,
+    deleteProfile,
   };
 }
 
@@ -546,6 +577,9 @@ export function normalizeProfileSettings(settings = {}) {
     )
       ? settings.teamOrderGuardMultiplier
       : DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
+    residentOrderDailyTarget: normalizeResidentOrderDailyTarget(
+      settings?.residentOrderDailyTarget,
+    ),
   };
 }
 
@@ -730,6 +764,16 @@ export function mergeProfileSettings(existing = {}, input = {}) {
       throw err;
     }
     settings.teamOrderGuardMultiplier = value;
+  }
+  if (Object.hasOwn(input || {}, "residentOrderDailyTarget")) {
+    const value = input.residentOrderDailyTarget;
+    if (normalizeResidentOrderDailyTarget(value, null) == null) {
+      const err = new Error("Invalid residentOrderDailyTarget");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.residentOrderDailyTarget = value;
   }
   settings.autoSubmitOrdinaryResidentOrders = settings.autoSubmitOrdinaryResidentOrdersForLevelUp;
   return settings;

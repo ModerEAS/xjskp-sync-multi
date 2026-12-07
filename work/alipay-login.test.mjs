@@ -8,6 +8,8 @@ import test from "node:test";
 
 import { pickAlipayQrClip } from "./alipay-login-clip.mjs";
 import { createAlipayLoginService, resolveEgoBrowserPath } from "./system/alipay-login-service.mjs";
+import { createProfileStore } from "./system/profile-store.mjs";
+import { createSystemServer } from "./system/server.mjs";
 
 const VIEWPORT = { width: 1920, height: 922 };
 
@@ -28,7 +30,7 @@ function createFakeChild() {
   return child;
 }
 
-async function createFixture() {
+async function createFixture(options = {}) {
   const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "alipay-login-"));
   const runtimeDir = path.join(rootDir, "runtime");
   await fs.mkdir(runtimeDir, { recursive: true });
@@ -39,18 +41,35 @@ async function createFixture() {
     rootDir,
     runtimeDir,
     egoPath: "C:/fake/ego-browser.exe",
-    spawn: (command, args, options) => {
+    spawn: (command, args, opts) => {
       const child = createFakeChild();
-      children.push({ child, command, args, options });
-      spawnCalls.push({ command, args, options });
+      children.push({ child, command, args, options: opts });
+      spawnCalls.push({ command, args, options: opts });
       return child;
     },
     applyCredentials: async (captured, context) => {
       applied.push({ captured, context });
+      if (typeof options.applyCredentials === "function") {
+        return await options.applyCredentials(captured, context);
+      }
       return { profile: { id: `profile-${captured.pcUserId}`, label: "主号" } };
     },
   });
   return { rootDir, runtimeDir, service, children, spawnCalls, applied };
+}
+
+function createStubRunner() {
+  return {
+    runtime: async () => ({ activeTasks: [], activeByProfile: {} }),
+    stop: async () => ({ stopped: false }),
+    startLoop: async () => ({ started: true }),
+    runOnce: async () => ({ exitCode: 0 }),
+    // createProfileStartCoordination 在装配阶段就会校验这个方法存在
+    beginAutomationAlreadyCoordinated: async () => ({
+      confirmStartup: async () => ({ started: true }),
+      waitForExit: async () => ({ exitCode: 0 }),
+    }),
+  };
 }
 
 test("pickAlipayQrClip prefers the hinted square element over a larger wrapper", () => {
@@ -187,6 +206,313 @@ test("cancel writes the cancel marker and stops the bridge process", async () =>
   const marker = await fs.readFile(path.join(sessionDir, "cancel"), "utf8");
   assert.match(marker, /\d+/);
   assert.equal(children[0].child.killCalls >= 1, true);
+});
+
+test("status reports credential fields that were preserved or still missing", async () => {
+  const { service } = await createFixture({
+    applyCredentials: async () => ({
+      profile: { id: "9000000000000001", label: "主号" },
+      credentialSummary: {
+        capturedFields: ["CTOKEN", "PC_USER_ID", "PC_TOKEN"],
+        preservedFields: ["BABI_TOKEN", "OPEN_ID"],
+        derivedFields: [],
+        missingFields: [],
+      },
+    }),
+  });
+  const started = await service.start({ profileId: "9000000000000001", force: true });
+  const sessionDir = service.sessionDir;
+
+  await fs.writeFile(path.join(sessionDir, "captured.json"), JSON.stringify({
+    pcToken: "pc-token",
+    pcUserId: "9000000000000001",
+    ctoken: "ctoken-value",
+  }), "utf8");
+  await fs.writeFile(path.join(sessionDir, "state.json"), JSON.stringify({
+    phase: "captured",
+    message: "已读取账号凭据",
+  }), "utf8");
+
+  const status = await service.status({ sessionId: started.sessionId });
+  assert.equal(status.phase, "success");
+  assert.deepEqual(status.credentialSummary.preservedFields, ["BABI_TOKEN", "OPEN_ID"]);
+  assert.deepEqual(status.credentialSummary.missingFields, []);
+  assert.doesNotMatch(status.message, /缺少/);
+});
+
+test("status warns when the scan could not fill every credential field", async () => {
+  const { service } = await createFixture({
+    applyCredentials: async () => ({
+      profile: { id: "9000000000000001", label: "主号" },
+      credentialSummary: {
+        capturedFields: ["CTOKEN", "PC_USER_ID", "PC_TOKEN"],
+        preservedFields: [],
+        derivedFields: [],
+        missingFields: ["BABI_TOKEN", "OPEN_ID"],
+      },
+    }),
+  });
+  const started = await service.start({ profileId: "9000000000000001", force: true });
+  const sessionDir = service.sessionDir;
+
+  await fs.writeFile(path.join(sessionDir, "captured.json"), JSON.stringify({
+    pcToken: "pc-token",
+    pcUserId: "9000000000000001",
+    ctoken: "ctoken-value",
+  }), "utf8");
+  await fs.writeFile(path.join(sessionDir, "state.json"), JSON.stringify({ phase: "captured" }), "utf8");
+
+  const status = await service.status({ sessionId: started.sessionId });
+  assert.equal(status.phase, "success");
+  assert.match(status.message, /缺少 BABI_TOKEN \/ OPEN_ID/);
+});
+
+test("扫码写回只更新读到的字段，旧 BABI_TOKEN / OPEN_ID 原样保留（端到端）", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "alipay-apply-"));
+  const runtimeDir = path.join(dir, "runtime");
+  const profileStore = createProfileStore({
+    accountsDir: path.join(runtimeDir, "accounts"),
+    protect: (value) => `p:${value}`,
+    unprotect: (value) => value.slice(2),
+  });
+  await profileStore.importProfile({
+    id: "main",
+    credentials: {
+      CTOKEN: "ct-old",
+      PC_USER_ID: "9000000000000001",
+      PC_TOKEN: "pc-old",
+      BABI_TOKEN: "babi-old",
+      OPEN_ID: "open-old",
+    },
+  });
+  const runner = createStubRunner();
+  const server = createSystemServer({
+    rootDir: dir,
+    runtimeDir,
+    profileStore,
+    runner,
+    coordinatedRunner: runner,
+    localRequestToken: "test-token",
+    alipayLoginSpawn: () => createFakeChild(),
+  });
+  await server.listen(0);
+  t.after(async () => {
+    await server.close().catch(() => {});
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const headers = {
+    "content-type": "application/json",
+    "x-xjskp-session-token": "test-token",
+  };
+  const base = `http://127.0.0.1:${server.port}`;
+  const startRsp = await fetch(`${base}/api/alipay-login/start`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ profileId: "main", force: true }),
+  });
+  assert.equal(startRsp.status, 200);
+  const started = await startRsp.json();
+
+  const sessionDir = path.join(runtimeDir, "tmp", "alipay-login", started.sessionId);
+  await fs.writeFile(path.join(sessionDir, "captured.json"), JSON.stringify({
+    pcToken: "pc-new",
+    pcUserId: "9000000000000001",
+    ctoken: "ct-new",
+  }), "utf8");
+  await fs.writeFile(path.join(sessionDir, "state.json"), JSON.stringify({ phase: "captured" }), "utf8");
+
+  const statusRsp = await fetch(`${base}/api/alipay-login/status?session=${started.sessionId}`, { headers });
+  assert.equal(statusRsp.status, 200);
+  const status = await statusRsp.json();
+  assert.equal(status.phase, "success");
+  assert.deepEqual(status.credentialSummary.capturedFields, ["CTOKEN", "PC_USER_ID", "PC_TOKEN"]);
+  assert.deepEqual(status.credentialSummary.preservedFields, ["BABI_TOKEN", "OPEN_ID"]);
+  assert.deepEqual(status.credentialSummary.missingFields, []);
+
+  assert.deepEqual(
+    await profileStore.loadProfileCredentialFields("main", ["CTOKEN", "PC_TOKEN", "BABI_TOKEN", "OPEN_ID"]),
+    { CTOKEN: "ct-new", PC_TOKEN: "pc-new", BABI_TOKEN: "babi-old", OPEN_ID: "open-old" },
+  );
+});
+
+test("换发失败时不会为陌生账号写入只有三项的半个档案", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "alipay-apply-new-"));
+  const runtimeDir = path.join(dir, "runtime");
+  const profileStore = createProfileStore({
+    accountsDir: path.join(runtimeDir, "accounts"),
+    protect: (value) => `p:${value}`,
+    unprotect: (value) => value.slice(2),
+  });
+  await profileStore.importProfile({
+    id: "main",
+    credentials: {
+      CTOKEN: "ct-old",
+      PC_USER_ID: "9000000000000001",
+      PC_TOKEN: "pc-old",
+      BABI_TOKEN: "babi-old",
+      OPEN_ID: "open-old",
+    },
+  });
+  const runner = createStubRunner();
+  const server = createSystemServer({
+    rootDir: dir,
+    runtimeDir,
+    profileStore,
+    runner,
+    coordinatedRunner: runner,
+    localRequestToken: "test-token",
+    alipayLoginSpawn: () => createFakeChild(),
+    deriveBabiCredentials: async () => {
+      throw Object.assign(new Error("支付宝未返回 authCode"), { code: "PC_AUTH_FAILED" });
+    },
+  });
+  await server.listen(0);
+  t.after(async () => {
+    await server.close().catch(() => {});
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const headers = {
+    "content-type": "application/json",
+    "x-xjskp-session-token": "test-token",
+  };
+  const base = `http://127.0.0.1:${server.port}`;
+  const startRsp = await fetch(`${base}/api/alipay-login/start`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ force: true }),
+  });
+  assert.equal(startRsp.status, 200);
+  const started = await startRsp.json();
+
+  const sessionDir = path.join(runtimeDir, "tmp", "alipay-login", started.sessionId);
+  await fs.writeFile(path.join(sessionDir, "captured.json"), JSON.stringify({
+    pcToken: "pc-new",
+    pcUserId: "2099999999999999",
+    ctoken: "ct-new",
+  }), "utf8");
+  await fs.writeFile(path.join(sessionDir, "state.json"), JSON.stringify({ phase: "captured" }), "utf8");
+
+  const statusRsp = await fetch(`${base}/api/alipay-login/status?session=${started.sessionId}`, { headers });
+  const status = await statusRsp.json();
+  assert.equal(status.phase, "failed");
+  assert.match(status.message, /无法补齐 BABI_TOKEN \/ OPEN_ID/);
+
+  const ids = (await profileStore.listProfiles()).map((item) => item.id);
+  assert.deepEqual(ids, ["main"], "换发失败时不应新建半成品账号");
+
+  // 失败原因必须落到 state.json，控制台刷新后仍能看到
+  const persisted = JSON.parse(await fs.readFile(path.join(sessionDir, "state.json"), "utf8"));
+  assert.equal(persisted.phase, "failed");
+  assert.equal(persisted.applyError.code, "ALIPAY_LOGIN_MISSING_DERIVED_CREDENTIALS");
+  assert.deepEqual(persisted.applyError.missingFields, ["BABI_TOKEN", "OPEN_ID"]);
+});
+
+test("换发成功时为陌生账号建满 5 个字段的档案", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "alipay-apply-derive-"));
+  const runtimeDir = path.join(dir, "runtime");
+  const profileStore = createProfileStore({
+    accountsDir: path.join(runtimeDir, "accounts"),
+    protect: (value) => `p:${value}`,
+    unprotect: (value) => value.slice(2),
+  });
+  const runner = createStubRunner();
+  const server = createSystemServer({
+    rootDir: dir,
+    runtimeDir,
+    profileStore,
+    runner,
+    coordinatedRunner: runner,
+    localRequestToken: "test-token",
+    alipayLoginSpawn: () => createFakeChild(),
+    deriveBabiCredentials: async () => ({ babiToken: "babi-derived", openId: "open-derived" }),
+  });
+  await server.listen(0);
+  t.after(async () => {
+    await server.close().catch(() => {});
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const headers = {
+    "content-type": "application/json",
+    "x-xjskp-session-token": "test-token",
+  };
+  const base = `http://127.0.0.1:${server.port}`;
+  const startRsp = await fetch(`${base}/api/alipay-login/start`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ force: true }),
+  });
+  const started = await startRsp.json();
+
+  const sessionDir = path.join(runtimeDir, "tmp", "alipay-login", started.sessionId);
+  await fs.writeFile(path.join(sessionDir, "captured.json"), JSON.stringify({
+    pcToken: "pc-new",
+    pcUserId: "2098888888888888",
+    ctoken: "ct-new",
+  }), "utf8");
+  await fs.writeFile(path.join(sessionDir, "state.json"), JSON.stringify({ phase: "captured" }), "utf8");
+
+  const statusRsp = await fetch(`${base}/api/alipay-login/status?session=${started.sessionId}`, { headers });
+  const status = await statusRsp.json();
+  assert.equal(status.phase, "success");
+  assert.deepEqual(status.credentialSummary.derivedFields, ["BABI_TOKEN", "OPEN_ID"]);
+
+  const created = await profileStore.getProfile("2098888888888888");
+  assert.equal(created.hasCredentials, true);
+  assert.deepEqual(created.missingFields, []);
+  assert.deepEqual(
+    await profileStore.loadProfileCredentialFields("2098888888888888", ["CTOKEN", "PC_TOKEN", "BABI_TOKEN", "OPEN_ID"]),
+    { CTOKEN: "ct-new", PC_TOKEN: "pc-new", BABI_TOKEN: "babi-derived", OPEN_ID: "open-derived" },
+  );
+});
+
+test("凭据不全的账号在启动/验证前就被拦截，并返回缺失字段列表", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "alipay-gate-"));
+  const runtimeDir = path.join(dir, "runtime");
+  const profileStore = createProfileStore({
+    accountsDir: path.join(runtimeDir, "accounts"),
+    protect: (value) => `p:${value}`,
+    unprotect: (value) => value.slice(2),
+  });
+  // 模拟扫码落下的残缺档案：只有 PC 三项
+  await profileStore.importProfile({
+    id: "broken",
+    credentials: {
+      CTOKEN: "ct-broken",
+      PC_USER_ID: "2097777777777777",
+      PC_TOKEN: "pc-broken",
+    },
+  });
+  const runner = createStubRunner();
+  const server = createSystemServer({
+    rootDir: dir,
+    runtimeDir,
+    profileStore,
+    runner,
+    coordinatedRunner: runner,
+    localRequestToken: "test-token",
+  });
+  await server.listen(0);
+  t.after(async () => {
+    await server.close().catch(() => {});
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const rsp = await fetch(`http://127.0.0.1:${server.port}/api/profiles/broken/start`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-xjskp-session-token": "test-token",
+    },
+    body: "{}",
+  });
+  assert.equal(rsp.status, 422);
+  const body = await rsp.json();
+  assert.equal(body.error, "PROFILE_CREDENTIALS_INCOMPLETE");
+  assert.deepEqual(body.missingFields, ["BABI_TOKEN", "OPEN_ID"]);
+  assert.match(body.message, /账号凭据不全：缺少 BABI_TOKEN \/ OPEN_ID/);
 });
 
 test("resolveEgoBrowserPath prefers the EGO_BROWSER_PATH override", () => {

@@ -110,6 +110,7 @@ const RUNTIME_DIRS_TO_PRESERVE = [
   path.join("system", "waterwheel-buckets"),
   path.join("system", "canonical-migration-backups"),
   path.join("system", "account-reset"),
+  path.join("system", "account-delete"),
 ];
 const MIN_ZIP_FILE_DATE = new Date(1980, 0, 1, 0, 0, 0);
 

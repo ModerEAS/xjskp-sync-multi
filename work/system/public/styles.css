@@ -386,32 +386,28 @@ button.active {
 
 .dashboard-grid {
   display: grid;
-  grid-template-columns: minmax(280px, clamp(300px, 22vw, 360px)) minmax(0, 1fr);
-  gap: 14px;
+  grid-template-columns:
+    minmax(280px, clamp(300px, 22vw, 360px))
+    minmax(0, 1fr)
+    minmax(320px, clamp(340px, 26vw, 480px));
+  gap: 16px;
   align-items: start;
   min-height: calc(100vh - 104px);
 }
 
 .dashboard-grid > *,
-.right-workspace > *,
-.top-workspace > *,
+.console-column > *,
 .panel {
   min-width: 0;
 }
 
-.right-workspace {
+/* 三栏容器：左栏账号向导、中栏任务控制+状态摘要+自动化监控、右栏操作日志 */
+.console-column {
   display: grid;
-  grid-template-rows: auto minmax(360px, auto);
-  gap: 14px;
+  align-content: start;
+  gap: 16px;
+  min-width: 0;
   min-height: 0;
-  overflow: visible;
-}
-
-.top-workspace {
-  display: grid;
-  grid-template-columns: minmax(0, 1.12fr) minmax(320px, 0.88fr);
-  gap: 14px;
-  align-items: start;
 }
 
 .account-panel {
@@ -2168,58 +2164,22 @@ textarea:focus {
   overflow-wrap: anywhere;
 }
 
-@media (min-width: 1241px) {
-  html,
-  body {
-    min-height: 100%;
-  }
-
-  .shell {
-    display: grid;
-    grid-template-rows: auto auto minmax(0, 1fr);
-    height: 100vh;
-    padding: 16px 0 8px;
-  }
-
-  .dashboard-grid,
-  .right-workspace {
-    height: 100%;
-    min-height: 0;
-    max-height: none;
-  }
-
-  .account-panel,
-  .monitor-panel {
-    min-height: 0;
-    max-height: none;
-    overflow: hidden;
-  }
-}
-
 @media (min-width: 1920px) {
   .shell {
     width: min(1880px, calc(100vw - 48px));
-    min-height: 100vh;
-    height: auto;
-    grid-template-rows: auto auto auto;
     padding-bottom: 18px;
   }
 
   .dashboard-grid {
-    grid-template-columns: minmax(320px, clamp(340px, 19vw, 420px)) minmax(0, 1fr);
+    grid-template-columns:
+      minmax(320px, clamp(340px, 19vw, 420px))
+      minmax(0, 1fr)
+      minmax(360px, clamp(380px, 25vw, 520px));
     gap: 16px;
-    height: auto;
     min-height: calc(100vh - 104px);
   }
 
-  .right-workspace {
-    grid-template-rows: auto auto;
-    gap: 16px;
-    height: auto;
-  }
-
-  .top-workspace {
-    grid-template-columns: minmax(0, 1.2fr) minmax(380px, 0.8fr);
+  .console-column {
     gap: 16px;
   }
 
@@ -2256,12 +2216,14 @@ textarea:focus {
   }
 
   .dashboard-grid {
-    grid-template-columns: minmax(340px, 420px) minmax(0, 1fr);
+    grid-template-columns:
+      minmax(340px, 420px)
+      minmax(0, 1fr)
+      minmax(400px, 540px);
     gap: 18px;
   }
 
-  .right-workspace,
-  .top-workspace {
+  .console-column {
     gap: 18px;
   }
 
@@ -2272,10 +2234,6 @@ textarea:focus {
 }
 
 @media (max-width: 1500px) {
-  .top-workspace {
-    grid-template-columns: 1fr;
-  }
-
   .monitor-panel {
     max-height: min(620px, calc(100vh - 300px));
   }
@@ -2287,11 +2245,6 @@ textarea:focus {
 
 @media (max-width: 1180px) {
   .dashboard-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .dashboard-grid,
-  .right-workspace {
     min-height: auto;
     max-height: none;
     overflow: visible;
@@ -2491,5 +2444,260 @@ textarea:focus {
 
   .legacy-list div {
     grid-template-columns: 1fr;
+  }
+}
+
+/* 操作日志：给活人看的执行时间线（新条目在上，点击展开原始日志） */
+.action-log-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-self: start;
+  min-height: 0;
+  /* 右栏限高，日志在面板内部滚动，避免整页被日志条数拉长 */
+  max-height: min(760px, calc(100vh - 96px));
+  margin-top: 0;
+  padding: 16px 18px 18px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: linear-gradient(180deg, var(--surface-2), var(--surface));
+  box-shadow: var(--shadow);
+}
+
+.action-log-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.action-log-heading h2 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+
+.action-log-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.action-log-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.action-log-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.action-log-count,
+.action-log-updated {
+  white-space: nowrap;
+}
+
+.action-log-updated strong {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.action-log-error {
+  padding: 8px 10px;
+  border: 1px solid rgba(240, 108, 108, 0.42);
+  border-radius: 10px;
+  background: rgba(240, 108, 108, 0.12);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.action-log-loading,
+.action-log-empty {
+  padding: 6px 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.action-log-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 140px;
+  max-height: none;
+  padding-right: 4px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.action-log-row {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(16, 37, 40, 0.62);
+  font-size: 12.5px;
+}
+
+.action-log-row > summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 7px 10px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.action-log-row > summary::-webkit-details-marker {
+  display: none;
+}
+
+.action-log-row > summary:hover {
+  background: rgba(24, 185, 160, 0.08);
+}
+
+.action-log-row[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+
+.action-log-row.is-new {
+  animation: action-log-fresh 1.1s ease-out;
+}
+
+@keyframes action-log-fresh {
+  from {
+    background: rgba(24, 185, 160, 0.26);
+  }
+  to {
+    background: rgba(16, 37, 40, 0.62);
+  }
+}
+
+.action-log-time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.action-log-cycle {
+  color: var(--accent-2);
+  white-space: nowrap;
+}
+
+.action-log-kind {
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.action-log-text {
+  flex: 1 1 auto;
+  color: var(--text);
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.action-log-effects {
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.action-log-status {
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.action-log-row[data-status="ok"] .action-log-status {
+  border: 1px solid rgba(87, 216, 139, 0.45);
+  color: var(--ok);
+}
+
+.action-log-row[data-status="error"] .action-log-status {
+  border: 1px solid rgba(240, 108, 108, 0.5);
+  color: var(--danger);
+}
+
+.action-log-row[data-status="skipped"] .action-log-status {
+  border: 1px solid rgba(225, 170, 69, 0.45);
+  color: var(--warn);
+}
+
+.action-log-row[data-check="1"] {
+  opacity: 0.78;
+}
+
+.action-log-raw {
+  max-height: 240px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 0 0 10px 10px;
+  background: rgba(7, 17, 19, 0.86);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: auto;
+}
+
+@media (max-width: 760px) {
+  .action-log-header {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .action-log-row > summary {
+    flex-wrap: wrap;
+  }
+}
+
+/* 三栏控制台响应式：宽屏 >=1400px 三栏（默认）；900–1399px 左+中两栏、操作日志通栏下移；<900px 单列堆叠 */
+@media (max-width: 1399px) {
+  .dashboard-grid {
+    grid-template-columns: minmax(280px, clamp(300px, 30vw, 360px)) minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .console-column {
+    gap: 14px;
+  }
+
+  .console-column-log {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 899px) {
+  .dashboard-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .console-column {
+    gap: 12px;
+  }
+
+  .action-log-panel {
+    max-height: min(560px, calc(100vh - 72px));
+  }
+
+  .action-log-list {
+    min-height: 120px;
   }
 }

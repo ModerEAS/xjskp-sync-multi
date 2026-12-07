@@ -81,6 +81,7 @@ export function createUpperDashboardRenderer(getNode) {
       setBooleanPropertyIfChanged(nodes.ordersButton, "disabled", view.ordersDisabled);
       setBooleanPropertyIfChanged(nodes.stopButton, "disabled", view.stopDisabled);
       setBooleanPropertyIfChanged(nodes.resetCredentialsButton, "disabled", view.resetDisabled);
+      setBooleanPropertyIfChanged(nodes.deleteProfileButton, "disabled", view.deleteDisabled);
     },
     renderSummary(view) {
       setTextIfChanged(nodes.statusAgeLabel, view.statusLabel);
@@ -125,6 +126,7 @@ function cacheNodes(getNode) {
     "selectedProfileLabel", "selectedProfileIdWrap", "selectedProfileIdValue",
     "taskMode", "taskPid", "taskStartedAt", "nextRunText",
     "startButton", "onceButton", "ordersButton", "stopButton", "resetCredentialsButton",
+    "deleteProfileButton",
     "statusAgeLabel", "statusAgeValue", "landTotal", "landEmpty", "landGrowing", "landMature",
     "nextMatureText", "waterDropText", "waterNextText", "waterNeedText",
     "resourceGoldValue", "resourcePearlValue", "resourceFlowerShopCoinValue",

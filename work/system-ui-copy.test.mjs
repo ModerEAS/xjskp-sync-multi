@@ -89,7 +89,7 @@ test("console styles prevent cramped profile cards and support a wizard layout",
   assert.match(styles, /\.wizard-panel/);
   assert.match(styles, /\.profile-card/);
   assert.match(styles, /overflow-wrap:\s*anywhere/);
-  assert.match(styles, /grid-template-columns:\s*minmax\(280px,\s*clamp\(300px,\s*22vw,\s*360px\)\)\s+minmax\(0,\s*1fr\)/);
+  assert.match(styles, /grid-template-columns:\s*minmax\(280px,\s*clamp\(300px,\s*22vw,\s*360px\)\)\s+minmax\(0,\s*1fr\)\s+minmax\(320px,\s*clamp\(340px,\s*26vw,\s*480px\)\)/);
   assert.match(styles, /\.profile-run-badge\s*{[^}]*overflow:\s*hidden/s);
   assert.match(styles, /\.profile-run-badge\s+span\s*{[^}]*text-overflow:\s*ellipsis/s);
 });
@@ -120,7 +120,7 @@ test("console styles keep the account panel compact for multiple profiles", asyn
   assert.match(script, /formatCompactDateTime/);
   assert.match(script, /missingCount:\s*String\(missingCount\)/);
   assert.match(collections, /createTextLeaf\(document,\s*"span",\s*"",\s*"missing-count"\)/);
-  assert.match(styles, /grid-template-columns:\s*minmax\(280px,\s*clamp\(300px,\s*22vw,\s*360px\)\)\s+minmax\(0,\s*1fr\)/);
+  assert.match(styles, /grid-template-columns:\s*minmax\(280px,\s*clamp\(300px,\s*22vw,\s*360px\)\)\s+minmax\(0,\s*1fr\)\s+minmax\(320px,\s*clamp\(340px,\s*26vw,\s*480px\)\)/);
   assert.match(styles, /\.account-panel\s*{[^}]*overflow:\s*hidden/s);
   assert.match(styles, /\.account-panel\s*{[^}]*grid-template-rows:\s*auto\s+auto\s+auto\s+minmax\(0,\s*1fr\)\s+auto/s);
   assert.match(styles, /\.profile-list\s*{[^}]*max-height:\s*none/s);
@@ -134,15 +134,16 @@ test("console styles keep the account panel compact for multiple profiles", asyn
   assert.match(styles, /\.task-panel\s+\.profile-chip\s*{[^}]*text-overflow:\s*ellipsis/s);
 });
 
-test("console lays out account sidebar, right workspace, and removes inline detail tabs", async () => {
+test("console lays out account, middle workspace, and action log columns without inline detail tabs", async () => {
   const [html, styles] = await Promise.all([
     readFile(path.join(publicDir, "index.html"), "utf8"),
     readFile(path.join(publicDir, "styles.css"), "utf8"),
   ]);
 
+  const accountColumnStart = html.indexOf('<div class="console-column console-column-account">');
+  const mainColumnStart = html.indexOf('<div class="console-column console-column-main">');
+  const logColumnStart = html.indexOf('<div class="console-column console-column-log">');
   const accountPanelStart = html.indexOf('<aside class="panel account-panel">');
-  const rightWorkspaceStart = html.indexOf('<section class="right-workspace">');
-  const topWorkspaceStart = html.indexOf('<section class="top-workspace">');
   const taskPanelStart = html.indexOf('<section class="panel task-panel">');
   const taskPanelEnd = html.indexOf("</section>", taskPanelStart);
   const summaryPanelStart = html.indexOf('<aside class="panel summary-panel">');
@@ -151,19 +152,22 @@ test("console lays out account sidebar, right workspace, and removes inline deta
   const monitorPanelStart = html.indexOf('<section class="monitor-panel">');
 
   assert.ok(accountPanelStart >= 0, "account panel is present");
-  assert.ok(rightWorkspaceStart > accountPanelStart, "right workspace is beside account panel");
-  assert.ok(topWorkspaceStart > rightWorkspaceStart, "top workspace is inside right workspace");
-  assert.ok(taskPanelStart >= 0, "task panel is present");
-  assert.ok(summaryPanelStart > taskPanelStart, "summary panel is in the right-side top row");
+  assert.ok(accountColumnStart >= 0, "left console column is present");
+  assert.ok(accountPanelStart > accountColumnStart, "account panel sits inside the left column");
+  assert.ok(mainColumnStart > accountPanelStart, "middle column follows the left column");
+  assert.ok(taskPanelStart > mainColumnStart, "task panel is inside the middle column");
+  assert.ok(summaryPanelStart > taskPanelStart, "summary panel follows the task panel");
   assert.ok(accountLevelSummary > taskPanelStart, "account level summary is inside task panel");
   assert.ok(artifactLinks > accountLevelSummary, "artifact links are below account level summary");
   assert.ok(artifactLinks < taskPanelEnd, "artifact links are inside task panel");
-  assert.ok(monitorPanelStart > summaryPanelStart, "monitor panel is below top workspace");
+  assert.ok(monitorPanelStart > summaryPanelStart, "monitor panel follows the summary panel");
+  assert.ok(logColumnStart > monitorPanelStart, "action log column follows the middle column");
+  assert.doesNotMatch(html, /right-workspace|top-workspace/);
   assert.doesNotMatch(html, /id="detailTabs"/);
   assert.doesNotMatch(html, /id="tabContent"/);
-  assert.match(styles, /\.right-workspace\s*{[^}]*grid-template-rows:\s*auto\s+minmax\(360px,\s*auto\)/s);
-  assert.doesNotMatch(styles, /\.right-workspace\s*{[^}]*overflow:\s*hidden/s);
-  assert.match(styles, /\.top-workspace\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1\.12fr\)\s+minmax\(320px,\s*0\.88fr\)/s);
+  assert.match(styles, /\.console-column\s*{[^}]*display:\s*grid/s);
+  assert.doesNotMatch(styles, /\.right-workspace/);
+  assert.doesNotMatch(styles, /\.top-workspace/);
   assert.match(styles, /\.monitor-panel\s*{[^}]*margin-top:\s*0/s);
   assert.match(styles, /\.queue-matrix\s*{[^}]*grid-template-columns:\s*repeat\(12,\s*minmax\(0,\s*1fr\)\)/s);
   assert.match(styles, /\.task-artifact-links/);
@@ -310,9 +314,9 @@ test("console monitor maps queue aliases and shows waterwheel and satin material
   assert.match(queueView, /queue-stat/);
   assert.match(styles, /\.queue-stats\s*{/);
   assert.match(styles, /\.queue-stat\s*{/);
-  assert.match(styles, /@media\s*\(min-width:\s*1241px\)/);
+  assert.match(styles, /\.monitor-panel\s*{[^}]*max-height:\s*min\(680px,\s*calc\(100vh - 360px\)\)/s);
   assert.doesNotMatch(styles, /html,\s*body\s*{[^}]*overflow:\s*hidden/s);
-  assert.match(styles, /\.shell\s*{[^}]*height:\s*100vh/s);
+  assert.doesNotMatch(styles, /\.shell\s*{[^}]*height:\s*100vh/s);
   assert.match(styles, /\.queue-matrix\s*{[^}]*overflow-y:\s*auto/s);
 });
 
@@ -428,7 +432,7 @@ test("console styles expand high-resolution layouts and avoid desktop monitor cl
   const highResRules = styles.slice(highResStart, highResEnd);
 
   assert.match(highResRules, /\.shell\s*{[^}]*width:\s*min\(1880px,\s*calc\(100vw - 48px\)\)/s);
-  assert.match(highResRules, /\.dashboard-grid\s*{[^}]*grid-template-columns:\s*minmax\(320px,\s*clamp\(340px,\s*19vw,\s*420px\)\)\s+minmax\(0,\s*1fr\)/s);
+  assert.match(highResRules, /\.dashboard-grid\s*{[^}]*grid-template-columns:\s*minmax\(320px,\s*clamp\(340px,\s*19vw,\s*420px\)\)\s+minmax\(0,\s*1fr\)\s+minmax\(360px,\s*clamp\(380px,\s*25vw,\s*520px\)\)/s);
   assert.match(highResRules, /\.monitor-panel\s*{[^}]*max-height:\s*none[^}]*overflow:\s*visible/s);
   assert.match(highResRules, /\.queue-matrix\s*{[^}]*overflow-y:\s*visible[^}]*padding-right:\s*0/s);
   assert.match(highResRules, /\.queue-card\s+em\s*{[^}]*-webkit-line-clamp:\s*4/s);
@@ -496,6 +500,21 @@ test("console monitor renders six compact ordinary resident order slots", async 
   assert.match(styles, /\.queue-card\.blocked/);
   assert.match(styles, /\.ordinary-resident-order-slots\s*{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/s);
   assert.match(styles, /\.ordinary-resident-order-slot/);
+});
+
+test("console monitor exposes the account resident order daily target copy", async () => {
+  const [script, queueView] = await Promise.all([
+    readFile(path.join(publicDir, "app.js"), "utf8"),
+    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
+  ]);
+
+  assert.match(queueView, /每日完成上限/);
+  assert.match(queueView, /填 0 表示不限制，默认 200 单/);
+  assert.match(queueView, /residentOrderDailyTargetInput/);
+  assert.match(script, /每日居民订单上限必须是 0～/);
+  assert.match(script, /每日居民订单上限已更新为/);
+  assert.match(script, /每日居民订单上限已关闭（不限制）/);
+  assert.match(script, /已达每日居民订单目标，当天停单（视频单仍领取）/);
 });
 
 test("console task panel shows account level and experience above artifact links", async () => {

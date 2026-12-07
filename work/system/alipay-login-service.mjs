@@ -86,6 +86,37 @@ export function createAlipayLoginService(options = {}) {
     }
   }
 
+  // 凭据写回失败时，把原因补进会话 state.json，控制台刷新/排查时能直接看到。
+  // 只做尽力而为的合并写，失败不影响会话本身的结果。
+  async function recordApplyFailure(error, message) {
+    if (!session) return;
+    const statePath = path.join(session.dir, "state.json");
+    try {
+      let state = {};
+      try {
+        state = JSON.parse(await fsImpl.readFile(statePath, "utf8")) || {};
+      } catch {
+        state = {};
+      }
+      const next = {
+        ...state,
+        phase: "failed",
+        message,
+        applyError: {
+          code: error?.code || null,
+          message: String(error?.message || error).slice(0, 300),
+          missingFields: Array.isArray(error?.missingFields) ? error.missingFields : undefined,
+          at: new Date(now()).toISOString(),
+        },
+      };
+      const tmp = `${statePath}.tmp`;
+      await fsImpl.writeFile(tmp, JSON.stringify(next, null, 2), "utf8");
+      await fsImpl.rename(tmp, statePath);
+    } catch {
+      // 状态文件写入失败不影响会话结果
+    }
+  }
+
   async function start({ profileId = null, force = true } = {}) {
     if (isActive()) {
       const error = new Error("已有扫码登录会话在进行中，请稍候或先取消");
@@ -219,15 +250,22 @@ export function createAlipayLoginService(options = {}) {
         session.phase = "success";
         session.profile = applied?.profile || null;
         session.profileId = applied?.profile?.id || session.profileId;
+        session.credentialSummary = applied?.credentialSummary || null;
         phase = "success";
-        message = applied?.profile
+        const base = applied?.profile
           ? `凭据已更新（${applied.profile.label || applied.profile.id}）`
           : "凭据已更新";
+        // 扫码只读到部分字段时如实提示，避免用户以为账号已经可以启动
+        const missingFields = session.credentialSummary?.missingFields || [];
+        message = missingFields.length
+          ? `${base}，但缺少 ${missingFields.join(" / ")}，请先补齐凭据再启动`
+          : base;
       } catch (error) {
         session.applied = true;
         session.phase = "failed";
         phase = "failed";
         message = `凭据写入失败：${String(error?.message || error).slice(0, 200)}`;
+        await recordApplyFailure(error, message);
       }
     }
 
@@ -250,6 +288,7 @@ export function createAlipayLoginService(options = {}) {
       message,
       profileId: session.profileId,
       profile: session.profile,
+      credentialSummary: session.credentialSummary || null,
       force: session.force,
       qrVersion,
       hasQr: Boolean(qrVersion),
