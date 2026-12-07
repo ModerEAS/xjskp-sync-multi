@@ -115,7 +115,7 @@ function createSecondaryCards(document, options) {
 function patchCommon(records, view, document, options) {
   patchWaterwheelCard(records.waterwheel, view.waterwheel);
   patchGenericCard(records.freeWater, view.freeWater);
-  patchOrdinaryCard(records.ordinary, view.ordinary);
+  patchOrdinaryCard(records.ordinary, view.ordinary, document, options);
   patchGenericCard(records.satin, view.satin);
   for (const [field, value] of [
     ["satin-value", view.satin.satin],
@@ -323,6 +323,19 @@ function createOrdinaryCard(document, layoutClass) {
   const label = createTextLeaf(document, "span", "自动提交普通居民订单");
   const enabledText = createTextLeaf(document, "b", "", "ordinary-enabled");
   control.append(input, label, enabledText);
+  const dailyTargetLabel = createElement(document, "label", ["queue-switch"]);
+  setAttributeIfChanged(dailyTargetLabel, "for", "residentOrderDailyTargetInput");
+  const dailyTargetInput = createControl(document, "input", "residentOrderDailyTargetInput", {
+    type: "number",
+    min: "0",
+    max: "1000",
+    step: "1",
+  });
+  dailyTargetLabel.append(
+    createTextLeaf(document, "span", "每日完成上限"),
+    dailyTargetInput,
+    createTextLeaf(document, "b", "填 0 表示不限制，默认 200 单"),
+  );
   const metrics = createMetrics(document, [
     metric("今日完成", "ordinary-completed"),
     pairMetric("可完成", "ordinary-ready", "ordinary-total"),
@@ -330,15 +343,21 @@ function createOrdinaryCard(document, layoutClass) {
   ]);
   const slotsHost = createElement(document, "div");
   slotsHost.id = "ordinaryResidentSlotsHost";
-  record.root.append(control, metrics.root, slotsHost);
-  return { ...record, input, enabledText, metrics, slotsHost };
+  record.root.append(control, dailyTargetLabel, metrics.root, slotsHost);
+  return { ...record, input, enabledText, metrics, slotsHost, dailyTargetInput };
 }
 
-function patchOrdinaryCard(record, view) {
+function patchOrdinaryCard(record, view, document, options) {
   patchQueueState(record.root, view.state);
   setBooleanPropertyIfChanged(record.input, "checked", view.enabled);
   setBooleanPropertyIfChanged(record.input, "disabled", view.disabled);
   setTextIfChanged(record.enabledText, view.enabledText);
+  patchDraftValue(document, record.dailyTargetInput, view.dailyTarget, options);
+  setBooleanPropertyIfChanged(
+    record.dailyTargetInput,
+    "disabled",
+    view.dailyTargetDisabled ?? view.disabled,
+  );
   patchMetric(record.metrics, "ordinary-completed", view.completed);
   patchMetric(record.metrics, "ordinary-ready", view.ready);
   patchMetric(record.metrics, "ordinary-total", view.total);

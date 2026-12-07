@@ -8,9 +8,11 @@ import path from "node:path";
 import {
   DEFAULT_PROFILE_SETTINGS,
   PROFILE_SETTING_INPUT_KEYS,
+  RESIDENT_ORDER_DAILY_TARGET_MAX,
   createProfileStore,
   mergeProfileSettings,
   normalizeProfileSettings,
+  normalizeResidentOrderDailyTarget,
 } from "./system/profile-store.mjs";
 
 test("cyclic-note parent defaults off while retaining the legacy highest-reward child", () => {
@@ -504,6 +506,88 @@ test("legacy profile files normalize missing and invalid pearl reserves to one h
   }
 });
 
+test("resident order daily target defaults to two hundred and accepts only a 0..1000 safe integer", () => {
+  assert.equal(DEFAULT_PROFILE_SETTINGS.residentOrderDailyTarget, 200);
+  assert.equal(normalizeProfileSettings({}).residentOrderDailyTarget, 200);
+  assert.equal(PROFILE_SETTING_INPUT_KEYS.includes("residentOrderDailyTarget"), true);
+  assert.equal(RESIDENT_ORDER_DAILY_TARGET_MAX, 1000);
+  for (const value of [0, 1, 200, 999, 1000]) {
+    assert.equal(
+      mergeProfileSettings({}, { residentOrderDailyTarget: value })
+        .residentOrderDailyTarget,
+      value,
+    );
+  }
+  for (const value of [-1, 1.5, 1001, Number.MAX_SAFE_INTEGER, "200", null, true, [200]]) {
+    assert.throws(
+      () => mergeProfileSettings({}, { residentOrderDailyTarget: value }),
+      (error) => (
+        error?.code === "INVALID_PROFILE_SETTINGS"
+        && error?.statusCode === 400
+      ),
+    );
+  }
+});
+
+test("profile settings normalize invalid resident order daily targets back to the default", () => {
+  for (const value of [
+    undefined,
+    "200",
+    1.5,
+    -1,
+    1001,
+    Number.MAX_SAFE_INTEGER + 1,
+    null,
+    true,
+  ]) {
+    assert.equal(
+      normalizeProfileSettings({ residentOrderDailyTarget: value })
+        .residentOrderDailyTarget,
+      200,
+    );
+  }
+  assert.equal(normalizeResidentOrderDailyTarget(0), 0);
+  assert.equal(normalizeResidentOrderDailyTarget(-1, null), null);
+  assert.equal(
+    mergeProfileSettings({}, { residentOrderDailyTarget: 0 }).residentOrderDailyTarget,
+    0,
+  );
+});
+
+test("profile store persists resident order daily target per account", async () => {
+  const fixture = await createProfileStoreFixture();
+  try {
+    await fixture.store.importProfile(makeCredentialProfile("main"));
+    await fixture.store.importProfile(makeCredentialProfile("alt"));
+    assert.equal((await fixture.store.getProfileSettings("main")).residentOrderDailyTarget, 200);
+    await fixture.store.updateProfileSettings("main", { residentOrderDailyTarget: 50 });
+    assert.equal((await fixture.store.getProfileSettings("main")).residentOrderDailyTarget, 50);
+    assert.equal((await fixture.store.getProfileSettings("alt")).residentOrderDailyTarget, 200);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("legacy profile files normalize missing and invalid resident order daily targets to two hundred", async () => {
+  const fixture = await createProfileStoreFixture();
+  try {
+    await fixture.store.importProfile(makeCredentialProfile("legacy"));
+    const filePath = path.join(fixture.dir, "legacy.json");
+    for (const value of [undefined, "200", 1.5, -1, 1001]) {
+      const record = JSON.parse(await fsPromises.readFile(filePath, "utf8"));
+      if (value === undefined) delete record.settings.residentOrderDailyTarget;
+      else record.settings.residentOrderDailyTarget = value;
+      await fsPromises.writeFile(filePath, `${JSON.stringify(record, null, 2)}\n`, "utf8");
+      assert.equal(
+        (await fixture.store.getProfileSettings("legacy")).residentOrderDailyTarget,
+        200,
+      );
+    }
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("profile store encrypts sensitive fields and lists profiles without secrets", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "xjskp-profiles-"));
   const protectedValues = [];
@@ -564,6 +648,7 @@ test("profile store encrypts sensitive fields and lists profiles without secrets
           teamOrderTriggerProtectionEnabled: true,
           teamOrderPaidRenewProtectionEnabled: true,
           teamOrderGuardMultiplier: 2,
+          residentOrderDailyTarget: 200,
         },
         createdAt: "2026-06-29T08:00:00.000Z",
         updatedAt: "2026-06-29T08:00:00.000Z",
@@ -668,6 +753,7 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       teamOrderTriggerProtectionEnabled: true,
       teamOrderPaidRenewProtectionEnabled: true,
       teamOrderGuardMultiplier: 2,
+      residentOrderDailyTarget: 200,
     });
 
     const updated = await store.updateProfileSettings("main", {
@@ -693,6 +779,7 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       teamOrderTriggerProtectionEnabled: true,
       teamOrderPaidRenewProtectionEnabled: true,
       teamOrderGuardMultiplier: 2,
+      residentOrderDailyTarget: 200,
     });
     assert.deepEqual(await store.getProfileSettings("main"), {
       autoReceiveWaterwheelBuckets: true,
@@ -713,6 +800,7 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       teamOrderTriggerProtectionEnabled: true,
       teamOrderPaidRenewProtectionEnabled: true,
       teamOrderGuardMultiplier: 2,
+      residentOrderDailyTarget: 200,
     });
     assert.equal((await store.listProfiles())[0].settings.autoSubmitOrdinaryResidentOrdersForLevelUp, true);
 
@@ -738,6 +826,7 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       teamOrderTriggerProtectionEnabled: true,
       teamOrderPaidRenewProtectionEnabled: true,
       teamOrderGuardMultiplier: 2,
+      residentOrderDailyTarget: 200,
     });
   }
   finally {

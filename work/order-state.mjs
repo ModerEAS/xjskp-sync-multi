@@ -103,6 +103,9 @@ const SPECIAL_ORDER_STAT_FIELDS = {
 // RESIDENT_ORDER_DAILY_TARGET_SCOPE=ordinary 时只按普通居民订单（cntMap[105].tdyCnt）计算；
 // RESIDENT_ORDER_DAILY_TARGET=0 关闭该上限。
 export const RESIDENT_ORDER_DAILY_TARGET_DEFAULT = 200;
+// 账号设置「每日居民订单目标」的可配置范围（0 表示关闭上限，其余 1..1000）。
+// 控制器侧 work/system/profile-store.mjs 与 worker 侧设置归一化都引用这里，避免两处写死。
+export const RESIDENT_ORDER_DAILY_TARGET_MAX = 1000;
 const ORDINARY_ORDER_STAT_FIELD = "orderFlowerFinishNum";
 const FLOWER_ART_MAKE_LIST_PATHS = [
   ["flowerArtTot", "flowerArt", "makeList"],

@@ -16,6 +16,7 @@ export const PROFILE_SETTINGS_CANONICAL_KEYS = Object.freeze([
   "teamOrderTriggerProtectionEnabled",
   "teamOrderPaidRenewProtectionEnabled",
   "teamOrderGuardMultiplier",
+  "residentOrderDailyTarget",
 ]);
 
 const PROTOCOL_VERSION = 2;
