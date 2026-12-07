@@ -155,6 +155,11 @@ export const NO_DIRECT_EXPERIENCE_IFACES = new Set([
   "gs.waterwheel.recv",
   "gs.taskDly.enter",
   "gs.benefitBox.draw",
+  // 居民订单里程碑：c_orderRwd 每档发 1 种 × 2 个农场道具（杀虫剂/肥料等 c_item 14xx），不含经验道具(2)。
+  "gs.orderFlower.recvOrderRwd",
+  // 注意：gs.usr.share 是通用分享接口（c_share 有 53 个 shareId 共用），不能在这里整体
+  // 登记为无经验接口；视频单（c_orderFlower.$videoOrderRwd/Rwd2/Rwd3 只发元宝/绸缎/建材）
+  // 的无经验归类由 dryrun 的 classifyAutomationExperienceInterface 局部覆盖。
   "gs.actCyclicNote.enter",
   "gs.actCyclicStory.enter",
 ]);

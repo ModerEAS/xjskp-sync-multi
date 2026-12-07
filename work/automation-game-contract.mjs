@@ -3,8 +3,14 @@ function iface(domain, name, argKeys = [], options = {}) {
   return Object.freeze({
     iface: name,
     domain,
-    evidence: options.dynamic ? "dynamic-schema" : options.literal ? "literal" : "schema",
-    ...(options.literal ? {} : {
+    evidence: options.dynamic
+      ? "dynamic-schema"
+      : options.reference
+        ? "reference"
+        : options.literal
+          ? "literal"
+          : "schema",
+    ...(options.literal || options.reference ? {} : {
       argSchema: `G.GS.${namespace}Iface.IArg_${method}`,
       argKeys: Object.freeze([...argKeys].sort()),
     }),
@@ -31,6 +37,16 @@ export const AUTOMATION_GAME_CONTRACT = Object.freeze({
     iface("resident-order", "gs.orderFlower.finishOrder", ["boxId"]),
     iface("resident-order", "gs.orderFlower.finishSatinOrder", [], { literal: true }),
     iface("resident-order", "gs.orderFlower.finishDecorateOrder", [], { literal: true }),
+    // 视频单（广告单）走 gs.usr.share {shareId, ext:IShareExt}，不是 orderFlower 接口。
+    iface("resident-order", "gs.usr.share", ["shareId", "ext"]),
+    // 居民订单里程碑奖励：{target:1..4}
+    iface("resident-order", "gs.orderFlower.recvOrderRwd", ["target"]),
+    // 以下四个是项目内部"权威快照"标识符，只在本地字符串比较中使用，从不发送请求，
+    // 因此不做 IArg schema 校验（客户端包里也没有对应 IArg）。
+    iface("resident-order", "gs.orderFlower.finish", [], { reference: true }),
+    iface("resident-order", "gs.orderFlower.refreshOrder", [], { reference: true }),
+    iface("customer-order", "gs.orderCustomer.enter", [], { reference: true }),
+    iface("customer-order", "gs.orderCustomer.refreshOrder", [], { reference: true }),
     iface("customer-order", "gs.orderCustomer.genOrder", ["guestNpcIdList"]),
     iface("customer-order", "gs.orderCustomer.finishOrder", ["npcId"]),
     iface("customer-order", "gs.orderCustomer.rejectOrder", ["npcId"]),
@@ -46,6 +62,7 @@ export const AUTOMATION_GAME_CONTRACT = Object.freeze({
     iface("team-order", "gs.orderTeam.takeStoredOrder", ["npcId"]),
 
     iface("flower-rack", "gs.flowerRack.sell", ["rackId", "iid", "num"]),
+    iface("flower-rack", "gs.flowerRack.sellOneKey", ["sellMap"]),
     iface("flower-rack", "gs.flowerRack.recvSellMoney", ["rackId"]),
     iface("flower-rack", "gs.flowerRack.recvOneKey", ["standId"]),
     iface("material-shop", "gs.shopCultivate.enter"),
@@ -199,6 +216,10 @@ export function auditAutomationGameContract(sourceText, contract = AUTOMATION_GA
   const reasons = [];
   const interfaceResults = [];
   for (const entry of contract.interfaces || []) {
+    if (entry.evidence === "reference") {
+      interfaceResults.push({ ...entry, present: true });
+      continue;
+    }
     if (entry.evidence === "literal") {
       const present = evidence.literalInterfaces.has(entry.iface);
       if (!present) reasons.push(`missing-interface:${entry.iface}`);

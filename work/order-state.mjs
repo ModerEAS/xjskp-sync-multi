@@ -33,6 +33,9 @@ export const ORDER_FLOWER_IFACES = {
   // 最终调用 gs.usr.share。PC 端激励广告拉不起来（909007），但服务端不校验
   // ext.token，直接提交即可完成并发放 videoRwd。
   shareReward: "gs.usr.share",
+  // 居民订单里程碑：客户端 orderFlowerCtrl.recvOrderRwd(target)，
+  // target=1..4 对应 c_orderRwd.$targetNum 的 15/30/45/60 档位。
+  recvOrderRwd: "gs.orderFlower.recvOrderRwd",
 };
 
 // 客户端 _tap_btn_ad 的 shareId 映射：普通居民单 5、丝绸 19、建材 34。
@@ -41,6 +44,15 @@ export const ORDER_VIDEO_SHARE_IDS = {
   satin: 19,
   decorate: 34,
 };
+
+// 居民订单里程碑的当日完成数口径：客户端 _init 写死
+// getOrderTdyNum(1) + getOrderTdyNum(7) + getOrderTdyNum(8)。
+// 注意与居民订单板的 105/109/116 口径不同，不能混用。
+export const ORDER_MILESTONE_COUNT_TYPES = Object.freeze([1, 7, 8]);
+// 每轮默认允许提交的视频单数量；服务端会立刻补新视频单，1 个/轮吞吐过低。
+export const ORDER_VIDEO_MAX_PER_CYCLE_DEFAULT = 3;
+const ORDER_MILESTONE_CONFIG_TABLE = "c_orderRwd";
+const orderMilestoneConfigCache = new Map();
 
 export const ORDER_CUSTOMER_IFACES = {
   genOrder: "gs.orderCustomer.genOrder",
@@ -84,7 +96,8 @@ const SPECIAL_ORDER_STAT_FIELDS = {
   satin: "orderSatinFinishNum",
   decorate: "orderDecorateFinishNum",
 };
-// 每日居民订单目标：达到后当天不再提交任何居民订单（普通/丝绸/建材）。
+// 每日居民订单目标：达到后当天不再提交交花单（普通/丝绸/建材）。
+// 视频单（gs.usr.share 领取 videoRwd）不占这个 200 单额度，日目标已满时仍要领取奖励。
 // 默认按“居民订单板总数”计算（普通 + 丝绸 + 建材），与游戏内「完成 N 次居民订单」
 // 的计数口径一致（实测 = cntMap[105] + 109 + 116 的当日完成数）；
 // RESIDENT_ORDER_DAILY_TARGET_SCOPE=ordinary 时只按普通居民订单（cntMap[105].tdyCnt）计算；
@@ -559,7 +572,7 @@ function buildResidentOrderDailyTarget(options, counts = {}) {
     reasonText: !base.enabled
       ? "每日居民订单上限已关闭"
       : reached
-        ? `今日${base.scope === "board" ? "居民订单板" : "普通居民订单"}已达 ${current}/${base.target}，当天不再提交居民订单`
+        ? `今日${base.scope === "board" ? "居民订单板" : "普通居民订单"}已达 ${current}/${base.target}，当天不再提交交花单（视频单奖励仍领取）`
         : `今日${base.scope === "board" ? "居民订单板" : "普通居民订单"} ${current ?? "-"}/${base.target}，还可提交 ${Math.max(0, base.target - (current ?? 0))} 单`,
   };
 }
@@ -808,6 +821,30 @@ export function loadOrderFlowerConfig(filePath = DEFAULT_GAME_CONFIG_PATH) {
   };
 
   orderFlowerConfigCache.set(cacheKey, loaded);
+  return loaded;
+}
+
+// c_orderRwd 的档位门槛在全局行（id=-1）的 $targetNum，默认 [15,30,45,60]。
+// 客户端 _init 用 o.$targetNum[i-1] 作为第 i 档的门槛。
+export function loadOrderMilestoneConfig(filePath = DEFAULT_GAME_CONFIG_PATH) {
+  const cacheKey = filePath;
+  if (orderMilestoneConfigCache.has(cacheKey)) return orderMilestoneConfigCache.get(cacheKey);
+
+  const config = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  const table = findStaticConfigTable(config, ORDER_MILESTONE_CONFIG_TABLE);
+  const rows = decodeStaticConfigRows(table, ORDER_MILESTONE_CONFIG_TABLE);
+  const globals = rows.find((row) => toNumber(row.id, null) === -1) || {};
+  const rawTargets = Array.isArray(globals.$targetNum) ? globals.$targetNum : [];
+  const targets = rawTargets
+    .map((need) => toNumber(need, null))
+    .filter((need) => Number.isSafeInteger(need) && need > 0);
+  const loaded = {
+    sourcePath: `${filePath}: ${ORDER_MILESTONE_CONFIG_TABLE}.$targetNum`,
+    targets,
+    known: targets.length > 0,
+  };
+
+  orderMilestoneConfigCache.set(cacheKey, loaded);
   return loaded;
 }
 
@@ -2201,14 +2238,172 @@ export function summarizeOrderCustomerStatus(sync, options = {}) {
   };
 }
 
+export function summarizeOrderMilestoneStatus(sync, options = {}) {
+  const nowMs = options.nowMs ?? Date.now();
+  const node = sync?.orderFlowerTot?.orderFlower
+    ?? sync?.$orderFlowerTot?.orderFlower
+    ?? sync?.orderFlower
+    ?? null;
+  // 服务端可能省略空数组；客户端读取时是 (recvIds || [])，这里保持一致。
+  const recvIdsKnown = node != null;
+  const recvIds = Array.isArray(node?.recvIds)
+    ? node.recvIds.map((id) => toNumber(id, null)).filter((id) => id != null)
+    : [];
+  let config;
+  try {
+    config = options.orderMilestoneConfig || loadOrderMilestoneConfig(options.configPath);
+  } catch {
+    config = { sourcePath: null, targets: [], known: false };
+  }
+  const counts = ORDER_MILESTONE_COUNT_TYPES.map((type) => ({
+    type,
+    ...getUsrCountInfo(sync, type, nowMs, { officialRefreshZero: true }),
+  }));
+  // 空 cntMap（{}）更像"尚未同步"，不能当成"今天 0 单"，否则会误判可领。
+  const rawCntMap = sync?.$usrTot?.cntMap ?? sync?.usrTot?.cntMap ?? null;
+  const cntMapHasEntries = Boolean(rawCntMap)
+    && typeof rawCntMap === "object"
+    && !Array.isArray(rawCntMap)
+    && Object.keys(rawCntMap).length > 0;
+  // 服务端今天不下发 cntMap[1]/[7]/[8] 时 getUsrCountInfo 会按"官方缺失记录"补 0；
+  // 那不是真实的 0 单（实机：居民板已完成 211 单，但 1/7/8 记录缺失）。
+  // 缺失必须视为计数未知，不能伪造成 0，否则 todayCount 恒 0、永远不领取。
+  const countRecordKnown = (info) => info.countKnown === true
+    && info.tdyCnt != null
+    && info.countSource !== "official-missing-record";
+  const missingCountTypes = counts
+    .filter((info) => !countRecordKnown(info))
+    .map((info) => info.type);
+  const todayCountKnown = cntMapHasEntries && missingCountTypes.length === 0;
+  const todayCount = todayCountKnown
+    ? counts.reduce((sum, info) => sum + info.tdyCnt, 0)
+    : null;
+
+  const tiers = (config.targets || []).map((need, index) => {
+    const target = index + 1;
+    const claimed = recvIds.includes(target);
+    return {
+      target,
+      need,
+      claimed,
+      claimable: todayCountKnown && !claimed && todayCount >= need,
+    };
+  });
+  const claimableTargets = tiers.filter((tier) => tier.claimable).map((tier) => tier.target);
+  // 仅用于诊断：居民订单板口径（105 + max(109-1,0) + max(116-1,0)）。
+  // 里程碑判定仍严格用客户端 1/7/8 公式，绝不拿这个值去领奖。
+  const boardCount = RESIDENT_BOARD_COUNT_TYPE;
+  const boardInfo = getOfficialOrderBoardCountInfo(sync, boardCount, nowMs);
+  const satinInfo = getOfficialOrderBoardCountInfo(sync, SPECIAL_ORDER_COUNT_TYPES.satin, nowMs);
+  const decorateInfo = getOfficialOrderBoardCountInfo(sync, SPECIAL_ORDER_COUNT_TYPES.decorate, nowMs);
+  const boardCountForDiagnostics = boardInfo.countKnown
+    && satinInfo.countKnown
+    && decorateInfo.countKnown
+    ? (boardInfo.tdyCnt ?? 0)
+      + Math.max(0, (satinInfo.tdyCnt ?? 0) - 1)
+      + Math.max(0, (decorateInfo.tdyCnt ?? 0) - 1)
+    : null;
+  const known = Boolean(config.known && recvIdsKnown && todayCountKnown);
+  const reasonText = !config.known
+    ? "里程碑配置缺失（c_orderRwd.$targetNum），暂不领取"
+    : !recvIdsKnown
+      ? "里程碑领取记录缺失（orderFlower.recvIds），暂不领取"
+      : !todayCountKnown
+        ? `居民订单计数缺失（cntMap[${ORDER_MILESTONE_COUNT_TYPES.join("/")}]），暂不领取`
+        : claimableTargets.length > 0
+          ? `可领取 ${claimableTargets.length} 档里程碑（今日完成 ${todayCount}）`
+          : `今日完成 ${todayCount}，暂无可领取档位`;
+  return {
+    kind: "orderMilestone",
+    sourcePath: "orderFlowerTot.orderFlower.recvIds",
+    configSourcePath: config.sourcePath,
+    known,
+    configKnown: Boolean(config.known),
+    recvIdsKnown,
+    todayCount,
+    todayCountKnown,
+    missingCountTypes,
+    reasonText,
+    boardCountForDiagnostics,
+    countsByType: counts.map((info) => ({
+      type: info.type,
+      tdyCnt: info.tdyCnt,
+      countKnown: info.countKnown,
+      countSource: info.countSource,
+    })),
+    recvIds,
+    tiers,
+    claimableCount: claimableTargets.length,
+    claimableTargets,
+  };
+}
+
+export function getAutoReceiveOrderMilestoneActions(status, options = {}) {
+  if (options.orderMilestoneEnabled === false) return [];
+  if (!status?.known || !status.claimableCount) return [];
+  const tiers = (status.tiers || [])
+    .filter((tier) => tier.claimable)
+    .sort((left, right) => left.target - right.target);
+  const maxCount = Number.isSafeInteger(options.orderMilestoneMaxCount)
+    && options.orderMilestoneMaxCount > 0
+    ? options.orderMilestoneMaxCount
+    : tiers.length;
+  return tiers.slice(0, maxCount).map((tier) => ({
+    kind: "orderMilestone",
+    kindText: `居民订单里程碑 ${tier.target} 档`,
+    iface: ORDER_FLOWER_IFACES.recvOrderRwd,
+    args: { target: tier.target },
+    reason: "milestone-claimable",
+    target: tier.target,
+    need: tier.need,
+    todayCount: status.todayCount,
+  }));
+}
+
+// 视频单同样推进居民订单板总数，所以每轮可领数量必须受 49/99 停止点余量约束，
+// 否则每轮 3 张视频单可能在板数 48/98 时一轮跨过停止点。
+// 注意：视频单不受居民订单板 200 单日目标限制（那是交花单的封顶，视频单奖励要照常领完）。
+function resolveVideoOrderAllowedCount(orderStatus, maxCount) {
+  const residentBoard = orderStatus?.residentBoard;
+  if (!residentBoard) return maxCount;
+  if (residentBoard.pauseSpecialOrders === true) return 0;
+  let allowedCount = maxCount;
+  const boardCount = residentBoard.completedCount != null
+    ? Number(residentBoard.completedCount)
+    : null;
+  if (Number.isSafeInteger(boardCount) && boardCount >= 0) {
+    const stopCounts = (Array.isArray(residentBoard.stopCounts) && residentBoard.stopCounts.length
+      ? residentBoard.stopCounts
+      : RESIDENT_BOARD_SPECIAL_ORDER_STOP_COUNTS)
+      .map((count) => Number(count))
+      .filter((count) => Number.isSafeInteger(count) && count >= 0)
+      .sort((left, right) => left - right);
+    const nextStopCount = stopCounts.find((count) => count >= boardCount);
+    // teamOrderReady 表示团队单能力已就绪、本轮本来就要跨过 49/99，不在这里限流。
+    if (nextStopCount != null && residentBoard.teamOrderReady !== true) {
+      let headroom = Math.max(0, nextStopCount - boardCount);
+      // 49/99 的跨点提交由外层 cap 和 teamOrderTriggerDecision 逐动作授权；
+      // 这里给授权决策保留 1 张候选，避免视频单永远无法参与已授权的跨点动作。
+      if (residentBoard.teamOrderTriggerDecisionReady === true) {
+        headroom = Math.max(1, headroom);
+      }
+      allowedCount = Math.min(allowedCount, headroom);
+    }
+  }
+  return allowedCount;
+}
+
 export function getAutoSubmitVideoOrderActions(orderStatus, options = {}) {
   // 视频单是独立的领取动作，默认跟随自动处理开启；显式传 false 才关闭。
   if (options.autoSubmitEnabled === false || options.videoAutoSubmitEnabled === false) return [];
   const excludeKinds = new Set(options.excludeKinds || []);
-  // 同一 shareId 有 60 秒冷却与服务端每日次数上限，默认每轮只领一单。
+  // 服务端会立刻补新视频单且 gs.usr.share 关闭了接口间隔限制，默认每轮可领多单；
+  // 同一个 shareId 的每日次数上限（c_share.limit=5）由服务端把关。
   const maxCount = Number.isSafeInteger(options.videoMaxCount) && options.videoMaxCount > 0
     ? options.videoMaxCount
-    : 1;
+    : ORDER_VIDEO_MAX_PER_CYCLE_DEFAULT;
+  const allowedCount = resolveVideoOrderAllowedCount(orderStatus, maxCount);
+  if (allowedCount <= 0) return [];
   const actions = [];
   const push = (status, kind) => {
     if (!status || status.videoClaimable !== true) return;
@@ -2234,14 +2429,24 @@ export function getAutoSubmitVideoOrderActions(orderStatus, options = {}) {
   push(orderStatus?.satin, "satin");
   push(orderStatus?.decorate, "decorate");
   for (const order of orderStatus?.ordinary?.orders || []) push(order, "ordinary");
-  return actions.slice(0, maxCount);
+  return actions.slice(0, allowedCount);
 }
 
 export function getAutoSubmitOrderActions(orderStatus, options = {}) {
   const excludeKinds = new Set(options.excludeKinds || []);
-  // 每日居民订单目标已达：当天不再提交任何居民订单（普通/丝绸/建材，含视频单）。
-  if (orderStatus?.residentBoard?.dailyTarget?.reached === true) return [];
   const videoActions = getAutoSubmitVideoOrderActions(orderStatus, options);
+  // 每日居民订单目标只限制交花单（普通/丝绸/建材）；视频单不占 200 单额度，
+  // 用户口径是“可以提交，但所有的奖励都要领完”，所以日目标已满时视频单照常领取。
+  if (orderStatus?.residentBoard?.dailyTarget?.reached === true) {
+    const completedCount = orderStatus?.residentBoard?.completedCount;
+    const baseCount = completedCount != null ? Number(completedCount) : null;
+    const knownBaseCount = Number.isSafeInteger(baseCount) && baseCount >= 0 ? baseCount : null;
+    return videoActions.map((action, index) => ({
+      ...action,
+      residentBoardTotalBefore: knownBaseCount == null ? null : knownBaseCount + index,
+      residentBoardTotalAfter: knownBaseCount == null ? null : knownBaseCount + index + 1,
+    }));
+  }
   const teamOrderReady =
     orderStatus?.residentBoard?.teamOrderReady === true;
   const teamOrderTriggerDecisionReady =
