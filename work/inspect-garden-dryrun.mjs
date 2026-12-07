@@ -75,12 +75,14 @@ import {
   ORDER_CUSTOMER_IFACES,
   ORDER_FLOWER_IFACES,
   ORDER_PALACE_IFACES,
+  ORDER_VIDEO_MAX_PER_CYCLE_DEFAULT,
   CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_VALUES,
   DEFAULT_CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_RELEASE_MASK,
   getCustomerOrderFlowerCurrencyRewardReleaseRewards,
   getAutoSubmitOrdinaryResidentOrderActions,
   getAutoSubmitCustomerOrderActions,
   getAutoSubmitOrderActions,
+  getAutoReceiveOrderMilestoneActions,
   getAutoSubmitPalaceOrderActions,
   getPalaceReservedFlowerBag,
   loadItemNameMap,
@@ -91,6 +93,7 @@ import {
   summarizeFlowerArtInventory,
   summarizeOrderCustomerStatus,
   summarizeOrderFlowerStatus,
+  summarizeOrderMilestoneStatus,
   summarizeOrderPalaceStatus,
   normalizeCustomerOrderFlowerCurrencyRewardReleaseMask,
 } from "./order-state.mjs";
@@ -257,6 +260,7 @@ const ACCOUNT_MODULE_INTERVAL_MS = Object.freeze({
   cyclicNote: 2 * 60 * 1000,
   dailyTask: 2 * 60 * 1000,
   benefitBox: 60 * 60 * 1000,
+  orderMilestone: 10 * 60 * 1000,
 });
 const STATUS_DOCUMENT_CONTEXT_CACHE_TTL_MS = 5 * 60 * 1000;
 let activeAutomationModuleHealth = null;
@@ -7603,6 +7607,27 @@ function buildTeamOrderRunnerContext(syncValue, config, context = {}) {
   };
 }
 
+function getVideoOrderMaxPerCycle() {
+  const raw = Number(process.env.VIDEO_ORDER_MAX_PER_CYCLE);
+  if (!Number.isSafeInteger(raw) || raw <= 0) return ORDER_VIDEO_MAX_PER_CYCLE_DEFAULT;
+  return Math.min(5, raw);
+}
+
+// 视频单失败冷却：服务端拒绝（如 orderFlower_tips1 频率限制、每日分享次数用尽）后
+// 同一槽位/分享组合 5 分钟内不再重试，避免每轮刷失败日志，同时不影响其它动作。
+const VIDEO_ORDER_FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
+const videoOrderFailureUntil = new Map();
+
+function videoOrderCooldownKey(action) {
+  return `video:${action.videoShareId}:${action.boxId ?? action.kind}`;
+}
+
+function isVideoActionCoolingDown(action, nowMs = Date.now()) {
+  if (!action?.isVideoAction) return false;
+  const until = videoOrderFailureUntil.get(videoOrderCooldownKey(action));
+  return Boolean(until && until > nowMs);
+}
+
 async function autoSubmitSpecialOrders(
   ws,
   gsToken,
@@ -7645,7 +7670,9 @@ async function autoSubmitSpecialOrders(
   });
   const actions = getAutoSubmitOrderActions(orderStatus, {
     teamOrderCapability,
-  }).filter((action) => (action.isVideoAction ? videoOrdersEnabled : specialOrdersEnabled));
+    videoMaxCount: getVideoOrderMaxPerCycle(),
+  }).filter((action) => (action.isVideoAction ? videoOrdersEnabled : specialOrdersEnabled))
+    .filter((action) => !isVideoActionCoolingDown(action));
   console.log(JSON.stringify({
     step: "specialOrderSubmitPlan",
     cycle,
@@ -7713,9 +7740,10 @@ async function autoSubmitSpecialOrders(
         getAutoSubmitOrderActions(status, {
           teamOrderCapability: capability,
           excludeKinds,
+          videoMaxCount: getVideoOrderMaxPerCycle(),
         }).filter((candidate) => (
           candidate.isVideoAction ? videoOrdersEnabled : specialOrdersEnabled
-        )),
+        )).filter((candidate) => !isVideoActionCoolingDown(candidate)),
         status,
       ),
     };
@@ -7798,6 +7826,7 @@ async function autoSubmitSpecialOrders(
       });
       next = checkpoint.syncValue;
       submittedActions.push(action);
+      if (action.isVideoAction) videoOrderFailureUntil.delete(videoOrderCooldownKey(action));
       console.log(JSON.stringify({
         step: "specialOrderSubmitted",
         cycle,
@@ -7883,12 +7912,21 @@ async function autoSubmitSpecialOrders(
         }
       }
       failedActions.push(failedAction);
+      if (action.isVideoAction) {
+        videoOrderFailureUntil.set(
+          videoOrderCooldownKey(action),
+          Date.now() + VIDEO_ORDER_FAILURE_COOLDOWN_MS,
+        );
+      }
       console.log(JSON.stringify({
         step: "specialOrderSubmitFailed",
         cycle,
         kind: action.kind,
         iface: action.iface,
         message: err.message,
+        ...(action.isVideoAction
+          ? { videoShareId: action.videoShareId, cooldownMs: VIDEO_ORDER_FAILURE_COOLDOWN_MS }
+          : {}),
       }));
       if (!submittedActions.length) {
         const fallbackActions = currentActionPlan([...attemptedKinds]).actions
@@ -8681,6 +8719,174 @@ async function autoReceiveBenefitBox(ws, gsToken, syncValue, cycle = null, optio
     receivedActions,
     failedActions,
     benefitBoxStatus: status,
+  };
+}
+
+// 居民订单里程碑：客户端 orderFlowerCtrl.recvOrderRwd(target)，
+// 门槛 c_orderRwd.$targetNum=[15,30,45,60]，当日完成数 = cntMap[1]+[7]+[8] 的 tdyCnt。
+const ORDER_MILESTONE_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
+const ORDER_MILESTONE_MAX_ACTIONS_PER_CYCLE_DEFAULT = 4;
+const orderMilestoneFailureUntil = new Map();
+
+function getOrderMilestoneMaxActionsPerCycle() {
+  // 非数字环境变量不能让整段领取循环静默失效，回退到默认上限。
+  const raw = Number(process.env.ORDER_MILESTONE_MAX_ACTIONS_PER_CYCLE);
+  if (!Number.isSafeInteger(raw) || raw <= 0) return ORDER_MILESTONE_MAX_ACTIONS_PER_CYCLE_DEFAULT;
+  return Math.min(ORDER_MILESTONE_MAX_ACTIONS_PER_CYCLE_DEFAULT, raw);
+}
+
+// 服务端响应可能不带 recvIds：本地先把已成功的档位标记为已领（跨轮次累计），
+// 避免下一轮重复请求同一档位，也避免重复请求的报错给已经成功的档位打上 10 分钟冷却。
+function applyOrderMilestoneLocalClaims(status, claimedTargets) {
+  const claimed = claimedTargets instanceof Set
+    ? claimedTargets
+    : new Set(claimedTargets || []);
+  if (!claimed.size) return status;
+  const tiers = (status?.tiers || []).map((tier) => (
+    claimed.has(tier.target) ? { ...tier, claimed: true, claimable: false } : tier
+  ));
+  const claimableTargets = tiers.filter((tier) => tier.claimable).map((tier) => tier.target);
+  return {
+    ...status,
+    recvIds: Array.from(new Set([...(status?.recvIds || []), ...claimed]))
+      .sort((left, right) => left - right),
+    tiers,
+    claimableCount: claimableTargets.length,
+    claimableTargets,
+  };
+}
+
+async function autoReceiveOrderMilestones(ws, gsToken, syncValue, cycle = null, options = {}) {
+  const empty = {
+    syncValue,
+    receivedCount: 0,
+    receivedActions: [],
+    failedActions: [],
+    orderMilestoneStatus: summarizeOrderMilestoneStatus(syncValue, options),
+  };
+  if (process.env.AUTO_ORDER_MILESTONE === "0") {
+    console.log(JSON.stringify({ step: "orderMilestoneSkip", reason: "disabled" }));
+    return empty;
+  }
+
+  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  let next = syncValue;
+  let status = summarizeOrderMilestoneStatus(next, { ...options, nowMs });
+  const maxActions = getOrderMilestoneMaxActionsPerCycle();
+  const receivedActions = [];
+  const failedActions = [];
+  const attemptedTargets = new Set();
+  const locallyClaimedTargets = new Set();
+  let entered = false;
+
+  // 与官方面板一致：领取里程碑前必须先进入居民订单面板。refreshSpecialOrdersWhenRequired
+  // 大多数轮次不会真正发送 gs.orderFlower.enter（只有缺 cTime 或跨天才会），所以这里显式进入；
+  // 另外服务端可能只在进入后才下发 cntMap[1]/[7]/[8] 与 recvIds，计数缺失时也要进入后再判断一次。
+  if (status.claimableCount > 0 || !status.known) {
+    try {
+      next = await refreshSpecialOrders(ws, gsToken, next, "orderMilestoneEnter");
+      entered = true;
+      status = summarizeOrderMilestoneStatus(next, { ...options, nowMs });
+    } catch (err) {
+      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
+      // 进入面板失败时不尝试领取：服务端按"未进入"拒绝的领取失败会给档位打上 10 分钟冷却。
+      console.log(JSON.stringify({
+        step: "orderMilestoneEnterFailed",
+        cycle,
+        message: err.message,
+      }));
+      return {
+        ...empty,
+        syncValue: next,
+        entered: false,
+        orderMilestoneStatus: status,
+      };
+    }
+  }
+
+  if (!status.known || !status.claimableCount) {
+    console.log(JSON.stringify({
+      step: "orderMilestoneStatus",
+      cycle,
+      known: status.known,
+      todayCount: status.todayCount,
+      todayCountKnown: status.todayCountKnown,
+      missingCountTypes: status.missingCountTypes,
+      boardCountForDiagnostics: status.boardCountForDiagnostics,
+      recvIds: status.recvIds,
+      tiers: status.tiers.map((tier) => `${tier.target}:${tier.need}${tier.claimed ? "已领" : tier.claimable ? "可领" : ""}`),
+      reason: status.known
+        ? "no-claimable-milestone"
+        : status.todayCountKnown === false
+          ? "milestone-count-missing"
+          : "milestone-status-unknown",
+      reasonText: status.reasonText,
+    }));
+    return { ...empty, syncValue: next, entered, orderMilestoneStatus: status };
+  }
+
+  for (let stepIndex = 1; stepIndex <= maxActions; stepIndex += 1) {
+    const nowLimit = Date.now();
+    const action = getAutoReceiveOrderMilestoneActions(status).find((candidate) => (
+      !attemptedTargets.has(candidate.target)
+      && !(orderMilestoneFailureUntil.get(candidate.target) > nowLimit)
+    ));
+    if (!action) break;
+    attemptedTargets.add(action.target);
+    console.log(JSON.stringify({
+      step: "orderMilestoneActionPlan",
+      cycle,
+      orderMilestoneStep: stepIndex,
+      iface: action.iface,
+      args: action.args,
+      target: action.target,
+      need: action.need,
+      todayCount: action.todayCount,
+      reason: action.reason,
+    }));
+    try {
+      const rsp = await requestSync(ws, gsToken, action.iface, action.args, `${action.iface} failed`);
+      next = mergeLandSync(next, rsp.value);
+      orderMilestoneFailureUntil.delete(action.target);
+      receivedActions.push(action);
+      console.log(JSON.stringify({
+        step: "orderMilestoneReceived",
+        cycle,
+        orderMilestoneStep: stepIndex,
+        iface: action.iface,
+        args: action.args,
+        target: action.target,
+        dsName: rsp.dsName,
+        err: null,
+      }));
+      const refreshed = summarizeOrderMilestoneStatus(next, { ...options, nowMs });
+      if (!refreshed.recvIds.includes(action.target)) locallyClaimedTargets.add(action.target);
+      status = applyOrderMilestoneLocalClaims(refreshed, locallyClaimedTargets);
+    } catch (err) {
+      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
+      if (isExperienceActionBlockedError(err)) break;
+      failedActions.push({ ...action, message: err.message });
+      orderMilestoneFailureUntil.set(action.target, Date.now() + ORDER_MILESTONE_FAILURE_COOLDOWN_MS);
+      console.log(JSON.stringify({
+        step: "orderMilestoneActionFailed",
+        cycle,
+        orderMilestoneStep: stepIndex,
+        iface: action.iface,
+        args: action.args,
+        target: action.target,
+        cooldownMs: ORDER_MILESTONE_FAILURE_COOLDOWN_MS,
+        message: err.message,
+      }));
+    }
+  }
+
+  return {
+    syncValue: next,
+    entered,
+    receivedCount: receivedActions.length,
+    receivedActions,
+    failedActions,
+    orderMilestoneStatus: status,
   };
 }
 async function runCyclicNoteTaskHandler(ws, gsToken, syncValue, cycle, target, route, options = {}) {  const selectedRoute = route || target?.route;
@@ -12204,6 +12410,9 @@ function printSummary(step, cycle, syncValue, extra = {}) {
     cyclicStoryActionCount: extra.cyclicStoryActionCount ?? 0,
     cyclicStorySubmittedCount: extra.cyclicStorySubmittedCount ?? 0,
     cyclicStoryFailedCount: extra.cyclicStoryFailedCount ?? 0,
+    orderMilestoneReceivedCount: extra.orderMilestoneReceivedCount ?? 0,
+    orderMilestoneClaimableCount: extra.orderMilestoneStatus?.claimableCount ?? 0,
+    orderMilestoneTodayCount: extra.orderMilestoneStatus?.todayCount ?? null,
     cyclicStoryActions: extra.cyclicStoryActions ?? [],
     cyclicStoryFailedActions: extra.cyclicStoryFailedActions ?? [],
     cyclicNoteActionCount: extra.cyclicNoteActionCount ?? 0,
@@ -12592,6 +12801,9 @@ function writeStatusDocuments(syncValue, context = {}) {
   const benefitBoxStatus = context.summary?.benefitBoxStatus
     || summarizeBenefitBoxStatus(syncValue, { nowMs });
   const benefitBoxActions = getAutoReceiveBenefitBoxActions(benefitBoxStatus);
+  const orderMilestoneStatus = context.summary?.orderMilestoneStatus
+    || summarizeOrderMilestoneStatus(syncValue, { nowMs });
+  const orderMilestoneActions = getAutoReceiveOrderMilestoneActions(orderMilestoneStatus);
   const cyclicStoryStatus = summarizeCyclicStoryStatus(syncValue, {
     autoSubmitEnabled: cyclicStoryAutoSubmitSetting.enabled,
     onlyHighestExperienceOrder: cyclicStoryOnlyHighestExperienceSetting.enabled,
@@ -12823,10 +13035,10 @@ function writeStatusDocuments(syncValue, context = {}) {
         ? `单次验证；可提交 ${orderStatus.ordinary?.readyCount ?? 0}/${orderStatus.ordinary?.total ?? 0}；本进程最多 1 轮、普通订单最多 1 笔`
         : !ordinaryResidentAutoSubmitSetting.ordinaryAutoSubmitEnabled
           ? "已关闭：自动提交普通居民订单开关关闭"
-          : `开关已开启；主线仅作观测；可提交 ${orderStatus.ordinary?.readyCount ?? 0}/${orderStatus.ordinary?.total ?? 0}；丝绸上限 ${orderStatus.satin?.dailyLimitReached ? "是" : "否"}；建材上限 ${orderStatus.decorate?.dailyLimitReached ? "是" : "否"}；每日目标 ${orderStatus.residentBoard?.dailyTarget?.enabled ? `${orderStatus.residentBoard.dailyTarget.currentCount ?? "-"}/${orderStatus.residentBoard.dailyTarget.target}${orderStatus.residentBoard.dailyTarget.reached ? "（已达，停单）" : ""}` : "关闭"}`,
+          : `开关已开启；主线仅作观测；可提交 ${orderStatus.ordinary?.readyCount ?? 0}/${orderStatus.ordinary?.total ?? 0}；丝绸上限 ${orderStatus.satin?.dailyLimitReached ? "是" : "否"}；建材上限 ${orderStatus.decorate?.dailyLimitReached ? "是" : "否"}；每日目标 ${orderStatus.residentBoard?.dailyTarget?.enabled ? `${orderStatus.residentBoard.dailyTarget.currentCount ?? "-"}/${orderStatus.residentBoard.dailyTarget.target}${orderStatus.residentBoard.dailyTarget.reached ? "（已达，停交花单；视频单仍领取）" : ""}` : "关闭"}`,
       rule: ordinaryResidentAutoSubmitSetting.singleSampleValidationEnabled
         ? "仅显式单次样本环境可旁路项目内部的丝绸/建材日上限门槛；必须同时满足单轮、单步和其他收益处理器关闭"
-        : "开关开启后仅按普通居民订单自身的库存、视频、冷却、补位、每日上限、49/99及团队经验保护判断；当日完成数达到每日目标（默认 200 单，RESIDENT_ORDER_DAILY_TARGET）后当天停单；主线任务状态只展示不设门禁",
+        : "开关开启后仅按普通居民订单自身的库存、视频、冷却、补位、每日上限、49/99及团队经验保护判断；当日完成数达到每日目标（默认 200 单，RESIDENT_ORDER_DAILY_TARGET）后当天停交花单（视频单奖励仍领取）；主线任务状态只展示不设门禁",
     },
     {
       area: "宫廷订单",
@@ -12857,6 +13069,14 @@ function writeStatusDocuments(syncValue, context = {}) {
       pending: benefitBoxActions.length,
       status: `${benefitBoxStatus.statusText}；可领 ${benefitBoxStatus.availableText}；${benefitBoxStatus.reasonText}`,
       rule: "主屏幕福利面板按 c_benefitBox.$boxCd（3600 秒）每小时生成 1 个、上限 $boxMax（8 个）；有可用宝箱时调用 gs.benefitBox.draw，每小时检查一次",
+    },
+    {
+      area: "居民订单里程碑",
+      pending: orderMilestoneActions.length,
+      status: !orderMilestoneStatus.known
+        ? (orderMilestoneStatus.reasonText || "里程碑进度未知")
+        : `今日完成 ${orderMilestoneStatus.todayCount}；档位 ${orderMilestoneStatus.tiers.map((tier) => `${tier.target}档${tier.need}${tier.claimed ? "已领" : tier.claimable ? "可领" : ""}`).join("，")}`,
+      rule: "当日完成数 = cntMap[1]+cntMap[7]+cntMap[8] 的 tdyCnt 之和；达到 c_orderRwd.$targetNum（15/30/45/60）且 recvIds 未包含该档时调用 gs.orderFlower.recvOrderRwd({target})，按 1→4 升序领取，失败冷却 10 分钟",
     },
     {
       area: "顾客订单",
@@ -13002,7 +13222,7 @@ function writeStatusDocuments(syncValue, context = {}) {
   const residentBoardStopText = residentBoard.pauseSpecialOrders
     ? "已触发暂停丝绸/建材自动提交"
     : "未触发暂停";
-  const residentBoardSummary = `居民订单板总数：${formatNullableCount(residentBoard.completedCount)}；来源：${residentBoard.completedCountSourceText || "-"}；每日目标：${residentBoard.dailyTarget?.enabled ? `${residentBoard.dailyTarget.scope === "board" ? "板总数" : "普通居民订单"} ${formatNullableCount(residentBoard.dailyTarget.currentCount)}/${residentBoard.dailyTarget.target}${residentBoard.dailyTarget.reached ? "（已达，当天停单）" : ""}` : "已关闭"}；触发前停单点：${(residentBoard.stopCounts || []).join("/") || "-"}；本轮还会限制批量提交，避免推进到 50/100；${residentBoardStopText}`;
+  const residentBoardSummary = `居民订单板总数：${formatNullableCount(residentBoard.completedCount)}；来源：${residentBoard.completedCountSourceText || "-"}；每日目标：${residentBoard.dailyTarget?.enabled ? `${residentBoard.dailyTarget.scope === "board" ? "板总数" : "普通居民订单"} ${formatNullableCount(residentBoard.dailyTarget.currentCount)}/${residentBoard.dailyTarget.target}${residentBoard.dailyTarget.reached ? "（已达，当天停交花单；视频单奖励仍领取）" : ""}` : "已关闭"}；触发前停单点：${(residentBoard.stopCounts || []).join("/") || "-"}；本轮还会限制批量提交，避免推进到 50/100；${residentBoardStopText}`;
   const customerRows = (customerStatus.orders || []).map((order) => `
       <tr>
         <td>${escHtml(order.npcId ?? "-")}</td>
@@ -13787,6 +14007,14 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       autoReceiveRule: "main-screen welfare panel: c_benefitBox.$boxCd (3600s) spawns one box per hour up to $boxMax (8); when drawCnt > 0 call gs.benefitBox.draw, checked once per hour",
       pendingBenefitBoxActions: benefitBoxActions,
       ...benefitBoxStatus,
+    },
+    orderMilestones: {
+      autoReceiveRule: "resident order milestone: today count = cntMap[1]+cntMap[7]+cntMap[8] tdyCnt; when a c_orderRwd.$targetNum tier (15/30/45/60) is reached and recvIds does not contain its target, call gs.orderFlower.recvOrderRwd({target}) in ascending order; failure cooldown 10 minutes",
+      pendingOrderMilestoneActions: orderMilestoneActions,
+      receivedCount: context.summary?.orderMilestoneReceivedCount ?? 0,
+      receivedActions: context.summary?.orderMilestoneReceivedActions ?? [],
+      failedActions: context.summary?.orderMilestoneFailedActions ?? [],
+      ...orderMilestoneStatus,
     },
     cyclicNote: {
       autoReceiveRule: cyclicNoteNaturalCompletion.enabled
@@ -15183,8 +15411,25 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       return benefitBox;
     },
   );
-  let cyclicStory = { syncValue, actionCount: 0, submittedCount: 0, failedCount: 0, actions: [], failedActions: [] };  cyclicStory = await runScheduledCycleStep(
-    "cyclicStory",
+  let orderMilestones = {
+    syncValue,
+    receivedCount: 0,
+    receivedActions: [],
+    failedActions: [],
+    orderMilestoneStatus: null,
+  };
+  orderMilestones = await runScheduledCycleStep(
+    "orderMilestone",
+    ACCOUNT_MODULE_INTERVAL_MS.orderMilestone,
+    "orderMilestoneReceiveError",
+    orderMilestones,
+    async () => {
+      orderMilestones = await autoReceiveOrderMilestones(ws, gsToken, syncValue, cycle);
+      syncValue = orderMilestones.syncValue;
+      return orderMilestones;
+    },
+  );
+  let cyclicStory = { syncValue, actionCount: 0, submittedCount: 0, failedCount: 0, actions: [], failedActions: [] };  cyclicStory = await runScheduledCycleStep(    "cyclicStory",
     ACCOUNT_MODULE_INTERVAL_MS.cyclicStory,
     "cyclicStorySubmitError",
     cyclicStory,
@@ -15263,6 +15508,10 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     benefitBoxFailedActions: benefitBox.failedActions,
     benefitBoxStatusText: benefitBox.benefitBoxStatus?.statusText ?? null,
     benefitBoxAvailableText: benefitBox.benefitBoxStatus?.availableText ?? null,
+    orderMilestoneReceivedCount: orderMilestones.receivedCount,
+    orderMilestoneReceivedActions: orderMilestones.receivedActions,
+    orderMilestoneFailedActions: orderMilestones.failedActions,
+    orderMilestoneStatus: orderMilestones.orderMilestoneStatus,
     cyclicStoryActionCount: cyclicStory.actionCount,
     cyclicStorySubmittedCount: cyclicStory.submittedCount,
     cyclicStoryFailedCount: cyclicStory.failedCount,
@@ -16241,6 +16490,7 @@ export {
   refreshLazySync,
   refreshOnlineState,
   runGardenCycle,
+  autoReceiveOrderMilestones,
   autoHandleCyclicNote,
   autoUpgradeFlowers,
   createTeamOrderSessionRuntime,

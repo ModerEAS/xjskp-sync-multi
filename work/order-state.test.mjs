@@ -8,7 +8,9 @@ import {
   ORDER_FLOWER_IFACES,
   getAutoSubmitCustomerOrderActions,
   getAutoSubmitOrderActions,
+  getAutoReceiveOrderMilestoneActions,
   getAutoSubmitPalaceOrderActions,
+  getAutoSubmitVideoOrderActions,
   getPalaceReservedFlowerBag,
   getCustomerOrderDailyLimitStatus,
   loadOrderCustomerNpcConfig,
@@ -18,6 +20,7 @@ import {
   summarizeFlowerArtInventory,
   summarizeOrderCustomerStatus,
   summarizeOrderFlowerStatus,
+  summarizeOrderMilestoneStatus,
   summarizeOrderPalaceStatus,
 } from "./order-state.mjs";
 
@@ -3424,7 +3427,7 @@ test("video orders stay unclaimable while cooling down or after the daily limit"
   assert.equal(capped.ordinary.orders[0].status, "video");
 });
 
-test("video order actions are capped to one per round and respect the disable switch", () => {
+test("video order actions are capped per round and respect the disable switch", () => {
   const status = summarizeOrderFlowerStatus({
     $usrTot: { data: { bag: {} }, cntMap: { 109: { type: 109, tdyCnt: 3 }, 116: { type: 116, tdyCnt: 3 } } },
     orderFlowerTot: {
@@ -3432,14 +3435,23 @@ test("video order actions are capped to one per round and respect the disable sw
         orderMap: {
           601: { isVideo: 1, cdTime: "2026-06-16T01:00:00.000Z", cTime: "2026-06-16T00:30:00.000Z" },
           602: { isVideo: 1, cdTime: "2026-06-16T01:00:00.000Z", cTime: "2026-06-16T00:30:00.000Z" },
+          603: { isVideo: 1, cdTime: "2026-06-16T01:00:00.000Z", cTime: "2026-06-16T00:30:00.000Z" },
+          604: { isVideo: 1, cdTime: "2026-06-16T01:00:00.000Z", cTime: "2026-06-16T00:30:00.000Z" },
+          605: { isVideo: 1, cdTime: "2026-06-16T01:00:00.000Z", cTime: "2026-06-16T00:30:00.000Z" },
         },
       },
     },
   }, { nowMs: NOW });
 
+  // 默认上限是 3：5 张可领视频单本轮恰好只领前 3 张。
   const actions = getAutoSubmitOrderActions(status, { autoSubmitEnabled: true });
-  assert.equal(actions.filter((action) => action.isVideoAction).length, 1);
-  assert.equal(actions[0].boxId, 601);
+  assert.equal(actions.filter((action) => action.isVideoAction).length, 3);
+  assert.deepEqual(actions.map((action) => action.boxId), [601, 602, 603]);
+
+  // 显式上限仍然是可配置的。
+  const limited = getAutoSubmitOrderActions(status, { autoSubmitEnabled: true, videoMaxCount: 1 });
+  assert.equal(limited.filter((action) => action.isVideoAction).length, 1);
+  assert.equal(limited[0].boxId, 601);
 
   assert.deepEqual(
     getAutoSubmitOrderActions(status, { autoSubmitEnabled: true, videoAutoSubmitEnabled: false }),
@@ -3447,6 +3459,301 @@ test("video order actions are capped to one per round and respect the disable sw
   );
 });
 
+test("video order actions never cross the 49/99 team-trigger stop in one round", () => {
+  const videoOrderMap = {
+    601: { isVideo: 1, cdTime: "2026-06-16T01:00:00.000Z", cTime: "2026-06-16T00:30:00.000Z" },
+    602: { isVideo: 1, cdTime: "2026-06-16T01:00:00.000Z", cTime: "2026-06-16T00:30:00.000Z" },
+    603: { isVideo: 1, cdTime: "2026-06-16T01:00:00.000Z", cTime: "2026-06-16T00:30:00.000Z" },
+  };
+  const syncAtTotal = (total) => ({
+    $usrTot: {
+      data: { bag: {} },
+      cntMap: {
+        105: { type: 105, tdyCnt: total - 7, rTime: "2026-06-16T01:00:00.000Z" },
+        109: { type: 109, tdyCnt: 4, rTime: "2026-06-16T01:00:00.000Z" },
+        116: { type: 116, tdyCnt: 5, rTime: "2026-06-16T01:00:00.000Z" },
+      },
+    },
+    orderFlowerTot: { orderFlower: { orderMap: videoOrderMap } },
+  });
+
+  for (const total of [48, 98]) {
+    const status = summarizeOrderFlowerStatus(syncAtTotal(total), { nowMs: NOW });
+    assert.equal(status.residentBoard.completedCount, total);
+    assert.equal(status.residentBoard.pauseSpecialOrders, false);
+
+    // 3 张可领视频单，距停止点只剩 1 张的余量：本轮只允许产出 1 张。
+    const actions = getAutoSubmitOrderActions(status, { autoSubmitEnabled: true });
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0].isVideoAction, true);
+    assert.equal(actions[0].residentBoardTotalBefore, total);
+    assert.equal(actions[0].residentBoardTotalAfter, total + 1);
+
+    // 直接调用视频动作生成器也必须遵守同一余量，不能靠外层 cap 兜底。
+    assert.deepEqual(
+      getAutoSubmitVideoOrderActions(status, { videoMaxCount: 3 }).map((action) => action.boxId),
+      [601],
+    );
+  }
+
+  // 已经停在 49/99（pauseSpecialOrders）时一张视频单也不产出。
+  const stopped = summarizeOrderFlowerStatus(syncAtTotal(49), { nowMs: NOW });
+  assert.equal(stopped.residentBoard.completedCount, 49);
+  assert.equal(stopped.residentBoard.pauseSpecialOrders, true);
+  assert.deepEqual(getAutoSubmitVideoOrderActions(stopped, { videoMaxCount: 3 }), []);
+  assert.deepEqual(getAutoSubmitOrderActions(stopped, { autoSubmitEnabled: true }), []);
+
+  // 已授权的跨点动作仍然可以由视频单承担：外层 evaluateTrigger 放行时允许 49→50。
+  const crossingStatus = {
+    ...stopped,
+    residentBoard: {
+      ...stopped.residentBoard,
+      pauseSpecialOrders: false,
+      teamOrderTriggerDecisionReady: true,
+      teamOrderReady: false,
+    },
+  };
+  assert.deepEqual(
+    getAutoSubmitVideoOrderActions(crossingStatus, { videoMaxCount: 3 }).map((action) => action.boxId),
+    [601],
+  );
+  const crossingActions = getAutoSubmitOrderActions(crossingStatus, {
+    autoSubmitEnabled: true,
+    teamOrderCapability: {
+      requiresExperienceTriggerDecision: true,
+      evaluateTrigger: () => ({ blocked: false, reason: "cold-start-user-authorized" }),
+    },
+  });
+  assert.equal(crossingActions.length, 1);
+  assert.equal(crossingActions[0].isVideoAction, true);
+  assert.equal(crossingActions[0].residentBoardTotalBefore, 49);
+  assert.equal(crossingActions[0].residentBoardTotalAfter, 50);
+
+  // 视频单不占居民板 200 单日目标额度：198/200 时仍可领 3 张（只受每轮上限约束）。
+  const nearDailyTarget = summarizeOrderFlowerStatus(syncAtTotal(198), { nowMs: NOW });
+  assert.equal(nearDailyTarget.residentBoard.dailyTarget.remaining, 2);
+  assert.equal(nearDailyTarget.residentBoard.dailyTarget.reached, false);
+  assert.equal(
+    getAutoSubmitVideoOrderActions(nearDailyTarget, { videoMaxCount: 3 }).length,
+    3,
+  );
+});
+
+test("video order actions stay claimable after the resident daily target is reached", () => {
+  // 实机证据：居民板 211/200、dailyTarget.remaining=0 时，两单视频单白放着领不了。
+  // 用户口径是「可以提交，但所有的奖励都要领完」，视频单不占 200 单额度。
+  const sync = {
+    $usrTot: {
+      data: { bag: {} },
+      cntMap: {
+        105: { type: 105, tdyCnt: 204, rTime: "2026-06-16T01:00:00.000Z" },
+        109: { type: 109, tdyCnt: 4, rTime: "2026-06-16T01:00:00.000Z" },
+        116: { type: 116, tdyCnt: 5, rTime: "2026-06-16T01:00:00.000Z" },
+      },
+    },
+    orderFlowerTot: {
+      orderFlower: {
+        orderMap: {
+          601: { isVideo: 1, cdTime: "2026-06-16T01:00:00.000Z", cTime: "2026-06-16T00:30:00.000Z" },
+          602: { isVideo: 1, cdTime: "2026-06-16T01:00:00.000Z", cTime: "2026-06-16T00:30:00.000Z" },
+          603: { isVideo: 1, cdTime: "2026-06-16T01:00:00.000Z", cTime: "2026-06-16T00:30:00.000Z" },
+        },
+      },
+    },
+  };
+  const status = summarizeOrderFlowerStatus(sync, { nowMs: NOW });
+  assert.equal(status.residentBoard.completedCount, 211);
+  assert.equal(status.residentBoard.dailyTarget.reached, true);
+  assert.equal(status.residentBoard.dailyTarget.remaining, 0);
+  assert.match(status.residentBoard.dailyTarget.reasonText, /视频单奖励仍领取/);
+
+  const actions = getAutoSubmitOrderActions(status, { autoSubmitEnabled: true });
+  assert.equal(actions.length, 3);
+  assert.equal(actions.every((action) => action.isVideoAction), true);
+  assert.deepEqual(actions.map((action) => action.boxId), [601, 602, 603]);
+
+  // 交花单（普通/丝绸/建材）仍然被 200 单封顶挡住。
+  assert.equal(actions.some((action) => !action.isVideoAction), false);
+});
+
+test("video order actions still respect the 49/99 stop after the daily target is reached", () => {
+  // 日目标 45、板数 48：日目标已满，但 49 停止点仍然只允许 1 张视频单。
+  const sync = {
+    $usrTot: {
+      data: { bag: {} },
+      cntMap: {
+        105: { type: 105, tdyCnt: 41, rTime: "2026-06-16T01:00:00.000Z" },
+        109: { type: 109, tdyCnt: 4, rTime: "2026-06-16T01:00:00.000Z" },
+        116: { type: 116, tdyCnt: 5, rTime: "2026-06-16T01:00:00.000Z" },
+      },
+    },
+    orderFlowerTot: {
+      orderFlower: {
+        orderMap: {
+          601: { isVideo: 1, cdTime: "2026-06-16T01:00:00.000Z", cTime: "2026-06-16T00:30:00.000Z" },
+          602: { isVideo: 1, cdTime: "2026-06-16T01:00:00.000Z", cTime: "2026-06-16T00:30:00.000Z" },
+          603: { isVideo: 1, cdTime: "2026-06-16T01:00:00.000Z", cTime: "2026-06-16T00:30:00.000Z" },
+        },
+      },
+    },
+  };
+  const status = summarizeOrderFlowerStatus(sync, {
+    nowMs: NOW,
+    residentOrderDailyTarget: 45,
+  });
+  assert.equal(status.residentBoard.completedCount, 48);
+  assert.equal(status.residentBoard.dailyTarget.reached, true);
+  assert.equal(status.residentBoard.pauseSpecialOrders, false);
+
+  const actions = getAutoSubmitOrderActions(status, { autoSubmitEnabled: true });
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].isVideoAction, true);
+  assert.equal(actions[0].residentBoardTotalAfter, 49);
+});
+
+
+test("order milestones sum cntMap 1/7/8 and claim ascending targets", () => {
+  const sync = {
+    $usrTot: {
+      cntMap: {
+        1: { type: 1, tdyCnt: 12, rTime: "2026-06-16T01:00:00.000Z" },
+        7: { type: 7, tdyCnt: 5, rTime: "2026-06-16T01:00:00.000Z" },
+        8: { type: 8, tdyCnt: 4, rTime: "2026-06-16T01:00:00.000Z" },
+        // 105/109/116 是居民订单板口径，不参与里程碑计算。
+        105: { type: 105, tdyCnt: 300, rTime: "2026-06-16T01:00:00.000Z" },
+      },
+    },
+    orderFlowerTot: { orderFlower: { recvIds: [1] } },
+  };
+  const status = summarizeOrderMilestoneStatus(sync, {
+    nowMs: NOW,
+    orderMilestoneConfig: { targets: [15, 30, 45, 60], known: true, sourcePath: "fixture" },
+  });
+  assert.equal(status.known, true);
+  assert.equal(status.todayCount, 21);
+  assert.deepEqual(status.recvIds, [1]);
+  assert.deepEqual(status.tiers.map((tier) => [tier.target, tier.need, tier.claimed, tier.claimable]), [
+    [1, 15, true, false],
+    [2, 30, false, false],
+    [3, 45, false, false],
+    [4, 60, false, false],
+  ]);
+  assert.deepEqual(status.claimableTargets, []);
+
+  const reachable = summarizeOrderMilestoneStatus({
+    ...sync,
+    orderFlowerTot: { orderFlower: { recvIds: [1, 3] } },
+    $usrTot: {
+      cntMap: {
+        1: { type: 1, tdyCnt: 30, rTime: "2026-06-16T01:00:00.000Z" },
+        7: { type: 7, tdyCnt: 20, rTime: "2026-06-16T01:00:00.000Z" },
+        8: { type: 8, tdyCnt: 15, rTime: "2026-06-16T01:00:00.000Z" },
+      },
+    },
+  }, {
+    nowMs: NOW,
+    orderMilestoneConfig: { targets: [15, 30, 45, 60], known: true, sourcePath: "fixture" },
+  });
+  assert.equal(reachable.todayCount, 65);
+  assert.deepEqual(reachable.claimableTargets, [2, 4]);
+  assert.deepEqual(getAutoReceiveOrderMilestoneActions(reachable).map((action) => ({
+    iface: action.iface,
+    args: action.args,
+    reason: action.reason,
+  })), [{
+    iface: ORDER_FLOWER_IFACES.recvOrderRwd,
+    args: { target: 2 },
+    reason: "milestone-claimable",
+  }, {
+    iface: ORDER_FLOWER_IFACES.recvOrderRwd,
+    args: { target: 4 },
+    reason: "milestone-claimable",
+  }]);
+});
+
+test("order milestones fail closed when counts or order data are unknown", () => {
+  const missingCounts = summarizeOrderMilestoneStatus({
+    $usrTot: { cntMap: {} },
+    orderFlowerTot: { orderFlower: { recvIds: [] } },
+  }, {
+    nowMs: NOW,
+    orderMilestoneConfig: { targets: [15, 30, 45, 60], known: true, sourcePath: "fixture" },
+  });
+  assert.equal(missingCounts.todayCountKnown, false);
+  assert.equal(missingCounts.todayCount, null);
+  assert.equal(missingCounts.known, false);
+  assert.deepEqual(getAutoReceiveOrderMilestoneActions(missingCounts), []);
+
+  const missingNode = summarizeOrderMilestoneStatus({ $usrTot: { cntMap: {} } }, {
+    nowMs: NOW,
+    orderMilestoneConfig: { targets: [15, 30, 45, 60], known: true, sourcePath: "fixture" },
+  });
+  assert.equal(missingNode.recvIdsKnown, false);
+  assert.equal(missingNode.known, false);
+
+  // 服务端省略空 recvIds 时按客户端 (recvIds||[]) 处理。
+  const omittedRecvIds = summarizeOrderMilestoneStatus({
+    $usrTot: {
+      cntMap: {
+        1: { type: 1, tdyCnt: 16, rTime: "2026-06-16T01:00:00.000Z" },
+        7: { type: 7, tdyCnt: 0, rTime: "2026-06-16T01:00:00.000Z" },
+        8: { type: 8, tdyCnt: 0, rTime: "2026-06-16T01:00:00.000Z" },
+      },
+    },
+    orderFlowerTot: { orderFlower: {} },
+  }, {
+    nowMs: NOW,
+    orderMilestoneConfig: { targets: [15, 30, 45, 60], known: true, sourcePath: "fixture" },
+  });
+  assert.equal(omittedRecvIds.known, true);
+  assert.deepEqual(omittedRecvIds.recvIds, []);
+  assert.deepEqual(omittedRecvIds.claimableTargets, [1]);
+});
+
+test("order milestones treat missing cntMap 1/7/8 records as unknown instead of zero", () => {
+  // 实机证据：居民板已完成 211 单，但服务端今天不下发 cntMap[1]/[7]/[8]
+  //（countSource=official-missing-record、tdyCnt=0），不能伪造成"今日 0 单"。
+  const status = summarizeOrderMilestoneStatus({
+    $usrTot: {
+      cntMap: {
+        105: { type: 105, tdyCnt: 204, rTime: "2026-06-16T01:00:00.000Z" },
+        109: { type: 109, tdyCnt: 4, rTime: "2026-06-16T01:00:00.000Z" },
+        116: { type: 116, tdyCnt: 5, rTime: "2026-06-16T01:00:00.000Z" },
+      },
+    },
+    orderFlowerTot: { orderFlower: { recvIds: [] } },
+  }, {
+    nowMs: NOW,
+    orderMilestoneConfig: { targets: [15, 30, 45, 60], known: true, sourcePath: "fixture" },
+  });
+  assert.equal(status.todayCountKnown, false);
+  assert.equal(status.todayCount, null);
+  assert.equal(status.known, false);
+  assert.deepEqual(status.missingCountTypes, [1, 7, 8]);
+  assert.match(status.reasonText, /计数缺失/);
+  assert.deepEqual(status.tiers.map((tier) => tier.claimable), [false, false, false, false]);
+  assert.deepEqual(getAutoReceiveOrderMilestoneActions(status), []);
+
+  // 真实下发且当日为 0 的记录仍然是"已知 0 单"，不能一起判成缺失。
+  const realZero = summarizeOrderMilestoneStatus({
+    $usrTot: {
+      cntMap: {
+        1: { type: 1, tdyCnt: 0, rTime: "2026-06-16T01:00:00.000Z" },
+        7: { type: 7, tdyCnt: 0, rTime: "2026-06-16T01:00:00.000Z" },
+        8: { type: 8, tdyCnt: 0, rTime: "2026-06-16T01:00:00.000Z" },
+      },
+    },
+    orderFlowerTot: { orderFlower: { recvIds: [] } },
+  }, {
+    nowMs: NOW,
+    orderMilestoneConfig: { targets: [15, 30, 45, 60], known: true, sourcePath: "fixture" },
+  });
+  assert.equal(realZero.todayCountKnown, true);
+  assert.equal(realZero.todayCount, 0);
+  assert.equal(realZero.known, true);
+  assert.deepEqual(realZero.missingCountTypes, []);
+  assert.match(realZero.reasonText, /暂无可领取档位/);
+});
 
 test("getPalaceReservedFlowerBag holds back only the palace shortage", () => {
   const sync = {
