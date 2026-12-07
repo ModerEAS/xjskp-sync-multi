@@ -683,6 +683,37 @@ test("committed GET keeps missing, collision, invalid, and degraded schemas dist
   assert.equal(Object.hasOwn(degraded.body, "commitState"), false);
 });
 
+test("resident order daily target commits at revision one and rejects values outside 0..1000", async (t) => {
+  const fixture = await createFixture(t);
+  await seedProfile(fixture.accountsDir);
+  await seedRuntime(fixture.runtimeDir);
+
+  const committed = await fixture.service.mutate(mutation({
+    body: { residentOrderDailyTarget: 0 },
+  }));
+  assert.equal(committed.statusCode, 200);
+  assert.equal(committed.body.applied, true);
+  assert.equal(committed.body.settings.residentOrderDailyTarget, 0);
+  assert.equal(committed.body.settingsKeyRevisions.residentOrderDailyTarget, 1);
+  assert.equal(
+    (await fixture.runtimeSettingsStore.compareVersionedForProtocol(
+      "p1",
+      committed.body,
+    )).classification,
+    "synced",
+  );
+
+  for (const invalidValue of [-1, 1.5, 1001, "200"]) {
+    const rejected = await fixture.service.mutate(mutation({
+      ifMatch: `"${EPOCH_A}:1"`,
+      transactionId: TX_B,
+      body: { residentOrderDailyTarget: invalidValue },
+    }));
+    assert.equal(rejected.statusCode, 400);
+    assert.equal(rejected.body.error, "INVALID_PROFILE_SETTINGS");
+  }
+});
+
 test("T5 server is the only production composition root for the settings service", async () => {
   const serverSource = await fs.readFile(new URL("./system/server.mjs", import.meta.url), "utf8");
   assert.equal(serverSource.includes("profile-settings-service"), true);

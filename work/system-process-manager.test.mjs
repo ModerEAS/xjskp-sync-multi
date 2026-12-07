@@ -591,6 +591,8 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
       autoSubmitOrdinaryResidentOrdersForLevelUp: true,
       autoSubmitOrdinaryResidentOrders: true,
       autoSubmitCyclicStoryOrders: false,
+      autoHandleCyclicNote: false,
+      autoCompleteCyclicNoteHighestRewardTask: false,
       customerOrderFlowerCurrencyRewardReleaseMask: 4,
       cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
@@ -602,6 +604,7 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
       teamOrderTriggerProtectionEnabled: true,
       teamOrderPaidRenewProtectionEnabled: true,
       teamOrderGuardMultiplier: 2,
+      residentOrderDailyTarget: 200,
     });
     const runtime = await runner.runtime();
     assert.equal(runtime.active.profileId, "main");

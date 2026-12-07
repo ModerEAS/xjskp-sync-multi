@@ -77,6 +77,8 @@ import {
   ORDER_PALACE_IFACES,
   ORDER_VIDEO_MAX_PER_CYCLE_DEFAULT,
   CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_VALUES,
+  RESIDENT_ORDER_DAILY_TARGET_DEFAULT,
+  RESIDENT_ORDER_DAILY_TARGET_MAX,
   DEFAULT_CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_RELEASE_MASK,
   getCustomerOrderFlowerCurrencyRewardReleaseRewards,
   getAutoSubmitOrdinaryResidentOrderActions,
@@ -244,6 +246,7 @@ const DEFAULT_PROFILE_SETTINGS = {
   teamOrderTriggerProtectionEnabled: true,
   teamOrderPaidRenewProtectionEnabled: true,
   teamOrderGuardMultiplier: DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
+  residentOrderDailyTarget: RESIDENT_ORDER_DAILY_TARGET_DEFAULT,
   autoSubmitCyclicStoryOrders: false,
   cyclicStoryOnlyHighestExperienceOrder: false,
   customerOrderFlowerCurrencyRewardReleaseMask:
@@ -460,11 +463,27 @@ function normalizeProfileSettings(settings = {}) {
     )
       ? settings.teamOrderGuardMultiplier
       : DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
+    residentOrderDailyTarget: normalizeResidentOrderDailyTarget(
+      settings?.residentOrderDailyTarget,
+    ),
   };
 }
 
 function normalizePearlHireItemReserveCount(value, fallback = 100) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+}
+
+// 每日居民订单目标：0 表示关闭上限，其余 1..RESIDENT_ORDER_DAILY_TARGET_MAX；非法值回退默认 200。
+function normalizeResidentOrderDailyTarget(
+  value,
+  fallback = RESIDENT_ORDER_DAILY_TARGET_DEFAULT,
+) {
+  return typeof value === "number"
+    && Number.isSafeInteger(value)
+    && value >= 0
+    && value <= RESIDENT_ORDER_DAILY_TARGET_MAX
+    ? value
+    : fallback;
 }
 
 function readProfileAutomationSettings() {
@@ -484,6 +503,10 @@ function readProfileAutomationSettings() {
 
 function getPearlHireItemReserveCount() {
   return readProfileAutomationSettings().pearlHireItemReserveCount;
+}
+
+function getResidentOrderDailyTarget() {
+  return readProfileAutomationSettings().residentOrderDailyTarget;
 }
 
 function getWaterwheelAutomationSetting() {
@@ -2789,7 +2812,13 @@ function logOrderStatusParsed(syncValue, context = {}) {
   const nowMs = Number.isFinite(context.nowMs)
     ? context.nowMs
     : (Number.isFinite(context.actionTime?.nowMs) ? context.actionTime.nowMs : undefined);
-  const orderTime = Number.isFinite(nowMs) ? { nowMs } : {};
+  const residentOrderDailyTarget = Number.isFinite(context.residentOrderDailyTarget)
+    ? context.residentOrderDailyTarget
+    : getResidentOrderDailyTarget();
+  const orderTime = {
+    ...(Number.isFinite(nowMs) ? { nowMs } : {}),
+    residentOrderDailyTarget,
+  };
   // 宫廷订单优先：未完成的宫廷订单还没凑够的花，先从普通/丝绸/装饰单的可用库存里扣掉，
   // 否则这些订单会持续吃掉攒给宫廷的花，宫廷单永远凑不齐。
   const palaceIgnoreDoubleGold = process.env.PALACE_ORDER_REQUIRE_DOUBLE_GOLD !== "1";
@@ -7655,7 +7684,10 @@ async function autoSubmitSpecialOrders(
     options,
   );
   const actionTime = resolveResourceActionTime(next, options);
-  const orderTimeOptions = { nowMs: actionTime.nowMs };
+  const residentOrderDailyTarget = Number.isFinite(options.residentOrderDailyTarget)
+    ? options.residentOrderDailyTarget
+    : getResidentOrderDailyTarget();
+  const orderTimeOptions = { nowMs: actionTime.nowMs, residentOrderDailyTarget };
   const teamOrderCapability = teamOrderRuntime?.capability(next) || {
     ready: false,
     teamOrderTriggerProtectionEnabled: true,
@@ -8015,6 +8047,9 @@ async function autoSubmitOrdinaryResidentOrders(
   options = {},
 ) {
   const flowerNames = options.flowerNames || loadFlowerNameMap();
+  const residentOrderDailyTarget = Number.isFinite(options.residentOrderDailyTarget)
+    ? options.residentOrderDailyTarget
+    : getResidentOrderDailyTarget();
   const autoSubmitSetting = options.cyclicNoteTargetOnly
     ? getCyclicNoteOrdinaryResidentAutoSubmitSetting()
     : getOrdinaryResidentAutoSubmitSetting();
@@ -8045,6 +8080,7 @@ async function autoSubmitOrdinaryResidentOrders(
       orderStatus: summarizeOrderFlowerStatus(next, {
         nameMap: flowerNames,
         nowMs: initialActionTime.nowMs,
+        residentOrderDailyTarget,
       }),
     };
   }
@@ -8057,7 +8093,7 @@ async function autoSubmitOrdinaryResidentOrders(
     options,
   );
   const actionTime = resolveResourceActionTime(next, options);
-  const orderTimeOptions = { nowMs: actionTime.nowMs };
+  const orderTimeOptions = { nowMs: actionTime.nowMs, residentOrderDailyTarget };
   let teamOrderCapability = teamOrderRuntime?.capability(next) || {
     ready: false,
     teamOrderTriggerProtectionEnabled: true,
@@ -12708,7 +12744,13 @@ function writeStatusDocuments(syncValue, context = {}) {
   const decoratedInventory = sortStatusFlowerInventory(decorateFlowerRows(inventory, flowerNames, getBag(syncValue)));
   const flowerArtInventory = summarizeFlowerArtInventory(syncValue, { nameMap: flowerNames });
   const flowerRackStatus = summarizeFlowerRackStatus(syncValue, { nowMs: now.getTime(), flowerArtInventory, nameMap: flowerNames });
-  const orderStatus = summarizeOrderFlowerStatus(syncValue, { nameMap: flowerNames, nowMs });
+  const orderStatus = summarizeOrderFlowerStatus(syncValue, {
+    nameMap: flowerNames,
+    nowMs,
+    residentOrderDailyTarget: Number.isFinite(context.residentOrderDailyTarget)
+      ? context.residentOrderDailyTarget
+      : getResidentOrderDailyTarget(),
+  });
   const customerOrderFlowerCurrencyHistoryPath = context.customerOrderFlowerCurrencyHistoryPath
     || context.customerOrderFlowerCurrencyHistory?.historyPath
     || process.env.CUSTOMER_ORDER_FLOWER_CURRENCY_HISTORY_PATH;
@@ -13038,7 +13080,7 @@ function writeStatusDocuments(syncValue, context = {}) {
           : `开关已开启；主线仅作观测；可提交 ${orderStatus.ordinary?.readyCount ?? 0}/${orderStatus.ordinary?.total ?? 0}；丝绸上限 ${orderStatus.satin?.dailyLimitReached ? "是" : "否"}；建材上限 ${orderStatus.decorate?.dailyLimitReached ? "是" : "否"}；每日目标 ${orderStatus.residentBoard?.dailyTarget?.enabled ? `${orderStatus.residentBoard.dailyTarget.currentCount ?? "-"}/${orderStatus.residentBoard.dailyTarget.target}${orderStatus.residentBoard.dailyTarget.reached ? "（已达，停交花单；视频单仍领取）" : ""}` : "关闭"}`,
       rule: ordinaryResidentAutoSubmitSetting.singleSampleValidationEnabled
         ? "仅显式单次样本环境可旁路项目内部的丝绸/建材日上限门槛；必须同时满足单轮、单步和其他收益处理器关闭"
-        : "开关开启后仅按普通居民订单自身的库存、视频、冷却、补位、每日上限、49/99及团队经验保护判断；当日完成数达到每日目标（默认 200 单，RESIDENT_ORDER_DAILY_TARGET）后当天停交花单（视频单奖励仍领取）；主线任务状态只展示不设门禁",
+        : `开关开启后仅按普通居民订单自身的库存、视频、冷却、补位、每日上限、49/99及团队经验保护判断；当日完成数达到每日目标（${orderStatus.residentBoard?.dailyTarget?.enabled ? `${orderStatus.residentBoard.dailyTarget.target} 单` : "已关闭"}，账号设置“每日完成上限”可改、填 0 表示关闭）后当天停交花单（视频单奖励仍领取）；主线任务状态只展示不设门禁`,
     },
     {
       area: "宫廷订单",
@@ -14582,6 +14624,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     ...options,
     flowerNames,
     actionTime: orderActionTime,
+    residentOrderDailyTarget: getResidentOrderDailyTarget(),
     requireCustomerOrderFlowerCurrencyHistory: true,
     customerOrderFlowerCurrencyHistory,
     customerOrderFlowerCurrencyHistoryPath,

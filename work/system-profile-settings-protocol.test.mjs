@@ -52,6 +52,16 @@ test("partial patch canonicalization honors the canonical ordinary-order key", (
     },
   );
   assert.deepEqual(
+    canonicalizeProfileSettingsPatch({
+      residentOrderDailyTarget: 0,
+      pearlHireItemReserveCount: 77,
+    }),
+    {
+      residentOrderDailyTarget: 0,
+      pearlHireItemReserveCount: 77,
+    },
+  );
+  assert.deepEqual(
     canonicalizeProfileSettingsPatch({ autoSubmitOrdinaryResidentOrders: true }),
     { autoSubmitOrdinaryResidentOrdersForLevelUp: true },
   );
@@ -63,6 +73,9 @@ test("partial patch validation is non-empty, flat, all-or-nothing, and fail clos
     [],
     { unknownSetting: true },
     { pearlHireItemReserveCount: -1 },
+    { residentOrderDailyTarget: -1 },
+    { residentOrderDailyTarget: 1001 },
+    { residentOrderDailyTarget: "200" },
     { teamOrderTriggerProtectionEnabled: { value: true } },
     { autoSubmitCyclicStoryOrders: true, pearlHireItemReserveCount: -1 },
   ]) {
