@@ -80,13 +80,25 @@ Status: Frozen
 ```
 
 - 代码版本指示：`comparison=same` + `reviewStatus=current` → 界面显示 **"已是最新"**。
-- 数据版本指示：`activeVersion=35eb7`（来源代码 522.0.15）。
+- 数据版本指示：`compatibilityStatus=compatible` + `syncStatus=latest` + `activeVersion=35eb7` → 界面显示 **"最新"**。
 
-> 未验证项：`data.syncStatus` 仍为上次失败留下的历史值（`failed` / `incompatible`）。
-> 该字段由控制台进程内的 `game-data-sync-service` 维护，而当前 43722 进程加载的是**修复前**的
-> `game-code-compatibility.mjs`（Node 进程不热更新模块）。因此通过 `/api/system/game-data/sync`
-> 再次触发时，联合发布门仍会用旧逻辑判 incompatible。**新进程启动后该字段会转为 latest**。
-> 详见 [notes.md](notes.md) §2。
+### 2.1 受管后台任务重启控制台（受控、已记录）
+
+原进程（PID 22440，启动于 2026-12-08 23:32）加载的是**修复前**的
+`work/game-code-compatibility.mjs`；Node 的 ESM 模块不热更新，所以磁盘代码已修好、
+但该进程内仍会用旧逻辑把联合发布判成 incompatible。
+
+处置（按任务要求"确需重启用受管后台任务并在报告说明"）：
+
+1. `POST /api/system/stop`（带 session token + instanceId）优雅停止，返回 `{"stopped":true,"count":2}`；
+2. 以**受管后台任务**启动 `work/system/server.mjs --port=43722`（jobId `pwsh-becba7ddcd82499a`）；
+3. `GET /api/health` → `lifecycle=ready`、新 `pid=13660`、实例 ID 已更换；
+4. 重新 `POST /api/system/game-data/sync` → **HTTP 200**，
+   `compatibilityStatus=compatible`、`syncStatus=latest`、`loaderCount=17`、
+   `lastError=null`、`codeUpdated=false`。
+
+> 重启后运行器处于空闲（`runningCount=0`、`activeTasks=[]`），两个账号的 desiredState 均为 `stopped`，
+> **没有任何 `AUTO_CLAIM_*` 开关被打开**（`runtime/settings/*.json` 中无 `AUTO_CLAIM` 命中）。
 
 ## 3. 人工验收
 

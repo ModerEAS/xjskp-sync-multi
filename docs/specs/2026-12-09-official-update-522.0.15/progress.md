@@ -99,7 +99,26 @@
 522.0.15 对自动化是**兼容**版本（协议面与自动化相关配置面零变化），
 本地包、本地数据基线、控制台版本状态已全部刷新到 522.0.15。
 
+12. **受控重启控制台并刷新数据状态**：
+    - 原进程（PID 22440）加载的是修复前的模块，导致"数据版本"仍显示历史失败记录；
+    - `POST /api/system/stop` 优雅停止 → 受管后台任务启动 `server.mjs --port=43722`
+      （jobId `pwsh-becba7ddcd82499a`，新 pid 13660，`lifecycle=ready`）；
+    - 重新 `POST /api/system/game-data/sync` → **HTTP 200**：
+      `compatibilityStatus=compatible`、`syncStatus=latest`、`loaderCount=17`、`lastError=null`；
+    - 界面右上角：代码版本 = 已是最新，数据版本 = 最新。
+
+13. **提交并推送**（T11）：
+    - `0a7eec9 chore(gamedata): 游戏包与本地基线升级到 522.0.15`；
+    - `git ls-remote origin main` = `0a7eec97dfc3ec250f0f5e235f6ac67d62369147`（与本地一致）。
+
+### 当前结论（最终）
+
+522.0.15 对自动化是**兼容**版本；本地包、本地数据基线、控制台代码/数据版本状态已全部
+刷新到 522.0.15，界面显示"已是最新 / 最新"。门禁噪音（reference 接口误判、guestNpcIdList
+契约噪音、陈旧数据基线）已修复并加回归测试。
+
 ### 下一步
 
-- 提交并推送（T11）；
-- 若需要让 `data.syncStatus` 也显示 latest，需重启一次控制台（本次不做，见 notes）。
+- 无待办。后续每日巡检只需对比新版本；若官方再推版本，按本目录口径复跑即可。
+- 建议（独立需求）：把 `static-config-path.mjs` 的"按 token 取最大"兜底改为缺失即报错，
+  避免将来再出现"陈旧数据被当成基线"。

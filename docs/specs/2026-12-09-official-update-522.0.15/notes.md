@@ -10,25 +10,28 @@
 | `IArg_finishOrder/rejectOrder` 的 `argument-schema-fields-changed` | `auditAutomationGameContract` 对每个真实包恒 2 条噪音 | 契约增 `ignoredArgKeys`，登记 `guestNpcIdList`；加正反双向回归测试 |
 | 陈旧数据基线 `fe15e`（270 表） | 候选审计恒报 13 条 `missing-field:c_item.name1`，控制台显示"不兼容" | 基线改为包实际引用的 `7eb77`（355 表） |
 
-## 2. 未解决：控制台进程仍是旧代码
+## 2. 已解决：控制台进程曾加载旧代码（已受控重启）
 
-**现象**：`GET /api/system/game-version` 的 `data.syncStatus` 仍为 `failed`、
-`compatibilityStatus` 仍为 `incompatible`（来自 12:06 与 17:44 两次尝试）。
+**现象**：修复前 `GET /api/system/game-version` 的 `data.syncStatus` 为 `failed`、
+`compatibilityStatus` 为 `incompatible`（来自 12:06 与 17:44 两次尝试）。
 
 **原因**：43722 控制台进程（PID 22440，启动于 2026-12-08 23:32）加载的是**修复前**的
 `work/game-code-compatibility.mjs`。Node 的 ESM 模块不会热更新，所以即便磁盘上的代码已修好，
 该进程内 `syncGameReleaseCandidate` 仍会走旧逻辑判 incompatible。已用离线脚本证明：
 
 ```
-with referenceInterfaces   : compatible
+with referenceInterfaces     : compatible
 without (old server behaviour): incompatible
 ```
 
-**处置**：本次**未重启**控制台（任务约束：默认不重启）。新进程启动后，
-重新走一次 `POST /api/system/game-data/sync` 即可把 `syncStatus` 刷成 `latest`。
+**处置**：按"确需重启用受管后台任务"的方式受控重启（详见 acceptance.md §2.1）：
+`POST /api/system/stop` → 受管后台任务启动 `server.mjs --port=43722`（jobId `pwsh-becba7ddcd82499a`）
+→ `lifecycle=ready`（新 pid 13660）→ 重新触发同步得到 **HTTP 200 / compatible / latest / 17 loader**。
 
-**用户可见影响**：右上角"代码版本"指示已经是 **已是最新**（`comparison=same` + `reviewStatus=current`）；
-"数据版本"指示显示当前启用数据 35eb7（来源代码 522.0.15），但持久化的上次同步结论仍是旧的失败记录。
+**当前用户可见状态**：右上角"代码版本"= 已是最新；"数据版本"= 最新（35eb7，来源代码 522.0.15）。
+
+**遗留风险**：控制台不再由用户原来的终端窗口托管，而是跑在本次会话创建的后台任务里。
+本次会话结束后若该后台任务被回收，需要用户用 `start-system.cmd` 重新拉起（正常流程，无数据损失）。
 
 ## 3. 数据基线的口径选择（需知悉）
 
@@ -47,7 +50,6 @@ active release → active data bundle → **当前包 resources-config 引用的
 
 | 项 | 原因 |
 | --- | --- |
-| `data.syncStatus` 显示 latest | 需要重启控制台进程（本次按约束不做） |
 | 522.0.15 客户端实机行为 | 本次无协议面变化，不需要协议级实机取证；未用 9905 跑 `once` |
 | `c_flower.isBlockPic` 移除（23708/23724/23762）的业务含义 | 推测是审核屏蔽标记清零，需美术/前端确认；不影响数值自动化 |
 | `c_rwd` 371 行 1117 数量 4→3 | 该档不在自动化奖励断言内，未逐条核对归属活动 |
