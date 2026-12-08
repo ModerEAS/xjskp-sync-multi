@@ -30,6 +30,11 @@ export async function syncGameReleaseCandidate(options = {}) {
     baselineGameJsSource: await fsp.readFile(baselineCode.gameJsPath, "utf8"),
     candidateGameJsSource: await fsp.readFile(candidateGameJsPath, "utf8"),
     interfaces: AUTOMATION_GAME_CONTRACT.interfaces.map((entry) => entry.iface),
+    // evidence==="reference" 的接口只用于本地快照标识，官方包里没有字面量/IArg，
+    // 必须从"未验证接口"判定里排除，否则兼容门恒为 incompatible。
+    referenceInterfaces: AUTOMATION_GAME_CONTRACT.interfaces
+      .filter((entry) => entry.evidence === "reference")
+      .map((entry) => entry.iface),
     requiredSchemas: AUTOMATION_GAME_CONTRACT.responseSchemaRoots,
   });
   if (preparedData.status !== "compatible" || codeAudit.status !== "compatible") {

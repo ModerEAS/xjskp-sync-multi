@@ -75,11 +75,15 @@ export function auditGameCodeCompatibility(options = {}) {
   const candidateSource = String(options.candidateGameJsSource || "");
   const baselineSchemas = extractGameSchemas(baselineSource);
   const candidateSchemas = extractGameSchemas(candidateSource);
-  const interfaces = uniqueSorted(options.interfaces || (
+  // referenceInterfaces：契约里 evidence==="reference" 的"权威快照"标识符。
+  // 它们只在本地字符串比较中使用，从不发送请求，官方包里既无字面量也无 IArg schema，
+  // 因此不参与"未验证/被移除"判定；否则任何一对新旧包都会恒判 incompatible。
+  const referenceInterfaces = new Set(options.referenceInterfaces || []);
+  const interfaces = uniqueSorted((options.interfaces || (
     options.productionSourceDir
       ? collectProductionInterfaceReferences({ sourceDir: options.productionSourceDir })
       : []
-  ));
+  )).filter((interfaceName) => !referenceInterfaces.has(interfaceName)));
   const requiredSchemas = uniqueSorted([
     "G.ISyncData",
     ...(options.requiredSchemas || []),
@@ -94,6 +98,7 @@ export function auditGameCodeCompatibility(options = {}) {
     provenByIArg: [],
     removed: [],
     unverified: [],
+    reference: uniqueSorted([...referenceInterfaces]),
   };
 
   for (const interfaceName of interfaces) {

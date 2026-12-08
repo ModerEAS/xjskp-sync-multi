@@ -66,6 +66,40 @@ test("audit accepts dynamic interface when matching IArg schema exists", () => {
   assert.deepEqual(report.reasons, []);
 });
 
+// 回归：gs.orderCustomer.finishOrder / rejectOrder 的官方 IArg 是 {npcId, guestNpcIdList}，
+// 客户端调用点（game.js@8330396 起）为 request2("gs.orderCustomer.finishOrder",{npcId:e,guestNpcIdList:r})。
+// 本工程只发 {npcId}；guestNpcIdList 是客户端"访客 NPC 列表"可选载荷。
+// 旧实现用 argKeys 做严格全等，导致 auditAutomationGameContract 对每个真实包都恒报
+// argument-schema-fields-changed，等于给兼容性报告永久加了两条噪音。
+// 这里钉死：ignoredArgKeys 内的新增字段不算破坏，但 ignoredArgKeys 之外的新增仍必须报错。
+test("audit ignores explicitly declared optional argument fields but still fails on others", () => {
+  const fixtureWithGuest = [
+    'mo.DS.setSingle("G.GS.orderCustomerIface.IArg_finishOrder",{npcId:0,guestNpcIdList:1});',
+    'mo.DS.setSingle("G.ISyncData",{usr:"0:G.IUsr"});',
+  ].join("\n");
+  const lenient = {
+    interfaces: [{
+      iface: "gs.orderCustomer.finishOrder",
+      domain: "customer-order",
+      evidence: "schema",
+      argSchema: "G.GS.orderCustomerIface.IArg_finishOrder",
+      argKeys: ["npcId"],
+      ignoredArgKeys: ["guestNpcIdList"],
+    }],
+    responseSchemaRoots: ["G.ISyncData"],
+  };
+  const report = auditAutomationGameContract(fixtureWithGuest, lenient);
+  assert.equal(report.compatible, true);
+  assert.deepEqual(report.reasons, []);
+
+  const unexpectedField = fixtureWithGuest.replace("{npcId:0,guestNpcIdList:1}", "{npcId:0,guestNpcIdList:1,newFlag:2}");
+  const strictReport = auditAutomationGameContract(unexpectedField, lenient);
+  assert.equal(strictReport.compatible, false);
+  assert.deepEqual(strictReport.reasons, [
+    "argument-schema-fields-changed:G.GS.orderCustomerIface.IArg_finishOrder:expected=npcId:actual=newFlag,npcId",
+  ]);
+});
+
 test("audit rejects missing or changed required argument schema", () => {
   const contract = {
     interfaces: [{
