@@ -38,6 +38,7 @@ function snapshot(overrides = {}) {
     cyclicStoryOnlyHighestExperienceOrder: false,
     experienceGuardThresholdPercent: 90,
     flowerRackTargetArtId: null,
+    flowerRackAutoSelectTargetArt: false,
     materialShopMidnightRefreshEnabled: false,
     materialShopRefreshWindowStart: "23:50",
     materialShopRefreshMaxCostYuanbao: 4,

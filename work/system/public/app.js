@@ -188,6 +188,22 @@ const QUEUE_VALUE_CONTROL_IDS = new Set([
 const PROFILE_SETTINGS_CONTROL_IDS = Object.freeze({
   autoReceiveWaterwheelBuckets: "waterwheelBucketReceiveToggle",
   skipWaterwheelVideoBuckets: "waterwheelVideoBucketSkipToggle",
+  // 「看视频奖励」7 个开关（默认全关）：水车视频奖励在水车卡片，其余 6 项在「看视频奖励」卡片。
+  claimWaterwheelVideoReward: "waterwheelVideoRewardToggle",
+  claimShopGiftbagYuanbaoVideo: "videoRewardShopGiftbagYuanbaoToggle",
+  claimShopGiftbagWaterVideo: "videoRewardShopGiftbagWaterToggle",
+  claimPearlVideoReward: "videoRewardPearlToggle",
+  claimDoubleGoldVideo: "videoRewardDoubleGoldToggle",
+  claimWaterSupplementVideo: "videoRewardWaterSupplementToggle",
+  claimGuildVideoReward: "videoRewardGuildToggle",
+  // 升级弹窗「分享/看视频」奖励（默认关闭；绕过广告直发，风险见文案）。
+  claimLevelUpShareReward: "videoRewardLevelUpShareToggle",
+  // 到达型等级奖励补领 2 项（默认开启）：补领已获得、只是没领的一次性奖励，不绕过广告。
+  claimLevelSysReward: "levelRewardSysToggle",
+  claimRoadGrowReward: "levelRewardRoadGrowToggle",
+  // 「邮件附件自动领取」2 项（默认开启）：附件是已发放产出，过期即删；领前过经验布防。
+  claimMailRewards: "mailClaimRewardsToggle",
+  mailClaimRespectExperienceGuard: "mailClaimRespectExperienceGuardToggle",
   experienceGuardThresholdPercent: "experienceGuardThresholdInput",
   autoSubmitOrdinaryResidentOrdersForLevelUp: "ordinaryAutoSubmitToggle",
   autoSubmitCyclicStoryOrders: "cyclicStoryAutoSubmitToggle",
@@ -198,12 +214,74 @@ const PROFILE_SETTINGS_CONTROL_IDS = Object.freeze({
   teamOrderTriggerProtectionEnabled: "teamOrderProtectionToggle",
   teamOrderPaidRenewProtectionEnabled: "teamOrderPaidRenewProtectionToggle",
   flowerRackTargetArtId: "flowerRackTargetSelect",
+  // 「未设置花艺时自动挑一个上架」开关（默认开）：和上架花艺下拉同一个花架卡片。
+  flowerRackAutoSelectTargetArt: "flowerRackAutoSelectToggle",
   pearlHireItemReserveCount: "pearlHireItemReserveInput",
   residentOrderDailyTarget: "residentOrderDailyTargetInput",
   materialShopMidnightRefreshEnabled: "materialShopMidnightRefreshToggle",
   materialShopRefreshWindowStart: "materialShopRefreshWindowStartInput",
   materialShopRefreshMaxCostYuanbao: "materialShopRefreshMaxCostSelect",
   teamOrderGuardMultiplier: "teamOrderGuardMultiplierInput",
+});
+// 「看视频奖励」开关的中文文案（change 事件里拼提示语用；不含内部 env 名）。
+const VIDEO_REWARD_CONTROL_PROMPTS = Object.freeze({
+  waterwheelVideoRewardToggle: {
+    settingKey: "claimWaterwheelVideoReward",
+    label: "领取水车视频奖励",
+  },
+  videoRewardShopGiftbagYuanbaoToggle: {
+    settingKey: "claimShopGiftbagYuanbaoVideo",
+    label: "商城礼包看视频领元宝",
+  },
+  videoRewardShopGiftbagWaterToggle: {
+    settingKey: "claimShopGiftbagWaterVideo",
+    label: "商城礼包看视频领水滴",
+  },
+  videoRewardPearlToggle: {
+    settingKey: "claimPearlVideoReward",
+    label: "观看视频领珍珠",
+  },
+  videoRewardDoubleGoldToggle: {
+    settingKey: "claimDoubleGoldVideo",
+    label: "看视频双倍金币",
+  },
+  videoRewardWaterSupplementToggle: {
+    settingKey: "claimWaterSupplementVideo",
+    label: "中午/晚上水滴补领",
+  },
+  videoRewardGuildToggle: {
+    settingKey: "claimGuildVideoReward",
+    label: "公会视频建设",
+  },
+  // 升级分享奖励：绕过广告直接发协议请求，文案必须显式提示风险。
+  videoRewardLevelUpShareToggle: {
+    settingKey: "claimLevelUpShareReward",
+    label: "升级弹窗分享/看视频奖励",
+    warning: "注意：这是绕过广告/分享 SDK 直接发请求，违反平台规则，账号存在风控或封禁风险；且只在等级真的上涨时触发一次，协议层错过就补不回来。",
+  },
+});
+// 「等级奖励补领」开关的中文文案（默认开启，与上面「看视频奖励」相反）。
+const LEVEL_REWARD_CONTROL_PROMPTS = Object.freeze({
+  levelRewardSysToggle: {
+    settingKey: "claimLevelSysReward",
+    label: "任务等级奖励补领（待实机验证）",
+  },
+  levelRewardRoadGrowToggle: {
+    settingKey: "claimRoadGrowReward",
+    label: "成长之路等级节点补领（待实机验证）",
+  },
+});
+// 「邮件附件自动领取」开关的中文文案。
+// 收益开关默认关闭（gs.mail.pick 尚未实机验证），保护性开关默认开启。
+const MAIL_CLAIM_CONTROL_PROMPTS = Object.freeze({
+  mailClaimRewardsToggle: {
+    settingKey: "claimMailRewards",
+    label: "邮件附件自动领取",
+  },
+  mailClaimRespectExperienceGuardToggle: {
+    settingKey: "mailClaimRespectExperienceGuard",
+    label: "领取前检查经验保护",
+  },
 });
 const profileSettingsClient = createProfileSettingsClient({
   sendMutation: sendProfileSettingsMutation,
@@ -350,6 +428,49 @@ document.addEventListener("change", (event) => {
         successMessage: event.target.checked
           ? "跳过视频桶已开启，下一轮可免看视频领取当前桶基础水滴。"
           : "跳过视频桶已关闭，遇到视频桶时将保留不领取。",
+      },
+    ));
+    return;
+  }
+  // 「看视频奖励」7 个开关：统一走账号设置，成功文案写清「下一轮循环生效」。
+  const videoRewardControl = VIDEO_REWARD_CONTROL_PROMPTS[event.target?.id];
+  if (videoRewardControl) {
+    guarded(() => updateProfileSettings(
+      { [videoRewardControl.settingKey]: event.target.checked },
+      {
+        successMessage: event.target.checked
+          ? `${videoRewardControl.label}已开启，下一轮自动化循环生效。${videoRewardControl.warning || ""}`
+          : `${videoRewardControl.label}已关闭，不再发送该入口的领取请求。`,
+      },
+    ));
+    return;
+  }
+  // 「等级奖励补领」2 个开关：默认开启，成功文案写清「下一轮循环生效」。
+  const levelRewardControl = LEVEL_REWARD_CONTROL_PROMPTS[event.target?.id];
+  if (levelRewardControl) {
+    guarded(() => updateProfileSettings(
+      { [levelRewardControl.settingKey]: event.target.checked },
+      {
+        successMessage: event.target.checked
+          ? `${levelRewardControl.label}已开启，下一轮自动化循环生效。`
+          : `${levelRewardControl.label}已关闭，不再补领该来源的等级奖励。`,
+      },
+    ));
+    return;
+  }
+  // 「邮件附件自动领取」2 个开关：收益开关默认关闭（待实机验证），保护开关默认开启；
+  // 成功文案统一写清「下一轮循环生效」，并区分「关掉领取」与「关掉经验保护」两种后果。
+  const mailClaimControl = MAIL_CLAIM_CONTROL_PROMPTS[event.target?.id];
+  if (mailClaimControl) {
+    const isRewardSwitch = mailClaimControl.settingKey === "claimMailRewards";
+    guarded(() => updateProfileSettings(
+      { [mailClaimControl.settingKey]: event.target.checked },
+      {
+        successMessage: event.target.checked
+          ? `${mailClaimControl.label}已开启，下一轮自动化循环生效。`
+          : isRewardSwitch
+            ? `${mailClaimControl.label}已关闭，不再自动领取邮件附件（附件过期会被服务端删除）。`
+            : `${mailClaimControl.label}已关闭，邮件会直接领取、不再按经验保护线延后。`,
       },
     ));
     return;
@@ -547,6 +668,19 @@ document.addEventListener("change", (event) => {
     guarded(() => updateProfileSettings(
       { flowerRackTargetArtId },
       { successMessage: "花架上架花艺已更新。" },
+    ));
+    return;
+  }
+  if (event.target?.id === "flowerRackAutoSelectToggle") {
+    queueControlDrafts.delete(event.target.id);
+    const flowerRackAutoSelectTargetArt = event.target.checked;
+    guarded(() => updateProfileSettings(
+      { flowerRackAutoSelectTargetArt },
+      {
+        successMessage: flowerRackAutoSelectTargetArt
+          ? "已开启自动选择上架花艺：未选择花艺时按净收益自动挑一个上架，下一轮循环生效。"
+          : "已关闭自动选择上架花艺：未选择花艺时不再上架，只收取到期金币。",
+      },
     ));
     return;
   }
@@ -1347,7 +1481,10 @@ async function rearmCurrentExperienceGuard() {
     const confirmed = confirm(
       `确认重新布防账号“${actionProfileLabel}”吗？\n\n`
       + `系统将在下一次实时权威读取后，以当时等级（当前记录：${level}）作为新的等级上限。\n`
-      + "停止或重启任务不会解除该锁；本操作不会自动启动或停止账号。",
+      + "停止或重启任务不会解除该锁；本操作不会自动启动或停止账号。\n\n"
+      // 阶段三提醒：升级弹窗里的分享/看视频奖励错过就没了（协议层不能补领）。
+      + `提醒：刚升级时游戏内的升级弹窗有「分享/看视频领 元宝5 + 水滴5 + 金币1000」，`
+      + "弹窗关掉就没了（后台也补不回来），想拿请在弹窗里手动点一下。",
     );
     if (!confirmed || state.selectedProfileId !== actionProfileId) return;
 
@@ -2303,6 +2440,9 @@ function buildQueueDashboardView(activeTab, byArea) {
     statusOk: Boolean(state.status?.ok),
     common: {
       waterwheel: buildWaterwheelQueueView(waterwheelRow),
+      videoReward: buildVideoRewardQueueView(),
+      levelReward: buildLevelRewardQueueView(),
+      mailClaim: buildMailClaimQueueView(),
       freeWater: buildGenericQueueView(freeWaterRow),
       ordinary: buildOrdinaryResidentQueueView(ordinaryRow),
       satin: buildSatinMaterialQueueView(satinRow),
@@ -2423,6 +2563,10 @@ function buildWaterwheelQueueView(row) {
     bucketReceiveEnabledText: bucketReceiveEnabled ? "开启" : "关闭",
     videoBucketSkipEnabled,
     videoBucketSkipDisabled: !profile || !bucketReceiveEnabled,
+    // 水车视频奖励：只依赖账号设置，不依赖父开关（父开关只控制「领桶」）。
+    videoRewardEnabled:
+      profile?.settings?.claimWaterwheelVideoReward !== false,
+    videoRewardDisabled: !profile || !canMutateProfileSettings(profile?.id || null),
     waterDrop: valueOrDash(
       resources.waterDropText || summary.waterDropText || waterwheel.waterDropText,
     ),
@@ -2461,6 +2605,88 @@ function buildWaterwheelQueueView(row) {
       summary.waterwheelNextBucketIsVideo ?? waterwheel.nextBucketIsVideo,
     ),
   };
+}
+
+// 「看视频奖励」卡片视图：7 个开关的 checked 全部来自账号设置，**默认 true**（可逐项关闭）。
+// disabled 统一按「是否允许改账号设置」判断（无账号/协议不兼容/设置损坏时禁用）。
+function buildVideoRewardQueueView() {
+  const profile = currentProfile();
+  const settings = profile?.settings || {};
+  const disabled = !profile || !canMutateProfileSettings(profile?.id || null);
+  const view = {
+    state: "idle",
+    hasData: true,
+    // 「已开启 N/6 项」也体现在 pending 计数里（pending 部件会显示「N 项待处理」）。
+    pending: 0,
+    status: disabled
+      ? "选择账号并完成设置同步后可开关"
+      : "默认全部开启；可逐项关闭，关闭后下一轮自动化循环生效",
+    rule: "默认开启、可逐项关闭。这些入口按「免视频月卡」方式直接领取，等于绕过广告：违反平台规则与用户协议，账号可能被风控或封禁，请自行评估后决定是否关闭。",
+    disabled,
+  };
+  for (const settingKey of [
+    "claimShopGiftbagYuanbaoVideo",
+    "claimShopGiftbagWaterVideo",
+    "claimPearlVideoReward",
+    "claimDoubleGoldVideo",
+    "claimWaterSupplementVideo",
+    "claimGuildVideoReward",
+  ]) {
+    view[`${settingKey}Enabled`] = settings[settingKey] !== false;
+  }
+  // 升级弹窗分享奖励与上面 6 项相反：默认 false，只有显式 true 才算开（fail-closed）。
+  view.claimLevelUpShareRewardEnabled = settings.claimLevelUpShareReward === true;
+  return view;
+}
+
+// 「等级奖励补领」卡片视图：2 个开关的 checked 全部来自账号设置，**默认 false（待实机验证）**。
+// disabled 统一按「是否允许改账号设置」判断（无账号/协议不兼容/设置损坏时禁用）。
+function buildLevelRewardQueueView() {
+  const profile = currentProfile();
+  const settings = profile?.settings || {};
+  const disabled = !profile || !canMutateProfileSettings(profile?.id || null);
+  const view = {
+    state: "idle",
+    hasData: true,
+    status: disabled
+      ? "选择账号并完成设置同步后可开关"
+      : "默认关闭（待实机验证）；开启后下一轮自动化循环生效",
+    rule: "补领的是已经获得、只是没领的一次性奖励：任务等级奖励按当前激活配置表发放（旧版元宝、新版金币），成长之路节点发元宝或随机土壤。注意：这两个接口尚未实机验证（返回体与幂等语义未知），验证通过前请保持关闭。",
+    disabled,
+  };
+  for (const settingKey of [
+    "claimLevelSysReward",
+    "claimRoadGrowReward",
+  ]) {
+    view[`${settingKey}Enabled`] = settings[settingKey] === true;
+  }
+  return view;
+}
+
+// 「邮件附件自动领取」卡片视图：两个开关的 checked 都来自账号设置。
+// - claimMailRewards：**默认关闭（待实机验证）**，只有显式 true 才显示为开（fail-closed）；
+// - mailClaimRespectExperienceGuard：**保护性开关，默认开启**，显式 false 才关闭。
+// 依据见 runtime/tmp/module-patch/impl-mail.md §5：邮件附件过期会被服务端删除、永久找不回，
+// 领取只发 gs.mail.pick（收附件），不涉及广告/分享/支付；但该接口尚未实机验证，故默认关。
+function buildMailClaimQueueView() {
+  const profile = currentProfile();
+  const settings = profile?.settings || {};
+  const disabled = !profile || !canMutateProfileSettings(profile?.id || null);
+  const view = {
+    state: "idle",
+    hasData: true,
+    status: disabled
+      ? "选择账号并完成设置同步后可开关"
+      : "默认关闭（尚未实机验证）；确认开启后下一轮自动化循环生效，附件到期即被删除、无法找回",
+    rule: "邮件附件是已经发给你的产出，到期后服务端会连邮件一起删除、无法找回。开启后每轮最多自动领取 8 封、临期优先；领前会估算附件经验，超过经验保护线的邮件延后到下一轮，临期邮件仍优先领取。只领取附件，不会点击邮件里的看视频/跳转按钮，也不会删除任何邮件。该功能尚未在真实账号验证，默认保持关闭。",
+    disabled,
+  };
+  // 收益开关：默认关闭，只有显式 true 才算开（与服务端 normalizeProfileSettings 一致）。
+  view.claimMailRewardsEnabled = settings.claimMailRewards === true;
+  // 保护性开关：默认开启，显式 false 才关闭（与服务端 normalizeProfileSettings 一致）。
+  view.mailClaimRespectExperienceGuardEnabled =
+    settings.mailClaimRespectExperienceGuard !== false;
+  return view;
 }
 
 function buildSatinMaterialQueueView(row) {
@@ -2676,6 +2902,15 @@ function buildFlowerRackQueueView(row) {
     }
   }
   selectedOption ||= offOption;
+  // 后端会把"这是自动挑的、因为什么"放在 targetArt.targetArtSource / autoSelectReason 上。
+  const targetArt = flowerRack?.targetArt || null;
+  const targetArtSource = targetArt && typeof targetArt.targetArtSource === "string"
+    ? targetArt.targetArtSource
+    : (selectedArtId == null ? "none" : "profile");
+  const autoSelectReason = targetArt?.autoSelectReason || "";
+  const autoLabelText = targetArtSource === "auto" && autoSelectReason
+    ? `自动：${autoSelectReason}`
+    : "";
   return {
     state: normalizeQueueState(row),
     hasData: Boolean(row),
@@ -2684,7 +2919,12 @@ function buildFlowerRackQueueView(row) {
     disabled: !profile,
     description: selectedOption.description,
     pending: valueOrDash(row?.pending ?? 0),
-    selectedLabel: selectedOption.label,
+    selectedLabel: autoLabelText || selectedOption.label,
+    targetArtSource,
+    autoSelectReason,
+    // 账号设置：未选择花艺时是否允许自动挑一个上架（默认开）。
+    // 默认关闭（未实机验证）：只有显式 true 才算开启，缺键按关闭处理。
+    autoSelectEnabled: profile?.settings?.flowerRackAutoSelectTargetArt === true,
     status: row?.status || "-",
     rule: row?.rule || selectedOption.description,
   };

@@ -88,6 +88,12 @@ export function createQueueDashboardRenderer(getNode, options = {}) {
 function createCommonCards(document, options) {
   return {
     waterwheel: createWaterwheelCard(document, "queue-layout-common-1"),
+    // 「看视频奖励」紧跟水车卡片（水车视频奖励开关在水车卡片里，其余 6 项在此卡片）。
+    videoReward: createVideoRewardCard(document, "queue-layout-common-video-reward"),
+    // 「等级奖励补领」紧跟看视频奖励卡片（两项开关默认开启，和看视频奖励相反）。
+    levelReward: createLevelRewardCard(document, "queue-layout-common-level-reward"),
+    // 「邮件附件自动领取」紧跟等级奖励补领卡片（同样默认开启，且是白拿已发放的产出）。
+    mailClaim: createMailClaimCard(document, "queue-layout-common-mail-claim"),
     freeWater: createGenericCard(document, "free-water", "挑水工水滴", "queue-layout-common-2"),
     ordinary: createOrdinaryCard(document, "queue-layout-common-3"),
     satin: createSatinMaterialCard(document, "queue-layout-common-4"),
@@ -114,6 +120,9 @@ function createSecondaryCards(document, options) {
 
 function patchCommon(records, view, document, options) {
   patchWaterwheelCard(records.waterwheel, view.waterwheel);
+  patchVideoRewardCard(records.videoReward, view.videoReward);
+  patchLevelRewardCard(records.levelReward, view.levelReward);
+  patchMailClaimCard(records.mailClaim, view.mailClaim);
   patchGenericCard(records.freeWater, view.freeWater);
   patchOrdinaryCard(records.ordinary, view.ordinary, document, options);
   patchGenericCard(records.satin, view.satin);
@@ -164,6 +173,235 @@ function createSatinMaterialCard(document, layoutClass) {
   ]);
   record.metrics.root.classList.add("satin-material-metrics");
   return record;
+}
+
+// 「看视频奖励」6 个开关（水车视频奖励单独放在水车卡片里）。
+// 每个开关都配一行中文小字说明「每日次数 + 奖励」，用户不需要知道内部 env 名。
+// 2026-12-08 用户决定：7 项默认全部开启，控制台逐项关闭。卡片上的 rule 会写明风险
+// （绕过广告直发，账号可能被风控），关闭后下一轮自动化循环生效。
+const VIDEO_REWARD_SWITCHES = [
+  {
+    id: "videoRewardShopGiftbagYuanbaoToggle",
+    settingKey: "claimShopGiftbagYuanbaoVideo",
+    title: "商城礼包看视频领元宝",
+    description: "每日 4 次，元宝 ×5/6/7/8 递增；走礼包卡领取，不是丢弃礼包",
+  },
+  {
+    id: "videoRewardShopGiftbagWaterToggle",
+    settingKey: "claimShopGiftbagWaterVideo",
+    title: "商城礼包看视频领水滴",
+    description: "每日 10 次上限；当前版本商城无水滴礼包，通常没有可领目标",
+  },
+  {
+    id: "videoRewardPearlToggle",
+    settingKey: "claimPearlVideoReward",
+    title: "观看视频领珍珠",
+    description: "每日 2 次，珍珠 ×500；需要主线任务前置已解锁",
+  },
+  {
+    id: "videoRewardDoubleGoldToggle",
+    settingKey: "claimDoubleGoldVideo",
+    title: "看视频双倍金币",
+    description: "每日上限 999，只加 4 小时双倍金币 buff，不掉道具",
+  },
+  {
+    id: "videoRewardWaterSupplementToggle",
+    settingKey: "claimWaterSupplementVideo",
+    title: "中午/晚上水滴补领",
+    description: "每日 3 次，水滴 ×30；中午档与晚上档各领一次",
+  },
+  {
+    id: "videoRewardGuildToggle",
+    settingKey: "claimGuildVideoReward",
+    title: "公会视频建设",
+    description: "每日 1 次，元宝 ×10 + 公会币/公会财富 ×20",
+  },
+  {
+    // 升级弹窗里那个「分享/看视频」按钮：元宝5 + 水滴5 + 金币1000。
+    // 只在「等级真的上涨」时触发一次（每级 1 次、每天最多 3 次），绝不遍历历史等级；
+    // 协议层错过就补不回来（9905 实机：历史等级 id 静默不发奖）。默认关闭。
+    id: "videoRewardLevelUpShareToggle",
+    settingKey: "claimLevelUpShareReward",
+    title: "升级弹窗分享/看视频奖励",
+    description: "每升 1 级 1 次、每天最多 3 次，元宝×5 + 水滴×5 + 金币×1000；绕过广告直发，有风控风险",
+  },
+];
+
+function createVideoRewardCard(document, layoutClass) {
+  // 这张卡没有「待处理」概念（开关全是账号设置），所以不创建 pending 部件。
+  const record = createCardShell(
+    document,
+    "video-reward",
+    "看视频奖励",
+    layoutClass,
+    { status: true, rule: true },
+  );
+  // 水车视频奖励的开关放在水车卡片里，这里只放其余 6 个。
+  const switches = VIDEO_REWARD_SWITCHES.map((definition) => {
+    const label = createElement(document, "label", ["queue-switch", "video-reward-switch"]);
+    setAttributeIfChanged(label, "for", definition.id);
+    const toggle = createControl(document, "input", definition.id, { type: "checkbox" });
+    const text = createElement(document, "span");
+    const description = createTextLeaf(
+      document,
+      "small",
+      definition.description,
+      `${definition.id}-description`,
+    );
+    text.append(createTextLeaf(document, "strong", definition.title), description);
+    label.append(toggle, text);
+    return { ...definition, label, toggle, description };
+  });
+  record.root.append(
+    ...switches.map((item) => item.label),
+    record.status,
+    record.rule,
+  );
+  return { ...record, switches };
+}
+
+function patchVideoRewardCard(record, view) {
+  // 这张卡没有 pending 语义（开关都是账号设置），所以不复用 patchGenericCard。
+  patchQueueState(record.root, view.state);
+  setTextIfChanged(record.status, view.status || "-");
+  setTextIfChanged(record.rule, view.rule || "");
+  setBooleanPropertyIfChanged(record.rule, "hidden", !view.rule);
+  for (const item of record.switches) {
+    const name = `${item.settingKey}Enabled`;
+    setBooleanPropertyIfChanged(item.toggle, "checked", view[name] === true);
+    setBooleanPropertyIfChanged(item.toggle, "disabled", view.disabled === true);
+  }
+}
+
+// 「等级奖励补领」2 个开关：补领已到达但没领的一次性等级奖励（不绕过广告、不产生新收益）。
+// **默认关闭、标注「待实机验证」**：两个接口（gs.taskSys.<混淆方法> / gs.roadGrow.recv）
+// 只有客户端与配置证据，返回体/幂等语义未在实机确认，按「没验证完不进生产」的约束默认关。
+// 奖励道具按激活配置表发放，文案不写死元宝或金币（旧版 fe15e 是元宝，新版 522.0.14 改金币）。
+const LEVEL_REWARD_SWITCHES = [
+  {
+    id: "levelRewardSysToggle",
+    settingKey: "claimLevelSysReward",
+    title: "任务等级奖励（⚠ 待实机验证）",
+    description: "c_task_sys_lvl：补领已到达未领的 1/4/5/10 级档位，按当前表发元宝或金币",
+  },
+  {
+    id: "levelRewardRoadGrowToggle",
+    settingKey: "claimRoadGrowReward",
+    title: "成长之路等级节点（⚠ 待实机验证）",
+    description: "c_task_roadGrow：补领已到达未领的 6/9/12/14/16/18/20 级节点，元宝或随机土壤",
+  },
+];
+
+function createLevelRewardCard(document, layoutClass) {
+  // 这张卡没有「待处理」语义（全是账号设置），所以不创建 pending 部件。
+  const record = createCardShell(
+    document,
+    "level-reward",
+    "等级奖励补领（待实机验证）",
+    layoutClass,
+    { status: true, rule: true },
+  );
+  const switches = LEVEL_REWARD_SWITCHES.map((definition) => {
+    const label = createElement(document, "label", ["queue-switch", "level-reward-switch"]);
+    setAttributeIfChanged(label, "for", definition.id);
+    const toggle = createControl(document, "input", definition.id, { type: "checkbox" });
+    const text = createElement(document, "span");
+    const description = createTextLeaf(
+      document,
+      "small",
+      definition.description,
+      `${definition.id}-description`,
+    );
+    text.append(createTextLeaf(document, "strong", definition.title), description);
+    label.append(toggle, text);
+    return { ...definition, label, toggle, description };
+  });
+  record.root.append(
+    ...switches.map((item) => item.label),
+    record.status,
+    record.rule,
+  );
+  return { ...record, switches };
+}
+
+function patchLevelRewardCard(record, view) {
+  // 与「看视频奖励」卡片一致：没有 pending 语义，所以不复用 patchGenericCard。
+  patchQueueState(record.root, view.state);
+  setTextIfChanged(record.status, view.status || "-");
+  setTextIfChanged(record.rule, view.rule || "");
+  setBooleanPropertyIfChanged(record.rule, "hidden", !view.rule);
+  for (const item of record.switches) {
+    const name = `${item.settingKey}Enabled`;
+    setBooleanPropertyIfChanged(item.toggle, "checked", view[name] === true);
+    setBooleanPropertyIfChanged(item.toggle, "disabled", view.disabled === true);
+  }
+}
+
+// 「邮件附件自动领取」2 个开关。
+// 收益依据（runtime/tmp/module-patch/impl-mail.md §5）：邮件附件是已经发给玩家的产出，
+// 过期（IMail.eTime 或 c_mail.hours，主流 168h=7 天）会被服务端连邮件一起删除、永久找不回；
+// 领取只发 gs.mail.pick（收附件），不涉及广告/分享/支付。
+// 但该接口尚未实机验证，按用户指令「没测试完的功能不要进入生产环境」：
+//   · claimMailRewards 默认关闭（只有显式 true 才开）；
+//   · mailClaimRespectExperienceGuard 是保护性开关，默认开启（显式 false 才关）。
+const MAIL_CLAIM_SWITCHES = [
+  {
+    id: "mailClaimRewardsToggle",
+    settingKey: "claimMailRewards",
+    title: "邮件附件自动领取",
+    description: "默认关闭（尚未实机验证）；开启后系统/补偿/活动结算邮件的附件自动领取，每轮最多 8 封、临期优先",
+  },
+  {
+    id: "mailClaimRespectExperienceGuardToggle",
+    settingKey: "mailClaimRespectExperienceGuard",
+    title: "领取前检查经验保护",
+    description: "默认开启；领前会估算附件经验，超过经验保护线的邮件延后到下一轮，临期邮件仍优先领",
+  },
+];
+
+function createMailClaimCard(document, layoutClass) {
+  // 这张卡没有「待处理」语义（全是账号设置），所以不创建 pending 部件。
+  const record = createCardShell(
+    document,
+    "mail-claim",
+    "邮件附件自动领取",
+    layoutClass,
+    { status: true, rule: true },
+  );
+  const switches = MAIL_CLAIM_SWITCHES.map((definition) => {
+    const label = createElement(document, "label", ["queue-switch", "mail-claim-switch"]);
+    setAttributeIfChanged(label, "for", definition.id);
+    const toggle = createControl(document, "input", definition.id, { type: "checkbox" });
+    const text = createElement(document, "span");
+    const description = createTextLeaf(
+      document,
+      "small",
+      definition.description,
+      `${definition.id}-description`,
+    );
+    text.append(createTextLeaf(document, "strong", definition.title), description);
+    label.append(toggle, text);
+    return { ...definition, label, toggle, description };
+  });
+  record.root.append(
+    ...switches.map((item) => item.label),
+    record.status,
+    record.rule,
+  );
+  return { ...record, switches };
+}
+
+function patchMailClaimCard(record, view) {
+  // 与「等级奖励补领 / 看视频奖励」卡片一致：没有 pending 语义，不复用 patchGenericCard。
+  patchQueueState(record.root, view.state);
+  setTextIfChanged(record.status, view.status || "-");
+  setTextIfChanged(record.rule, view.rule || "");
+  setBooleanPropertyIfChanged(record.rule, "hidden", !view.rule);
+  for (const item of record.switches) {
+    const name = `${item.settingKey}Enabled`;
+    setBooleanPropertyIfChanged(item.toggle, "checked", view[name] === true);
+    setBooleanPropertyIfChanged(item.toggle, "disabled", view.disabled === true);
+  }
 }
 
 function createWaterwheelCard(document, layoutClass) {
@@ -219,6 +457,33 @@ function createWaterwheelCard(document, layoutClass) {
   );
   videoBucketSkipLabel.append(videoBucketSkipToggle, videoBucketSkipText);
 
+  // 水车视频奖励（水滴×30，每日 6 次）：与「跳过视频桶」是两件事——
+  // 「跳过视频桶」决定视频桶要不要保留，「领取水车视频奖励」决定要不要把该桶的视频奖励领掉。
+  const videoRewardLabel = createElement(
+    document,
+    "label",
+    ["queue-switch", "waterwheel-video-reward-switch"],
+  );
+  setAttributeIfChanged(videoRewardLabel, "for", "waterwheelVideoRewardToggle");
+  const videoRewardToggle = createControl(
+    document,
+    "input",
+    "waterwheelVideoRewardToggle",
+    { type: "checkbox" },
+  );
+  const videoRewardText = createElement(document, "span");
+  const videoRewardDescription = createTextLeaf(
+    document,
+    "small",
+    "每日 6 次，水滴 ×30；默认开启，可在此关闭",
+    "waterwheel-video-reward-description",
+  );
+  videoRewardText.append(
+    createTextLeaf(document, "strong", "领取水车视频奖励"),
+    videoRewardDescription,
+  );
+  videoRewardLabel.append(videoRewardToggle, videoRewardText);
+
   const metrics = createMetrics(document, [
     metric("水滴", "waterwheel-water-drop"),
     metric("下一滴", "waterwheel-next-drop"),
@@ -231,6 +496,7 @@ function createWaterwheelCard(document, layoutClass) {
   record.root.append(
     bucketReceiveLabel,
     videoBucketSkipLabel,
+    videoRewardLabel,
     metrics.root,
     record.status,
     record.rule,
@@ -243,6 +509,9 @@ function createWaterwheelCard(document, layoutClass) {
     videoBucketSkipLabel,
     videoBucketSkipToggle,
     videoBucketSkipDescription,
+    videoRewardLabel,
+    videoRewardToggle,
+    videoRewardDescription,
     metrics,
   };
 }
@@ -254,6 +523,8 @@ function patchWaterwheelCard(record, view) {
   setTextIfChanged(record.bucketReceiveEnabledText, view.bucketReceiveEnabledText);
   setBooleanPropertyIfChanged(record.videoBucketSkipToggle, "checked", view.videoBucketSkipEnabled);
   setBooleanPropertyIfChanged(record.videoBucketSkipToggle, "disabled", view.videoBucketSkipDisabled);
+  setBooleanPropertyIfChanged(record.videoRewardToggle, "checked", view.videoRewardEnabled);
+  setBooleanPropertyIfChanged(record.videoRewardToggle, "disabled", view.videoRewardDisabled);
   patchMetric(record.metrics, "waterwheel-water-drop", view.waterDrop);
   patchMetric(record.metrics, "waterwheel-next-drop", view.nextDrop);
   patchMetric(record.metrics, "waterwheel-bucket-current", view.bucketCurrent);
@@ -442,6 +713,14 @@ function createExperienceGuardCard(document, layoutClass, options = {}) {
   const status = createLabeledValue(document, "经验保护状态：", "experience-status");
   const threshold = createLabeledValue(document, "经验保护线：", "experience-threshold");
   const remaining = createLabeledValue(document, "距离经验保护线：", "experience-remaining");
+  // 阶段三提醒：升级弹窗里的分享/看视频奖励错过就没了（协议层补不回来）。
+  const levelUpShareTip = createTextLeaf(
+    document,
+    "small",
+    "升级弹窗提醒：刚升级时游戏里的升级弹窗有「分享/看视频领 元宝5 + 水滴5 + 金币1000」，关掉就没了（后台补不回来），想拿请手动点一下。",
+    "experience-levelup-share-tip",
+  );
+  levelUpShareTip.classList.add("queue-note");
   const rearm = createElement(document, "div", ["experience-guard-rearm"]);
   const rearmButton = createControl(document, "button", "experienceGuardRearmButton", {
     type: "button",
@@ -454,7 +733,7 @@ function createExperienceGuardCard(document, layoutClass, options = {}) {
   );
   rearmButton.addEventListener("click", () => options.onExperienceGuardRearm?.());
   rearm.append(rearmButton, rearmStatus);
-  panel.append(control, status.root, threshold.root, remaining.root, rearm);
+  panel.append(control, status.root, threshold.root, remaining.root, levelUpShareTip, rearm);
   record.root.append(panel, record.rule);
   return {
     ...record,
@@ -466,6 +745,7 @@ function createExperienceGuardCard(document, layoutClass, options = {}) {
     rearm,
     rearmButton,
     rearmStatus,
+    levelUpShareTip,
   };
 }
 
@@ -557,12 +837,31 @@ function createFlowerRackCard(document, layoutClass) {
   const select = createControl(document, "select", "flowerRackTargetSelect");
   const description = createTextLeaf(document, "b", "", "flower-rack-description");
   control.append(createTextLeaf(document, "span", "上架花艺"), select, description);
+  // 「未设置时自动挑一个」开关：默认开启，和上面的下拉同一张卡片。
+  const autoControl = createElement(document, "label", ["queue-switch", "flower-rack-auto-select-switch"]);
+  setAttributeIfChanged(autoControl, "for", "flowerRackAutoSelectToggle");
+  const autoToggle = createControl(document, "input", "flowerRackAutoSelectToggle", { type: "checkbox" });
+  const autoDescription = createTextLeaf(
+    document,
+    "b",
+    "",
+    "flower-rack-auto-select-description",
+  );
+  autoControl.append(
+    autoToggle,
+    createTextLeaf(
+      document,
+      "span",
+      "未选择时自动挑一个净收益最高的花艺上架（默认开启；显式选择的花艺优先级更高）",
+    ),
+    autoDescription,
+  );
   const metrics = createMetrics(document, [
     metric("待处理", "flower-rack-metric-pending"),
     metric("当前选择", "flower-rack-selected-label"),
   ]);
-  record.root.append(control, record.pending, metrics.root, record.status, record.rule);
-  return { ...record, select, description, metrics };
+  record.root.append(control, autoControl, record.pending, metrics.root, record.status, record.rule);
+  return { ...record, select, description, autoControl, autoToggle, autoDescription, metrics };
 }
 
 function patchFlowerRackCard(record, view, document, options) {
@@ -572,6 +871,16 @@ function patchFlowerRackCard(record, view, document, options) {
   }
   patchDraftValue(document, record.select, view.selectedArtId, options);
   setBooleanPropertyIfChanged(record.select, "disabled", view.disabled);
+  setBooleanPropertyIfChanged(record.autoToggle, "disabled", view.disabled);
+  setBooleanPropertyIfChanged(record.autoToggle, "checked", view.autoSelectEnabled === true);
+  setTextIfChanged(
+    record.autoDescription,
+    view.targetArtSource === "auto"
+      ? `自动选择中：${view.autoSelectReason || "按净收益自动挑选"}`
+      : (view.autoSelectEnabled === true
+        ? "未自动选择（已手动指定，或当前花材做不出一组）"
+        : "已关闭自动选择（默认关闭，未实机验证）"),
+  );
   setTextIfChanged(record.description, view.description);
   patchPending(record, view.hasData, view.pending);
   patchMetric(record.metrics, "flower-rack-metric-pending", view.pending);
