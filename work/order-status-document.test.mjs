@@ -6,18 +6,68 @@ import {
   writeOrderStatusDocument,
 } from "./order-status-document.mjs";
 
-function makeOrderStatus() {
+function makeOrderStatus(overrides = {}) {
   return {
     satin: { exists: true, canFinish: true, isVideo: false, finishCnt: 1 },
     decorate: { exists: false, canFinish: false, isVideo: false },
     customer: {
+      // 默认放行全部 1/2/3（mask 7），与 DEFAULT_PROFILE_SETTINGS 一致。
+      flowerCurrencySelection: {
+        status: "ready",
+        reason: "customer-order-flower-currency-release-list",
+        releaseMask: 7,
+        releaseRewards: [1, 2, 3],
+        unknownRewardOrderCount: 0,
+        unknownRewardNpcIds: [],
+        eligibleNpcIds: [7],
+      },
       orders: [
         { npcId: 7, action: "submit", canSubmit: true, canFinish: true },
       ],
+      ...overrides.customer,
     },
     palace: { exists: false, canFinish: false },
+    ...overrides.orderStatus,
   };
 }
+
+test("order status payload exposes skipped unknown-reward customer orders", () => {
+  // B1 的可观测性：收益未知的顾客单不再拖垮整批，但必须让用户看见「哪几个 NPC 被跳过」。
+  const payload = buildOrderStatusDocumentPayload(makeOrderStatus({
+    customer: {
+      flowerCurrencySelection: {
+        status: "ready",
+        reason: "customer-order-flower-currency-release-list",
+        releaseMask: 7,
+        releaseRewards: [1, 2, 3],
+        unknownRewardOrderCount: 2,
+        unknownRewardNpcIds: [9, 12],
+        eligibleNpcIds: [8],
+      },
+      orders: [
+        { npcId: 8, flowerCurrencyReward: 3, flowerCurrencyDecision: "selected-reward", canFinish: true },
+        {
+          npcId: 9,
+          flowerCurrencyReward: null,
+          flowerCurrencyRewardKnown: false,
+          flowerCurrencyRewardReason: "flower-currency-pair-missing",
+          flowerCurrencyDecision: "fail-closed-unknown-reward",
+          actionText: "跳过：花坊币收益未知，保持待处理",
+        },
+      ],
+    },
+  }), { runHistory: {}, now: new Date("2026-08-12T01:02:03.000Z") });
+
+  assert.equal(payload.customerOrderRewardRelease.unknownRewardOrderCount, 2);
+  assert.deepEqual(payload.customerOrderRewardRelease.unknownRewardNpcIds, [9, 12]);
+  assert.equal(payload.customerOrderRewardRelease.status, "ready");
+  assert.deepEqual(payload.customerOrderRewardRelease.unknownRewardOrders, [{
+    npcId: 9,
+    flowerCurrencyRewardReason: "flower-currency-pair-missing",
+    flowerCurrencyRewardKnown: false,
+    actionText: "跳过：花坊币收益未知，保持待处理",
+  }]);
+});
 
 test("buildOrderStatusDocumentPayload preserves mappings, rules and injected history", () => {
   const runHistory = { startedAt: "2026-08-12T00:00:00.000Z", customerOrders: [] };
@@ -25,6 +75,10 @@ test("buildOrderStatusDocumentPayload preserves mappings, rules and injected his
     runHistory,
     now: new Date("2026-08-12T01:02:03.000Z"),
   });
+  // 显式投影：花坊币放行状态必须能被用户在 order-status.json 里直接看到，
+  // 不能只靠 ...orderStatus 的隐式透传（改上游字段名就静默消失）。
+  assert.equal(payload.customerOrderRewardRelease.releaseMask, 7);
+  assert.deepEqual(payload.customerOrderRewardRelease.releaseRewards, [1, 2, 3]);
 
   assert.equal(payload.updatedAt, "2026-08-12 09:02:03");
   assert.equal(payload.runHistory, runHistory);

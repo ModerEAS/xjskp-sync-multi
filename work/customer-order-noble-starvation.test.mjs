@@ -319,6 +319,9 @@ test("a blocked customer finish continues to a later no-exp reject in the same c
         ]),
       },
       getExperienceGuardThresholdPercent: () => 1,
+      // 显式 mask=4：订单 9 的收益是 2，只有旧默认值 4 才会落到「拒绝」路径；
+      // 默认值已改为 7（放行 1/2/3），所以要显式指定才能继续验证拒绝顺序。
+      customerOrderFlowerCurrencyRewardReleaseMask: 4,
     },
   });
   t.after(() => fsp.rm(outDir, { recursive: true, force: true }));

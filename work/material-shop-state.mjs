@@ -228,6 +228,70 @@ function parseTimeMs(value) {
   return Number.isFinite(ms) ? ms : 0;
 }
 
+// 行级 canBuy 本来就足以判"这一行该不该买"，历史实现却用整批 canBuyAll 聚合：
+// 一行买不起就让整篮 0 购买，把能买的金币行收益全丢掉。
+// 这里改成"按行按余额下单"：能买的照买，买不起的只跳过自己那一行。
+export function planMaterialShopPurchases(rows, goldCount) {
+  const budget = Math.max(0, Math.floor(toNumber(goldCount, 0)));
+  const plannedRows = [];
+  const skippedForGoldRows = [];
+  let remainingGold = budget;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row?.canBuy) continue;
+    const price = Math.max(0, toNumber(row.priceNum, 0));
+    if (price > remainingGold) {
+      skippedForGoldRows.push(row);
+      continue;
+    }
+    remainingGold -= price;
+    plannedRows.push(row);
+  }
+  const plannedGoldCost = plannedRows.reduce(
+    (sum, row) => sum + Math.max(0, toNumber(row.priceNum, 0)),
+    0,
+  );
+  return {
+    budget,
+    plannedRows,
+    skippedForGoldRows,
+    actions: plannedRows.map((row) => row.action).filter(Boolean),
+    plannedGoldCost,
+    remainingGold,
+  };
+}
+
+// 本篮是否只含金币行（纯函数）。非金币行本来就不会被自动购买，
+// 所以它只影响展示，不应该连累免费刷新：刷新闸门见 getMaterialShopRefreshGate。
+export function isMaterialShopBasketGoldOnly(rows) {
+  return !(Array.isArray(rows) ? rows : []).some(
+    (row) => toNumber(row?.remainingCount, 0) > 0
+      && toNumber(row?.priceItemId, null) !== ITEM_IDS.GOLD,
+  );
+}
+
+// ⚠️ EXPERIMENTAL（2026-12-08，B8 结论待实机确认）：**不要把本函数接到 dryrun 的刷新判定上。**
+//
+// 假设与风险：客户端 gs.shopCultivate.refresh 不带参数、回调只重拉列表（无"保留/追加"逻辑），
+// 而 bRecord（已购计数）不随刷新重置、bLimit 是每轮限购 —— 若服务端刷新后不按行重置 bRecord，
+// 那么刷新 = **丢弃整篮未买商品**（不可逆）。旧实现「非金币行没买完就不刷新」是保守保护。
+// 在确认刷新语义（是否会丢弃未买商品）之前，dryrun 保持旧判定；本函数仅供实验/分析使用。
+//
+// 现状补充：当前线上 c_shop_cultivate 63 行全部是金币（priceItemId=11），bLimit 1~2，
+// 非金币行几乎不出现 ⇒ 即使按本函数放宽，现实收益也接近 0，不值得承担不可逆风险。
+//
+// 语义：只看"金币行是否买完"，本篮里的非金币行不参与判定（它们不会被买）。
+// 注意：调用方仍需自行 AND "本批购买没有失败"（dryrun 里的 failedCount 检查）。
+export function getMaterialShopRefreshGate(status = {}) {
+  const goldRowsRemaining = Math.max(0, toNumber(status?.buyableCount, 0));
+  const nonGoldRowsRemaining = Math.max(0, toNumber(status?.blockedCurrencyCount, 0));
+  return {
+    safeForRefresh: goldRowsRemaining === 0,
+    reason: goldRowsRemaining === 0 ? "gold-rows-cleared" : "gold-material-remaining",
+    goldRowsRemaining,
+    nonGoldRowsRemaining,
+  };
+}
+
 function loadStaticRows(filePath) {
   if (!fs.existsSync(filePath)) return [];
   const config = JSON.parse(fs.readFileSync(filePath, "utf8"));
@@ -394,19 +458,37 @@ export function summarizeMaterialShopStatus(sync, options = {}) {
   const buyableRows = rows.filter((row) => row.canBuy);
   const blockedCurrencyRows = rows.filter((row) => row.remainingCount > 0 && row.priceItemId !== ITEM_IDS.GOLD);
   const totalGoldCost = buyableRows.reduce((sum, row) => sum + row.lineCost, 0);
-  const canBuyAll = buyableRows.length > 0
-    && blockedCurrencyRows.length === 0
-    && goldCount >= totalGoldCost;
-  let reasonText = "没有可购买材料";
-  if (blockedCurrencyRows.length) {
-    reasonText = "存在非金币材料，自动购买跳过";
-  } else if (buyableRows.length) {
+  // 逐行按余额下单：不再因为"整篮买不起"把可买的行一起丢掉。
+  const plan = planMaterialShopPurchases(rows, goldCount);
+  const plannedRowSet = new Set(plan.plannedRows);
+  for (const row of rows) {
+    row.planned = plannedRowSet.has(row);
+    row.buyCount = row.planned ? 1 : 0;
+    if (row.canBuy && !row.planned) {
+      row.statusText = "金币不足";
+      row.reasonText = `金币不足：当前${goldCount}金币，需${row.priceNum}金币`;
+    }
+  }
+  const skippedGoldInsufficientCount = plan.skippedForGoldRows.length;
+  // canBuyAll 语义：本轮能买下全部"可买金币行"（非金币行本来就不买，不参与判定）。
+  const canBuyAll = buyableRows.length > 0 && skippedGoldInsufficientCount === 0;
+  let reasonText;
+  if (plan.plannedRows.length) {
     reasonText = canBuyAll
-      ? `金币足够，计划购买${buyableRows.length}项，总价${totalGoldCost}金币`
-      : `金币不足：需要${totalGoldCost}，当前${goldCount}`;
+      ? `金币足够，计划购买${plan.plannedRows.length}项，总价${plan.plannedGoldCost}金币`
+      : `金币不足：先按余额购买${plan.plannedRows.length}项（${plan.plannedGoldCost}金币），另有${skippedGoldInsufficientCount}项金币不足跳过`;
+    if (blockedCurrencyRows.length) {
+      reasonText += `；另有${blockedCurrencyRows.length}项非金币材料不自动购买`;
+    }
+  } else if (buyableRows.length) {
+    reasonText = `金币不足：需要${totalGoldCost}，当前${goldCount}`;
+  } else if (blockedCurrencyRows.length) {
+    reasonText = "存在非金币材料，自动购买跳过";
+  } else {
+    reasonText = "没有可购买材料";
   }
 
-  const actions = canBuyAll ? buyableRows.map((row) => row.action) : [];
+  const actions = plan.actions;
   return {
     exists: Boolean(sync?.shopCultivate),
     sourcePath: "shopCultivate.infoMap + shopCultivate.bRecord + c_shop_cultivate",
@@ -414,10 +496,19 @@ export function summarizeMaterialShopStatus(sync, options = {}) {
     rowCount: rows.length,
     buyableCount: buyableRows.length,
     blockedCurrencyCount: blockedCurrencyRows.length,
+    goldOnlyBasket: isMaterialShopBasketGoldOnly(rows),
     boughtOutCount: rows.filter((row) => row.remainingCount <= 0).length,
     goldCount,
     totalGoldCost,
+    plannedBuyCount: plan.plannedRows.length,
+    plannedGoldCost: plan.plannedGoldCost,
+    skippedGoldInsufficientCount,
+    goldRemainingAfterPurchase: plan.remainingGold,
     canBuyAll,
+    refreshGate: getMaterialShopRefreshGate({
+      buyableCount: buyableRows.length,
+      blockedCurrencyCount: blockedCurrencyRows.length,
+    }),
     reasonText,
     refresh: getRefreshStatus(shopState, config, nowMs),
     rows,

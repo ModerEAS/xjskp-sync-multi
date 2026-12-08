@@ -5,6 +5,9 @@ import {
   MATERIAL_SHOP_IFACES,
   calculateMaterialShopRefreshCost,
   getMaterialShopMidnightRefreshPlan,
+  getMaterialShopRefreshGate,
+  isMaterialShopBasketGoldOnly,
+  planMaterialShopPurchases,
   summarizeMaterialShopStatus,
   verifyMaterialShopRefreshOutcome,
 } from "./material-shop-state.mjs";
@@ -233,7 +236,7 @@ test("summarizeMaterialShopStatus lists visible material rows and buys all when 
   assert.equal(status.refresh.nextRefreshCostYuanbao, 0);
 });
 
-test("summarizeMaterialShopStatus skips purchases when gold cannot cover every visible material", () => {
+test("summarizeMaterialShopStatus buys the affordable rows instead of skipping the whole basket when gold is short", () => {
   const sync = {
     $usrTot: {
       data: {
@@ -257,7 +260,15 @@ test("summarizeMaterialShopStatus skips purchases when gold cannot cover every v
 
   assert.equal(status.totalGoldCost, 7400);
   assert.equal(status.canBuyAll, false);
-  assert.equal(status.actions.length, 0);
+  assert.deepEqual(status.actions.map((action) => action.args), [{ shopId: 10001 }]);
+  assert.equal(status.plannedBuyCount, 1);
+  assert.equal(status.plannedGoldCost, 3200);
+  assert.equal(status.skippedGoldInsufficientCount, 1);
+  assert.equal(status.goldRemainingAfterPurchase, 7399 - 3200);
+  assert.equal(status.rows[0].statusText, "可购买");
+  assert.equal(status.rows[0].planned, true);
+  assert.equal(status.rows[1].statusText, "金币不足");
+  assert.equal(status.rows[1].planned, false);
   assert.match(status.reasonText, /金币不足/);
 });
 
@@ -288,11 +299,104 @@ test("summarizeMaterialShopStatus does not auto-buy non-gold rows or sold-out ro
 
   assert.equal(status.blockedCurrencyCount, 1);
   assert.equal(status.boughtOutCount, 1);
-  assert.equal(status.canBuyAll, false);
-  assert.equal(status.actions.length, 0);
+  assert.equal(status.goldOnlyBasket, false);
+  assert.equal(status.canBuyAll, true);
+  assert.deepEqual(status.actions.map((action) => action.args), [{ shopId: 10001 }]);
   assert.deepEqual(status.rows.map((row) => [row.shopId, row.statusText]), [
     [10001, "可购买"],
     [10002, "已售罄"],
     [10003, "非金币"],
   ]);
+});
+
+test("planMaterialShopPurchases buys affordable rows one at a time", () => {
+  const rows = [
+    { shopId: 10001, canBuy: true, priceNum: 3200, action: { args: { shopId: 10001 } } },
+    { shopId: 10002, canBuy: true, priceNum: 4200, action: { args: { shopId: 10002 } } },
+    { shopId: 10003, canBuy: false, priceNum: 5, action: null },
+  ];
+
+  const plan = planMaterialShopPurchases(rows, 5000);
+
+  assert.deepEqual(plan.actions, [{ args: { shopId: 10001 } }]);
+  assert.deepEqual(plan.plannedRows.map((row) => row.shopId), [10001]);
+  assert.deepEqual(plan.skippedForGoldRows.map((row) => row.shopId), [10002]);
+  assert.equal(plan.plannedGoldCost, 3200);
+  assert.equal(plan.remainingGold, 1800);
+});
+
+test("planMaterialShopPurchases keeps buying later rows after skipping an unaffordable one", () => {
+  const rows = [
+    { shopId: 1, canBuy: true, priceNum: 5000, action: { args: { shopId: 1 } } },
+    { shopId: 2, canBuy: true, priceNum: 3200, action: { args: { shopId: 2 } } },
+  ];
+
+  const plan = planMaterialShopPurchases(rows, 4500);
+
+  assert.deepEqual(plan.plannedRows.map((row) => row.shopId), [2]);
+  assert.deepEqual(plan.skippedForGoldRows.map((row) => row.shopId), [1]);
+  assert.equal(plan.plannedGoldCost, 3200);
+  assert.equal(plan.remainingGold, 1300);
+});
+
+test("isMaterialShopBasketGoldOnly only counts in-stock non-gold rows", () => {
+  assert.equal(isMaterialShopBasketGoldOnly([]), true);
+  assert.equal(isMaterialShopBasketGoldOnly([
+    { remainingCount: 1, priceItemId: 11 },
+    { remainingCount: 0, priceItemId: 1 },
+  ]), true);
+  assert.equal(isMaterialShopBasketGoldOnly([
+    { remainingCount: 1, priceItemId: 11 },
+    { remainingCount: 2, priceItemId: 1 },
+  ]), false);
+});
+
+test("getMaterialShopRefreshGate ignores non-gold rows and only looks at gold rows", () => {
+  assert.deepEqual(getMaterialShopRefreshGate({ buyableCount: 0, blockedCurrencyCount: 2 }), {
+    safeForRefresh: true,
+    reason: "gold-rows-cleared",
+    goldRowsRemaining: 0,
+    nonGoldRowsRemaining: 2,
+  });
+  assert.deepEqual(getMaterialShopRefreshGate({ buyableCount: 1, blockedCurrencyCount: 0 }), {
+    safeForRefresh: false,
+    reason: "gold-material-remaining",
+    goldRowsRemaining: 1,
+    nonGoldRowsRemaining: 0,
+  });
+});
+
+test("summarizeMaterialShopStatus reports a refresh gate that only waits for gold rows", () => {
+  const sync = {
+    $usrTot: {
+      data: {
+        gld: 999999,
+        bag: {},
+      },
+    },
+    shopCultivate: {
+      infoMap: {
+        10002: [11, 4200],
+        10003: [1, 5],
+      },
+      bRecord: {
+        10002: 1,
+      },
+    },
+  };
+
+  const status = summarizeMaterialShopStatus(sync, {
+    materialShopConfig: makeConfig(),
+    itemNameMap,
+  });
+
+  assert.equal(status.buyableCount, 0);
+  assert.equal(status.blockedCurrencyCount, 1);
+  assert.equal(status.goldOnlyBasket, false);
+  assert.deepEqual(status.refreshGate, {
+    safeForRefresh: true,
+    reason: "gold-rows-cleared",
+    goldRowsRemaining: 0,
+    nonGoldRowsRemaining: 1,
+  });
 });

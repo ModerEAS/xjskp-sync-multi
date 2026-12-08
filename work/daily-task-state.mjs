@@ -82,10 +82,50 @@ function normalizeScoreBoxes(value) {
   return boxes.sort((a, b) => a.target - b.target || a.idx - b.idx);
 }
 
+// $boxes2 = [[目标活跃分, 道具id, 数量?], ...]。客户端只在"活动 5501 处于第 2 阶段"时
+// 把它追加到对应宝箱档位的奖励预览里（game.js @2795668 / @2798610），它本身不是独立档位：
+// recvBox 的 idx 只对应 $boxes 的下标，没有第二个领取入口。
+// 所以这里只解析成"该档位的附加展示奖励"，绝不生成额外领取动作。
+function normalizeBoxBonusRewards(value) {
+  const rows = Array.isArray(value) ? value : [];
+  const bonuses = [];
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length < 2) continue;
+    const target = toNumber(row[0], null);
+    const itemId = toNumber(row[1], null);
+    if (target == null || target <= 0 || itemId == null) continue;
+    bonuses.push({ target, itemId, count: toNumber(row[2], null) });
+  }
+  return bonuses.sort((a, b) => a.target - b.target);
+}
+
+// 活跃分（c_item[17]）的可信下限：每个任务在 c_task_dly.score 里自带分值，
+// 领取任务奖励时按 {iid:17, count:score} 入账（game.js @2796574），
+// 所以"已领取任务的 score 之和"是当前活跃分必然达到的下限。
+// 只算 recvMap 已确认领取的任务，避免把还没入账的分当成已有。
+export function estimateDailyTaskScore(tasks) {
+  let estimated = 0;
+  let counted = 0;
+  for (const task of Array.isArray(tasks) ? tasks : []) {
+    if (!task?.received) continue;
+    const score = toNumber(task.score, null);
+    if (score == null || score < 0) continue;
+    estimated += score;
+    counted += 1;
+  }
+  return counted > 0 ? estimated : null;
+}
+
 export function loadDailyTaskConfig(configPath = DEFAULT_STATIC_CONFIG_PATH) {
   const key = configPath || DEFAULT_STATIC_CONFIG_PATH;
   if (configCache.has(key)) return configCache.get(key);
-  const empty = { tasks: new Map(), boxes: [], available: false, sourcePath: null };
+  const empty = {
+    tasks: new Map(),
+    boxes: [],
+    bonusRewards: [],
+    available: false,
+    sourcePath: null,
+  };
   if (!fs.existsSync(key)) {
     configCache.set(key, empty);
     return empty;
@@ -100,6 +140,7 @@ export function loadDailyTaskConfig(configPath = DEFAULT_STATIC_CONFIG_PATH) {
     const rows = decodeConfigRows(table, DAILY_TASK_TABLE);
     const tasks = new Map();
     let boxes = [];
+    let bonusRewards = [];
     for (const row of rows) {
       const id = toNumber(row.id, null);
       if (id != null && id > 0) {
@@ -108,10 +149,20 @@ export function loadDailyTaskConfig(configPath = DEFAULT_STATIC_CONFIG_PATH) {
       if (Array.isArray(row.$boxes) && row.$boxes.length > boxes.length) {
         boxes = normalizeScoreBoxes(row.$boxes);
       }
+      if (Array.isArray(row.$boxes2) && row.$boxes2.length > bonusRewards.length) {
+        bonusRewards = normalizeBoxBonusRewards(row.$boxes2);
+      }
     }
+    boxes = boxes.map((box) => ({
+      ...box,
+      bonusItems: bonusRewards
+        .filter((bonus) => bonus.target === box.target)
+        .map((bonus) => ({ itemId: bonus.itemId, count: bonus.count })),
+    }));
     const config = {
       tasks,
       boxes,
+      bonusRewards,
       available: true,
       sourcePath: `${key}: ${DAILY_TASK_TABLE}`,
     };
@@ -252,6 +303,9 @@ export function summarizeDailyTaskStatus(sync, options = {}) {
     configSourcePath: config.sourcePath,
     configAvailable: config.available,
     nowMs,
+    stateScore: null,
+    estimatedScore: null,
+    scoreSource: "unknown",
   };
   if (!state) {
     return {
@@ -283,10 +337,21 @@ export function summarizeDailyTaskStatus(sync, options = {}) {
   }
 
   const { tasks, assigned, assignedTaskIds } = buildTasks(state, config);
-  const score = readScore(state);
   const claimedBoxIdx = readClaimedBoxIdx(state);
   const uTimeMs = parseTimeMs(state.uTime);
   const staleByDay = uTimeMs == null || !sameLocalDay(uTimeMs, nowMs);
+  const stateScore = readScore(state);
+  // 活跃分缺失时不要立刻放弃宝箱：已领取任务的 c_task_dly.score 之和就是活跃分下限。
+  // 跨天（staleByDay）时 recvMap 还是昨天的，不能拿来估算，只有这种情况才保持保守。
+  const estimatedScore = stateScore == null && !staleByDay
+    ? estimateDailyTaskScore(tasks)
+    : null;
+  const score = stateScore ?? estimatedScore;
+  const scoreSource = stateScore != null
+    ? "state"
+    : estimatedScore != null
+      ? "estimated"
+      : "unknown";
   const boxes = config.boxes.map((box) => {
     const claimed = claimedBoxIdx.has(box.idx);
     const claimable = !claimed && score != null && score >= box.target;
@@ -361,6 +426,9 @@ export function summarizeDailyTaskStatus(sync, options = {}) {
       ? `可领取任务 ${canReceive.length} 项`
       : `可领取宝箱 ${claimableBoxes.length} 个`;
   }
+  if (scoreSource === "estimated") {
+    reasonText += `（活跃分按已领取任务自算下限 ${score}）`;
+  }
 
   return {
     ...base,
@@ -374,7 +442,14 @@ export function summarizeDailyTaskStatus(sync, options = {}) {
     uTimeText: formatDateTime(state.uTime),
     refreshAtText: "每日 0 点",
     score,
-    scoreText: score == null ? "-" : String(score),
+    stateScore,
+    estimatedScore,
+    scoreSource,
+    scoreText: score == null
+      ? "-"
+      : scoreSource === "estimated"
+        ? `${score}(自算下限)`
+        : String(score),
     boxText: boxes.length ? `${claimedBoxCount}/${boxes.length}` : "-",
     assignedTaskIds,
     tasks,

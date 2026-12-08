@@ -67,7 +67,10 @@ export const FLOWER_CURRENCY_ITEM_ID = 1002;
 // Official game.js calls usrCtrl.getTdyCount(107) for customer-order completion.
 export const CUSTOMER_ORDER_DAILY_COUNT_TYPE = 107;
 export const CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_VALUES = Object.freeze([1, 2, 3]);
-export const DEFAULT_CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_RELEASE_MASK = 4;
+// 默认全部放行（1/2/3）。c_flowerArt 748 行 1002 基数恒为 1（收益 = 1 × order.num，
+// $cusNeedNum=[1,3]），拒掉收益 1/2 的单不会提高单位收益率，只会浪费生成额度
+//（$createCd=180~300s）：旧默认 4（只放行 3）等于白丢 2/3 的顾客订单。
+export const DEFAULT_CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_RELEASE_MASK = 7;
 
 export const ORDER_PALACE_IFACES = {
   enter: "gs.orderPalace.enter",
@@ -2045,6 +2048,8 @@ function applyFlowerCurrencySelection(orders, options = {}) {
     historyPath: history.historyPath,
     maxReward: null,
     highestRewardOrderCount: 0,
+    unknownRewardOrderCount: 0,
+    unknownRewardNpcIds: [],
     eligibleOrderCount: 0,
     eligibleNpcIds: [],
     priorityRejectNpcIds: [],
@@ -2065,19 +2070,27 @@ function applyFlowerCurrencySelection(orders, options = {}) {
     order.flowerCurrencyRewardKnown !== true
     || !Number.isFinite(Number(order.flowerCurrencyReward))
   ));
-  if (unknownOrders.length) {
+  // 收益未知只跳过「这一单」，不再整批放弃：实测 c_flowerArt 有 81 行 cOrder=1 却缺 1002 配对
+  //（lvl 30 ×54、lvl 56~60 ×27），抽到任一未知单就让当天全部顾客订单停摆，会白丢收益。
+  for (const order of unknownOrders) {
+    setDecision(order, "fail-closed-unknown-reward", "跳过：花坊币收益未知，保持待处理");
+    order.actionText = "跳过：花坊币收益未知，保持待处理";
+    order.canFinish = false;
+    order.canMakeArt = false;
+  }
+  selection.unknownRewardOrderCount = unknownOrders.length;
+  selection.unknownRewardNpcIds = unknownOrders.map((order) => order.npcId);
+  const knownOrders = unknownOrders.length
+    ? orders.filter((order) => !unknownOrders.includes(order))
+    : orders;
+  if (!knownOrders.length) {
+    // 整批都算不出收益时保持原有 fail-closed：一单都不提交。
     selection.status = "unknown";
     selection.reason = "flower-currency-reward-unknown";
-    for (const order of orders) {
-      setDecision(order, "fail-closed-unknown-reward", "跳过：花坊币收益未知，保持待处理");
-      order.actionText = "跳过：花坊币收益未知，保持待处理";
-      order.canFinish = false;
-      order.canMakeArt = false;
-    }
     return selection;
   }
 
-  const knownRewards = orders.map((order) => Number(order.flowerCurrencyReward));
+  const knownRewards = knownOrders.map((order) => Number(order.flowerCurrencyReward));
   selection.maxReward = Math.max(...knownRewards);
   selection.highestRewardOrderCount = knownRewards.filter(
     (reward) => reward === selection.maxReward,
@@ -2085,7 +2098,7 @@ function applyFlowerCurrencySelection(orders, options = {}) {
   if (releaseMask === 0) {
     selection.status = "release-disabled";
     selection.reason = "customer-order-flower-currency-release-disabled";
-    for (const order of orders) {
+    for (const order of knownOrders) {
       setDecision(order, "fail-closed-release-disabled", "跳过：顾客订单花坊币收益放行列表为空，保持待处理");
       order.actionText = "跳过：顾客订单花坊币收益放行列表为空，保持待处理";
       order.canFinish = false;
@@ -2094,10 +2107,10 @@ function applyFlowerCurrencySelection(orders, options = {}) {
     return selection;
   }
 
-  const selectedOrders = orders.filter((order) => (
+  const selectedOrders = knownOrders.filter((order) => (
     releaseRewards.includes(Number(order.flowerCurrencyReward))
   ));
-  const unselectedOrders = orders.filter((order) => !selectedOrders.includes(order));
+  const unselectedOrders = knownOrders.filter((order) => !selectedOrders.includes(order));
   const selectionDataUnknown = (order) => (
     ["invalid", "waiting-art-sync", "missing-recipe"].includes(order.status)
     || (order.status === "inactive-art" && order.artActivationKnown !== true)
@@ -2480,7 +2493,15 @@ export function getAutoSubmitOrderActions(orderStatus, options = {}) {
       ? Number(residentBoardCount)
       : null;
   if (currentCount == null || !Number.isFinite(currentCount)) {
-    return [];
+    // 居民板计数未知只影响需要计数的动作（49/99 停点余量、里程碑、板数推进轨迹），
+    // 视频单不依赖本机计数（每轮上限 + 服务端 c_share.limit 把关）。
+    // 旧逻辑直接 return [] 会把三类视频单（元宝 2~4 / 绸缎 1~5 / 建材 3~5，各 5 单/日）一起丢掉。
+    // 轨迹字段按「日目标已满」分支的既有口径落 null，绝不伪造 0。
+    return videoActions.map((action) => ({
+      ...action,
+      residentBoardTotalBefore: null,
+      residentBoardTotalAfter: null,
+    }));
   }
 
   if (!Number.isSafeInteger(currentCount) || currentCount < 0) return [];

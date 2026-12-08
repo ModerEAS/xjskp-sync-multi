@@ -180,6 +180,9 @@ test("a reward outside the default release list uses official reject, removes th
     sync: makeSync({ num: 2, flowerCount: 2 }),
     historyPath,
     ws,
+    // 显式 mask=4：本用例验证「不在放行列表 → 官方按钮拒绝」路径。
+    // 默认值已改为 7（放行 1/2/3），不再能靠默认值触发拒绝。
+    runOptions: { customerOrderFlowerCurrencyRewardReleaseMask: 4 },
   });
 
   assert.deepEqual(result.orderCustomerTot.orderCustomer.orderMap, {});
@@ -210,6 +213,8 @@ test("failed official reject keeps the order and does not update history", async
     sync: makeSync({ num: 2, flowerCount: 2 }),
     historyPath,
     ws,
+    // 同上：显式 mask=4 才能触发「拒绝」路径（默认已全放行）。
+    runOptions: { customerOrderFlowerCurrencyRewardReleaseMask: 4 },
   });
 
   assert.equal(result.orderCustomerTot.orderCustomer.orderMap[8].num, 2);
@@ -319,7 +324,8 @@ test("selected customer finish is blocked by the unified experience gateway befo
   );
   assert.equal(result.orderCustomerTot.orderCustomer.orderMap[8].num, 3);
   const statusJson = JSON.parse(await fsp.readFile(path.join(outDir, "garden-status.json")));
-  assert.deepEqual(statusJson.customerOrders.flowerCurrencySelection.releaseRewards, [3]);
+  // 默认放行全部 1/2/3（本用例订单收益 3）。
+  assert.deepEqual(statusJson.customerOrders.flowerCurrencySelection.releaseRewards, [1, 2, 3]);
   assert.equal(statusJson.customerOrders.orders[0].flowerCurrencyDecision, "selected-reward");
   assert.equal(
     statusJson.summary.cycleErrors.some((error) => (
@@ -348,6 +354,8 @@ test("experience-protected customer cycle still sends official reject without fi
     runOptions: {
       experienceConfig: makeCustomerExperienceConfig(),
       getExperienceGuardThresholdPercent: () => 1,
+      // 显式 mask=4：需要「先拒绝、再撞经验闸」的组合（默认已全放行）。
+      customerOrderFlowerCurrencyRewardReleaseMask: 4,
     },
   });
 
