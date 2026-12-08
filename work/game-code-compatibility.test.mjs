@@ -90,6 +90,35 @@ test("allows additive interfaces, schemas, and fields without weakening existing
   assert.deepEqual(audit.reasons, []);
 });
 
+// 回归：契约里 evidence==="reference" 的接口是本工程内部"权威快照"标识符，
+// 从不发送请求，客户端包里必然既无字面量也无 IArg schema（见 automation-game-contract.mjs 注释）。
+// 旧实现在 auditGameCodeCompatibility 里没有排除它们，导致任何一对新旧包都恒为 incompatible，
+// 版本升级门禁（game-release-candidate-sync）实际上永远过不去。这里钉死"必须排除"。
+test("reference-only contract interfaces never count as unverified", () => {
+  const source = gameSource({ schemas: baseSchemas() });
+  const audit = auditGameCodeCompatibility({
+    baselineGameJsSource: source,
+    candidateGameJsSource: source,
+    interfaces: ["gs.orderCustomer.enter"],
+    referenceInterfaces: ["gs.orderCustomer.enter"],
+    requiredSchemas: ["G.ISyncData"],
+  });
+  assert.equal(audit.status, "compatible");
+  assert.deepEqual(audit.reasons, []);
+  assert.deepEqual(audit.interfaces.unverified, []);
+  assert.deepEqual(audit.interfaces.reference, ["gs.orderCustomer.enter"]);
+
+  // 未列入 reference 的同一接口仍必须按"包里查不到"判不兼容（不能靠接口名白名单放水）。
+  const strict = auditGameCodeCompatibility({
+    baselineGameJsSource: source,
+    candidateGameJsSource: source,
+    interfaces: ["gs.orderCustomer.enter"],
+    requiredSchemas: ["G.ISyncData"],
+  });
+  assert.equal(strict.status, "incompatible");
+  assert.match(strict.reasons.join("\n"), /unverified-interface:gs\.orderCustomer\.enter/);
+});
+
 test("extractGameSchemas fails closed on malformed required schema declarations", () => {
   const source = 'mo.DS.setSingle("G.ISyncData",{usr:"0:G.IUsr"});';
   assert.deepEqual(extractGameSchemas(source)["G.ISyncData"], { usr: "0:G.IUsr" });

@@ -1,5 +1,8 @@
 function iface(domain, name, argKeys = [], options = {}) {
   const [, namespace, method] = /^gs\.([^.]+)\.(.+)$/.exec(name) || [];
+  // options.argSchema：客户端方法名被混淆、IArg schema 名与推导规则不一致时显式指定。
+  // 例：gs.taskSys.<混淆方法名> 的 schema 是 G.GS.TaskSysIface.IArg_RecvLvlRwd，
+  // 按 IArg_<method> 推导会得到不存在的名字。
   return Object.freeze({
     iface: name,
     domain,
@@ -11,8 +14,11 @@ function iface(domain, name, argKeys = [], options = {}) {
           ? "literal"
           : "schema",
     ...(options.literal || options.reference ? {} : {
-      argSchema: `G.GS.${namespace}Iface.IArg_${method}`,
+      argSchema: options.argSchema || `G.GS.${namespace}Iface.IArg_${method}`,
       argKeys: Object.freeze([...argKeys].sort()),
+      ...(Array.isArray(options.ignoredArgKeys) && options.ignoredArgKeys.length
+        ? { ignoredArgKeys: Object.freeze([...options.ignoredArgKeys].sort()) }
+        : {}),
     }),
   });
 }
@@ -41,6 +47,8 @@ export const AUTOMATION_GAME_CONTRACT = Object.freeze({
     iface("resident-order", "gs.usr.share", ["shareId", "ext"]),
     // 居民订单里程碑奖励：{target:1..4}
     iface("resident-order", "gs.orderFlower.recvOrderRwd", ["target"]),
+    // 视频单「补发」奖励（客户端原始拼写 ressuie），官方 DS IArg={}；本工程只记录、不发送。
+    iface("resident-order", "gs.orderFlower.ressuieOrderRwd"),
     // 以下四个是项目内部"权威快照"标识符，只在本地字符串比较中使用，从不发送请求，
     // 因此不做 IArg schema 校验（客户端包里也没有对应 IArg）。
     iface("resident-order", "gs.orderFlower.finish", [], { reference: true }),
@@ -48,8 +56,11 @@ export const AUTOMATION_GAME_CONTRACT = Object.freeze({
     iface("customer-order", "gs.orderCustomer.enter", [], { reference: true }),
     iface("customer-order", "gs.orderCustomer.refreshOrder", [], { reference: true }),
     iface("customer-order", "gs.orderCustomer.genOrder", ["guestNpcIdList"]),
-    iface("customer-order", "gs.orderCustomer.finishOrder", ["npcId"]),
-    iface("customer-order", "gs.orderCustomer.rejectOrder", ["npcId"]),
+    // 官方 IArg 是 {npcId:0, guestNpcIdList:1}（game.js@8330285 起 OrderCustomerCtrl），
+    // 客户端调用 request2("...finishOrder",{npcId:e,guestNpcIdList:r})。本工程只发 npcId，
+    // guestNpcIdList 是访客 NPC 可选载荷，故登记为 ignoredArgKeys（不发送、不参与全等校验）。
+    iface("customer-order", "gs.orderCustomer.finishOrder", ["npcId"], { ignoredArgKeys: ["guestNpcIdList"] }),
+    iface("customer-order", "gs.orderCustomer.rejectOrder", ["npcId"], { ignoredArgKeys: ["guestNpcIdList"] }),
     iface("customer-order", "gs.flowerArt.makeFlowerArt", ["vaseId", "flowersIds", "num"]),
     iface("palace-order", "gs.orderPalace.enter"),
     iface("palace-order", "gs.orderPalace.finishOrder"),
@@ -69,6 +80,10 @@ export const AUTOMATION_GAME_CONTRACT = Object.freeze({
     iface("material-shop", "gs.shopCultivate.refresh"),
     iface("material-shop", "gs.shopCultivate.buy", ["shopId"]),
     iface("material-shop", "gs.shopCultivate.buyOneKey", [], { literal: true }),
+    // 商城礼包（视频/分享奖励补丁）：enter 只读拉列表，免费礼包领取仍走 gs.usr.share（ext.id=shopId）；
+    // buy 是付费分支，本工程只记录、不调用。默认关闭，见 docs/specs/2026-12-08-video-share-rewards。
+    iface("shop-giftbag", "gs.shopGiftbag.enter"),
+    iface("shop-giftbag", "gs.shopGiftbag.buy", ["shopId", "num"]),
 
     iface("family-land", "gs.fml.enter", [], { literal: true }),
     iface("family-land", "gs.fmlLand.harvest", ["landIds"]),
@@ -86,11 +101,60 @@ export const AUTOMATION_GAME_CONTRACT = Object.freeze({
     iface("pearl", "gs.pearlPlace.recv", ["placeId"]),
     iface("pearl", "gs.pearlPlace.recvOneKey"),
 
+    // 到达型等级奖励（历史档位补领，见 docs/specs/2026-12-08-level-paid-reward §10.2）。
+    // 客户端证据：game.js@8262720 G.TaskCtrl_sys.getLvlRewardInfo + 同类的
+    //   request2("gs.taskSys.<混淆方法名>", { classify: this.d.classify, lvl: e })
+    // IArg 证据：mo.DS.setSingle("G.GS.TaskSysIface.IArg_RecvLvlRwd", { classify: 0, lvl: 1 })
+    //   —— 方法名在客户端被混淆，schema 名仍是 IArg_RecvLvlRwd，所以显式指定 argSchema。
+    // 只发任务系统等级奖励（c_task_sys_lvl.rwdO），不会产生经验。
+    iface("level-reward", "gs.taskSys.recvLvlRwd", ["classify", "lvl"], {
+      argSchema: "G.GS.TaskSysIface.IArg_RecvLvlRwd",
+    }),
+    // 客户端证据：game.js@8320039 RoadGrowCtrl.recv -> request2("gs.roadGrow.recv", { id: e })；
+    // IArg：mo.DS.setSingle("G.GS.roadGrowIface.IArg_recv", { id: 0 })。
+    // 只领 c_task_roadGrow 的节点奖励（元宝/随机土壤），不会产生经验。
+    iface("level-reward", "gs.roadGrow.recv", ["id"]),
+
     iface("main-task", "gs.taskMain.recv", [], { literal: true }),
     iface("daily-task", "gs.taskDly.enter", [], { literal: true }),
     iface("daily-task", "gs.taskDly.recv", [], { literal: true }),
     iface("daily-task", "gs.taskDly.recvBox", [], { literal: true }),
     iface("benefit-box", "gs.benefitBox.draw", [], { literal: true }),
+
+    // ── 邮件（系统/补偿/活动结算邮件）自动领取，见 runtime/tmp/module-patch/impl-mail.md ──
+    // 客户端证据：game.js@5857614 G.MailMgr.enter -> request2("gs.mail.getList", {}, ...)；
+    //   @5854331 G.MailCtrl.pick -> request2("gs.mail.pick", {msId, allId})；
+    //   @5857692 G.MailMgr.pickOneKey -> request2("gs.mail.pickOneKey", {})。
+    // IArg 证据：mo.DS.setSingle("G.GS.mailIface.IArg_getList",{}) / IArg_pick {msId:0,allId:1}
+    //   / IArg_pickOneKey {} / IArg_read|oper|del 同为 {msId:0,allId:1} / IArg_delOneKey {mode:...}。
+    // 本工程实际只发 gs.mail.pick（列表来自 gs.usr.lazySync 的 mailTot）；getList 只在
+    // 同步里缺 mailTot 时用作补拉。read/oper 不发；del/delOneKey 是删除，永不发送，
+    // 但 work/mail-state.mjs 的 MAIL_IFACES 里保留了这 7 个字面量，而契约集合必须与代码字面量
+    // 集合完全相等（work/runtime-artifact-baseline.test.mjs），所以 7 个全部登记。
+    iface("mail", "gs.mail.getList"),
+    iface("mail", "gs.mail.pick", ["msId", "allId"]),
+    iface("mail", "gs.mail.pickOneKey"),
+    iface("mail", "gs.mail.read", ["msId", "allId"]),
+    iface("mail", "gs.mail.oper", ["msId", "allId"]),
+    iface("mail", "gs.mail.del", ["msId", "allId"]),
+    iface("mail", "gs.mail.delOneKey", ["mode"]),
+    // ── 每日签到 + 累计签到档位奖励，见 runtime/tmp/module-patch/impl-signin.md §1 ──
+    // 客户端证据：game.js@1081858 G.SignCtrl.sign(patchDay) -> request2("gs.sign.sign",{patchDay})；
+    //   recvGradeRwd(i) -> request2("gs.sign.recvGradeRwd",{gradeIdx})；
+    //   sign_seven(day) -> request2("gs.sign.sign_seven",{day})。
+    // IArg 证据：mo.DS.setSingle("G.GS.signIface.IArg_sign",{patchDay:0})
+    //   / IArg_recvGradeRwd {gradeIdx:0} / IArg_sign_seven {day:0}
+    //   / G.GS.signTypeIface.IArg_enter|IArg_recv {type:0}。
+    // gs.sign.enterSign 是 @1316529 埋点入口 dailySign -> request2("gs.sign.enterSign",{point:[15,bi]})，
+    //   1546 条 DS schema 里**没有对应 IArg**（埋点接口不声明），故按 literal 登记。
+    // sign_seven / signType.* 依赖活动期或渠道身份，只登记、不发送（见 work/sign-state.mjs）。
+    // c_sign / c_signReward 全表奖励道具为 {1,7,11,957,1001,1002,1223,1401~1436,21281}，不含经验(2)。
+    iface("sign", "gs.sign.enterSign", [], { literal: true }),
+    iface("sign", "gs.sign.sign", ["patchDay"]),
+    iface("sign", "gs.sign.recvGradeRwd", ["gradeIdx"]),
+    iface("sign", "gs.sign.sign_seven", ["day"]),
+    iface("sign", "gs.signType.enter", ["type"]),
+    iface("sign", "gs.signType.recv", ["type"]),
     iface("cyclic-note", "gs.actCyclicNote.enter", ["batchId"], { dynamic: true }),
     iface("cyclic-note", "gs.actCyclicNote.recvTaskRwd", ["batchId", "taskId"]),
     iface("cyclic-story", "gs.actCyclicStory.enter", ["batchId"], { dynamic: true }),
@@ -231,8 +295,13 @@ export function auditAutomationGameContract(sourceText, contract = AUTOMATION_GA
     if (!present) {
       reasons.push(`missing-argument-schema:${entry.argSchema}`);
     } else {
+      // ignoredArgKeys：官方 IArg 里存在、但本工程不发送的可选入参。
+      // 例：gs.orderCustomer.finishOrder/rejectOrder 官方是 {npcId, guestNpcIdList}，
+      // 我们只发 {npcId}。这类字段视为"可选新增"，不破坏既有契约；
+      // 不在 ignoredArgKeys 内的新增字段仍然报错，避免整体放水。
+      const ignored = new Set(entry.ignoredArgKeys || []);
       const expected = [...(entry.argKeys || [])].sort();
-      const actual = Object.keys(schema).sort();
+      const actual = Object.keys(schema).filter((field) => !ignored.has(field)).sort();
       if (expected.join("\0") !== actual.join("\0")) {
         reasons.push(`argument-schema-fields-changed:${entry.argSchema}:expected=${expected.join(",")}:actual=${actual.join(",")}`);
       }

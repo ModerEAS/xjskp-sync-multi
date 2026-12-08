@@ -5,6 +5,13 @@ import {
   findConfigTable,
   getFlowerAdvanceSkillExt,
 } from "./flower-level-config.mjs";
+// 邮件附件估算（runtime/tmp/module-patch/impl-mail.md §7）：mail-state.mjs 是纯函数模块，
+// 只依赖 static-config-path / flower-level-config，不会反向依赖本文件，无循环依赖。
+import {
+  EXPERIENCE_ITEM_ID as MAIL_EXPERIENCE_ITEM_ID,
+  extractMailList,
+  loadMailConfig,
+} from "./mail-state.mjs";
 
 const EXPERIENCE_ITEM_ID = 2;
 const ORDER_EXPERIENCE_SKILL_TYPE = 2;
@@ -103,6 +110,15 @@ export const CONDITIONAL_EXPERIENCE_IFACES = new Set([
   "gs.taskDly.recvBox",
   "gs.actCyclicNote.recvTaskRwd",
   "gs.actCyclicStory.recvOrderRwd",
+  // 邮件附件领取（runtime/tmp/module-patch/impl-mail.md §7）：
+  // - 经验就是道具 id 2（c_item#2 name="经验"），邮件附件 IMail.items=[[itemId,count]] 里可能带它；
+  // - 本地 c_rwd 152 行邮件分组里含 [2,*] 的 = 0 行，但服务端运行期 IMailTmp.items / IMailAll.items
+  //   允许任意 itemId，本地包证否不了线上当时的附件；
+  // - 因此不能归 none（会绕过经验保护直接结算，单封元宝上限 7200），也不能归 unknown
+  //   （经验保护 fail-closed 会永久跳过整个邮件功能）。归「有经验需估算」：逐封按 items 估上界，
+  //   交给等级布防闸；估算实现见 work/mail-state.mjs estimateMailExperience。
+  "gs.mail.pick",
+  "gs.mail.pickOneKey",
 ]);
 
 // Kept as a compatibility export for callers that inspect the old contract.
@@ -162,6 +178,15 @@ export const NO_DIRECT_EXPERIENCE_IFACES = new Set([
   // 的无经验归类由 dryrun 的 classifyAutomationExperienceInterface 局部覆盖。
   "gs.actCyclicNote.enter",
   "gs.actCyclicStory.enter",
+  // 到达型等级奖励补领（docs/specs/2026-12-08-level-paid-reward §10.2 方案 C1）：
+  // - gs.taskSys.<方法名> 只发 c_task_sys_lvl 的 rwdO 列：旧版 fe15e 是元宝(1) 10/20/30/100，
+  //   新版 522.0.14 改成金币(11) 同额，两版都**没有经验道具(2)**；
+  // - gs.roadGrow.recv 只发 c_task_roadGrow.rewards：元宝(1)×10 或随机土壤(956)×2，同样无经验。
+  // 这两条都是「到达即可领」的一次性奖励，不属于经验结算点；不显式归类会被判成
+  // 「经验上界未知」而永久跳过（经验保护 fail-closed）。配置表若变更，由
+  // experience-settlement.test.mjs 与 level-reward-state.test.mjs 的配置断言兜底。
+  "gs.taskSys.recvLvlRwd",
+  "gs.roadGrow.recv",
 ]);
 
 export function classifyExperienceInterface(iface) {
@@ -1153,6 +1178,96 @@ function estimateCyclicStoryOrder(arg, syncValue, config) {
   );
 }
 
+/**
+ * 邮件领取（gs.mail.pick / pickOneKey）的经验上界估算。
+ *
+ * 依据见 runtime/tmp/module-patch/impl-mail.md §7：
+ * - 经验 = 道具 id 2（c_item#2 name="经验"），邮件附件 IMail.items = [[itemId, count], ...]；
+ * - 本地 c_rwd 152 行邮件分组里含 [2,*] 的 = 0 行，但服务端运行期 IMailTmp.items / IMailAll.items
+ *   允许任意 itemId，本地包证否不了线上当时的附件 → 必须按"可能有经验"估上界，不能按 0 放行；
+ * - 取「服务端 items 求和」与「c_rwd 该模板分组求和」的**较大值**作为上界（只会更保守）；
+ * - 找不到邮件或列表不可读 → unknown（经验保护 fail-closed，本轮不领这封）。
+ */
+function estimateMailPick(arg = {}, syncValue) {
+  const list = extractMailList(syncValue);
+  if (!list.ok) {
+    return unknown("mail-list-unavailable", { iface: "gs.mail.pick" });
+  }
+  const msId = toFiniteNumber(arg?.msId, 0) || 0;
+  const allId = toFiniteNumber(arg?.allId, 0) || 0;
+  if (!msId && !allId) {
+    return unknown("mail-id-missing", { iface: "gs.mail.pick", msId, allId });
+  }
+  const mail = (list.mails || []).find((candidate) => (
+    allId
+      ? (toFiniteNumber(candidate?.allId, 0) || 0) === allId
+      : (toFiniteNumber(candidate?.msId, 0) || 0) === msId
+  ));
+  if (!mail) {
+    return unknown("mail-not-found", { iface: "gs.mail.pick", msId, allId });
+  }
+  const items = Array.isArray(mail.items) ? mail.items : [];
+  const serverExp = items.reduce((total, entry) => {
+    if (!Array.isArray(entry) || entry.length < 2) return total;
+    if (toFiniteNumber(entry[0], null) !== MAIL_EXPERIENCE_ITEM_ID) return total;
+    const count = toFiniteNumber(entry[1], 0) || 0;
+    return total + Math.max(0, count);
+  }, 0);
+  const tmpId = toFiniteNumber(mail?.tmpId, null);
+  let configExp = 0;
+  try {
+    // c_rwd 里 mail 分组是「多行并集」：同一 tmpId 的几行 items 都要算进去（取和 = 上界）。
+    const groups = tmpId == null
+      ? null
+      : (loadMailConfig()?.templateItems?.get?.(tmpId) || null);
+    configExp = Array.isArray(groups)
+      ? groups.reduce((total, group) => total + (Array.isArray(group) ? group : []).reduce((sum, entry) => {
+          if (!Array.isArray(entry) || entry.length < 2) return sum;
+          if (toFiniteNumber(entry[0], null) !== MAIL_EXPERIENCE_ITEM_ID) return sum;
+          return sum + Math.max(0, toFiniteNumber(entry[1], 0) || 0);
+        }, 0), 0)
+      : 0;
+  } catch {
+    configExp = 0;
+  }
+  const details = { iface: "gs.mail.pick", msId, allId, tmpId, serverExp, configExp };
+  if (serverExp > 0 || configExp > 0) {
+    return known(
+      Math.max(serverExp, configExp),
+      serverExp >= configExp ? "mail-items" : "c_rwd-mail-group",
+      details,
+    );
+  }
+  return known(0, "mail-no-experience-attachment", details);
+}
+
+/**
+ * 一键领取（gs.mail.pickOneKey）的经验上界：把当前所有可领邮件的经验上界相加。
+ * 本工程不实现一键领取（无法逐封预估、也无法逐封延后），这里只为契约完整性给一个保守上界。
+ */
+function estimateMailPickOneKey(syncValue) {
+  const list = extractMailList(syncValue);
+  if (!list.ok) {
+    return unknown("mail-list-unavailable", { iface: "gs.mail.pickOneKey" });
+  }
+  let total = 0;
+  let counted = 0;
+  for (const mail of list.mails || []) {
+    if (mail?.isDel === true || mail?.isPick === true) continue;
+    if (!Array.isArray(mail?.items) || !mail.items.length) continue;
+    counted += 1;
+    const estimate = estimateMailPick(
+      { msId: mail?.msId, allId: mail?.allId },
+      syncValue,
+    );
+    if (estimate.known !== true) {
+      return unknown("mail-experience-unknown-in-one-key", { iface: "gs.mail.pickOneKey" });
+    }
+    total += Math.max(0, Number(estimate.maxExp) || 0);
+  }
+  return known(total, "mail-one-key-sum", { iface: "gs.mail.pickOneKey", counted });
+}
+
 export function estimateExperienceAction({
   iface,
   arg = {},
@@ -1215,6 +1330,15 @@ export function estimateExperienceAction({
   }
   if (iface === "gs.taskDly.recv" || iface === "gs.taskDly.recvBox") {
     return estimateDailyTaskReward(iface, arg, syncValue);
+  }
+  // 邮件附件领取：上界 = max(服务端 items 的经验和, c_rwd 该模板分组的经验和)。
+  // pickOneKey 一次性领全部邮件，本工程不实现一键领取（无法逐封预估），
+  // 但契约里登记了字面量，这里按"全部可领邮件的经验和"给上界，保守兜底。
+  if (iface === "gs.mail.pick") {
+    return estimateMailPick(arg, syncValue);
+  }
+  if (iface === "gs.mail.pickOneKey") {
+    return estimateMailPickOneKey(syncValue);
   }
   return unknown("unsupported-experience-interface", { iface });
 }
