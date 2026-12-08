@@ -1,0 +1,495 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+import { AUTOMATION_GAME_CONTRACT } from "./automation-game-contract.mjs";
+import { classifyExperienceInterface } from "./experience-settlement.mjs";
+import {
+  DEFAULT_MAX_CLAIMS_PER_ROUND,
+  LEVEL_REWARD_FAILURE_COOLDOWN_MS,
+  LEVEL_REWARD_IFACES,
+  claimLevelRewardAction,
+  createLevelRewardClaimTracker,
+  createLevelRewardConfig,
+  describeLevelRewardItems,
+  getLevelRewardProgress,
+  loadLevelRewardConfig,
+  resolveLevelRewardSettings,
+  runLevelRewardClaimRound,
+  summarizeLevelRewardStatus,
+} from "./level-reward-state.mjs";
+
+// 合成配置：元数据与客户端 c_task_sys.$lvlRwdCol/$maxLvl 同形。
+function makeConfig({
+  rewardItemId = 1,
+  amounts = { 1: 10, 4: 20, 5: 30, 10: 100, 11: 200, 17: 300 },
+  roadNodes = [
+    [20001, 6, 1, 10],
+    [20002, 9, 956, 2],
+    [20003, 12, 1, 10],
+  ],
+} = {}) {
+  const taskSysRows = [{ id: -1, $lvlRwdCol: { 1: "rwdO" }, $lvlExpCol: { 1: "exp" }, $maxLvl: { 1: 10 } }];
+  const taskSysLevelRows = Object.entries(amounts).map(([tier, count]) => ({
+    id: Number(tier),
+    exp: 0,
+    rwdO: [[rewardItemId, count]],
+  }));
+  const roadGrowRows = roadNodes.map(([id, level, itemId, count]) => ({
+    id,
+    type: 2,
+    value: level,
+    rewards: [[itemId, count]],
+    desc: `等级达到${level}级`,
+  }));
+  return createLevelRewardConfig({ taskSysRows, taskSysLevelRows, roadGrowRows });
+}
+
+// 行为类用例统一显式开启两个开关（生产默认是关闭的，见 resolveLevelRewardSettings 注释）。
+const BOTH_ON = Object.freeze({ claimLevelSysReward: true, claimRoadGrowReward: true });
+
+// 合成同步包：缺省某个键就表示「同步包里没有这个字段」。
+function makeSync({
+  lvlRwds,
+  sysLevel = 10,
+  recvMap,
+  roadLevel,
+  accountLevel = 13,
+} = {}) {
+  const sync = { $usrTot: { data: { lvl: accountLevel } } };
+  if (lvlRwds !== undefined) {
+    sync.taskTot = { sysMap: { 1: { lvl: sysLevel, ...(lvlRwds == null ? {} : { lvlRwds }) } } };
+  }
+  if (recvMap !== undefined || roadLevel !== undefined) {
+    sync.roadGrow = {
+      ...(recvMap == null ? {} : { recvMap }),
+      ...(roadLevel === undefined ? {} : { progress: { 2: roadLevel } }),
+    };
+  }
+  return sync;
+}
+
+test("config decode keeps every tier from the table and knows the client max level", () => {
+  const config = makeConfig();
+  assert.equal(config.available, true);
+  assert.equal(config.classify, 1);
+  assert.equal(config.rewardColumn, "rwdO");
+  assert.equal(config.maxLvl, 10);
+  assert.deepEqual(config.tiers.map((tier) => tier.tier), [1, 4, 5, 10, 11, 17]);
+  assert.deepEqual(config.nodes.map((node) => node.level), [6, 9, 12]);
+  assert.deepEqual(config.tiers[0].items, [[1, 10]]);
+  assert.deepEqual(config.nodes[0].items, [[1, 10]]);
+});
+
+test("unclaimed tiers are planned in ascending order with the exact request args", () => {
+  const status = summarizeLevelRewardStatus(
+    makeSync({ lvlRwds: [], recvMap: {} }),
+    { config: makeConfig(), maxPerRound: 20, settings: BOTH_ON },
+  );
+  assert.equal(status.sysProgressKnown, true);
+  assert.equal(status.roadProgressKnown, true);
+  assert.deepEqual(status.actions.map((action) => action.args), [
+    { classify: 1, lvl: 1 },
+    { classify: 1, lvl: 4 },
+    { classify: 1, lvl: 5 },
+    { classify: 1, lvl: 10 },
+    { id: 20001 },
+    { id: 20002 },
+    { id: 20003 },
+  ]);
+  assert.equal(status.actions[0].iface, LEVEL_REWARD_IFACES.taskSysLevel);
+  assert.equal(status.actions[0].reason, "level-task-tier-unclaimed");
+  assert.equal(status.actions[4].iface, LEVEL_REWARD_IFACES.roadGrowRecv);
+  assert.equal(status.actions[4].nodeId, 20001);
+  assert.equal(status.actions[4].reason, "road-grow-node-unclaimed");
+  assert.equal(status.status, "ready");
+});
+
+test("already claimed tiers and nodes are never planned twice", () => {
+  const status = summarizeLevelRewardStatus(
+    makeSync({ lvlRwds: [1, 4], recvMap: { 20001: 1 }, roadLevel: 13 }),
+    { config: makeConfig(), maxPerRound: 20, settings: BOTH_ON },
+  );
+  assert.deepEqual(status.actions.map((action) => action.args), [
+    { classify: 1, lvl: 5 },
+    { classify: 1, lvl: 10 },
+    { id: 20002 },
+    { id: 20003 },
+  ]);
+  assert.equal(status.levelSys.find((entry) => entry.tier === 1).claimed, true);
+  assert.equal(status.levelSys.find((entry) => entry.tier === 1).reason, "already-claimed");
+  assert.equal(status.roadGrow.find((entry) => entry.id === 20001).claimed, true);
+});
+
+test("missing progress is unknown and never claims; empty progress means nothing claimed", () => {
+  const unknown = summarizeLevelRewardStatus({}, { config: makeConfig(), settings: BOTH_ON });
+  assert.equal(unknown.sysProgressKnown, false);
+  assert.equal(unknown.roadProgressKnown, false);
+  assert.equal(unknown.candidateCount, 0);
+  assert.equal(unknown.pendingCount, 0);
+  assert.equal(unknown.status, "unknown");
+  assert.equal(unknown.levelSys[0].reason, "progress-unknown");
+  assert.equal(unknown.roadGrow[0].reason, "progress-unknown");
+
+  // sysMap 存在但缺 lvlRwds => 任务等级侧仍按未知处理（保守不领）。
+  const partial = summarizeLevelRewardStatus(
+    makeSync({ recvMap: {}, roadLevel: 13 }),
+    { config: makeConfig(), settings: BOTH_ON },
+  );
+  assert.equal(partial.sysProgressKnown, false);
+  assert.equal(partial.levelSys.every((entry) => entry.claimable === false), true);
+  assert.equal(partial.roadProgressKnown, true);
+  assert.equal(partial.actions.length, 3);
+
+  // 存在但为空的对象 => 全部未领。
+  const empty = summarizeLevelRewardStatus(
+    makeSync({ lvlRwds: [], recvMap: {} }),
+    { config: makeConfig(), settings: BOTH_ON },
+  );
+  assert.equal(empty.sysProgressKnown, true);
+  assert.equal(empty.roadProgressKnown, true);
+});
+
+test("tiers beyond the client $maxLvl are visible but not claimable", () => {
+  const status = summarizeLevelRewardStatus(
+    makeSync({ lvlRwds: [], sysLevel: 40, recvMap: {}, roadLevel: 1 }),
+    { config: makeConfig(), maxPerRound: 20, settings: BOTH_ON },
+  );
+  assert.deepEqual(status.actions.map((action) => action.args), [
+    { classify: 1, lvl: 1 },
+    { classify: 1, lvl: 4 },
+    { classify: 1, lvl: 5 },
+    { classify: 1, lvl: 10 },
+  ]);
+  const tier11 = status.levelSys.find((entry) => entry.tier === 11);
+  assert.equal(tier11.withinMaxLvl, false);
+  assert.equal(tier11.claimable, false);
+  assert.equal(tier11.reason, "beyond-client-max-lvl");
+});
+
+test("task tier above the current task-system level is skipped when the level is known", () => {
+  const status = summarizeLevelRewardStatus(
+    makeSync({ lvlRwds: [], sysLevel: 4, recvMap: {} }),
+    { config: makeConfig(), maxPerRound: 20, settings: BOTH_ON },
+  );
+  assert.deepEqual(
+    status.actions.filter((action) => action.kind === "levelTaskSys").map((action) => action.args.lvl),
+    [1, 4],
+  );
+  assert.equal(
+    status.levelSys.find((entry) => entry.tier === 5).reason,
+    "level-not-reached",
+  );
+});
+
+test("road grow nodes require the reached level and fall back to the account level", () => {
+  // progress[2] 给出等级 8：只有 6 级节点可领。
+  const fromProgress = summarizeLevelRewardStatus(
+    makeSync({ lvlRwds: [1, 4, 5, 10], recvMap: {}, roadLevel: 8 }),
+    { config: makeConfig(), maxPerRound: 20, settings: BOTH_ON },
+  );
+  assert.deepEqual(fromProgress.actions.map((action) => action.args), [{ id: 20001 }]);
+  assert.equal(fromProgress.currentLevelSource, "roadGrow.progress[2]");
+
+  // progress 缺失时回退账号等级（13 级 => 6/9/12 全部可领）。
+  const fromAccount = summarizeLevelRewardStatus(
+    makeSync({ lvlRwds: [1, 4, 5, 10], recvMap: {} }),
+    { config: makeConfig(), maxPerRound: 20, settings: BOTH_ON },
+  );
+  assert.equal(fromAccount.currentLevel, 13);
+  assert.equal(fromAccount.currentLevelSource, "account-level");
+  assert.deepEqual(fromAccount.actions.map((action) => action.args), [
+    { id: 20001 },
+    { id: 20002 },
+    { id: 20003 },
+  ]);
+
+  // 等级完全未知 => 成长之路节点一律不领；任务等级侧只试「最小未领档」（同客户端语义）。
+  const unknownLevel = summarizeLevelRewardStatus(
+    { taskTot: { sysMap: { 1: { lvlRwds: [] } } }, roadGrow: { recvMap: {} } },
+    { config: makeConfig(), maxPerRound: 20, settings: BOTH_ON },
+  );
+  assert.equal(unknownLevel.currentLevel, null);
+  assert.equal(unknownLevel.roadGrow.every((entry) => entry.claimable === false), true);
+  assert.equal(unknownLevel.roadGrow[0].reason, "level-unknown");
+  assert.deepEqual(unknownLevel.actions.map((action) => action.args), [{ classify: 1, lvl: 1 }]);
+  assert.equal(
+    unknownLevel.levelSys.find((entry) => entry.tier === 4).reason,
+    "level-unknown-single-tier-only",
+  );
+});
+
+test("one round is capped by maxPerRound and defaults to a small batch", () => {
+  assert.equal(DEFAULT_MAX_CLAIMS_PER_ROUND, 5);
+  const sync = makeSync({ lvlRwds: [], recvMap: {} });
+  const capped = summarizeLevelRewardStatus(sync, { config: makeConfig(), maxPerRound: 2, settings: BOTH_ON });
+  assert.equal(capped.candidateCount, 7);
+  assert.equal(capped.pendingCount, 2);
+  assert.deepEqual(capped.actions.map((action) => action.args), [
+    { classify: 1, lvl: 1 },
+    { classify: 1, lvl: 4 },
+  ]);
+  const byDefault = summarizeLevelRewardStatus(sync, { config: makeConfig(), settings: BOTH_ON });
+  assert.equal(byDefault.actions.length, DEFAULT_MAX_CLAIMS_PER_ROUND);
+});
+
+test("reward items always come from the active table, never from hard-coded currency", () => {
+  const yuanbao = summarizeLevelRewardStatus(
+    makeSync({ lvlRwds: [], recvMap: {} }),
+    { config: makeConfig({ rewardItemId: 1, roadNodes: [[20001, 6, 956, 2]] }), maxPerRound: 1, settings: BOTH_ON },
+  );
+  assert.deepEqual(yuanbao.actions[0].items, [[1, 10]]);
+  assert.equal(yuanbao.actions[0].itemsText, "元宝×10");
+
+  // 新版 522.0.14 把 c_task_sys_lvl.rwdO 改成金币(11)：计划必须跟着表走。
+  const coin = summarizeLevelRewardStatus(
+    makeSync({ lvlRwds: [], recvMap: {} }),
+    { config: makeConfig({ rewardItemId: 11, roadNodes: [[20001, 6, 956, 2]] }), maxPerRound: 1, settings: BOTH_ON },
+  );
+  assert.deepEqual(coin.actions[0].items, [[11, 10]]);
+  assert.equal(coin.actions[0].itemsText, "金币×10");
+
+  const soil = summarizeLevelRewardStatus(
+    makeSync({ lvlRwds: [1, 4, 5, 10], recvMap: {}, roadLevel: 6 }),
+    { config: makeConfig({ roadNodes: [[20001, 6, 956, 2]] }), maxPerRound: 5, settings: BOTH_ON },
+  );
+  assert.deepEqual(soil.actions[0].items, [[956, 2]]);
+  assert.equal(soil.actions[0].itemsText, "随机土壤×2");
+  assert.equal(describeLevelRewardItems([[123456, 3]]), "道具123456×3");
+});
+
+test("both switches default to off (pending live verification) and can be enabled per account", () => {
+  // 2026-12-09 用户指令：没验证完的功能不得默认开启。
+  assert.deepEqual(resolveLevelRewardSettings({}), {
+    claimLevelSysReward: false,
+    claimRoadGrowReward: false,
+  });
+  // 非布尔值一律按关闭处理（fail-closed），不能把 "true"/1 当成开启。
+  for (const value of ["true", 1, 0, null, {}, []]) {
+    assert.deepEqual(resolveLevelRewardSettings({ claimLevelSysReward: value }), {
+      claimLevelSysReward: false,
+      claimRoadGrowReward: false,
+    });
+  }
+  assert.deepEqual(resolveLevelRewardSettings({ claimLevelSysReward: true }), {
+    claimLevelSysReward: true,
+    claimRoadGrowReward: false,
+  });
+  const disabled = summarizeLevelRewardStatus(
+    makeSync({ lvlRwds: [], recvMap: {} }),
+    { config: makeConfig(), maxPerRound: 20, settings: {} },
+  );
+  assert.equal(disabled.candidates.length, 0);
+  assert.equal(disabled.pendingCount, 0);
+  assert.equal(disabled.levelSys[0].reason, "setting-disabled");
+  assert.equal(disabled.roadGrow[0].reason, "setting-disabled");
+
+  // 只开等级任务侧 => 只发等级任务档位。
+  const sysOnly = summarizeLevelRewardStatus(
+    makeSync({ lvlRwds: [], recvMap: {} }),
+    { config: makeConfig(), maxPerRound: 20, settings: { claimLevelSysReward: true } },
+  );
+  assert.equal(sysOnly.actions.every((action) => action.kind === "levelTaskSys"), true);
+  assert.equal(sysOnly.roadGrow[0].reason, "setting-disabled");
+});
+
+test("a closed pair of switches sends zero requests and zero sync merges", async () => {
+  const calls = [];
+  const logs = [];
+  const result = await runLevelRewardClaimRound({
+    sync: makeSync({ lvlRwds: [], recvMap: {} }),
+    config: makeConfig(),
+    settings: {},
+    request: async (iface, args) => {
+      calls.push({ iface, args });
+      return { value: { taskTot: { sysMap: { 1: { lvl: 99 } } } } };
+    },
+    mergeSync: () => {
+      throw new Error("mergeSync must not be called when both switches are off");
+    },
+    log: (entry) => logs.push(entry),
+    maxPerRound: 20,
+  });
+  assert.equal(calls.length, 0);
+  assert.equal(result.claimedCount, 0);
+  assert.equal(result.disabled, true);
+  assert.equal(result.syncValue, result.status ? result.syncValue : null);
+  assert.deepEqual(logs.map((entry) => entry.step), ["levelRewardPlan"]);
+  assert.equal(logs[0].status, "disabled");
+  assert.equal(logs[0].planCount, 0);
+  assert.equal(logs[0].claimLevelSysReward, false);
+  assert.equal(logs[0].claimRoadGrowReward, false);
+});
+
+test("claim helper reports success and failure without throwing", async () => {
+  const action = { iface: LEVEL_REWARD_IFACES.roadGrowRecv, args: { id: 20001 } };
+  const ok = await claimLevelRewardAction({
+    action,
+    request: async (iface, args) => ({ dsName: "G.ISyncData", value: { args } }),
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.result.dsName, "G.ISyncData");
+  const failed = await claimLevelRewardAction({
+    action,
+    request: async () => { throw new Error("business reject"); },
+  });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.error.message, "business reject");
+  await assert.rejects(() => claimLevelRewardAction({ action }), /request function is required/);
+});
+
+test("claim round sends requests, logs steps, merges sync and applies a 10 minute cooldown", async () => {
+  const config = makeConfig({ roadNodes: [] });
+  const tracker = createLevelRewardClaimTracker();
+  const calls = [];
+  const logs = [];
+  const request = async (iface, args) => {
+    calls.push({ iface, args });
+    if (args.lvl === 4) throw new Error("tier not ready");
+    return { dsName: "G.ISyncData", value: { taskTot: { sysMap: { 1: { lvl: 10 } } } } };
+  };
+  const mergeSync = (base, update) => ({ ...base, ...update });
+  const nowMs = 1_000_000;
+  const first = await runLevelRewardClaimRound({
+    sync: makeSync({ lvlRwds: [] }),
+    config,
+    settings: BOTH_ON,
+    request,
+    mergeSync,
+    tracker,
+    nowMs,
+    maxPerRound: 2,
+    cycle: 7,
+    log: (entry) => logs.push(entry),
+  });
+  assert.deepEqual(calls.map((call) => call.args), [{ classify: 1, lvl: 1 }, { classify: 1, lvl: 4 }]);
+  assert.equal(first.claimedCount, 1);
+  assert.equal(first.failedCount, 1);
+  assert.equal(first.syncValue.taskTot.sysMap[1].lvl, 10);
+  assert.deepEqual(logs.map((entry) => entry.step), [
+    "levelRewardPlan",
+    "levelRewardClaim",
+    "levelRewardClaimFailed",
+  ]);
+  assert.equal(logs[0].cycle, 7);
+  assert.equal(logs[0].planCount, 2);
+  assert.equal(logs[1].items, "元宝×10");
+  assert.equal(logs[2].cooldownMs, LEVEL_REWARD_FAILURE_COOLDOWN_MS);
+  assert.equal(tracker.claimed.has("levelTaskSys:1"), true);
+  assert.equal(tracker.cooldownUntil.get("levelTaskSys:4"), nowMs + LEVEL_REWARD_FAILURE_COOLDOWN_MS);
+
+  // 冷却内：tier 4 不再请求，tier 5 顶上（已领的 tier 1 也不会重复请求）。
+  calls.length = 0;
+  logs.length = 0;
+  const second = await runLevelRewardClaimRound({
+    sync: makeSync({ lvlRwds: [] }),
+    config,
+    settings: BOTH_ON,
+    request,
+    tracker,
+    nowMs: nowMs + 60_000,
+    maxPerRound: 2,
+    log: (entry) => logs.push(entry),
+  });
+  assert.deepEqual(calls.map((call) => call.args), [{ classify: 1, lvl: 5 }, { classify: 1, lvl: 10 }]);
+  assert.equal(second.claimedCount, 2);
+
+  // 冷却结束后 tier 4 重新进入计划。
+  calls.length = 0;
+  const third = await runLevelRewardClaimRound({
+    sync: makeSync({ lvlRwds: [] }),
+    config,
+    settings: BOTH_ON,
+    request: async (iface, args) => {
+      calls.push({ iface, args });
+      return { dsName: "G.ISyncData", value: null };
+    },
+    tracker,
+    nowMs: nowMs + LEVEL_REWARD_FAILURE_COOLDOWN_MS + 1,
+    maxPerRound: 5,
+    log: () => {},
+  });
+  assert.deepEqual(calls.map((call) => call.args), [{ classify: 1, lvl: 4 }]);
+  assert.equal(third.claimedCount, 1);
+});
+
+test("claim round does nothing when progress is unknown", async () => {
+  let requestCalls = 0;
+  const result = await runLevelRewardClaimRound({
+    sync: {},
+    config: makeConfig(),
+    settings: BOTH_ON,
+    request: async () => { requestCalls += 1; return { value: null }; },
+    log: () => {},
+  });
+  assert.equal(requestCalls, 0);
+  assert.equal(result.claimedCount, 0);
+  assert.equal(result.status.status, "unknown");
+});
+
+test("both interfaces are registered in the frozen contract with client IArg keys", () => {
+  const byName = new Map(AUTOMATION_GAME_CONTRACT.interfaces.map((entry) => [entry.iface, entry]));
+  const taskSys = byName.get(LEVEL_REWARD_IFACES.taskSysLevel);
+  assert.equal(taskSys.domain, "level-reward");
+  assert.deepEqual(taskSys.argKeys, ["classify", "lvl"]);
+  assert.equal(taskSys.argSchema, "G.GS.TaskSysIface.IArg_RecvLvlRwd");
+  const roadGrow = byName.get(LEVEL_REWARD_IFACES.roadGrowRecv);
+  assert.deepEqual(roadGrow.argKeys, ["id"]);
+  assert.equal(roadGrow.argSchema, "G.GS.roadGrowIface.IArg_recv");
+});
+
+test("level reward interfaces are classified as no-experience settlement points", () => {
+  assert.equal(classifyExperienceInterface(LEVEL_REWARD_IFACES.taskSysLevel).kind, "none");
+  assert.equal(classifyExperienceInterface(LEVEL_REWARD_IFACES.roadGrowRecv).kind, "none");
+});
+
+test("dryrun wiring keeps the module imported, defaults off (pending verification) and the guard bypass explicit", async () => {
+  const dryrun = await readFile("work/inspect-garden-dryrun.mjs", "utf8");
+  assert.match(dryrun, /import \{\n  DEFAULT_MAX_CLAIMS_PER_ROUND,\n  LEVEL_REWARD_IFACES,\n  createLevelRewardClaimTracker,\n  runLevelRewardClaimRound,\n\} from "\.\/level-reward-state\.mjs";/);
+  // 三个层面都必须默认关闭（fail-closed）：
+  //   1) dryrun DEFAULT_PROFILE_SETTINGS  false
+  //   2) dryrun normalizeProfileSettings  `=== true`
+  //   3) 证书设置层 profile-store / level-reward-state 同样是 `=== true`
+  // 只断言其中一层不够：上次视频奖励就栽在「设置层关了、dryrun 规范化又翻回 true」。
+  assert.match(dryrun, /claimLevelSysReward: false,\n  claimRoadGrowReward: false,/);
+  assert.match(dryrun, /claimLevelSysReward: settings\?\.claimLevelSysReward === true,/);
+  assert.match(dryrun, /claimRoadGrowReward: settings\?\.claimRoadGrowReward === true,/);
+  assert.match(dryrun, /source: "level-reward-no-experience",/);
+  // 3) 账号设置层（profile-store）也必须默认关闭。
+  const profileStore = await readFile("work/system/profile-store.mjs", "utf8");
+  assert.match(profileStore, /claimLevelSysReward: false,\n  claimRoadGrowReward: false,/);
+  assert.match(profileStore, /claimLevelSysReward: settings\?\.claimLevelSysReward === true,/);
+  // 4) 模块层默认关闭。
+  assert.deepEqual(resolveLevelRewardSettings({}), {
+    claimLevelSysReward: false,
+    claimRoadGrowReward: false,
+  });
+});
+
+test("real active config table decodes the documented tiers and road grow nodes", () => {
+  const config = loadLevelRewardConfig();
+  assert.equal(config.available, true);
+  assert.equal(config.classify, 1);
+  assert.equal(config.rewardColumn, "rwdO");
+  assert.equal(config.maxLvl, 10);
+  assert.deepEqual(config.tiers.map((tier) => tier.tier), [1, 4, 5, 10, 11, 17]);
+  for (const tier of config.tiers) {
+    assert.equal(Array.isArray(tier.items) && tier.items.length > 0, true, String(tier.tier));
+    assert.equal(tier.items[0][0] > 0, true);
+    assert.equal(tier.items[0][1] > 0, true);
+  }
+  assert.deepEqual(config.nodes.map((node) => node.level), [6, 9, 12, 14, 16, 18, 20]);
+  assert.deepEqual(config.nodes.map((node) => node.id), [
+    20001, 20002, 20003, 20004, 20005, 20006, 20007,
+  ]);
+  const progress = getLevelRewardProgress({
+    taskTot: { sysMap: { 1: { lvl: 8, lvlRwds: [1, 4] } } },
+    roadGrow: { recvMap: { 20001: 1 }, progress: { 2: 7 } },
+  });
+  assert.equal(progress.sys.known, true);
+  assert.deepEqual([...progress.sys.claimedTiers], [1, 4]);
+  assert.equal(progress.sys.level, 8);
+  assert.equal(progress.roadGrow.known, true);
+  assert.equal(progress.roadGrow.currentLevel, 7);
+  assert.equal(progress.roadGrow.levelSource, "roadGrow.progress[2]");
+});
