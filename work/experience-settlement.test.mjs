@@ -118,7 +118,9 @@ test("loadExperienceSettlementConfig decodes the current experience contract", (
   assert.equal(config.compatible, true);
   assert.equal(config.flowers.size > 500, true);
   assert.equal(config.flowers.has(23_603), true);
-  assert.equal(config.flowerArts.size, 1_446);
+  // 基线口径：work/g-data.<token>.text 由当前本地包的 resources-config 解析（522.0.8 → 7eb77）。
+  // 旧断言钉的是陈旧数据 fe15e（522.0.8 之前若干版本）的 1,446 行，属于数据漂移不是契约变化。
+  assert.equal(config.flowerArts.size, 1_724);
   assert.equal(config.monthCardExpAdd, 0.25);
   assert.equal(config.flowerLevelCfg.get(1).harvestExp, 20);
   assert.equal(config.flowerLevelExact.get("2310801").harvestExp, 20);
@@ -369,7 +371,8 @@ test("estimateExperienceAction applies cultivation experience skill to satin and
 
 test("estimateExperienceAction bounds a flower that only exists in a newer server config", () => {
   const baseConfig = loadExperienceSettlementConfig(CONFIG_PATH);
-  assert.equal(baseConfig.flowers.has(23700), false, "fixture expects 23700 to be absent locally");
+  // 23700（粉桃虎刺梅）在 522.0.8 就已进 c_flower；用 23900 代表"只有更新服务端才有的花"。
+  assert.equal(baseConfig.flowers.has(23900), false, "fixture expects 23900 to be absent locally");
 
   const estimate = estimateExperienceAction({
     iface: "gs.orderFlower.finishOrder",
@@ -379,7 +382,7 @@ test("estimateExperienceAction bounds a flower that only exists in a newer serve
       ...syncWithAccount(),
       orderFlowerTot: {
         orderFlower: {
-          orderMap: { 9: { boxId: 9, flowers: [[23700, 2]] } },
+          orderMap: { 9: { boxId: 9, flowers: [[23900, 2]] } },
         },
       },
     },
@@ -392,7 +395,7 @@ test("estimateExperienceAction bounds a flower that only exists in a newer serve
   assert.ok(ceiling > 0);
   assert.equal(estimate.maxExp, ceiling * 2 * 2);
   assert.equal(estimate.details.unknownFlowerCount, 1);
-  assert.equal(estimate.details.unknownFlowers[0].flowerId, 23700);
+  assert.equal(estimate.details.unknownFlowers[0].flowerId, 23900);
   assert.equal(estimate.details.unknownFlowers[0].basis, "color-2-max-flower-experience");
   assert.equal(estimate.details.rows[0].experienceEstimated, true);
 });
@@ -417,7 +420,7 @@ test("estimateExperienceAction keeps mixed orders exact for known flowers and bo
     syncValue: {
       ...syncWithAccount(),
       orderFlowerTot: {
-        orderFlower: { orderMap: { 10: { boxId: 10, flowers: [[23001, 2], [23700, 1]] } } },
+        orderFlower: { orderMap: { 10: { boxId: 10, flowers: [[23001, 2], [23900, 1]] } } },
       },
     },
   });
@@ -444,7 +447,7 @@ test("estimateExperienceAction still refuses an unknown flower when no ceiling b
     syncValue: {
       ...syncWithAccount(),
       orderFlowerTot: {
-        orderFlower: { orderMap: { 11: { boxId: 11, flowers: [[23700, 2]] } } },
+        orderFlower: { orderMap: { 11: { boxId: 11, flowers: [[23900, 2]] } } },
       },
     },
   });
