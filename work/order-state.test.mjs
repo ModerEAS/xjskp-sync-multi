@@ -135,7 +135,7 @@ test("getCustomerOrderDailyLimitStatus exposes the official client generation bo
   assert.equal(getAutoSubmitCustomerOrderActions(readyStatus).length, 1);
 });
 
-test("customer order reward release mask defaults to only 3 and allows exact multi-select", () => {
+test("customer order reward release mask defaults to all three values and allows exact multi-select", () => {
   const sync = {
     $usrTot: { data: { bag: { 300101: 1, 300102: 1, 300103: 1 } } },
     orderCustomerTot: {
@@ -154,13 +154,32 @@ test("customer order reward release mask defaults to only 3 and allows exact mul
     300103: customerArt(300103, 3),
   };
 
+  // 默认放行全部 1/2/3：单位花艺收益恒为 1 花坊币/件（c_flowerArt 1002 基数全为 1），
+  // 拒掉收益 1/2 的单不会提高单位收益率，只会浪费顾客订单生成额度（$createCd=180~300s）。
   const defaultStatus = summarizeOrderCustomerStatus(sync, {
     nowMs: NOW,
     flowerArtConfig: { arts },
   });
-  assert.equal(defaultStatus.flowerCurrencySelection.releaseMask, 4);
+  assert.equal(defaultStatus.flowerCurrencySelection.releaseMask, 7);
+  assert.deepEqual(defaultStatus.flowerCurrencySelection.releaseRewards, [1, 2, 3]);
   assert.deepEqual(
     getAutoSubmitCustomerOrderActions(defaultStatus).map((action) => [
+      action.npcId,
+      action.steps[0].type,
+    ]),
+    [[8, "finishCustomerOrder"], [9, "finishCustomerOrder"], [10, "finishCustomerOrder"]],
+  );
+
+  // 老账号显式保存的旧默认值 4（只放行收益 3）仍然按原样精确生效。
+  const exactThreeStatus = summarizeOrderCustomerStatus(sync, {
+    nowMs: NOW,
+    flowerArtConfig: { arts },
+    customerOrderFlowerCurrencyRewardReleaseMask: 4,
+  });
+  assert.equal(exactThreeStatus.flowerCurrencySelection.releaseMask, 4);
+  assert.deepEqual(exactThreeStatus.flowerCurrencySelection.releaseRewards, [3]);
+  assert.deepEqual(
+    getAutoSubmitCustomerOrderActions(exactThreeStatus).map((action) => [
       action.npcId,
       action.steps[0].type,
     ]),
@@ -303,6 +322,8 @@ test("customer order auto submit uses the exact release list while retaining his
         300102: customerArt(300102, 1),
       },
     },
+    // 显式 mask=4：本用例验证「精确放行列表」的拒绝路径，与默认值无关。
+    customerOrderFlowerCurrencyRewardReleaseMask: 4,
   });
 
   assert.equal(status.config.flowerCurrencyItemId, FLOWER_CURRENCY_ITEM_ID);
@@ -335,6 +356,8 @@ test("customer order auto submit rejects a known reward outside the release list
     requireCustomerOrderFlowerCurrencyHistory: true,
     customerOrderFlowerCurrencyHistory: historicalCustomerOrderHistory("account-a"),
     flowerArtConfig: { arts: { 300101: customerArt(300101, 1) } },
+    // 显式 mask=4：验证「收益不在放行列表」仍按官方按钮拒绝（默认值已改为 7 全放行）。
+    customerOrderFlowerCurrencyRewardReleaseMask: 4,
   });
 
   assert.equal(status.flowerCurrencySelection.maxReward, 1);
@@ -391,6 +414,65 @@ test("customer order auto submit fails closed when flower-shop-coin reward is un
   assert.deepEqual(getAutoSubmitCustomerOrderActions(tiedStatus).map((action) => action.npcId), [8, 9]);
 });
 
+test("an unknown flower-currency reward only skips that order instead of the whole batch", () => {
+  // 实测 c_flowerArt 有 81 行 cOrder=1 却缺 1002 配对（lvl 30 ×54、lvl 56~60 ×27）：
+  // 抽到任一未知收益单就让整批顾客订单停摆，等于当天花坊币 + 经验 + 金币全丢。
+  const status = summarizeOrderCustomerStatus({
+    $usrTot: { data: { bag: { 300101: 1, 300102: 1 } } },
+    flowerArtTot: { flowerArt: { makeList: [300101, 300102] } },
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          8: { artId: 300101, num: 1 },
+          9: { artId: 300102, num: 1 },
+        },
+      },
+    },
+  }, {
+    nowMs: NOW,
+    flowerArtConfig: {
+      arts: {
+        300101: customerArt(300101, 3),
+        // cPrice 只有 11(元宝)，没有 1002 配对 → 花坊币收益未知。
+        300102: customerArt(300102, 1, { cPrice: [[11, 1]] }),
+      },
+    },
+  });
+
+  const known = status.orders.find((order) => order.npcId === 8);
+  const unknown = status.orders.find((order) => order.npcId === 9);
+  assert.equal(known.flowerCurrencyRewardKnown, true);
+  assert.equal(unknown.flowerCurrencyRewardKnown, false);
+  // 未知那一单仍然是 fail-closed：保持待处理，不提交、不制作、不拒绝。
+  assert.equal(unknown.flowerCurrencyDecision, "fail-closed-unknown-reward");
+  assert.equal(unknown.canFinish, false);
+  assert.equal(unknown.canMakeArt, false);
+  assert.match(unknown.actionText, /花坊币收益未知，保持待处理/);
+  // 已知收益单不再被连累：照常按放行列表提交。
+  assert.equal(status.flowerCurrencySelection.status, "ready");
+  assert.deepEqual(status.flowerCurrencySelection.unknownRewardNpcIds, [9]);
+  assert.equal(status.flowerCurrencySelection.unknownRewardOrderCount, 1);
+  assert.equal(known.flowerCurrencyDecision, "selected-reward");
+  assert.deepEqual(
+    getAutoSubmitCustomerOrderActions(status).map((action) => [action.npcId, action.steps[0].type]),
+    [[8, "finishCustomerOrder"]],
+  );
+
+  // 全批收益都未知时保持原有 fail-closed：一单都不提交。
+  const allUnknownStatus = summarizeOrderCustomerStatus({
+    $usrTot: { data: { bag: { 300102: 1 } } },
+    flowerArtTot: { flowerArt: { makeList: [300102] } },
+    orderCustomerTot: {
+      orderCustomer: { orderMap: { 8: { artId: 300102, num: 1 } } },
+    },
+  }, {
+    nowMs: NOW,
+    flowerArtConfig: { arts: { 300102: customerArt(300102, 1, { cPrice: [[11, 1]] }) } },
+  });
+  assert.equal(allUnknownStatus.flowerCurrencySelection.status, "unknown");
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(allUnknownStatus), []);
+});
+
 test("customer order auto submit allows every selected reward and rejects lower unselected rewards", () => {
   const status = summarizeOrderCustomerStatus({
     $usrTot: { data: { bag: { 300104: 1, 300105: 1, 300106: 1 } } },
@@ -414,6 +496,8 @@ test("customer order auto submit allows every selected reward and rejects lower 
         300106: customerArt(300106, 1),
       },
     },
+    // 显式 mask=4：验证「低收益未放行单被拒绝，已放行照常提交」（默认值已改为 7 全放行）。
+    customerOrderFlowerCurrencyRewardReleaseMask: 4,
   });
 
   assert.equal(status.flowerCurrencySelection.status, "ready");
@@ -482,6 +566,8 @@ test("customer order release list rejects unselected rewards and allows selected
     requireCustomerOrderFlowerCurrencyHistory: true,
     customerOrderFlowerCurrencyHistory: historicalCustomerOrderHistory("account-a"),
     flowerArtConfig: { arts: { 300101: customerArt(300101, 1) } },
+    // 显式 mask=4：验证「不在放行列表的已知收益」仍按官方按钮拒绝（与默认值无关）。
+    customerOrderFlowerCurrencyRewardReleaseMask: 4,
   });
   assert.equal(lowStatus.flowerCurrencySelection.threshold, undefined);
   assert.equal(lowStatus.flowerCurrencySelection.historyEnforced, false);
@@ -3011,6 +3097,9 @@ test("summarizeOrderCustomerStatus counts only script-waiting customer orders as
         300103: { id: 300103, vaseId: 3061, flowerIds: [23058], cPrice: [[1002, 1]] },
       },
     },
+    // 显式 mask=4：本用例的 fixture 口径是「收益 1/1/3 时只有 3 被放行」，
+    // 与「仅统计脚本等待中的顾客单」这个主题无关（默认值已改为 7 全放行）。
+    customerOrderFlowerCurrencyRewardReleaseMask: 4,
   });
 
   assert.equal(status.total, 3);
@@ -3360,6 +3449,39 @@ test("video resident orders without flowers stay claimable through gs.usr.share"
     reason: "video-claimable",
     isVideoAction: true,
   }]);
+});
+
+test("video order actions survive an unknown resident board count", () => {
+  // 无 cntMap[105]/[109]/[116] 且无 statisticsTot 时居民板计数未知；
+  // 旧逻辑 getAutoSubmitOrderActions 直接 return []，把不依赖本机计数的视频单一起丢掉
+  //（元宝 2~4 / 绸缎 1~5 / 建材 3~5，三类各 5 单/日）。
+  const status = summarizeOrderFlowerStatus({
+    $usrTot: { data: { bag: {} } },
+    orderFlowerTot: {
+      orderFlower: {
+        orderMap: {
+          601: { isVideo: 1, cdTime: "2026-06-16T01:00:00.000Z", cTime: "2026-06-16T00:30:00.000Z" },
+          602: { isVideo: 1, cdTime: "2026-06-16T01:00:00.000Z", cTime: "2026-06-16T00:30:00.000Z" },
+        },
+      },
+    },
+  }, { nowMs: NOW });
+  assert.equal(status.residentBoard.completedCount, null);
+
+  // 视频动作生成器本身不看计数，未知时按每轮上限与服务端 c_share.limit 处理。
+  assert.deepEqual(
+    getAutoSubmitVideoOrderActions(status, { videoMaxCount: 3 }).map((action) => action.boxId),
+    [601, 602],
+  );
+
+  const actions = getAutoSubmitOrderActions(status, { autoSubmitEnabled: true });
+  assert.deepEqual(
+    actions.map((action) => [action.boxId, action.isVideoAction]),
+    [[601, true], [602, true]],
+  );
+  // 计数未知时无法给出板数推进轨迹，按既有日目标已满分支的口径落 null，绝不伪造 0。
+  assert.deepEqual(actions.map((action) => action.residentBoardTotalBefore), [null, null]);
+  assert.deepEqual(actions.map((action) => action.residentBoardTotalAfter), [null, null]);
 });
 
 test("video special orders use their own shareId and no boxId argument", () => {
