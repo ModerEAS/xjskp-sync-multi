@@ -30,6 +30,46 @@ import {
 } from "./experience-settlement.mjs";
 
 const EXPECTED_DEFAULT_RACK_ART_ID = 301722;
+
+// 7 项视频/分享奖励在账号设置里默认是**开启**的（profile-store 的 DEFAULT_PROFILE_SETTINGS）。
+// 只关心其它业务域动作序列的周期用例，写档案时统一显式关闭，避免同轮多出一串 gs.usr.share
+// 与 gs.shopGiftbag.enter（这些入口各自的用例在别处覆盖）。
+const VIDEO_REWARDS_OFF_FOR_CYCLE_TEST = Object.freeze({
+  claimShopGiftbagYuanbaoVideo: false,
+  claimShopGiftbagWaterVideo: false,
+  claimWaterwheelVideoReward: false,
+  claimPearlVideoReward: false,
+  claimDoubleGoldVideo: false,
+  claimWaterSupplementVideo: false,
+  claimGuildVideoReward: false,
+});
+// 周期用例统一夹具（逐用例显式传，**不要**在 assignCycleEnv 里集中注入：
+// 实测集中注入会把失败数从 26 顶到 37，因为部分用例依赖「无 settings 文件」的 env 兜底/source 语义）。
+// 用法：const settingsPath = writeCycleTestSettings(outDir, { flowerRackTargetArtId: X });
+//       assignCycleEnv({ ..., PROFILE_SETTINGS_PATH: settingsPath });
+// ⚠️ 为什么还要关经验保护（experienceGuardThresholdPercent: 0）：
+// 经验保护的状态路径由 PROFILE_SETTINGS_PATH 的「上两级目录」推导（resolveExperienceGuardStatePath）。
+// 用例一旦写了 settings 文件，推导结果就落到 **共享的 os.tmpdir()/system/experience-guards/
+// cycle-test-account.json**：那个文件属于别的用例（accountUid 不同），于是本轮会被判
+// experience-guard-authority-identity-required / account-identity-mismatch，把 harvest 之类的
+// 有经验动作整段跳过，iface 序列就少了动作。
+// 不写 settings 文件时 resolveExperienceGuardStatePath 返回 null（根本没装布防），所以历史用例
+// 一直是「无布防」状态。本 helper 写文件后必须把布防显式关掉才能保持等价。
+// 需要验证布防行为的用例请自己写 settings（不要用本 helper）。
+function writeCycleTestSettings(outDir, overrides = {}) {
+  const settingsPath = path.join(outDir, "cycle-test-profile-settings.json");
+  fs.writeFileSync(
+    settingsPath,
+    JSON.stringify({
+      ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST,
+      experienceGuardThresholdPercent: 0,
+      ...overrides,
+    }),
+    "utf8",
+  );
+  return settingsPath;
+}
+
 const EXPECTED_DEFAULT_RACK_VASE_ID = 3017;
 const EXPECTED_DEFAULT_RACK_FLOWER_IDS = [23126, 23104, 23105];
 
@@ -478,6 +518,116 @@ test("runtime profile settings normalize waterwheel parent and video bucket swit
   );
 });
 
+test("runtime profile settings normalize the seven video reward switches to on by default", async () => {
+  const { normalizeProfileAutomationSettings } = await import(
+    `./inspect-garden-dryrun.mjs?video-reward-settings-normalize=${Date.now()}`
+  );
+  const keys = [
+    "claimShopGiftbagYuanbaoVideo",
+    "claimShopGiftbagWaterVideo",
+    "claimWaterwheelVideoReward",
+    "claimPearlVideoReward",
+    "claimDoubleGoldVideo",
+    "claimWaterSupplementVideo",
+    "claimGuildVideoReward",
+  ];
+  const defaults = normalizeProfileAutomationSettings({});
+  for (const key of keys) {
+    // 2026-12-08 用户决定：7 项看视频奖励默认开启，控制台逐项关闭。
+    assert.equal(defaults[key], true, key);
+    assert.equal(normalizeProfileAutomationSettings({ [key]: true })[key], true, key);
+    assert.equal(normalizeProfileAutomationSettings({ [key]: false })[key], false, key);
+    // 非布尔值按「不是显式 false」处理 => 保持开启，不能把 "false"/0 当成关闭。
+    for (const value of ["true", 1, 0, null, {}]) {
+      assert.equal(normalizeProfileAutomationSettings({ [key]: value })[key], true, key);
+    }
+  }
+});
+
+test("runtime video reward entries read account settings first and fall back to env", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "video-reward-settings-"));
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  const oldEnv = { ...process.env };
+  try {
+    process.env.PROFILE_SETTINGS_PATH = settingsPath;
+    delete process.env.AUTO_CLAIM_VIDEO_SHARE;
+    for (const envKey of [
+      "AUTO_CLAIM_GIFTBAG_YUANBAO",
+      "AUTO_CLAIM_GIFTBAG_WATER",
+      "AUTO_CLAIM_SHARE_WATERWHEEL",
+      "AUTO_CLAIM_SHARE_PEARL",
+      "AUTO_CLAIM_SHARE_DOUBLE_GOLD",
+      "AUTO_CLAIM_SHARE_WATER_SUPPLEMENT",
+      "AUTO_CLAIM_SHARE_GUILD",
+    ]) delete process.env[envKey];
+    const { readVideoRewardAutomationSettings } = await import(
+      `./inspect-garden-dryrun.mjs?video-reward-settings-resolver=${Date.now()}`
+    );
+    // 1) 默认（账号设置缺省 + 无 env）=> 全开（2026-12-08 用户决定），source 走 default。
+    fs.writeFileSync(settingsPath, JSON.stringify({}), "utf8");
+    let resolved = readVideoRewardAutomationSettings();
+    assert.equal(Object.values(resolved.enabled).every((enabled) => enabled === true), true);
+    assert.equal(Object.keys(resolved.enabled).length, 7);
+    assert.equal(resolved.resolved.claimPearlVideoReward.source, "default");
+
+    // 2) 账号设置关闭单个入口 => 只有它关，其余保持开启。
+    fs.writeFileSync(settingsPath, JSON.stringify({ claimPearlVideoReward: false }), "utf8");
+    resolved = readVideoRewardAutomationSettings();
+    assert.equal(resolved.enabled.claimPearlVideoReward, false);
+    assert.equal(resolved.enabled.claimWaterwheelVideoReward, true);
+    assert.equal(resolved.resolved.claimPearlVideoReward.source, "profile-setting");
+
+    // 3) 账号设置显式关闭优先于 env 兜底（env 不能把已显式关闭的入口打开）。
+    process.env.AUTO_CLAIM_SHARE_WATERWHEEL = "1";
+    fs.writeFileSync(settingsPath, JSON.stringify({ claimWaterwheelVideoReward: false }), "utf8");
+    resolved = readVideoRewardAutomationSettings();
+    assert.equal(resolved.enabled.claimWaterwheelVideoReward, false);
+    assert.equal(resolved.resolved.claimWaterwheelVideoReward.source, "profile-setting");
+
+    // 4) 账号设置缺省时才走 env 兜底；env 也没设则落到 default（同样开启，但 source 不同）。
+    fs.writeFileSync(settingsPath, JSON.stringify({}), "utf8");
+    resolved = readVideoRewardAutomationSettings();
+    assert.equal(resolved.enabled.claimWaterwheelVideoReward, true);
+    assert.equal(resolved.resolved.claimWaterwheelVideoReward.source, "env");
+
+    delete process.env.AUTO_CLAIM_SHARE_WATERWHEEL;
+    resolved = readVideoRewardAutomationSettings();
+    assert.equal(resolved.enabled.claimWaterwheelVideoReward, true);
+    assert.equal(resolved.resolved.claimWaterwheelVideoReward.source, "default");
+  } finally {
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("video reward share entries build the client-accurate ext (13 tries 0 and 1, 14 pins id 1)", async () => {
+  const {
+    VIDEO_REWARD_SETTING_ENTRIES,
+    buildShareExtVariants,
+    resolveVideoRewardSettings,
+  } = await import(`./video-reward.mjs?video-reward-ext-shape=${Date.now()}`);
+  // 只有 13/14 需要 ext.id：13 两个 receiveIdx 档位都要试，14 写死 1。
+  const shape = {};
+  for (const [settingKey, entry] of Object.entries(VIDEO_REWARD_SETTING_ENTRIES)) {
+    if (entry.kind !== "share") continue;
+    shape[settingKey] = buildShareExtVariants(entry.shareId).map(({ ext }) => ext);
+  }
+  assert.deepEqual(shape, {
+    claimWaterwheelVideoReward: [{ opType: 1 }],
+    claimPearlVideoReward: [{ opType: 1 }],
+    claimDoubleGoldVideo: [{ opType: 1 }],
+    claimWaterSupplementVideo: [{ opType: 1, id: 0 }, { opType: 1, id: 1 }],
+    claimGuildVideoReward: [{ opType: 1, id: 1 }],
+  });
+  // 默认全开（2026-12-08 用户决定）=> worker 每轮都会为每个入口产生目标，控制台可逐项关闭。
+  const defaults = resolveVideoRewardSettings({ settings: {}, env: {} });
+  for (const [settingKey, entry] of Object.entries(VIDEO_REWARD_SETTING_ENTRIES)) {
+    assert.equal(defaults[settingKey].enabled, true, settingKey);
+    assert.equal(defaults[settingKey].source, "default", settingKey);
+    assert.equal(entry.shareId > 0, true, settingKey);
+  }
+});
+
 test("waterwheel automation setting resolver distinguishes runtime and profile disable reasons", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "waterwheel-setting-resolver-"));
   const settingsPath = path.join(outDir, "settings.json");
@@ -578,17 +728,18 @@ test("runtime customer order reward release setting preserves legacy defaults an
       `./inspect-garden-dryrun.mjs?customer-order-release-setting=${Date.now()}`
     );
     delete process.env.PROFILE_SETTINGS_PATH;
+    // 默认 7 = 放行收益 1/2/3（旧默认 4 只放行收益 3，会白丢 2/3 的顾客订单）。
     assert.deepEqual(getCustomerOrderFlowerCurrencyRewardReleaseSetting(), {
-      mask: 4,
-      rewards: [3],
+      mask: 7,
+      rewards: [1, 2, 3],
       source: "profile-default",
       reason: null,
     });
     process.env.PROFILE_SETTINGS_PATH = settingsPath;
     fs.writeFileSync(settingsPath, JSON.stringify({}), "utf8");
     assert.deepEqual(getCustomerOrderFlowerCurrencyRewardReleaseSetting(), {
-      mask: 4,
-      rewards: [3],
+      mask: 7,
+      rewards: [1, 2, 3],
       source: "profile-setting",
       reason: null,
     });
@@ -1339,6 +1490,16 @@ function ifacesWithoutLazySync(requestLog) {
   return requestLog
     .map((item) => item.iface)
     .filter((iface) => iface !== "gs.usr.lazySync");
+}
+
+// 只给「单一业务域」的周期用例用：同一条 runGardenCycle 里其它模块也会发请求，
+// 其中 gs.*.enter 这类纯进入（订单/每日任务/宝箱…）是只读、无副作用的进入请求，
+// 不属于被测域的动作序列，因此按后缀整体忽略（不硬列具体 iface，
+// 否则别的模块每加一个 enter 就要改一次这里）。
+// ⚠️ 只排掉 .enter；动作类 iface（buy/recv/sell/plant/water/share…）一律保留，
+// 它**不是**万能过滤器，不要拿它去比较「某模块没有发动作」。
+function ifacesIgnoringLazySyncAndEnters(requestLog) {
+  return ifacesWithoutLazySync(requestLog).filter((iface) => !String(iface).endsWith(".enter"));
 }
 
 function makeSync(landMap, flowerCount = 0) {
@@ -3067,8 +3228,13 @@ test("runGardenCycle receives non-video waterwheel bucket below threshold and st
 test("runGardenCycle consumes exactly one local bucket when the receive advances the daily claim count", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-near-daily-limit-"));
   const oldEnv = { ...process.env };
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  // 只验证水车收桶计数：7 项看视频奖励默认开启时会先领水车视频奖励（share 9），
+  // 本用例的 ws mock 不认这个 iface，会抛错并改变收桶次数。显式关闭以隔离被测行为。
+  fs.writeFileSync(settingsPath, JSON.stringify(VIDEO_REWARDS_OFF_FOR_CYCLE_TEST), "utf8");
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_HANDLE_WATERWHEEL: "1",
     WATERWHEEL_MAX_RECEIVES_PER_CYCLE: "1",
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
@@ -3147,13 +3313,26 @@ test("runGardenCycle consumes exactly one local bucket when the receive advances
 test("runGardenCycle leaves video waterwheel bucket untouched below threshold", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-video-"));
   const oldEnv = { ...process.env };
+  // 本用例断言「水桶保持不动、不发 skip」；7 项看视频奖励默认开启时会先领水车视频奖励，
+  // 从而走「先跳视频再收」分支，这里显式关闭，保持只验证水车本身的判定。
+  fs.writeFileSync(
+    path.join(outDir, "profile-settings.json"),
+    JSON.stringify(VIDEO_REWARDS_OFF_FOR_CYCLE_TEST),
+    "utf8",
+  );
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: path.join(outDir, "profile-settings.json"),
     AUTO_HANDLE_WATERWHEEL: "1",
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_FLOWER_RACK: "0",
     AUTO_HANDLE_PEARL: "0",
+    // 这两条用例断言「下一桶是视频桶时保留不领取」，而产品有「午夜清桶窗口」
+    // （getWaterwheelMidnightFlushState：22:30–24:00 强制 forceReceive 连视频桶也领）。
+    // 若不关窗口，用例在 22:30 之后必然失败 —— 这是用例对真实时钟敏感，不是产品行为错。
+    // 这里显式设 0 只为与真实时钟解耦；产品默认值仍是 90 分钟（见 WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES 默认）。
+    WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0",
   });
 
   try {
@@ -3811,6 +3990,57 @@ test("runGardenCycle does not restore action water authority from a merged local
     assert.equal(statusJson.waterDecision.blockedReason, "waiting-authoritative-water-drop-before-refill");
     assert.equal(statusJson.summary.plantedCount, 0);
     assert.equal(statusJson.summary.wateredCount, 0);
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test("runGardenCycle sends no level-reward or mail request while both features stay default-off", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-default-off-level-mail-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  Date.now = () => nowMs;
+  // 只关掉 7 项看视频奖励（否则会先发 gs.usr.share），等级奖励/邮件两个新功能**故意不写**，
+  // 用于验证它们的产品默认值是关闭的：dryrun 的 DEFAULT_PROFILE_SETTINGS = false +
+  // normalize 用 === true（fail-closed），所以这里应当零请求。
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST,
+    AUTO_HANDLE_WATERWHEEL: "0",
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?default-off-level-mail=1796747130187`);
+    const sync = makeSync({ 1001: { state: 1, flowerId: 23001, lvl: 2, nextTime: "2099-06-16T10:40:00.000Z", harvestCnt: 0 } }, 0);
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({});
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+    // 「设置关 = 零请求」：用户最在意的一条（上次视频奖励就是「显示关、实际发」）。
+    assert.deepEqual(requestLog.filter((item) => item.iface === "gs.mail.pick"), []);
+    assert.deepEqual(requestLog.filter((item) => String(item.iface).startsWith("gs.taskSys.")), []);
+    assert.deepEqual(requestLog.filter((item) => item.iface === "gs.roadGrow.recv"), []);
   } finally {
     Date.now = oldNow;
     process.env = oldEnv;
@@ -5330,6 +5560,8 @@ test("runGardenCycle retains a video waterwheel bucket when the profile child sw
   fs.writeFileSync(settingsPath, JSON.stringify({
     autoReceiveWaterwheelBuckets: true,
     skipWaterwheelVideoBuckets: false,
+    // 视频奖励默认开启会先领水车视频奖励（share 9），改变本用例的 skip/recv 判定路径。
+    ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST,
   }), "utf8");
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
@@ -5339,6 +5571,11 @@ test("runGardenCycle retains a video waterwheel bucket when the profile child sw
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_FLOWER_RACK: "0",
     AUTO_HANDLE_PEARL: "0",
+    // 这两条用例断言「下一桶是视频桶时保留不领取」，而产品有「午夜清桶窗口」
+    // （getWaterwheelMidnightFlushState：22:30–24:00 强制 forceReceive 连视频桶也领）。
+    // 若不关窗口，用例在 22:30 之后必然失败 —— 这是用例对真实时钟敏感，不是产品行为错。
+    // 这里显式设 0 只为与真实时钟解耦；产品默认值仍是 90 分钟（见 WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES 默认）。
+    WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0",
   });
 
   try {
@@ -6442,8 +6679,10 @@ test("runGardenCycle keeps one hundred pearl hire items when legacy settings omi
 test("runGardenCycle harvests flowers that become mature after watering in the same cycle", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-"));
   const oldEnv = { ...process.env };
+  const settingsPath = writeCycleTestSettings(outDir, { experienceGuardThresholdPercent: 0 });
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_TEAM_ORDERS: "0",
@@ -6501,7 +6740,7 @@ test("runGardenCycle harvests flowers that become mature after watering in the s
     const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", makeSync({ 1001: {} }), 1);
 
     assert.deepEqual(
-      ifacesWithoutLazySync(requestLog),
+      ifacesIgnoringLazySyncAndEnters(requestLog),
       [
         "gs.usrLand.refresh",
         "gs.usr.heartTick",
@@ -6528,8 +6767,10 @@ test("runGardenCycle rechecks free speed-up after mid-cycle actions even without
   const baseMs = Date.parse("2026-06-17T01:00:00.000Z");
   let nowMs = baseMs;
   Date.now = () => nowMs;
+  const settingsPath = writeCycleTestSettings(outDir);
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_HANDLE_TEAM_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
@@ -6600,7 +6841,7 @@ test("runGardenCycle rechecks free speed-up after mid-cycle actions even without
     const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", currentSync, 1);
 
     assert.deepEqual(
-      ifacesWithoutLazySync(requestLog),
+      ifacesIgnoringLazySyncAndEnters(requestLog),
       [
         "gs.usrLand.refresh",
         "gs.usr.heartTick",
@@ -6696,7 +6937,7 @@ test("runGardenCycle generates customer orders before deciding there are no cust
     );
 
     assert.deepEqual(
-      ifacesWithoutLazySync(requestLog),
+      ifacesIgnoringLazySyncAndEnters(requestLog),
       [
         "gs.usrLand.refresh",
         "gs.usr.heartTick",
@@ -6725,8 +6966,10 @@ test("runGardenCycle generates customer orders before deciding there are no cust
 test("runGardenCycle keeps generating customer orders when existing orders do not fill the customer limit", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-customer-fill-"));
   const oldEnv = { ...process.env };
+  const settingsPath = writeCycleTestSettings(outDir);
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_HANDLE_TEAM_ORDERS: "0",
     AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
@@ -6914,8 +7157,10 @@ test("runGardenCycle skips customer order generation while nextGenTime is coolin
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   Date.now = () => Date.parse("2026-06-16T10:00:00.000Z");
+  const settingsPath = writeCycleTestSettings(outDir);
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_HANDLE_TEAM_ORDERS: "0",
     AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
@@ -6947,7 +7192,7 @@ test("runGardenCycle skips customer order generation while nextGenTime is coolin
     await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", baseSync, 1);
 
     assert.deepEqual(
-      ifacesWithoutLazySync(requestLog),
+      ifacesIgnoringLazySyncAndEnters(requestLog),
       [
         "gs.usrLand.refresh",
         "gs.usr.heartTick",
@@ -6966,8 +7211,10 @@ test("runGardenCycle handles a customer-order due event at a later serial cycle 
   const oldEnv = { ...process.env };
   const startMs = Date.now();
   let nowMs = startMs;
+  const settingsPath = writeCycleTestSettings(outDir);
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_HANDLE_TEAM_ORDERS: "0",
     AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
@@ -7065,8 +7312,10 @@ test("runGardenCycle handles a customer-order due event at a later serial cycle 
 test("runGardenCycle keeps refreshed inactive flower art list when customer order generation returns partial flower art data", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-customer-art-activation-"));
   const oldEnv = { ...process.env };
+  const settingsPath = writeCycleTestSettings(outDir);
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_HANDLE_TEAM_ORDERS: "0",
     AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
@@ -7712,7 +7961,11 @@ test("runGardenCycle rejects lower-reward customer orders before a higher-reward
     };
 
     try {
-      await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+      // 显式 mask=4：本用例验证「低收益顾客单先被拒绝、高收益单再撞 finishOrder 缺货」。
+      // 默认值已改为 7（放行收益 1/2/3），订单 9（收益 2）不再进入拒绝路径。
+      await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1, {
+        customerOrderFlowerCurrencyRewardReleaseMask: 4,
+      });
     } finally {
       console.log = originalConsoleLog;
     }
@@ -7899,8 +8152,10 @@ test("runGardenCycle submits decorate order even when satin order submission fai
 test("runGardenCycle submits a current satin task without enter and replans decorate from the satin response", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-special-order-cadence-"));
   const oldEnv = { ...process.env };
+  const settingsPath = writeCycleTestSettings(outDir);
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_HANDLE_TEAM_ORDERS: "0",
     AUTO_SUBMIT_SPECIAL_ORDERS: "1",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
@@ -7976,8 +8231,10 @@ test("runGardenCycle submits a current satin task without enter and replans deco
 test("runGardenCycle keeps a completed decorate response and does not revive the old task next cycle", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-special-order-no-revive-"));
   const oldEnv = { ...process.env };
+  const settingsPath = writeCycleTestSettings(outDir);
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_HANDLE_TEAM_ORDERS: "0",
     AUTO_SUBMIT_SPECIAL_ORDERS: "1",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
@@ -8077,8 +8334,10 @@ test("runGardenCycle refreshes a missing special-order time once per Shanghai ca
   const oldNow = Date.now;
   let nowMs = Date.parse("2026-09-01T23:50:00.000+08:00");
   Date.now = () => nowMs;
+  const settingsPath = writeCycleTestSettings(outDir);
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_HANDLE_TEAM_ORDERS: "0",
     AUTO_SUBMIT_SPECIAL_ORDERS: "1",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
@@ -8160,8 +8419,10 @@ test("runGardenCycle uses the explicit current satin task without enter", async 
   const logs = [];
   Date.now = () => Date.parse("2026-09-01T22:20:00.000+08:00");
   console.log = (line = "") => logs.push(String(line));
+  const settingsPath = writeCycleTestSettings(outDir);
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_HANDLE_TEAM_ORDERS: "0",
     AUTO_SUBMIT_SPECIAL_ORDERS: "1",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
@@ -8365,8 +8626,10 @@ test("runGardenCycle refreshes a missing special-order time once and does not su
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   Date.now = () => Date.parse("2026-09-01T22:20:00.000+08:00");
+  const settingsPath = writeCycleTestSettings(outDir);
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_HANDLE_TEAM_ORDERS: "0",
     AUTO_SUBMIT_SPECIAL_ORDERS: "1",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
@@ -8527,8 +8790,10 @@ test("runGardenCycle refreshes after special order 301 and does not retry stale 
 test("runGardenCycle tries decorate at trigger-adjacent total when satin fails", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-special-orders-trigger-adjacent-"));
   const oldEnv = { ...process.env };
+  const settingsPath = writeCycleTestSettings(outDir);
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_HANDLE_TEAM_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
@@ -8596,8 +8861,10 @@ test("runGardenCycle tries decorate at trigger-adjacent total when satin fails",
 test("runGardenCycle rechecks a newly enabled 49/99 protection switch before an unsent resident action", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-team-protection-preflight-"));
   const oldEnv = { ...process.env };
+  const settingsPath = writeCycleTestSettings(outDir);
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_HANDLE_TEAM_ORDERS: "1",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
@@ -8699,8 +8966,10 @@ test("runGardenCycle rechecks a newly enabled 49/99 protection switch before an 
 test("runGardenCycle releases the exact trigger reservation when the resident request fails", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-team-trigger-failed-"));
   const oldEnv = { ...process.env };
+  const settingsPath = writeCycleTestSettings(outDir);
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_HANDLE_TEAM_ORDERS: "1",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
@@ -8936,8 +9205,10 @@ test("runGardenCycle ignores incomplete cyclic story state without type, phase, 
 test("runGardenCycle resumes an active team order before normal order work", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-active-team-order-"));
   const oldEnv = { ...process.env };
+  const settingsPath = writeCycleTestSettings(outDir);
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_HANDLE_TEAM_ORDERS: "1",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
@@ -9060,8 +9331,10 @@ test("team checkpoint forwards a missing order object so pending settlement can 
 test("runGardenCycle immediately rolls over a paid renewal and polls pending settlement before continuing", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-team-settlement-poll-"));
   const oldEnv = { ...process.env };
+  const settingsPath = writeCycleTestSettings(outDir);
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_HANDLE_TEAM_ORDERS: "1",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
@@ -10204,7 +10477,7 @@ test("runGardenCycle hires one world recommended player for an idle pearl place"
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:30:00.000Z");
   Date.now = () => nowMs;
-  fs.writeFileSync(settingsPath, JSON.stringify({ pearlHireItemReserveCount: 6 }), "utf8");
+  fs.writeFileSync(settingsPath, JSON.stringify({ ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST, pearlHireItemReserveCount: 6 }), "utf8");
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
     PROFILE_SETTINGS_PATH: settingsPath,
@@ -10324,7 +10597,7 @@ test("runGardenCycle hires one world recommended player for an idle pearl place"
     const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", baseSync, 1);
 
     assert.deepEqual(
-      ifacesWithoutLazySync(requestLog),
+      ifacesIgnoringLazySyncAndEnters(requestLog),
       [
         "gs.usrLand.refresh",
         "gs.usr.heartTick",
@@ -10500,7 +10773,7 @@ test("runGardenCycle refreshes pearl state when login sync has no pearlTot", asy
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:30:00.000Z");
   Date.now = () => nowMs;
-  fs.writeFileSync(settingsPath, JSON.stringify({ pearlHireItemReserveCount: 6 }), "utf8");
+  fs.writeFileSync(settingsPath, JSON.stringify({ ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST, pearlHireItemReserveCount: 6 }), "utf8");
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
     PROFILE_SETTINGS_PATH: settingsPath,
@@ -10619,7 +10892,7 @@ test("runGardenCycle refreshes pearl state when login sync has no pearlTot", asy
     const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", baseSync, 1);
 
     assert.deepEqual(
-      ifacesWithoutLazySync(requestLog),
+      ifacesIgnoringLazySyncAndEnters(requestLog),
       [
         "gs.usrLand.refresh",
         "gs.usr.heartTick",
@@ -11973,6 +12246,90 @@ test("runGardenCycle stops free water pass when receive advances before water dr
   }
 });
 
+test("runGardenCycle claims the double gold buff (shareId 11) before rack gold is collected", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-double-gold-order-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  Date.now = () => nowMs;
+  // 只开「看视频双倍金币」一项，其余 6 项视频奖励显式关闭，保证只多发 1 次 gs.usr.share。
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID,
+    ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST,
+    claimDoubleGoldVideo: true,
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    FLOWER_RACK_SETTINGS_PATH: settingsPath,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_HANDLE_TEAM_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?double-gold-order-test=${Date.now()}`);
+    const matureStart = new Date(nowMs - (12 * 240 + 60) * 1000).toISOString();
+    const rackMap = Object.fromEntries(Array.from({ length: 1 }, (_, idx) => [
+      idx + 1,
+      {
+        rackId: idx + 1,
+        iid: 300101,
+        num: 12,
+        sellStartTime: matureStart,
+      },
+    ]));
+    const sync = {
+      ...makeSync({}, 0),
+      videoDouble: { eTime: new Date(nowMs + 10 * 60 * 1000).toISOString() },
+      flowerRackTot: { flowerRackMap: rackMap },
+    };
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({});
+        // 双倍金币 buff 领取：返回带 videoDouble 的同步增量
+        if (iface === "gs.usr.share") {
+          return raw({ videoDouble: { eTime: new Date(nowMs + 4 * 60 * 60 * 1000).toISOString() } });
+        }
+        if (iface === "gs.flowerRack.recvSellMoney") {
+          return raw({
+            flowerRackTot: { flowerRackMap: { [args.rackId]: { rackId: args.rackId } } },
+            $usrTot: { itemAddChg: { itemMap: { [ITEM_IDS.GOLD]: 120 } } },
+          });
+        }
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+    const shareIndex = requestLog.findIndex(
+      (entry) => entry.iface === "gs.usr.share" && entry.args?.shareId === 11,
+    );
+    const firstRecvIndex = requestLog.findIndex(
+      (entry) => entry.iface === "gs.flowerRack.recvSellMoney",
+    );
+    assert.notEqual(shareIndex, -1, "expected shareId 11 to be claimed this cycle");
+    assert.notEqual(firstRecvIndex, -1, "expected rack gold collection this cycle");
+    // 顺序护栏：双倍金币 buff 必须先于花架收取，否则同一轮收取会从 2 倍掉到 1 倍。
+    assert.ok(
+      shareIndex < firstRecvIndex,
+      `shareId 11 (${shareIndex}) must be claimed before rack recvSellMoney (${firstRecvIndex})`,
+    );
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
 test("runGardenCycle collects mature flower rack gold and shelves default Danqing porcelain vase art", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-flower-rack-"));
   const oldEnv = { ...process.env };
@@ -11980,7 +12337,12 @@ test("runGardenCycle collects mature flower rack gold and shelves default Danqin
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
   const settingsPath = path.join(outDir, "profile-settings.json");
   Date.now = () => nowMs;
-  fs.writeFileSync(settingsPath, JSON.stringify({ flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID }), "utf8");
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID,
+    // 本用例只验证花架动作序列：把 7 项视频/分享奖励显式关掉（默认是开启的），
+    // 否则同一轮会先发 5 次 gs.usr.share + 礼包 enter，与本用例无关。
+    ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST,
+  }), "utf8");
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
     PROFILE_SETTINGS_PATH: settingsPath,
@@ -12075,7 +12437,7 @@ test("runGardenCycle collects mature flower rack gold and shelves default Danqin
     const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
 
     assert.deepEqual(
-      ifacesWithoutLazySync(requestLog),
+      ifacesIgnoringLazySyncAndEnters(requestLog),
       [
         "gs.usrLand.refresh",
         "gs.usr.heartTick",
@@ -12122,7 +12484,11 @@ test("runGardenCycle makes missing rack flower art and waits for inventory sync 
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
   const settingsPath = path.join(outDir, "profile-settings.json");
   Date.now = () => nowMs;
-  fs.writeFileSync(settingsPath, JSON.stringify({ flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID }), "utf8");
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID,
+    // 只验证花架动作序列：视频/分享奖励默认开启，这里显式关掉，见 VIDEO_REWARDS_OFF_FOR_CYCLE_TEST。
+    ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST,
+  }), "utf8");
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
     PROFILE_SETTINGS_PATH: settingsPath,
@@ -12234,7 +12600,7 @@ test("runGardenCycle makes missing rack flower art and waits for inventory sync 
     const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
 
     assert.deepEqual(
-      ifacesWithoutLazySync(requestLog),
+      ifacesIgnoringLazySyncAndEnters(requestLog),
       [
         "gs.usrLand.refresh",
         "gs.usr.heartTick",
@@ -12272,7 +12638,11 @@ test("runGardenCycle does not use unconfirmed rack flower art inventory when mak
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
   const settingsPath = path.join(outDir, "profile-settings.json");
   Date.now = () => nowMs;
-  fs.writeFileSync(settingsPath, JSON.stringify({ flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID }), "utf8");
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID,
+    // 只验证花架动作序列：视频/分享奖励默认开启，这里显式关掉，见 VIDEO_REWARDS_OFF_FOR_CYCLE_TEST。
+    ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST,
+  }), "utf8");
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
     PROFILE_SETTINGS_PATH: settingsPath,
@@ -12342,7 +12712,7 @@ test("runGardenCycle does not use unconfirmed rack flower art inventory when mak
     const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
 
     assert.deepEqual(
-      ifacesWithoutLazySync(requestLog),
+      ifacesIgnoringLazySyncAndEnters(requestLog),
       [
         "gs.usrLand.refresh",
         "gs.usr.heartTick",
@@ -12548,7 +12918,11 @@ test("runGardenCycle clears local flower stock when rack make reports item short
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
   const settingsPath = path.join(outDir, "profile-settings.json");
   Date.now = () => nowMs;
-  fs.writeFileSync(settingsPath, JSON.stringify({ flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID }), "utf8");
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID,
+    // 只验证花架动作序列：视频/分享奖励默认开启，这里显式关掉，见 VIDEO_REWARDS_OFF_FOR_CYCLE_TEST。
+    ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST,
+  }), "utf8");
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
     PROFILE_SETTINGS_PATH: settingsPath,
@@ -12605,7 +12979,7 @@ test("runGardenCycle clears local flower stock when rack make reports item short
     const result = await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
 
     assert.deepEqual(
-      ifacesWithoutLazySync(requestLog),
+      ifacesIgnoringLazySyncAndEnters(requestLog),
       [
         "gs.usrLand.refresh",
         "gs.usr.heartTick",
@@ -12628,7 +13002,11 @@ test("runGardenCycle clears local rack art stock when sell reports item shortage
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
   const settingsPath = path.join(outDir, "profile-settings.json");
   Date.now = () => nowMs;
-  fs.writeFileSync(settingsPath, JSON.stringify({ flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID }), "utf8");
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID,
+    // 只验证花架动作序列：视频/分享奖励默认开启，这里显式关掉，见 VIDEO_REWARDS_OFF_FOR_CYCLE_TEST。
+    ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST,
+  }), "utf8");
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
     PROFILE_SETTINGS_PATH: settingsPath,
@@ -14469,7 +14847,7 @@ test("runGardenCycle submits ordinary resident orders beyond resident main task 
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
   Date.now = () => nowMs;
-  fs.writeFileSync(settingsPath, JSON.stringify({
+  fs.writeFileSync(settingsPath, JSON.stringify({ ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST,
     autoSubmitOrdinaryResidentOrdersForLevelUp: true,
     experienceGuardThresholdPercent: 0,
     // 工单板当日完成 240>200：显式关闭每日上限，本用例只验证主线剩余进度不拦截。
@@ -15641,7 +16019,7 @@ test("runGardenCycle submits one ready cyclic story order and re-enters after su
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-story-submit-"));
   const settingsPath = path.join(outDir, "profile-settings.json");
   const oldEnv = { ...process.env };
-  fs.writeFileSync(settingsPath, JSON.stringify({ autoSubmitCyclicStoryOrders: true }), "utf8");
+  fs.writeFileSync(settingsPath, JSON.stringify({ ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST, autoSubmitCyclicStoryOrders: true }), "utf8");
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
     PROFILE_SETTINGS_PATH: settingsPath,
@@ -15714,7 +16092,7 @@ test("runGardenCycle highest experience strategy submits only the initial enter 
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-story-highest-experience-"));
   const settingsPath = path.join(outDir, "profile-settings.json");
   const oldEnv = { ...process.env };
-  fs.writeFileSync(settingsPath, JSON.stringify({
+  fs.writeFileSync(settingsPath, JSON.stringify({ ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST,
     autoSubmitCyclicStoryOrders: true,
     cyclicStoryOnlyHighestExperienceOrder: true,
   }), "utf8");
@@ -15889,8 +16267,10 @@ test("runGardenCycle lets experience protection block cyclic story submission", 
 test("runGardenCycle receives one ready cyclic note task from its callback sync", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-receive-"));
   const oldEnv = { ...process.env };
+  const settingsPath = writeCycleTestSettings(outDir, { autoSubmitCyclicStoryOrders: true, autoHandleCyclicNote: true });
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_FLOWER_RACK: "0",
@@ -16320,8 +16700,10 @@ test("runGardenCycle fails closed when the startup team checkpoint throws", asyn
 test("runGardenCycle does not receive a replacement cyclic note task in the same callback cycle", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-single-receive-"));
   const oldEnv = { ...process.env };
+  const settingsPath = writeCycleTestSettings(outDir, { autoHandleCyclicNote: true });
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_FLOWER_RACK: "0",
@@ -16411,8 +16793,10 @@ test("runGardenCycle does not receive a replacement cyclic note task in the same
 test("runGardenCycle records one failed cyclic note receive action and stops further receives for the cycle", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-failed-receive-"));
   const oldEnv = { ...process.env };
+  const settingsPath = writeCycleTestSettings(outDir, { autoHandleCyclicNote: true });
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_FLOWER_RACK: "0",
@@ -16721,8 +17105,10 @@ test("runGardenCycle closes cyclic-note receive and natural routes when time aut
 test("runGardenCycle allows configured zero-exp cyclic note reward one point below the 0.5 percent boundary", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-experience-guard-"));
   const oldEnv = { ...process.env };
+  const settingsPath = writeCycleTestSettings(outDir, { autoHandleCyclicNote: true });
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_FLOWER_RACK: "0",

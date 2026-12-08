@@ -9,6 +9,8 @@ import { writeStatusArtifacts } from "./status-artifact-writer.mjs";
 import { buildStatusArtifactFingerprint } from "./status-artifact-fingerprint.mjs";
 import { summarizeArtifactSubmission } from "./runtime-artifact-completion.mjs";
 import {
+  decodeConfigRows,
+  findConfigTable,
   loadFlowerLevelConfig,
 } from "./flower-level-config.mjs";
 import { getFlowerUpgradeCandidates } from "./flower-upgrade-state.mjs";
@@ -120,6 +122,7 @@ import {
 import {
   attachFlowerRackRecommendations,
   summarizeFlowerRackStatus,
+  normalizeFlowerRackTargetArtId,
 } from "./flower-rack-state.mjs";
 import {
   DEFAULT_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO,
@@ -151,6 +154,52 @@ import {
   isWaterwheelDeltaOutOfExpectedRange,
   summarizeWaterwheelStatus,
 } from "./waterwheel-state.mjs";
+// 视频/分享奖励（gs.usr.share / gs.shopGiftbag.enter）—— 纯函数 + 注入式 request，
+// 证据与风险说明见 work/video-reward.mjs 头部。所有开关默认关闭。
+import {
+  SHOP_GIFTBAG_IFACES,
+  VIDEO_REWARD_SETTING_ENTRIES,
+  VIDEO_SHARE_IDS,
+  buildShareExt,
+  buildShareExtVariants,
+  claimFreeGiftbag,
+  claimShareReward,
+  collectFreeGiftbags,
+  isVideoOrderRewardEnabled,
+  isVideoShareEnabled,
+  parseShareIdList,
+  resolveVideoRewardSettings,
+} from "./video-reward.mjs";
+// 到达型等级奖励补领（任务系统等级档位 + 成长之路节点）：纯函数 + 注入式 request，
+// 证据/风险/无经验依据见 work/level-reward-state.mjs 头部与
+// docs/specs/2026-12-08-level-paid-reward §10.2。两项账号设置默认开启（补领的是已获得奖励）。
+import {
+  DEFAULT_MAX_CLAIMS_PER_ROUND,
+  LEVEL_REWARD_IFACES,
+  createLevelRewardClaimTracker,
+  runLevelRewardClaimRound,
+} from "./level-reward-state.mjs";
+// 邮件（系统/补偿/活动结算邮件）附件自动领取：纯函数 + 注入式 request。
+// 取证 / 经验归类 / "不领就永久丢" 推导见 runtime/tmp/module-patch/impl-mail.md。
+// 只发 gs.mail.pick（列表来自 lazySync 的 mailTot），永不发 del / delOneKey。
+import {
+  DEFAULT_MAX_ACTIONS_PER_CYCLE as DEFAULT_MAIL_ACTIONS_PER_CYCLE,
+  MAIL_IFACES,
+  createMailFailureCooldown,
+  extractMailList,
+  getMailClaimActions,
+  loadMailConfig,
+  planMailClaims,
+} from "./mail-state.mjs";
+// 升级弹窗分享奖励（c_share[4]）：事件驱动，只在观察到等级真的上涨时发 1 次。
+// 证据/铁律见 work/level-up-share-reward.mjs 头部；**默认开启**（用户要求升级时一并领取
+// 升级弹窗的视频/分享奖励），可在控制台逐项关闭（claimLevelUpShareReward=false）。
+import {
+  LEVEL_UP_SHARE_SETTING_KEY,
+  buildLevelUpShareRewardReminder,
+  maybeClaimLevelUpShareReward,
+  resolveLevelUpShareRewardStatePath,
+} from "./level-up-share-reward.mjs";
 import {
   consumeWaterwheelBucket,
   readAndAdvanceWaterwheelBucketState,
@@ -251,6 +300,38 @@ const DEFAULT_PROFILE_SETTINGS = {
   cyclicStoryOnlyHighestExperienceOrder: false,
   customerOrderFlowerCurrencyRewardReleaseMask:
     DEFAULT_CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_RELEASE_MASK,
+  // 花架上架花艺（用户显式选择；null = 未设置）
+  flowerRackTargetArtId: null,
+  // 未设置花艺时是否自动挑一个上架：**默认 false**（未实机验证，不进生产）。
+  // 关闭时行为与旧版本完全一致：不上架、不制作、零副作用。
+  // 挑选手册见 work/flower-rack-target-art.mjs（净收益 = 售价 - 花材机会成本）。
+  flowerRackAutoSelectTargetArt: false,
+  // 看视频奖励 7 个入口：**默认开启**（用户 2026-12-08 决定），控制台可逐项关闭。
+  // 注意：真正的开关解析走 video-reward.mjs resolveVideoRewardSettings（账号设置优先、env 兜底、
+  // 缺省开启）；这里只是规范化投影，必须与它保持一致，否则状态文档会显示"关"而实际在发请求。
+  claimShopGiftbagYuanbaoVideo: true,
+  claimShopGiftbagWaterVideo: true,
+  claimWaterwheelVideoReward: true,
+  claimPearlVideoReward: true,
+  claimDoubleGoldVideo: true,
+  claimWaterSupplementVideo: true,
+  claimGuildVideoReward: true,
+  // 到达型等级奖励补领（c_task_sys_lvl 等级档 + c_task_roadGrow 等级节点）：**默认关闭**。
+  // 用户硬指令「没测试完的功能不要进生产环境」：gs.taskSys.<混淆方法> / gs.roadGrow.recv
+  // 尚未实机验证，默认 false + 只有显式 true 才开启（fail-closed）。
+  claimLevelSysReward: false,
+  claimRoadGrowReward: false,
+  // 邮件附件自动领取：**默认关闭**（同上，gs.mail.pick 未实机验证）。
+  // 风险提示：邮件附件过期会被服务端删除且无法找回，开启后收益明确；验证通过后再默认开。
+  claimMailRewards: false,
+  // 领邮件前先过等级布防：这是**保护性**开关（不是收益开关），只在已开启的领取流程里做二次确认，
+  // 因此保持默认 true；显式 false 才关闭。
+  mailClaimRespectExperienceGuard: true,
+  // 升级弹窗「分享/看视频」奖励：**默认开启**（用户明确要求「升级时把视频奖励一起领」）。
+  // ⚠️ 之前这里漏了这个键，导致 maybeLevelUpShareRewardAction 读到的永远是 undefined
+  //    => 功能实际上完全没生效（fail-closed 反而把它关死了）。键名与
+  //    work/level-up-share-reward.mjs 的 LEVEL_UP_SHARE_SETTING_KEY 必须一致。
+  claimLevelUpShareReward: true,
 };
 const WATER_DROP_AUTHORITY_FIELD = "__xjskpWaterDropAuthority";
 const ACCOUNT_MODULE_INTERVAL_MS = Object.freeze({
@@ -466,6 +547,28 @@ function normalizeProfileSettings(settings = {}) {
     residentOrderDailyTarget: normalizeResidentOrderDailyTarget(
       settings?.residentOrderDailyTarget,
     ),
+    // 看视频奖励：缺省即开启，只有显式 false 才关闭（与 video-reward.mjs 解析器一致）。
+    claimShopGiftbagYuanbaoVideo: settings?.claimShopGiftbagYuanbaoVideo !== false,
+    claimShopGiftbagWaterVideo: settings?.claimShopGiftbagWaterVideo !== false,
+    claimWaterwheelVideoReward: settings?.claimWaterwheelVideoReward !== false,
+    claimPearlVideoReward: settings?.claimPearlVideoReward !== false,
+    claimDoubleGoldVideo: settings?.claimDoubleGoldVideo !== false,
+    claimWaterSupplementVideo: settings?.claimWaterSupplementVideo !== false,
+    claimGuildVideoReward: settings?.claimGuildVideoReward !== false,
+    // 等级奖励补领：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
+    claimLevelSysReward: settings?.claimLevelSysReward === true,
+    claimRoadGrowReward: settings?.claimRoadGrowReward === true,
+    // 邮件附件自动领取：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
+    claimMailRewards: settings?.claimMailRewards === true,
+    // 邮件领取前的经验布防：缺省即开启（fail-safe），只有显式 false 才关闭。
+    mailClaimRespectExperienceGuard:
+      settings?.mailClaimRespectExperienceGuard !== false,
+    // 升级分享奖励：默认开启（用户要求升级时领），只有显式 false 才关闭。
+    claimLevelUpShareReward: settings?.claimLevelUpShareReward !== false,
+    // 花架上架花艺：与 work/system/profile-store.mjs 同口径（normalizeFlowerRackTargetArtId）。
+    flowerRackTargetArtId: normalizeFlowerRackTargetArtId(settings?.flowerRackTargetArtId),
+    // 自动挑花艺：**fail-closed**，只有显式 true 才开启（默认 false）。
+    flowerRackAutoSelectTargetArt: settings?.flowerRackAutoSelectTargetArt === true,
   };
 }
 
@@ -484,6 +587,19 @@ function normalizeResidentOrderDailyTarget(
     && value <= RESIDENT_ORDER_DAILY_TARGET_MAX
     ? value
     : fallback;
+}
+
+// 读取账号设置的原始 JSON（不做规范化）：用于区分「显式配置」与「未配置」。
+// 返回 {} 表示没有配置文件 / 读取失败（调用方按未配置处理）。
+function readRawProfileAutomationSettings() {
+  const settingsPath = process.env.PROFILE_SETTINGS_PATH;
+  if (!settingsPath) return {};
+  try {
+    const raw = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  } catch {
+    return {};
+  }
 }
 
 function readProfileAutomationSettings() {
@@ -746,6 +862,26 @@ function getCyclicNoteNaturalCompletionSetting() {
 
 let cachedAccountLevelConfigPath = null;
 let cachedAccountLevelRows = null;
+
+// 免费礼包（路径 C）的清单来源是静态表 c_shop_giftbag，不是 gs.shopGiftbag.enter 的返回体
+// （enter 只回 G.IShopGiftbag 的 dRecord/buyTimeRecord 等记录）。这里按配置路径缓存解码结果。
+const cShopGiftbagRowsCache = new Map();
+
+function loadShopGiftbagConfigRows(configPath = process.env.STATIC_CONFIG_PATH || getDefaultStaticConfigPath()) {
+  if (cShopGiftbagRowsCache.has(configPath)) return cShopGiftbagRowsCache.get(configPath);
+  let rows = [];
+  try {
+    if (fs.existsSync(configPath)) {
+      const raw = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      const table = findConfigTable(raw, "c_shop_giftbag");
+      if (table) rows = decodeConfigRows(table, "c_shop_giftbag");
+    }
+  } catch {
+    rows = [];
+  }
+  cShopGiftbagRowsCache.set(configPath, rows);
+  return rows;
+}
 
 function firstFiniteNumber(source, keys) {
   for (const key of keys) {
@@ -1837,6 +1973,26 @@ function classifyAutomationExperienceInterface(iface) {
     return {
       kind: "none",
       source: "order-video-share-no-experience",
+    };
+  }
+  // 商城礼包列表（gs.shopGiftbag.enter）只读拉列表，本身不发奖励；真正领取走 gs.usr.share
+  // （已被上面的 shareReward 归类覆盖）。不显式归类会被判成“经验上界未知”而永久跳过。
+  if (iface === SHOP_GIFTBAG_IFACES.enter) {
+    return {
+      kind: "none",
+      source: "shop-giftbag-enter-readonly-no-experience",
+    };
+  }
+  // 到达型等级奖励补领：c_task_sys_lvl 只有 rwdO 奖励列（旧版元宝/新版金币），
+  // c_task_roadGrow.rewards 只有元宝或随机土壤，两张表都没有经验道具(2)。
+  // 不显式归类会被判成「经验上界未知」而永久跳过（经验保护 fail-closed）。
+  if (
+    iface === LEVEL_REWARD_IFACES.taskSysLevel
+    || iface === LEVEL_REWARD_IFACES.roadGrowRecv
+  ) {
+    return {
+      kind: "none",
+      source: "level-reward-no-experience",
     };
   }
   return classifyExperienceInterface(iface);
@@ -4299,6 +4455,22 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle, optio
     try {
       let beforeStatus = status;
       if (planned.type === "receiveWaterwheelVideoBucketBase") {
+        // A+：跳视频前先走 gs.usr.share(shareId=水车) 领视频奖励（默认关闭）。
+        // 风险：绕过广告违反平台规则，账号可能被风控或封禁；仅限自有账号、低频、显式开启。
+        // 说明：这里只“尝试领取”，无论成败都继续原有 skip → recv 链路（不改动原逻辑一行）。
+        // 开关：账号设置 claimWaterwheelVideoReward 优先，缺省时回退旧 env AUTO_CLAIM_VIDEO_SHARE。
+        if (isWaterwheelVideoRewardEnabledForCycle()) {
+          const shareId = Number(status.bucketShareId) || VIDEO_SHARE_IDS.waterwheel;
+          // 与 A 路径共用最小间隔缓存，避免同一 shareId 一轮内重复扣额度。
+          const claim = await claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, {
+            bucketNo: planned.nextBucketNo,
+          });
+          action.videoShareClaim = {
+            ok: claim.ok,
+            skipped: claim.skipped === true,
+            shareId,
+          };
+        }
         const skip = await requestSync(
           ws,
           gsToken,
@@ -5653,11 +5825,15 @@ export async function autoHandleFlowerRack(ws, gsToken, syncValue, cycle, option
     return { syncValue, actionCount: 0, actions: [], receivedCount: 0, makeActionCount: 0, madeCount: 0, shelvedCount: 0, failedCount: 0 };
   }
 
-  const status = summarizeFlowerRackStatus(syncValue);
+  // 显式传入本轮设置：花架模块自己会读原始 JSON，这里透传只是让状态文档与日志
+  // 反映「这一轮用的是哪份设置」，不改变判定（关闭时行为与旧版本一致）。
+  const status = summarizeFlowerRackStatus(syncValue, {
+    settings: readProfileAutomationSettings(),
+  });
   console.log(JSON.stringify({
     step: "flowerRackActionPlan",
     cycle,
-    rule: "only collect rack gold and shelf configured flower art while double gold has more than one minute left; make missing flower art first when stock plus craftable count reaches target",
+    rule: "collect every mature rack gold one by one at whatever gold multiplier is active (double gold / ad-free card = 2x, otherwise 1x); craft up to the target shortfall when it reaches at least one whole group, then shelf every whole group that has a free rack; double gold or ad-free card only changes the amount settled at recv time",
     doubleGoldGate: status.doubleGoldGate,
     targetArt: status.targetArt,
     collectableCount: status.collectableCount,
@@ -6046,6 +6222,9 @@ async function autoHandleMaterialShop(ws, gsToken, syncValue, cycle, options = {
     }
 
     status = summarizeMaterialShop(next);
+    // B8 回滚（2026-12-08）：刷新很可能是「丢弃整篮未买商品」的不可逆操作，
+    // 原设计「非金币行没买完就不刷新」是保守保护。getMaterialShopRefreshGate 暂列 experimental，
+    // 在实机确认刷新语义前不接进刷新判定。
     const safeForRefresh = failedCount === failedBefore
       && status.buyableCount === 0
       && status.blockedCurrencyCount === 0;
@@ -8755,6 +8934,147 @@ async function autoReceiveBenefitBox(ws, gsToken, syncValue, cycle = null, optio
     receivedActions,
     failedActions,
     benefitBoxStatus: status,
+  };
+}
+
+// ─────────────── 邮件附件自动领取（默认开启） ───────────────
+// 列表来源：登录/心跳同步包里的 mailTot（IMailTot = {red, list:IMail[], tmpMap, mailAll}），
+//   不需要额外发 gs.mail.getList。取不到列表时 fail-closed：一封都不领。
+// 领取接口：只发 gs.mail.pick {msId, allId}（二选一非 0，见 impl-mail.md §1.1）。
+// 永不发送：gs.mail.del / gs.mail.delOneKey（删除是破坏性操作）、gs.mail.read / oper（不影响领取）。
+// 每轮上限默认 8 封，按过期时间升序（临期优先）；失败按 mailKey 记 10 分钟冷却。
+const MAIL_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
+const mailFailureCooldown = createMailFailureCooldown({ cooldownMs: MAIL_FAILURE_COOLDOWN_MS });
+
+function getMailMaxActionsPerCycle() {
+  const raw = Number(process.env.AUTO_CLAIM_MAIL_MAX_PER_CYCLE);
+  if (!Number.isSafeInteger(raw) || raw <= 0) return DEFAULT_MAIL_ACTIONS_PER_CYCLE;
+  return Math.min(DEFAULT_MAIL_ACTIONS_PER_CYCLE, raw);
+}
+
+async function autoClaimMails(ws, gsToken, syncValue, cycle = null, options = {}) {
+  const settings = options.settings || readProfileAutomationSettings();
+  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  const config = loadMailConfig(options.configPath);
+  const plan = planMailClaims(syncValue, {
+    config,
+    nowMs,
+    maxActionsPerCycle: getMailMaxActionsPerCycle(),
+    respectExperienceGuard: settings.mailClaimRespectExperienceGuard !== false,
+    // 经验布防快照：与其它模块同源（summarizeExperienceGuard 的 remainingToProtectionExp）。
+    experienceGuard: options.experienceGuard ?? summarizeExperienceGuard(syncValue, { nowMs }),
+  });
+  const empty = {
+    syncValue,
+    claimedCount: 0,
+    claimedActions: [],
+    failedActions: [],
+    deferredActions: [],
+    mailStatus: plan,
+  };
+  if (settings.claimMailRewards === false) {
+    console.log(JSON.stringify({ step: "mailSkip", cycle, reason: "setting-disabled" }));
+    return empty;
+  }
+  if (!plan.ok) {
+    console.log(JSON.stringify({
+      step: "mailPlan",
+      cycle,
+      ok: false,
+      reason: plan.reason,
+      reasonText: plan.reasonText,
+      claimableCount: 0,
+    }));
+    return empty;
+  }
+  console.log(JSON.stringify({
+    step: "mailPlan",
+    cycle,
+    ok: true,
+    status: plan.status,
+    statusText: plan.statusText,
+    reasonText: plan.reasonText,
+    claimableCount: plan.totals.claimable,
+    expiringSoonCount: plan.totals.expiringSoonCount,
+    claimableYuanbao: plan.totals.claimableYuanbao,
+    claimableExperience: plan.totals.claimableExperience,
+    deferredCount: plan.deferred.length,
+    skippedCount: plan.skipped.length,
+    skippedReasons: plan.skipped.reduce((acc, entry) => {
+      acc[entry.reason] = (acc[entry.reason] || 0) + 1;
+      return acc;
+    }, {}),
+    maxActionsPerCycle: plan.maxActionsPerCycle,
+    respectExperienceGuard: settings.mailClaimRespectExperienceGuard !== false,
+  }));
+  const actions = getMailClaimActions(plan)
+    .filter((action) => !mailFailureCooldown.isBlocked(action.mailKey, nowMs));
+  if (!actions.length) {
+    return { ...empty, deferredActions: plan.deferred };
+  }
+  let next = syncValue;
+  const claimedActions = [];
+  const failedActions = [];
+  for (const action of actions) {
+    try {
+      const rsp = await requestSync(ws, gsToken, MAIL_IFACES.pick, action.args, "Mail pick failed");
+      next = rsp.value ? mergeLandSync(next, rsp.value) : next;
+      mailFailureCooldown.clear(action.mailKey);
+      claimedActions.push(action);
+      console.log(JSON.stringify({
+        step: "mailClaim",
+        cycle,
+        mailKey: action.mailKey,
+        tmpId: action.tmpId,
+        args: action.args,
+        reason: action.reason,
+        estimatedExperience: action.estimatedExperience,
+        estimatedYuanbao: action.estimatedYuanbao,
+        estimatedPearl: action.estimatedPearl,
+        expiringSoon: action.expiringSoon,
+        dsName: rsp.dsName,
+        err: null,
+      }));
+    } catch (err) {
+      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
+      if (isExperienceActionBlockedError(err)) {
+        // 经验保护在请求前拦下：同一封延后到下一轮，不记失败冷却。
+        failedActions.push({ ...action, message: err.message, blocked: true });
+        break;
+      }
+      mailFailureCooldown.markFailure(action.mailKey, Date.now());
+      failedActions.push({ ...action, message: err.message });
+      console.log(JSON.stringify({
+        step: "mailClaimFailed",
+        cycle,
+        mailKey: action.mailKey,
+        tmpId: action.tmpId,
+        args: action.args,
+        cooldownMs: MAIL_FAILURE_COOLDOWN_MS,
+        message: err.message,
+      }));
+    }
+  }
+  // 领取后重新同步，让状态文档显示最新的可领封数（与 benefitBox 的 lazySyncAfterDraw 一致）。
+  if (claimedActions.length) {
+    next = await refreshLazySync(ws, gsToken, next, "mailLazySyncAfterPick");
+  }
+  const refreshedPlan = claimedActions.length
+    ? planMailClaims(next, {
+      config,
+      nowMs: Date.now(),
+      maxActionsPerCycle: getMailMaxActionsPerCycle(),
+      respectExperienceGuard: settings.mailClaimRespectExperienceGuard !== false,
+      experienceGuard: options.experienceGuard ?? summarizeExperienceGuard(next),
+    })
+    : plan;
+  return {
+    syncValue: next,
+    claimedCount: claimedActions.length,
+    claimedActions,
+    failedActions,
+    deferredActions: refreshedPlan.deferred || [],
+    mailStatus: refreshedPlan,
   };
 }
 
@@ -12885,7 +13205,7 @@ function writeStatusDocuments(syncValue, context = {}) {
   const materialShopActions = materialShopStatus.actions || [];
   const flowerRackActions = flowerRackStatus.actions || [];
   const flowerRackTargetText = `${flowerRackStatus.targetArt.name}(${flowerRackStatus.targetArt.artId})`;
-  const flowerRackRuleText = `双倍金币剩余大于 1 分钟时，收取到期金币；${flowerRackTargetText} 库存+可制作不少于 ${flowerRackStatus.targetArt.need} 才上架 ${flowerRackStatus.targetArt.targetGroups} 组，每组 ${flowerRackStatus.targetArt.groupSize} 个`;
+  const flowerRackRuleText = `收取到期花架金币（逐件；有双倍金币或免广告卡时按 2 倍结算，否则 1 倍）；${flowerRackTargetText} 库存+可制作凑满几组就上架几组（每组 ${flowerRackStatus.targetArt.groupSize} 个，目标 ${flowerRackStatus.targetArt.targetGroups} 组；当前可凑满 ${flowerRackStatus.targetArt.sellableGroups} 组，不足目标时先上架能凑满的整组）`;
   const mainTaskDetailText = mainTaskStatus.exists
     ? `当前任务详情：任务 ${mainTaskStatus.taskId ?? "-"}，${mainTaskStatus.desc || "配置中没有任务说明"}；进度 ${mainTaskStatus.progressText}；状态 ${mainTaskStatus.statusText}；自动处理：${mainTaskStatus.actionText}。`
     : `当前任务详情：${mainTaskStatus.statusText || "暂无主线任务状态"}；当前值 ${mainTaskStatus.curValue ?? "-"}；数据来源 ${mainTaskStatus.sourcePath || "-"}${mainTaskStatus.rawFieldText ? `；原始字段 ${mainTaskStatus.rawFieldText}` : ""}。`;
@@ -13318,6 +13638,16 @@ function writeStatusDocuments(syncValue, context = {}) {
         <td>${escHtml(row.statusText)}</td>
         <td>${escHtml(row.reasonText)}</td>
       </tr>`).join("");
+  // 花架售卖是「按时间定额售罄」（c_flowerRack: sellNum 12 × sellTime 240s = 48 分钟，
+  // 客户端 getRackState 纯本地时间推算，不接受购买事件），所以这里只陈述已挂多久/共多久，
+  // 由用户自己判断要不要干预，不做"必须现在收"之类的结论性文案。
+  const rackElapsedText = (row) => {
+    const totalMs = Number(row?.sellDurationMs) || 0;
+    if (row?.empty || !totalMs) return "-";
+    const elapsedMinutes = Math.floor((Number(row?.elapsedMs) || 0) / 60000);
+    const totalMinutes = Math.round(totalMs / 60000);
+    return `已挂 ${elapsedMinutes} 分钟 / 共 ${totalMinutes} 分钟`;
+  };
   const flowerRackRows = (flowerRackStatus.rows || []).map((row) => {
     const artText = row.artId
       ? row.artId === flowerRackStatus.targetArt.artId
@@ -13332,6 +13662,7 @@ function writeStatusDocuments(syncValue, context = {}) {
         <td>${escHtml(row.num || "-")}</td>
         <td>${escHtml(row.sellStartTimeText)}</td>
         <td>${escHtml(row.remainingText)}</td>
+        <td>${escHtml(rackElapsedText(row))}</td>
       </tr>`;
   }).join("");
   const fmlLandRows = (fmlLandStatus.rows || []).map((row) => `
@@ -13528,11 +13859,11 @@ ${htmlRefreshMeta}
 
   <div class="panel">
     <h2>花架金币状态</h2>
-    <p class="hint">${escHtml(flowerRackRuleText)}；若库存不足但材料可补齐，会先制作再上架。</p>
+    <p class="hint">${escHtml(flowerRackRuleText)}；库存不足时会先制作补到能凑满的整组再上架。</p>
     <div class="section">
     <table>
-      <thead><tr><th>花架</th><th>状态</th><th>花艺</th><th>数量</th><th>上架时间</th><th>剩余时间</th></tr></thead>
-      <tbody>${flowerRackRows || '<tr><td colspan="6">暂无花架状态</td></tr>'}</tbody>
+      <thead><tr><th>花架</th><th>状态</th><th>花艺</th><th>数量</th><th>上架时间</th><th>剩余时间</th><th>售卖进度</th></tr></thead>
+      <tbody>${flowerRackRows || '<tr><td colspan="7">暂无花架状态</td></tr>'}</tbody>
     </table>
     </div>
   </div>
@@ -13722,7 +14053,7 @@ ${countdownScript}
         ? `${flowerRackStatus.targetArt.name} (${row.artId})`
         : String(row.artId)
       : "-";
-    return `| ${mdCell(row.rackId)} | ${mdCell(row.statusText)} | ${mdCell(artText)} | ${mdCell(row.num || "-")} | ${mdCell(row.sellStartTimeText)} | ${mdCell(row.remainingText)} |`;
+    return `| ${mdCell(row.rackId)} | ${mdCell(row.statusText)} | ${mdCell(artText)} | ${mdCell(row.num || "-")} | ${mdCell(row.sellStartTimeText)} | ${mdCell(row.remainingText)} | ${mdCell(rackElapsedText(row))} |`;
   }).join("\n");
   const fmlLandMd = (fmlLandStatus.rows || []).map((row) => `| ${mdCell(row.landId)} | ${mdCell(row.flowerId ? flowerName(row.flowerId, flowerNames) : "-")} | ${mdCell(row.flowerId || "-")} | ${mdCell(row.lvl ?? "-")} | ${mdCell(row.displayMatureFlwCnt ?? row.matureFlwCnt ?? 0)} | ${mdCell(row.stock ?? "-")} | ${mdCell(row.statusText)} | ${mdCell(formatDateTime(row.startTime))} | ${mdCell(formatDateTime(row.matureAtMs))} | ${mdCell(formatDateTime(row.lastCalcTime))} | ${mdCell(row.matureSource ?? "-")} |`).join("\n");
   const automationMd = automationRows.map((row) => `| ${mdCell(row.area)} | ${row.pending} | ${mdCell(row.status)} | ${mdCell(row.rule)} |`).join("\n");
@@ -13779,11 +14110,11 @@ ${fmlLandMd || "| - | 暂无公会土地状态 | - | - | - | - | - | - | - | - |
 
 ## 花架金币状态
 
-${flowerRackRuleText}；若库存不足但材料可补齐，会先制作再上架。
+${flowerRackRuleText}；库存不足时会先制作补到能凑满的整组再上架。
 
-| 花架 | 状态 | 花艺 | 数量 | 上架时间 | 剩余时间 |
-| ---: | --- | --- | ---: | --- | --- |
-${flowerRackMd || "| - | 暂无花架状态 | - | - | - | - |"}
+| 花架 | 状态 | 花艺 | 数量 | 上架时间 | 剩余时间 | 售卖进度 |
+| ---: | --- | --- | ---: | --- | --- | --- |
+${flowerRackMd || "| - | 暂无花架状态 | - | - | - | - | - |"}
 
 ## 珍珠采集状态
 
@@ -13972,7 +14303,7 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
     },
     runHistory,
     flowerRack: {
-      autoHandleRule: "only while double gold has more than one minute left; collect mature rack gold; shelf configured flower art in configured groups; make missing flower art first when stock plus craftable count reaches target",
+      autoHandleRule: "collect every mature rack gold one by one at whatever gold multiplier is active (double gold / ad-free card = 2x, otherwise 1x); craft up to the target shortfall when it reaches at least one whole group, then shelf every whole group that has a free rack; double gold or ad-free card only changes the amount settled at recv time",
       pendingFlowerRackActions: flowerRackActions,
       ...flowerRackStatus,
     },
@@ -14292,6 +14623,439 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
   };
 }
 
+// ───────────────────── 视频/分享奖励接线（默认全部关闭） ─────────────────────
+// 来源：外部补丁 0002-video-share-rewards.patch + docs/specs/2026-12-08-video-share-rewards。
+// 风险（必须保留）：本方案绕过广告，等于让广告主白付曝光费，违反平台规则与用户游戏协议，
+//   账号可能被风控或封禁。默认关闭、低频、仅自有账号；不要批量/多账号使用。
+// 失败只记日志、不阻塞主循环：claimShareReward / claimFreeGiftbag 内部已吞掉请求失败，
+//   这里再兜一层，保证任何意外异常都不会中断 runGardenCycle 的后续链路。
+
+const VIDEO_SHARE_CLAIM_CACHE = new Map();
+
+/**
+ * 读取账号设置并解析「看视频奖励」7 个入口的开关。
+ *
+ * 开关来源：**账号设置优先、env 兜底**（见 video-reward.mjs resolveVideoRewardEntryEnabled）。
+ *   - 账号设置（WebUI「看视频奖励」卡片 / 水车卡片）里是布尔值 => 以它为准；
+ *   - 账号设置缺省（undefined）=> 才回退旧 env 变量，保证向后兼容；
+ *   - 都没有 => 关闭（默认全关，行为与未接线前完全一致）。
+ *
+ * 旧 env 总开关 AUTO_CLAIM_VIDEO_SHARE / AUTO_CLAIM_SHARE_IDS / AUTO_CLAIM_FREE_GIFTBAG
+ * 仍然有效，但只在对应账号设置项缺失时生效。
+ */
+function readVideoRewardAutomationSettings() {
+  const settings = readProfileAutomationSettings();
+  // 注意：readProfileAutomationSettings 会把缺省项规范化成默认 false，
+  // 那样就永远无法区分「用户显式关闭」与「用户没配置过」，env 兜底会失效。
+  // 所以这里额外读一次原始 JSON，用「原始值是否为布尔」判断账号设置是否真的表达过意图。
+  const resolved = resolveVideoRewardSettings({ settings: readRawProfileAutomationSettings() });
+  const enabled = {};
+  for (const [key, value] of Object.entries(resolved)) {
+    enabled[key] = value.enabled === true;
+  }
+  return { settings, resolved, enabled };
+}
+
+/**
+ * 水车视频桶「领桶前先领视频奖励」(A+)的开关。
+ * 账号设置 claimWaterwheelVideoReward 优先；缺省时回退旧 env AUTO_CLAIM_VIDEO_SHARE。
+ * 读取失败一律按关闭处理（fail-closed）。
+ */
+function isWaterwheelVideoRewardEnabledForCycle() {
+  try {
+    const { enabled } = readVideoRewardAutomationSettings();
+    if (enabled.claimWaterwheelVideoReward === true) return true;
+    // 账号设置没表达意图时才回退 env（原始 JSON 里没有该键才会走到 env 分支）。
+    return isVideoShareEnabled();
+  } catch {
+    return false;
+  }
+}
+
+/** 同一 shareId 的最小领取间隔（A 与 A+ 两条路径共享，避免同一轮重复扣额度） */
+function getVideoShareMinIntervalMs() {
+  const configured = Number(process.env.AUTO_CLAIM_SHARE_INTERVAL_MS || 60000);
+  return Number.isFinite(configured) && configured > 0 ? configured : 60000;
+}
+
+/**
+ * 受同一 shareId 最小间隔约束的领奖入口。
+ * A（按账号设置逐入口领）与 A+（水车视频桶领桶前领）共用缓存，
+ * 因此同一 shareId 在间隔内只会真正发一次请求，不会因两条路径同时开启而重复扣额度。
+ * @returns {Promise<{ok:boolean, skipped:boolean, args?:object}>}
+ */
+async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, extra = {}, { id } = {}) {
+  const nowMs = Date.now();
+  const lastClaimedAt = VIDEO_SHARE_CLAIM_CACHE.get(shareId) || 0;
+  if (nowMs - lastClaimedAt < getVideoShareMinIntervalMs()) {
+    return { ok: false, skipped: true };
+  }
+  VIDEO_SHARE_CLAIM_CACHE.set(shareId, nowMs);
+  // 领奖响应里可能带 videoDouble（shareId=11 双倍金币 buff 生效时间）。旧实现直接丢弃，
+  // 导致同一轮后面的花架读到的是「本轮开始时的旧快照」——金币金额由服务端结算不受影响，
+  // 但状态页/日志会把倍率显示成 1 倍。这里把响应体带出去，由调用方决定合并哪些字段。
+  const values = [];
+  for (const { ext, idSource } of buildShareExtVariants(shareId, { id })) {
+    const claim = await claimShareReward({
+      shareId,
+      ext,
+      request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+      log: (entry) => console.log(JSON.stringify({ ...entry, idSource, cycle, ...extra })),
+    });
+    if (claim?.ok && claim.result?.value) values.push(claim.result.value);
+  }
+  return { ok: true, skipped: false, values };
+}
+
+/** 旧 env 清单（AUTO_CLAIM_SHARE_IDS）仍然允许追加 shareId，作为账号设置缺省时的兜底 */
+function getLegacyShareIdTargets() {
+  const targets = parseShareIdList(process.env.AUTO_CLAIM_SHARE_IDS || "");
+  // D2：5/19/34 已由 order-state 链路的每日领取覆盖，这里硬过滤掉，避免两边抢额度。
+  const orderStateOwned = new Set([
+    VIDEO_SHARE_IDS.orderResident,
+    VIDEO_SHARE_IDS.orderResident7,
+    VIDEO_SHARE_IDS.orderResident8,
+  ]);
+  return {
+    targets: targets.filter((shareId) => !orderStateOwned.has(shareId)),
+    filtered: targets.filter((shareId) => orderStateOwned.has(shareId)),
+  };
+}
+
+/**
+ * 升级弹窗分享奖励的一轮入口（默认关闭）。
+ *
+ * 证据与风险见 work/level-up-share-reward.mjs 头部注释：
+ *   - c_share[4] = 元宝5 + 水滴5 + 金币1000，limitType=1 按天重置；
+ *   - 客户端唯一入口是升级弹窗 PUsrLvlUpDlg._tap_btn_share → UT.share(4,{opType:2,id:lvl})，
+ *     PC 上 shareVideoConv 把 opType 2→1，净请求即 gs.usr.share {shareId:4,ext:{opType:1,id}}；
+ *   - 9905 实机 2026-12-08：不在弹窗内、距真实升级 26 小时仍**真实发奖**（元宝 472→477、
+ *     金币 34452→35452）；但历史等级 id=7 再发**静默不发奖**，说明服务端按「当前等级」一次性发放。
+ *
+ * 因此本函数只做「观察到等级从 N 涨到 M → 领 M 这一份」，绝不补历史等级。
+ */
+async function maybeLevelUpShareRewardAction(ws, gsToken, syncValue, cycle) {
+  try {
+    const settings = readProfileAutomationSettings();
+    if (settings[LEVEL_UP_SHARE_SETTING_KEY] !== true) return;
+    const observedLevel = Number(summarizeAccountLevel(syncValue)?.level);
+    if (!Number.isSafeInteger(observedLevel) || observedLevel <= 0) return;
+    const result = await maybeClaimLevelUpShareReward({
+      request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+      settings,
+      observedLevel,
+      profileId: process.env.PROFILE_ID || null,
+      statePath: resolveLevelUpShareRewardStatePath({
+        settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+        profileId: process.env.PROFILE_ID || null,
+      }),
+      log: (entry) => console.log(JSON.stringify({ ...entry, cycle })),
+      warn: (entry) => console.warn(JSON.stringify({ ...entry, cycle })),
+    });
+    // 只在真的领到时打提醒，避免另一条「刚升级但设置关闭」的路径每天刷同一条日志。
+    if (result.action === "claim" && result.reminder) {
+      console.log(JSON.stringify({
+        step: "levelUpShareRewardReminder",
+        cycle,
+        level: result.level,
+        text: result.reminder || buildLevelUpShareRewardReminder(result.level),
+      }));
+    }
+  } catch (error) {
+    console.warn(JSON.stringify({
+      step: "levelUpShareRewardCycleFailed",
+      cycle,
+      message: String(error?.message || error),
+    }));
+  }
+}
+
+// 双倍金币续期提前量：buff 剩余时间低于该值时补一次 share(11) 续满 4 小时。
+// 默认 20 分钟：远大于一轮循环（30~58s）与请求超时，保证不会在"未续上"的窗口里掉 buff；
+// 又远小于 4 小时（$videoDoubleTime=14400s），一天最多约 12 次请求（vs c_share[11].limit=999）。
+const DOUBLE_GOLD_RENEW_LEAD_MS = (() => {
+  const configured = Number(process.env.AUTO_DOUBLE_GOLD_RENEW_LEAD_SECONDS || 1200);
+  return Number.isFinite(configured) && configured > 0 ? configured * 1000 : 20 * 60 * 1000;
+})();
+
+/** buff 未知（没有 videoDouble 同步数据）时保守补一次，避免永远不续。 */
+function shouldClaimDoubleGoldVideo(syncValue) {
+  if (!syncValue || typeof syncValue !== "object") return true;
+  const doubleGold = getDoubleGoldStatus(syncValue, Date.now());
+  if (!doubleGold.active) return true;
+  return Number(doubleGold.remainingMs) < DOUBLE_GOLD_RENEW_LEAD_MS;
+}
+
+/**
+ * A：通用分享/视频奖励（gs.usr.share）。
+ *
+ * 每次调用只发「本轮开启」的入口，逐个领取：
+ *   - 账号设置 7 项任一为 true 就发对应 shareId（9/10/11/13/14）；
+ *   - 商城礼包（8/15）走 claimFreeGiftbags 的礼包逻辑，不在本函数里发；
+ *   - 旧 env 兜底：AUTO_CLAIM_VIDEO_SHARE=1 时按 AUTO_CLAIM_SHARE_IDS 追加（向后兼容）。
+ * 同一 shareId 的最小间隔由 AUTO_CLAIM_SHARE_INTERVAL_MS 控制（默认 60s），失败只记日志。
+ */
+async function claimConfiguredVideoShares(ws, gsToken, cycle, options = {}) {
+  try {
+    const { resolved, enabled } = options.videoRewardSettings
+      || readVideoRewardAutomationSettings();
+    const syncForGate = options.syncValue || null;
+    // 账号设置驱动的 shareId 列表（13/14 的 ext.id 由 buildShareExtVariants 补齐）。
+    const targets = [];
+    for (const [settingKey, entry] of Object.entries(VIDEO_REWARD_SETTING_ENTRIES)) {
+      if (entry.kind !== "share") continue;
+      if (!enabled[settingKey]) continue;
+      // 双倍金币（share 11）是 buff，不是一次性道具：只在「未开启」或「剩余不足续期提前量」时补，
+      // 否则每 60s 无脑重发会烧穿 c_share[11].limit=999（约 16.6 小时就耗尽 → 当天剩余时段断档）。
+      if (entry.shareId === VIDEO_SHARE_IDS.doubleCoin && !shouldClaimDoubleGoldVideo(syncForGate)) {
+        const remaining = getDoubleGoldStatus(syncForGate, Date.now()).remainingMs;
+        console.log(JSON.stringify({
+          step: "videoShareDoubleGoldSkipped",
+          cycle,
+          remainingMs: remaining,
+          renewLeadMs: DOUBLE_GOLD_RENEW_LEAD_MS,
+          reason: "buff-remaining-above-renew-lead",
+        }));
+        continue;
+      }
+      targets.push({
+        shareId: entry.shareId,
+        settingKey,
+        source: resolved[settingKey]?.source || "default",
+      });
+    }
+    // 旧 env 兜底：仅当总开关打开时追加（且去掉 order-state 已覆盖的 5/19/34）。
+    if (isVideoShareEnabled()) {
+      const { targets: legacyTargets, filtered } = getLegacyShareIdTargets();
+      if (filtered.length) {
+        console.log(JSON.stringify({
+          step: "videoShareOrderStateOwnedFiltered",
+          cycle,
+          filtered,
+          reason: "5/19/34 已由 order-state 每日领取覆盖，避免重复扣额度",
+        }));
+      }
+      for (const shareId of legacyTargets) {
+        if (targets.some((target) => target.shareId === shareId)) continue;
+        targets.push({ shareId, settingKey: null, source: "env" });
+      }
+    }
+    // AUTO_CLAIM_SHARE_EXT_ID：给需要 id 的 shareId（13 的 receiveIdx 等）显式指定 id。
+    const rawExtraId = Number(process.env.AUTO_CLAIM_SHARE_EXT_ID);
+    const extraShareId = Number.isInteger(rawExtraId) ? rawExtraId : undefined;
+    // 只把「双倍金币 buff 生效时间」带回去给同轮后续模块（花架）用，不合并整个响应体：
+    // 具体金额/道具已经由服务端结算，这里只需要让状态展示跟上，避免误合并 itemAddChg。
+    let videoDouble = null;
+    for (const { shareId, settingKey, source } of targets) {
+      // 最小间隔由 claimVideoShareWithThrottle 统一保证（与 A+ 共享缓存）；
+      // 13/14 的 ext.id 也由它通过 buildShareExtVariants 补齐：
+      //   13 => id = receiveIdx，0/1 两个档位都试；14 => id = 1（客户端写死）。
+      const claim = await claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, {
+        settingKey,
+        settingSource: source,
+      }, { id: extraShareId });
+      for (const value of claim?.values || []) {
+        if (value?.videoDouble && typeof value.videoDouble === "object") {
+          videoDouble = { ...(videoDouble || {}), ...value.videoDouble };
+        }
+      }
+    }
+    return videoDouble ? { videoDouble } : null;
+  } catch (error) {
+    console.warn(JSON.stringify({
+      step: "videoShareCycleFailed",
+      cycle,
+      message: String(error?.message || error),
+    }));
+  }
+}
+
+const FREE_GIFTBAG_CACHE = new Map();
+const FREE_GIFTBAG_ENTER_KEYS_LOGGED = { value: false };
+
+/**
+ * C：免费元宝/水滴礼包。
+ *
+ * 修正（2026-12-08）：清单来源是静态表 c_shop_giftbag，**不是** gs.shopGiftbag.enter 的返回体。
+ * 客户端 getContentList 用 mo.D.each("c_shop_giftbag", ...) 现算列表；
+ * enter 只返回 G.IShopGiftbag = { uid, dRecord, wRecord, mRecord, tRecord,
+ *   buyTimeRecord, rTime, uTime, cTime }，没有 contentList/shopTmp（旧实现读它必然拿到空列表）。
+ * 领取入口：UT.share(row.shareId, {opType:1, id:row.id})，即
+ * gs.usr.share { shareId, ext:{opType:1, id: shopId} }（不走付费分支 gs.shopGiftbag.buy）。
+ *
+ * 限次/冷却：dRecord[shopId] 记今日已领次数（rTime 非今天按 0 计），
+ *   buyTimeRecord[shopId] + c_shop_giftbag.cd 秒判冷却；解析不了按「未知」保守跳过。
+ * 开关 AUTO_CLAIM_FREE_GIFTBAG=1，默认关闭。
+ */
+async function claimFreeGiftbagsOnce(ws, gsToken, cycle, options = {}) {
+  try {
+    const { resolved, enabled } = options.videoRewardSettings
+      || readVideoRewardAutomationSettings();
+    // 商城礼包按 shareId 分流：8=元宝（claimShopGiftbagYuanbaoVideo）、15=水滴（claimShopGiftbagWaterVideo）。
+    // 两者都没开且没有 env 兜底时直接跳过，连 enter 请求都不发（默认关闭 => 零请求）。
+    const enabledGiftbagShareIds = new Set();
+    if (enabled.claimShopGiftbagYuanbaoVideo) enabledGiftbagShareIds.add(8);
+    if (enabled.claimShopGiftbagWaterVideo) enabledGiftbagShareIds.add(15);
+    if (!enabledGiftbagShareIds.size && String(process.env.AUTO_CLAIM_FREE_GIFTBAG || "") !== "1") {
+      return;
+    }
+    let state;
+    try {
+      const enter = await requestSync(ws, gsToken, SHOP_GIFTBAG_IFACES.enter, {}, "shop giftbag enter failed");
+      state = enter.value || {};
+    } catch (error) {
+      console.warn(JSON.stringify({
+        step: "freeGiftbagEnterFailed",
+        cycle,
+        message: String(error?.message || error),
+      }));
+      return;
+    }
+    // 受控调试日志：只打一次真实 key 列表，便于以后排查 enter 结构变化。
+    if (!FREE_GIFTBAG_ENTER_KEYS_LOGGED.value && state && typeof state === "object") {
+      FREE_GIFTBAG_ENTER_KEYS_LOGGED.value = true;
+      console.log(JSON.stringify({
+        step: "freeGiftbagEnterKeys",
+        cycle,
+        keys: Object.keys(state),
+        dRecord: state.dRecord ?? null,
+        buyTimeRecord: state.buyTimeRecord ?? null,
+        rTime: state.rTime ?? null,
+      }));
+    }
+    const configRows = loadShopGiftbagConfigRows();
+    if (!configRows.length) {
+      console.warn(JSON.stringify({
+        step: "freeGiftbagConfigMissing",
+        cycle,
+        reason: "c_shop_giftbag 静态配置缺失或解码为空",
+      }));
+      return;
+    }
+    const nowMs = Date.now();
+    const bags = collectFreeGiftbags(state, { configRows, nowMs });
+    // 只有本轮开启的分支才领：8 元宝走 claimShopGiftbagYuanbaoVideo、15 水滴走 claimShopGiftbagWaterVideo。
+    // env 兜底（AUTO_CLAIM_FREE_GIFTBAG=1）保持旧行为：不限 shareId，全部可领礼包都试。
+    const legacyGiftbagEnabled = String(process.env.AUTO_CLAIM_FREE_GIFTBAG || "") === "1";
+    const freeBags = bags.filter((bag) => (
+      bag.claimable
+      && (legacyGiftbagEnabled || enabledGiftbagShareIds.has(Number(bag.shareId)))
+    ));
+    console.log(JSON.stringify({
+      step: "freeGiftbagPlan",
+      cycle,
+      candidateCount: bags.length,
+      claimableCount: freeBags.length,
+      candidates: bags.map((bag) => ({
+        shopId: bag.shopId,
+        shareId: bag.shareId,
+        yuanbao: bag.yuanbao,
+        dailyLimit: bag.dailyLimit,
+        claimedToday: bag.claimedToday,
+        remaining: bag.remaining,
+        recordUnknown: bag.recordUnknown,
+        cdRemainingSeconds: bag.cdRemainingSeconds,
+        claimable: bag.claimable,
+      })),
+    }));
+    if (!freeBags.length) return;
+    for (const bag of freeBags) {
+      // 进程内兜底：同一进程内不重复领取同一个礼包，直到 cd 过去。
+      const rec = FREE_GIFTBAG_CACHE.get(bag.shopId) || { lastAt: 0 };
+      const cdMs = (bag.cdSeconds || 7200) * 1000;
+      if (nowMs - rec.lastAt < cdMs) continue;
+      FREE_GIFTBAG_CACHE.set(bag.shopId, { lastAt: nowMs });
+      await claimFreeGiftbag({
+        shopId: bag.shopId,
+        shareId: bag.shareId,
+        request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+        log: (entry) => console.log(JSON.stringify({
+          ...entry,
+          yuanbao: bag.yuanbao,
+          dailyLimit: bag.dailyLimit,
+          claimedToday: bag.claimedToday,
+          cycle,
+        })),
+      });
+    }
+  } catch (error) {
+    console.warn(JSON.stringify({
+      step: "freeGiftbagCycleFailed",
+      cycle,
+      message: String(error?.message || error),
+    }));
+  }
+}
+
+// ───────────────────── 到达型等级奖励补领（默认开启） ─────────────────────
+// 数据来自登录同步包，不需要额外查询：
+//   taskTot.sysMap[1].lvlRwds  -> 任务系统等级档位已领记录（缺失=未知=不领）
+//   roadGrow.recvMap           -> 成长之路节点已领记录（当前等级取 roadGrow.progress[2]）
+// 漏领判定见 work/level-reward-state.mjs；这里只做接线：账号设置（默认 true）+ 单轮上限 +
+// 失败 10 分钟冷却。任何异常都只记日志，不阻塞主循环。
+const LEVEL_REWARD_CLAIM_TRACKER = createLevelRewardClaimTracker();
+
+function getLevelRewardClaimMaxPerRound() {
+  const configured = Number(
+    process.env.AUTO_CLAIM_LEVEL_REWARD_MAX_PER_ROUND || DEFAULT_MAX_CLAIMS_PER_ROUND,
+  );
+  return Number.isFinite(configured) && configured > 0
+    ? Math.floor(configured)
+    : DEFAULT_MAX_CLAIMS_PER_ROUND;
+}
+
+async function claimLevelRewardsOnce(ws, gsToken, syncValue, cycle) {
+  try {
+    return await runLevelRewardClaimRound({
+      sync: syncValue,
+      cycle,
+      settings: readProfileAutomationSettings(),
+      tracker: LEVEL_REWARD_CLAIM_TRACKER,
+      maxPerRound: getLevelRewardClaimMaxPerRound(),
+      request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+      mergeSync: mergeLandSync,
+      log: (entry) => console.log(JSON.stringify(entry)),
+    });
+  } catch (error) {
+    console.warn(JSON.stringify({
+      step: "levelRewardCycleFailed",
+      cycle,
+      message: String(error?.message || error),
+    }));
+    return null;
+  }
+}
+
+const VIDEO_ORDER_PATH_B_WARNED = { value: false };
+
+/**
+ * B：订单侧视频奖励（gs.orderFlower.recvOrderRwd { target }）—— **本工程不接线**。
+ *
+ * 外部补丁假定 collectVideoOrderCandidates(summarizeOrderFlowerStatus()) 能返回
+ * [{ target: boxId }]，但本工程真实结构不满足这一前提：
+ *   1. satin / decorate 是「单个订单对象」而不是 orders 数组；summarizeSpecialOrder 只返回
+ *      isVideo / videoClaimable / videoShareId / videoRwd / npcId / finishCnt / cdTime 等字段，
+ *      **不含 boxId**，因此这两类拿不到 path B 需要的 target。
+ *   2. 只有 ordinary.orders 带 boxId，但普通居民视频单奖励已由既有链路
+ *      （order-state.mjs getAutoSubmitVideoOrderActions → gs.usr.share shareId 5/19/34）领取，
+ *      属于已实机验证链路，本任务禁止改动；再接 path B 会重复领取。
+ *   3. 更关键的是 target 语义冲突：本工程 gs.orderFlower.recvOrderRwd 的 target 已被
+ *      「居民订单里程碑」占用（15/30/45/60 档位，见 autoReceiveOrderMilestones 与契约注释
+ *      {target:1..4}）；外部文档主张 target = boxId，二者是同一 RPC 的两种解释，未实机确证，
+ *      误用会给已领档位打冷却或直接报错。
+ * 结论：AUTO_CLAIM_VIDEO_ORDER 默认关闭，且即便显式开启也不发送任何请求，只打印一次说明。
+ *       work/video-reward.mjs 里的 claimOrderVideoReward / collectVideoOrderCandidates 保留但未调用。
+ */
+async function claimVideoOrderRewards(_ws, _gsToken, _syncValue, cycle) {
+  if (VIDEO_ORDER_PATH_B_WARNED.value) return;
+  VIDEO_ORDER_PATH_B_WARNED.value = true;
+  console.log(JSON.stringify({
+    step: "videoOrderPathBNotWired",
+    cycle,
+    reason: "special-order summary has no boxId; recvOrderRwd.target is reserved by resident-order milestone",
+  }));
+}
+
 async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   options = {
     ...options,
@@ -14305,6 +15069,40 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     ws = createAutomationAccountCommandGateway(ws, gsToken, syncValue, options);
   }
   ws.observeSync(syncValue, { ...options, cycle });
+  // 升级弹窗「分享/看视频」奖励（c_share[4]）：**事件驱动**，只在观察到等级真的上涨时
+  // 发 1 次 gs.usr.share{shareId:4,ext:{opType:1,id:新等级}}。
+  // 铁律：每升 1 级最多 1 次、每天最多 3 次、绝不遍历历史等级、绝不按天刷额度；
+  // 本地持久化去重（重启不重发）。**默认开启**（账号设置 claimLevelUpShareReward 默认 true，
+  // 用户要求升级时一并领取），控制台可显式关闭。
+  await maybeLevelUpShareRewardAction(ws, gsToken, syncValue, cycle);
+  // 视频/分享奖励（默认全部关闭）。开启前务必阅读 spec §5：绕过广告违反平台规则，
+  // 账号可能被风控或封禁；仅限自有账号、低频、单账号使用。
+  // 开关来源：账号设置优先、env 兜底（readVideoRewardAutomationSettings）。
+  // 7 项默认**开启**（2026-12-08 用户决定），控制台可逐项关闭；全关且未设 env 时下面三个分支都不发任何请求。
+  const videoRewardSettings = readVideoRewardAutomationSettings();
+  const anyVideoRewardEnabled = Object.values(videoRewardSettings.enabled).some(Boolean);
+  if (anyVideoRewardEnabled || isVideoShareEnabled()) {
+    const shareRefresh = await claimConfiguredVideoShares(ws, gsToken, cycle, {
+      videoRewardSettings,
+      syncValue,
+    });
+    // 同轮刷新双倍金币 buff 快照：花架在下面才执行，用它可以显示正确的收取倍率。
+    // 只合并 videoDouble（buff 生效时间），不合并道具增量，避免重复记账。
+    if (shareRefresh?.videoDouble) {
+      syncValue = mergeLandSync(syncValue, { videoDouble: shareRefresh.videoDouble });
+    }
+  }
+  if (isVideoOrderRewardEnabled()) {
+    // path B 不接线（原因见 claimVideoOrderRewards 注释），开启也只会打印一次说明。
+    await claimVideoOrderRewards(ws, gsToken, syncValue, cycle);
+  }
+  if (
+    videoRewardSettings.enabled.claimShopGiftbagYuanbaoVideo
+    || videoRewardSettings.enabled.claimShopGiftbagWaterVideo
+    || String(process.env.AUTO_CLAIM_FREE_GIFTBAG || "") === "1"
+  ) {
+    await claimFreeGiftbagsOnce(ws, gsToken, cycle, { videoRewardSettings });
+  }
   const accountScheduler = options.accountScheduler || null;
   const customerOrderScheduler = options.customerOrderScheduler || createCustomerOrderScheduler({
     nowFn: options.schedulerNowFn || options.nowFn || Date.now,
@@ -14738,6 +15536,9 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   );
   syncValue = fmlLand.syncValue || syncValue;
 
+  // 顺序依赖（勿重排）：claimConfiguredVideoShares（本轮开头）里 shareId=11 负责领「双倍金币」buff，
+  // 服务端按收取时刻结算倍率；若把花架收取挪到它之前，同一轮内 recvSellMoney 会从 2 倍掉到 1 倍。
+  // 刷不到 buff 时按 1 倍结算，绝不阻塞收取（见 flower-rack-state.mjs 的 B4/B5）。
   let flowerRack = { syncValue, actionCount: 0, actions: [], receivedCount: 0, makeActionCount: 0, madeCount: 0, shelvedCount: 0, failedCount: 0 };
   flowerRack = await runScheduledCycleStep(
     "flowerRack",
@@ -15454,6 +16255,41 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       return benefitBox;
     },
   );
+  // 到达型等级奖励补领：任务系统等级档位（c_task_sys_lvl.rwdO）+ 成长之路等级节点
+  // （c_task_roadGrow type=2）。两项账号设置默认开启；没有可领档位时零请求。
+  // 这两个接口已归类为「无经验」（level-reward-no-experience），不受经验布防拦截。
+  const levelRewardResult = await claimLevelRewardsOnce(ws, gsToken, syncValue, cycle);
+  const levelReward = {
+    syncValue: levelRewardResult?.syncValue ?? syncValue,
+    claimedCount: levelRewardResult?.claimedCount ?? 0,
+    failedCount: levelRewardResult?.failedCount ?? 0,
+    claimedActions: levelRewardResult?.claimed ?? [],
+    failedActions: levelRewardResult?.failed ?? [],
+    levelRewardStatus: levelRewardResult?.status ?? null,
+  };
+  syncValue = levelReward.syncValue;
+  // 邮件附件自动领取：列表来自 syncValue.mailTot，取不到就 fail-closed 一封不领。
+  // 只发 gs.mail.pick；每轮上限 8 封（临期优先）；失败 10 分钟冷却。
+  let mailClaim = {
+    syncValue,
+    claimedCount: 0,
+    claimedActions: [],
+    failedActions: [],
+    deferredActions: [],
+    mailStatus: null,
+  };
+  try {
+    mailClaim = await autoClaimMails(ws, gsToken, syncValue, cycle);
+    syncValue = mailClaim.syncValue;
+  } catch (error) {
+    // 会话过期 / 超时 / 经验保护停止 必须上抛，不能吞（与其它模块一致）。
+    if (isSessionExpiredError(error) || isWsRequestTimeoutError(error) || isExperienceGuardError(error)) throw error;
+    console.warn(JSON.stringify({
+      step: "mailCycleFailed",
+      cycle,
+      message: String(error?.message || error),
+    }));
+  }
   let orderMilestones = {
     syncValue,
     receivedCount: 0,
@@ -15551,6 +16387,34 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     benefitBoxFailedActions: benefitBox.failedActions,
     benefitBoxStatusText: benefitBox.benefitBoxStatus?.statusText ?? null,
     benefitBoxAvailableText: benefitBox.benefitBoxStatus?.availableText ?? null,
+    levelRewardClaimedCount: levelReward.claimedCount,
+    levelRewardFailedCount: levelReward.failedCount,
+    levelRewardClaimedActions: levelReward.claimedActions,
+    levelRewardFailedActions: levelReward.failedActions,
+    levelRewardStatusText: levelReward.levelRewardStatus?.statusText ?? null,
+    levelRewardPendingCount: levelReward.levelRewardStatus?.pendingCount ?? 0,
+    levelRewardSysProgressKnown: levelReward.levelRewardStatus?.sysProgressKnown ?? null,
+    levelRewardRoadProgressKnown: levelReward.levelRewardStatus?.roadProgressKnown ?? null,
+    levelRewardCurrentLevel: levelReward.levelRewardStatus?.currentLevel ?? null,
+    mailClaimedCount: mailClaim.claimedCount,
+    mailClaimedActions: mailClaim.claimedActions.map((action) => ({
+      mailKey: action.mailKey,
+      tmpId: action.tmpId,
+      estimatedExperience: action.estimatedExperience,
+      estimatedYuanbao: action.estimatedYuanbao,
+    })),
+    mailFailedActions: mailClaim.failedActions,
+    mailDeferredCount: mailClaim.deferredActions.length,
+    mailStatusText: mailClaim.mailStatus?.statusText ?? null,
+    mailClaimableCount: mailClaim.mailStatus?.totals?.claimable ?? 0,
+    mailExpiringSoonCount: mailClaim.mailStatus?.totals?.expiringSoonCount ?? 0,
+    mailClaimableYuanbao: mailClaim.mailStatus?.totals?.claimableYuanbao ?? 0,
+    mailClaimableExperience: mailClaim.mailStatus?.totals?.claimableExperience ?? 0,
+    mailSkippedReasons: (mailClaim.mailStatus?.skipped || []).reduce((acc, entry) => {
+      acc[entry.reason] = (acc[entry.reason] || 0) + 1;
+      return acc;
+    }, {}),
+    mailConfigAvailable: mailClaim.mailStatus?.configAvailable ?? null,
     orderMilestoneReceivedCount: orderMilestones.receivedCount,
     orderMilestoneReceivedActions: orderMilestones.receivedActions,
     orderMilestoneFailedActions: orderMilestones.failedActions,
@@ -16546,6 +17410,7 @@ export {
   summarizeAccountLevel,
   summarizeExperienceGuard,
   normalizeProfileSettings as normalizeProfileAutomationSettings,
+  readVideoRewardAutomationSettings,
   getWaterwheelAutomationSetting,
   getCyclicStoryAutoSubmitSetting,
   getCyclicStoryOnlyHighestExperienceSetting,
