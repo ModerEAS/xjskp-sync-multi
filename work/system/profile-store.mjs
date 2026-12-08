@@ -34,9 +34,20 @@ export const DEFAULT_PROFILE_SETTINGS = {
   cyclicStoryOnlyHighestExperienceOrder: false,
   autoHandleCyclicNote: false,
   autoCompleteCyclicNoteHighestRewardTask: false,
-  customerOrderFlowerCurrencyRewardReleaseMask: 4,
+  // 顾客订单花坊币放行掩码：7 = 收益 1/2/3 全部放行。
+  // c_flowerArt 748 行 1002 基数恒为 1（收益 = 1 × order.num，$cusNeedNum=[1,3]），
+  // 拒掉收益 1/2 的单不提高单位收益率，只浪费生成额度（$createCd=180~300s）。
+  // 旧默认 4（只放行收益 3）会让 2/3 的顾客订单被按官方按钮拒绝。
+  customerOrderFlowerCurrencyRewardReleaseMask: 7,
   experienceGuardThresholdPercent: DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
   flowerRackTargetArtId: null,
+  // 花架「未设置上架花艺时自动挑一个」：**默认 false（未实机验证，不进生产）**。
+  // 背景：flowerRackTargetArtId 默认 null ⇒ 现状是整条花架链不上架、收益 0；本开关是补救手段。
+  // 但用户 2026-12-09 硬指令「没有测试完的不要进入生产环境」⇒ 默认关闭，
+  // 关闭时行为与旧版本完全一致（不上架、不制作、零副作用），只在控制台显式开启才生效。
+  // 自动选择只消耗本来也不会用的花材（口径见 work/flower-rack-target-art.mjs），
+  // 不花任何货币、不绕过广告；用户显式设置了花艺则完全尊重、绝不覆盖。
+  flowerRackAutoSelectTargetArt: false,
   materialShopMidnightRefreshEnabled: false,
   materialShopRefreshWindowStart: "23:50",
   materialShopRefreshMaxCostYuanbao: 4,
@@ -45,11 +56,76 @@ export const DEFAULT_PROFILE_SETTINGS = {
   teamOrderPaidRenewProtectionEnabled: true,
   teamOrderGuardMultiplier: DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
   residentOrderDailyTarget: RESIDENT_ORDER_DAILY_TARGET_DEFAULT,
+  // 看视频奖励（gs.usr.share / gs.shopGiftbag 免视频路径）：**默认全部开启**（用户 2026-12-08 决定）。
+  // 每条对应一个独立入口，开启后会以「免视频月卡」方式直接发请求（等价于跳过广告），
+  // 违反平台规则与用户协议，存在账号被风控/封禁的风险，因此在 WebUI 上提供逐项关闭按钮。
+  // 旧版本这些键默认 false：老账号由 migrateVideoRewardDefaults 一次性迁移成 true（见下方注释）。
+  claimShopGiftbagYuanbaoVideo: true,
+  claimShopGiftbagWaterVideo: true,
+  claimWaterwheelVideoReward: true,
+  claimPearlVideoReward: true,
+  claimDoubleGoldVideo: true,
+  claimWaterSupplementVideo: true,
+  claimGuildVideoReward: true,
+  // 到达型等级奖励补领（c_task_sys_lvl 等级档 + c_task_roadGrow 等级节点）：**默认 false（待实机验证）**。
+  // 语义上它比看视频奖励安全（补领已获得、只是没领的一次性奖励，不绕过广告），
+  // 但两个接口（gs.taskSys.<混淆方法> / gs.roadGrow.recv）**从未实机验证**：
+  // 返回体结构、幂等语义、$maxLvl 截断行为都只有客户端/配置证据。
+  // 按用户 2026-12-09 指令「没有测试完的不要进入生产环境」，默认关闭、链路由控制台开关控制；
+  // 9905 实机验证通过后再用独立迁移标记 settingsMigrations.levelRewardsVerified 翻成 true
+  // （**不要**混进 videoRewardsDefaultOn，那是另一批已验证过的入口）。
+  claimLevelSysReward: false,
+  claimRoadGrowReward: false,
+  // 邮件（系统/补偿/活动结算邮件）附件自动领取：**默认关闭（待实机验证）**。
+  // 收益依据见 runtime/tmp/module-patch/impl-mail.md §5：附件是已经发给玩家的产出，
+  // 过期（IMail.eTime 或 c_mail.hours，实解主流 168h=7 天，最长 8760h）后
+  // 服务端会连邮件一起删除，未领附件永久不可找回（c_mail 有 52 个模板正文写明"超时邮件将被删除"）。
+  // 领取只发 gs.mail.pick（收附件），不涉及广告/分享/支付，属于白拿。
+  // 但按用户指令「没测试完的功能不要进入生产环境」：gs.mail.pick 的返回体与经验结算语义
+  // 尚未在真实账号验证，故默认关闭 + fail-closed（只有显式 true 才开启）。
+  // 实机验证通过后：改回默认 true + normalize 改 `!== false` + 加独立迁移标记
+  // settingsMigrations.mailRewardsVerified（勿混入 videoRewardsDefaultOn）。
+  claimMailRewards: false,
+  // 邮件领取前先过等级布防：邮件附件可能带经验（道具 id 2）。
+  // 开启后领前按附件估算经验，超过保护线的邮件延后到下一轮（临期邮件例外，丢不起）。
+  mailClaimRespectExperienceGuard: true,
+  // 升级弹窗「分享/看视频」奖励（c_share[4]：元宝5+水滴5+金币1000）：**默认 true**（用户 2026-12-08 决定）。
+  // 这条要绕过广告/分享 SDK 直接发协议请求，属于平台规则外行为，有风控/封禁风险，
+  // 因此在 WebUI 上提供关闭按钮（与其它看视频奖励一致）。
+  // 触发条件固定为「观察到等级真的上涨」一次，绝不遍历历史等级、绝不按天刷额度。
+  // 实机证据（9905，2026-12-08）：服务端接受关闭弹窗后的 share(4) 请求并真实发奖
+  // （元宝 472→477、金币 34452→35452）；但**历史等级补不回来**（发 id=7 静默不发奖），
+  // 所以老账号迁移只改开关默认值，不会去补领历史等级。
+  claimLevelUpShareReward: true,
 };
 const PROFILE_SETTINGS_CANONICAL_KEYS = Object.freeze(
   Object.keys(DEFAULT_PROFILE_SETTINGS),
 );
 const PROFILE_SETTINGS_EPOCH_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+// 「看视频奖励」7 个入口开关：默认全部关闭，只在账号设置里显式开启才生效。
+// 命名对应入口见 docs/specs/2026-12-08-video-reward-audit/spec.md §3.1。
+export const VIDEO_REWARD_SETTING_KEYS = Object.freeze([
+  "claimShopGiftbagYuanbaoVideo",
+  "claimShopGiftbagWaterVideo",
+  "claimWaterwheelVideoReward",
+  "claimPearlVideoReward",
+  "claimDoubleGoldVideo",
+  "claimWaterSupplementVideo",
+  "claimGuildVideoReward",
+]);
+// 到达型等级奖励补领 2 项开关：**默认 false（待实机验证）**。
+// 9905 实机验证通过后：把默认值改 true + normalize 改 `!== false`，
+// 并用独立标记 settingsMigrations.levelRewardsVerified 给老账号做一次性迁移。
+export const LEVEL_REWARD_SETTING_KEYS = Object.freeze([
+  "claimLevelSysReward",
+  "claimRoadGrowReward",
+  "claimLevelUpShareReward",
+]);
+// 邮件附件自动领取 2 项开关：默认 true（附件是已发放产出，过期即删；领前过经验布防）。
+export const MAIL_CLAIM_SETTING_KEYS = Object.freeze([
+  "claimMailRewards",
+  "mailClaimRespectExperienceGuard",
+]);
 const PROFILE_SETTINGS_LEGACY_REVISION_KEYS = new Set([
   "autoSubmitOrdinaryResidentOrders",
 ]);
@@ -65,6 +141,7 @@ export const PROFILE_SETTING_INPUT_KEYS = Object.freeze([
   "customerOrderFlowerCurrencyRewardReleaseMask",
   "experienceGuardThresholdPercent",
   "flowerRackTargetArtId",
+  "flowerRackAutoSelectTargetArt",
   "materialShopMidnightRefreshEnabled",
   "materialShopRefreshWindowStart",
   "materialShopRefreshMaxCostYuanbao",
@@ -73,6 +150,17 @@ export const PROFILE_SETTING_INPUT_KEYS = Object.freeze([
   "teamOrderPaidRenewProtectionEnabled",
   "teamOrderGuardMultiplier",
   "residentOrderDailyTarget",
+  "claimShopGiftbagYuanbaoVideo",
+  "claimShopGiftbagWaterVideo",
+  "claimWaterwheelVideoReward",
+  "claimPearlVideoReward",
+  "claimDoubleGoldVideo",
+  "claimWaterSupplementVideo",
+  "claimGuildVideoReward",
+  "claimLevelSysReward",
+  "claimRoadGrowReward",
+  "claimMailRewards",
+  "mailClaimRespectExperienceGuard",
 ]);
 
 export function normalizePearlHireItemReserveCount(value, fallback = 100) {
@@ -95,7 +183,10 @@ export function normalizeResidentOrderDailyTarget(
     : fallback;
 }
 
-export function normalizeCustomerOrderFlowerCurrencyRewardReleaseMask(value, fallback = 4) {
+export function normalizeCustomerOrderFlowerCurrencyRewardReleaseMask(
+  value,
+  fallback = DEFAULT_PROFILE_SETTINGS.customerOrderFlowerCurrencyRewardReleaseMask,
+) {
   return typeof value === "number"
     && Number.isSafeInteger(value)
     && value >= 0
@@ -118,6 +209,46 @@ export function normalizeMaterialShopRefreshMaxCostYuanbao(value, fallback = 4) 
   return MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO_OPTIONS.includes(value)
     ? value
     : fallback;
+}
+
+// 「看视频奖励默认开启」的一次性迁移标记（记录在 profile 文件的 settingsMigrations 字段里）。
+// 背景：旧版本这 7 项默认 false，老账号文件里存的是显式 false。只改默认值改不动它们，
+// 所以需要一次性迁移：
+//   - 文件里没有 settingsMigrations.videoRewardsDefaultOn 标记 => 把 7 项强制写成 true 并打标记；
+//   - 已有标记 => 完全不动（用户在新默认值下自己关掉的必须尊重）。
+// 迁移是幂等的：重复执行第二次一定走"已有标记"分支，不会再改任何值。
+export const VIDEO_REWARD_DEFAULT_ON_MIGRATION = "videoRewardsDefaultOn";
+
+// 迁移覆盖的键 = 7 个看视频奖励 + 1 个升级分享奖励（都是"看广告/分享类"默认开启项）。
+// 不含 claimLevelSysReward / claimRoadGrowReward：那两项在旧版本里就已是 true，
+// 没有"老账号存成 false 需要纠正"的历史包袱。
+export const VIDEO_REWARD_DEFAULT_ON_KEYS = Object.freeze([
+  ...VIDEO_REWARD_SETTING_KEYS,
+  "claimLevelUpShareReward",
+]);
+
+export function migrateVideoRewardDefaults(record) {
+  const currentMigrations = isPlainRecord(record?.settingsMigrations)
+    ? record.settingsMigrations
+    : null;
+  const currentSettings = isPlainRecord(record?.settings) ? record.settings : {};
+  if (currentMigrations && currentMigrations[VIDEO_REWARD_DEFAULT_ON_MIGRATION] === true) {
+    return {
+      changed: false,
+      settings: currentSettings,
+      settingsMigrations: currentMigrations,
+    };
+  }
+  const settings = { ...currentSettings };
+  for (const key of VIDEO_REWARD_DEFAULT_ON_KEYS) settings[key] = true;
+  return {
+    changed: true,
+    settings,
+    settingsMigrations: {
+      ...(currentMigrations || {}),
+      [VIDEO_REWARD_DEFAULT_ON_MIGRATION]: true,
+    },
+  };
 }
 
 export function createProfileStore(options = {}) {
@@ -196,9 +327,11 @@ export function createProfileStore(options = {}) {
     return toProfileSummary(await readProfileFile(id));
   }
 
+  // 迁移是纯投影：读路径不改写 profile 文件（与「只读设置不落盘」的既有约束一致）。
+  // 真正落盘发生在下面 updateProfileSettings / 协议写入路径，那时本来就要写文件。
   async function getProfileSettings(id) {
     const record = await readProfileFile(id);
-    return normalizeProfileSettings(record.settings);
+    return normalizeProfileSettings(migrateVideoRewardDefaults(record).settings);
   }
 
   async function updateProfileSettings(id, settings = {}) {
@@ -210,7 +343,9 @@ export function createProfileStore(options = {}) {
         error.statusCode = 428;
         throw error;
       }
-      record.settings = mergeProfileSettings(record.settings, settings);
+      const migrated = migrateVideoRewardDefaults(record);
+      if (migrated.changed) record.settingsMigrations = migrated.settingsMigrations;
+      record.settings = mergeProfileSettings(migrated.settings, settings);
       record.updatedAt = now().toISOString();
       await writeJsonAtomic(profilePath(id), record);
       return toProfileSummary(record);
@@ -555,6 +690,8 @@ export function normalizeProfileSettings(settings = {}) {
       ? settings.experienceGuardThresholdPercent
       : DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
     flowerRackTargetArtId: normalizeFlowerRackTargetArtId(settings?.flowerRackTargetArtId),
+    // 默认关闭（未实机验证）：只有显式 true 才开启，缺省/非法值一律回落到 false（fail-closed）。
+    flowerRackAutoSelectTargetArt: settings?.flowerRackAutoSelectTargetArt === true,
     materialShopMidnightRefreshEnabled:
       settings?.materialShopMidnightRefreshEnabled === true,
     materialShopRefreshWindowStart: normalizeMaterialShopRefreshWindowStart(
@@ -580,6 +717,29 @@ export function normalizeProfileSettings(settings = {}) {
     residentOrderDailyTarget: normalizeResidentOrderDailyTarget(
       settings?.residentOrderDailyTarget,
     ),
+    // 看视频奖励 7 项：缺省即 true（默认开启），只有显式 false 才关闭。
+    // 旧版本这里写成 `=== true`（缺省 false）；老账号的显式 false 值由
+    // migrateVideoRewardDefaults 一次性迁移，避免"改了默认值但老账号仍是关"。
+    claimShopGiftbagYuanbaoVideo: settings?.claimShopGiftbagYuanbaoVideo !== false,
+    claimShopGiftbagWaterVideo: settings?.claimShopGiftbagWaterVideo !== false,
+    claimWaterwheelVideoReward: settings?.claimWaterwheelVideoReward !== false,
+    claimPearlVideoReward: settings?.claimPearlVideoReward !== false,
+    claimDoubleGoldVideo: settings?.claimDoubleGoldVideo !== false,
+    claimWaterSupplementVideo: settings?.claimWaterSupplementVideo !== false,
+    claimGuildVideoReward: settings?.claimGuildVideoReward !== false,
+    // 等级奖励补领：默认关闭（待实机验证），只有显式 true 才开启。
+    // 验证通过后改成 `!== false` 并配合 settingsMigrations.levelRewardsVerified 一次性迁移。
+    claimLevelSysReward: settings?.claimLevelSysReward === true,
+    claimRoadGrowReward: settings?.claimRoadGrowReward === true,
+    // 邮件附件自动领取：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
+    // 与 work/inspect-garden-dryrun.mjs 的 DEFAULT_PROFILE_SETTINGS/normalizeProfileSettings 保持一致，
+    // 否则会出现「控制台显示关、dryrun 实际在发请求」的错位（本项目已踩过三次）。
+    claimMailRewards: settings?.claimMailRewards === true,
+    // 邮件领取前的经验布防：缺省即开启（fail-safe），只有显式 false 才关闭。
+    mailClaimRespectExperienceGuard:
+      settings?.mailClaimRespectExperienceGuard !== false,
+    // 升级分享奖励：缺省即 true（默认开启），只有显式 false 才关闭。
+    claimLevelUpShareReward: settings?.claimLevelUpShareReward !== false,
   };
 }
 
@@ -691,6 +851,16 @@ export function mergeProfileSettings(existing = {}, input = {}) {
     }
     settings.flowerRackTargetArtId = normalizeFlowerRackTargetArtId(input.flowerRackTargetArtId);
   }
+  if (Object.hasOwn(input || {}, "flowerRackAutoSelectTargetArt")) {
+    // 只接受布尔（fail-closed，不接受 "true"/1 之类）。
+    if (typeof input.flowerRackAutoSelectTargetArt !== "boolean") {
+      const err = new Error("Invalid flowerRackAutoSelectTargetArt");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.flowerRackAutoSelectTargetArt = input.flowerRackAutoSelectTargetArt;
+  }
   if (Object.hasOwn(input || {}, "pearlHireItemReserveCount")) {
     const value = input.pearlHireItemReserveCount;
     if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
@@ -774,6 +944,50 @@ export function mergeProfileSettings(existing = {}, input = {}) {
       throw err;
     }
     settings.residentOrderDailyTarget = value;
+  }
+  // 看视频奖励开关：必须是布尔，否则 400（fail-closed，不接受 "true"/1 之类）。
+  for (const key of VIDEO_REWARD_SETTING_KEYS) {
+    if (!Object.hasOwn(input || {}, key)) continue;
+    if (typeof input[key] !== "boolean") {
+      const err = new Error(`Invalid ${key}`);
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings[key] = input[key];
+  }
+  // 等级奖励补领开关：同样只接受布尔；默认值由 normalizeProfileSettings 保证为 true。
+  for (const key of LEVEL_REWARD_SETTING_KEYS) {
+    if (!Object.hasOwn(input || {}, key)) continue;
+    if (typeof input[key] !== "boolean") {
+      const err = new Error(`Invalid ${key}`);
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings[key] = input[key];
+  }
+  // 邮件附件自动领取 / 领前经验布防：只接受布尔（fail-closed，不接受 "true"/1 之类）。
+  // 默认值由 normalizeProfileSettings 保证为 true。
+  for (const key of MAIL_CLAIM_SETTING_KEYS) {
+    if (!Object.hasOwn(input || {}, key)) continue;
+    if (typeof input[key] !== "boolean") {
+      const err = new Error(`Invalid ${key}`);
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings[key] = input[key];
+  }
+  // 升级分享奖励开关：只接受布尔（fail-closed，不接受 "true"/1 之类）。
+  if (Object.hasOwn(input || {}, "claimLevelUpShareReward")) {
+    if (typeof input.claimLevelUpShareReward !== "boolean") {
+      const err = new Error("Invalid claimLevelUpShareReward");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.claimLevelUpShareReward = input.claimLevelUpShareReward;
   }
   settings.autoSubmitOrdinaryResidentOrders = settings.autoSubmitOrdinaryResidentOrdersForLevelUp;
   return settings;
@@ -874,7 +1088,17 @@ function prepareProfileSettingsProtocolState(record, canonicalId, createSettings
     }
   }
 
-  const settings = normalizeCanonicalSettings(record.settings);
+  // 「看视频奖励默认开启」一次性迁移：在这里只是**投影到快照**，不设置 persisted ——
+  // 协议层有「无变更不写 profile」的强约束（system-profile-settings-service.test.mjs 覆盖）。
+  // 迁移值会在第一次真实写入（updateProfileSettings / 协议 patch 落盘）时随 merged 一起持久化。
+  const migratedVideoRewards = migrateVideoRewardDefaults(record);
+  if (migratedVideoRewards.changed) {
+    // 只在内存里带上迁移结果：这样任何一次真实写入（协议 patch / rollback / updateProfileSettings）
+    // 都会顺带把 true 值与迁移标记一起落盘，而"纯读"仍然一个字节都不写。
+    nextRecord.settings = migratedVideoRewards.settings;
+    nextRecord.settingsMigrations = migratedVideoRewards.settingsMigrations;
+  }
+  const settings = normalizeCanonicalSettings(nextRecord.settings);
   if (nextRecord.id !== canonicalId) {
     nextRecord.id = canonicalId;
     persisted = true;
@@ -909,9 +1133,11 @@ function copyProfileSettingsProtocolMarkers(record) {
     "settingsEpoch",
     "settingsRevision",
     "settingsKeyRevisions",
+    "settingsMigrations",
   ]) {
     if (Object.hasOwn(record, key)) {
-      markers[key] = key === "settingsKeyRevisions" && isPlainRecord(record[key])
+      markers[key] = (key === "settingsKeyRevisions" || key === "settingsMigrations")
+        && isPlainRecord(record[key])
         ? { ...record[key] }
         : record[key];
     }
@@ -1073,6 +1299,7 @@ function toProfileSummary(record, explicitCredentials = null) {
     serverText: record.serverText || formatServerText(record.serverIdx ?? record.lastGsIdx),
     hasCredentials: missingFields.length === 0,
     missingFields,
-    settings: normalizeProfileSettings(record.settings),
+    // 尚未落盘的迁移也要体现在投影里：老账号一打开控制台就看到"默认开启"的开关状态。
+    settings: normalizeProfileSettings(migrateVideoRewardDefaults(record).settings),
   };
 }

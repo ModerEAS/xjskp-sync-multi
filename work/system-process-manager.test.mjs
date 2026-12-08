@@ -593,7 +593,7 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
       autoSubmitCyclicStoryOrders: false,
       autoHandleCyclicNote: false,
       autoCompleteCyclicNoteHighestRewardTask: false,
-      customerOrderFlowerCurrencyRewardReleaseMask: 4,
+      customerOrderFlowerCurrencyRewardReleaseMask: 7,
       cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: 302003,
@@ -605,6 +605,18 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
       teamOrderPaidRenewProtectionEnabled: true,
       teamOrderGuardMultiplier: 2,
       residentOrderDailyTarget: 200,
+      claimShopGiftbagYuanbaoVideo: true,
+      claimShopGiftbagWaterVideo: true,
+      claimWaterwheelVideoReward: true,
+      claimPearlVideoReward: true,
+      claimDoubleGoldVideo: true,
+      claimWaterSupplementVideo: true,
+      claimGuildVideoReward: true,
+      claimLevelSysReward: false,
+      claimRoadGrowReward: false,
+      claimMailRewards: true,
+      mailClaimRespectExperienceGuard: true,
+      claimLevelUpShareReward: true,
     });
     const runtime = await runner.runtime();
     assert.equal(runtime.active.profileId, "main");

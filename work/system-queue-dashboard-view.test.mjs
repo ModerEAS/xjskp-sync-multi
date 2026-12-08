@@ -22,7 +22,8 @@ test("T4 exposes fixed queue cards, controls, and activity slots without queue r
 
   const fixture = createFixture();
   createRenderer(fixture);
-  assert.equal(findAllByAttribute(fixture.nodes.queueMatrix, "data-queue-card").length, 14);
+  // 17 张固定卡片 = 原 13 张 + 「看视频奖励」+「等级奖励补领」+「邮件附件自动领取」+ 花笺集芳动态卡
+  assert.equal(findAllByAttribute(fixture.nodes.queueMatrix, "data-queue-card").length, 17);
   assert.equal(findAllByAttribute(fixture.nodes.queueMatrix, "data-cyclic-story-slot").length, 3);
   for (const id of CONTROL_IDS) assert.ok(findById(fixture.document.body, id), id);
 });
@@ -31,8 +32,12 @@ test("flower rack is the first secondary card and occupies half of the desktop r
   const fixture = createFixture();
   createRenderer(fixture);
   const cards = findAllByAttribute(fixture.nodes.queueMatrix, "data-queue-card");
-  assert.deepEqual(cards.slice(0, 8).map((card) => card.getAttribute("data-queue-card")), [
+  // 「看视频奖励」「等级奖励补领」紧跟水车卡片（水车视频奖励开关在水车卡里，其余 6 项在视频卡）。
+  assert.deepEqual(cards.slice(0, 11).map((card) => card.getAttribute("data-queue-card")), [
     "waterwheel",
+    "video-reward",
+    "level-reward",
+    "mail-claim",
     "free-water",
     "ordinary-resident",
     "satin-material",
@@ -41,15 +46,15 @@ test("flower rack is the first secondary card and occupies half of the desktop r
     "main-task",
     "customer-order",
   ]);
-  assert.deepEqual(cards.slice(8, 13).map((card) => card.getAttribute("data-queue-card")), [
+  assert.deepEqual(cards.slice(11, 16).map((card) => card.getAttribute("data-queue-card")), [
     "flower-rack",
     "palace-order",
     "guild-land",
     "pearl",
     "material-shop",
   ]);
-  assert.equal(cards[7].classList.contains("queue-layout-common-8"), true);
-  assert.equal(cards[8].classList.contains("queue-layout-secondary-1"), true);
+  assert.equal(cards[10].classList.contains("queue-layout-common-8"), true);
+  assert.equal(cards[11].classList.contains("queue-layout-secondary-1"), true);
 
   const styles = await readFile("work/system/public/styles.css", "utf8");
   assert.match(
@@ -269,6 +274,86 @@ test("waterwheel card renders account bucket receive and indented video bucket c
   assert.equal(skipLabel.classList.contains("waterwheel-video-bucket-skip-switch"), true);
   assert.equal(receiveState.textContent, "开启");
   assert.equal(explanation.textContent, "跳过视频观看，领取当前桶基础 3–7 水滴；不是丢弃该桶");
+
+  // 「领取水车视频奖励」开关（水滴×30，每日 6）与水车桶开关并列，默认勾选（可关闭）。
+  const videoRewardToggle = findById(fixture.document.body, "waterwheelVideoRewardToggle");
+  const videoRewardLabel = findByAttribute(fixture.document.body, "for", "waterwheelVideoRewardToggle");
+  const videoRewardExplanation = findByAttribute(
+    fixture.document.body,
+    "data-queue-field",
+    "waterwheel-video-reward-description",
+  );
+  assert.ok(videoRewardToggle);
+  assert.equal(videoRewardToggle.checked, false);
+  assert.equal(videoRewardToggle.disabled, false);
+  assert.equal(videoRewardLabel.classList.contains("queue-switch"), true);
+  assert.equal(videoRewardLabel.classList.contains("waterwheel-video-reward-switch"), true);
+  assert.equal(
+    videoRewardExplanation.textContent,
+    "每日 6 次，水滴 ×30；默认开启，可在此关闭",
+  );
+
+  // 与水车桶开关的联动：父开关关闭或不选账号时禁用；不会改写已保存的勾选值。
+  const disabledView = queueView();
+  disabledView.common.waterwheel.bucketReceiveEnabled = false;
+  disabledView.common.waterwheel.bucketReceiveDisabled = false;
+  disabledView.common.waterwheel.videoRewardEnabled = true;
+  disabledView.common.waterwheel.videoRewardDisabled = true;
+  renderer.render(disabledView);
+  const disabledToggle = findById(fixture.document.body, "waterwheelVideoRewardToggle");
+  assert.equal(disabledToggle.checked, true);
+  assert.equal(disabledToggle.disabled, true);
+});
+
+test("video reward card renders six default-on switches with Chinese frequency copy", () => {
+  const fixture = createFixture();
+  const renderer = createRenderer(fixture);
+  renderer.render(queueView());
+
+  const card = findByAttribute(fixture.nodes.queueMatrix, "data-queue-card", "video-reward");
+  assert.ok(card, "video-reward card must exist");
+  const expected = [
+    ["videoRewardShopGiftbagYuanbaoToggle", "商城礼包看视频领元宝", "每日 4 次"],
+    ["videoRewardShopGiftbagWaterToggle", "商城礼包看视频领水滴", "每日 10 次上限"],
+    ["videoRewardPearlToggle", "观看视频领珍珠", "每日 2 次，珍珠 ×500"],
+    ["videoRewardDoubleGoldToggle", "看视频双倍金币", "每日上限 999"],
+    ["videoRewardWaterSupplementToggle", "中午/晚上水滴补领", "每日 3 次，水滴 ×30"],
+    ["videoRewardGuildToggle", "公会视频建设", "每日 1 次，元宝 ×10"],
+  ];
+  for (const [id, title, description] of expected) {
+    const toggle = findById(fixture.document.body, id);
+    assert.ok(toggle, id);
+    // 2026-12-08 用户决定：6 项默认开启，控制台逐项关闭。
+    assert.equal(toggle.checked, true, id);
+    assert.equal(toggle.disabled, false, id);
+    const label = findByAttribute(card, "for", id);
+    assert.equal(label.parentNode, card, id);
+    assert.equal(label.classList.contains("queue-switch"), true, id);
+    const text = label.children[1];
+    assert.equal(text.children[0].textContent, title, id);
+    assert.match(text.children[1].textContent, new RegExp(description), id);
+  }
+
+  // 卡片顺序：紧跟水车卡片。
+  const cards = findAllByAttribute(fixture.nodes.queueMatrix, "data-queue-card");
+  const waterwheelIndex = cards.findIndex((node) => node.getAttribute("data-queue-card") === "waterwheel");
+  const videoIndex = cards.findIndex((node) => node.getAttribute("data-queue-card") === "video-reward");
+  assert.equal(videoIndex, waterwheelIndex + 1);
+
+  // 关闭一项后只翻转该开关。
+  const disabledOne = queueView();
+  disabledOne.common.videoReward.claimPearlVideoRewardEnabled = false;
+  renderer.render(disabledOne);
+  assert.equal(findById(fixture.document.body, "videoRewardPearlToggle").checked, false);
+  assert.equal(findById(fixture.document.body, "videoRewardGuildToggle").checked, true);
+
+  // 账号不可写时 6 个开关一起禁用。
+  const blocked = queueView();
+  blocked.common.videoReward.disabled = true;
+  renderer.render(blocked);
+  for (const [id] of expected) {
+    assert.equal(findById(fixture.document.body, id).disabled, true, id);
+  }
 });
 
 test("waterwheel video bucket child control has real indentation and narrow-screen wrapping styles", async () => {
@@ -966,6 +1051,9 @@ const CONTROL_IDS = [
   "customerOrderReward1Toggle",
   "customerOrderReward2Toggle",
   "customerOrderReward3Toggle",
+  // 「邮件附件自动领取」2 个开关（默认开启）
+  "mailClaimRewardsToggle",
+  "mailClaimRespectExperienceGuardToggle",
 ];
 
 function createRenderer(fixture, options = {}) {
@@ -997,6 +1085,8 @@ function queueView() {
         bucketReceiveEnabledText: "开启",
         videoBucketSkipEnabled: false,
         videoBucketSkipDisabled: false,
+        videoRewardEnabled: false,
+        videoRewardDisabled: false,
         waterDrop: "32/65",
         nextDrop: "1分09秒",
         bucketCurrent: "30",
@@ -1008,6 +1098,39 @@ function queueView() {
         nextBucket: "31",
         nextBucketVideo: false,
       }),
+      videoReward: {
+        state: "idle",
+        hasData: true,
+        disabled: false,
+        status: "默认全部开启；可逐项关闭，关闭后下一轮自动化循环生效",
+        rule: "默认开启、可逐项关闭。这些入口按「免视频月卡」方式直接领取，等于绕过广告：违反平台规则与用户协议，账号可能被风控或封禁，请自行评估后决定是否关闭。",
+        claimShopGiftbagYuanbaoVideoEnabled: true,
+        claimShopGiftbagWaterVideoEnabled: true,
+        claimPearlVideoRewardEnabled: true,
+        claimDoubleGoldVideoEnabled: true,
+        claimWaterSupplementVideoEnabled: true,
+        claimGuildVideoRewardEnabled: true,
+      },
+      // 「等级奖励补领」2 个开关：默认关闭（待实机验证）。
+      levelReward: {
+        state: "idle",
+        hasData: true,
+        disabled: false,
+        status: "默认关闭（待实机验证）；开启后下一轮自动化循环生效",
+        rule: "补领的是已经获得、只是没领的一次性奖励。",
+        claimLevelSysRewardEnabled: false,
+        claimRoadGrowRewardEnabled: false,
+      },
+      // 「邮件附件自动领取」2 个开关：收益开关默认关闭（待实机验证）、保护开关默认开启。
+      mailClaim: {
+        state: "idle",
+        hasData: true,
+        disabled: false,
+        status: "默认关闭（尚未实机验证）；确认开启后下一轮自动化循环生效",
+        rule: "邮件附件是已经发给你的产出，到期后服务端会连邮件一起删除、无法找回。",
+        claimMailRewardsEnabled: false,
+        mailClaimRespectExperienceGuardEnabled: true,
+      },
       freeWater: generic(),
       ordinary: {
         state: "idle",

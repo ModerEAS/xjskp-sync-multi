@@ -1,16 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fsPromises from "node:fs/promises";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import {
   DEFAULT_PROFILE_SETTINGS,
   PROFILE_SETTING_INPUT_KEYS,
+  VIDEO_REWARD_DEFAULT_ON_KEYS,
+  VIDEO_REWARD_SETTING_KEYS,
   RESIDENT_ORDER_DAILY_TARGET_MAX,
   createProfileStore,
   mergeProfileSettings,
+  migrateVideoRewardDefaults,
   normalizeProfileSettings,
   normalizeResidentOrderDailyTarget,
 } from "./system/profile-store.mjs";
@@ -31,10 +34,18 @@ test("cyclic-note parent defaults off while retaining the legacy highest-reward 
   );
 });
 
-test("customer order reward release mask defaults to 4 and accepts only a 0..7 safe integer", () => {
-  assert.equal(DEFAULT_PROFILE_SETTINGS.customerOrderFlowerCurrencyRewardReleaseMask, 4);
+test("customer order reward release mask defaults to all three values and accepts only a 0..7 safe integer", () => {
+  // 默认 7 = 放行收益 1/2/3：c_flowerArt 748 行 1002 基数恒为 1，收益 = 1 × order.num，
+  // 拒掉收益 1/2 的单不提高单位收益率，只浪费顾客订单生成额度（$createCd=180~300s）。
+  assert.equal(DEFAULT_PROFILE_SETTINGS.customerOrderFlowerCurrencyRewardReleaseMask, 7);
   assert.equal(
     normalizeProfileSettings({}).customerOrderFlowerCurrencyRewardReleaseMask,
+    7,
+  );
+  // 老账号已显式保存的旧默认值 4 必须原样保留：只改「新账号/缺省」，不回写用户已有设置。
+  assert.equal(
+    normalizeProfileSettings({ customerOrderFlowerCurrencyRewardReleaseMask: 4 })
+      .customerOrderFlowerCurrencyRewardReleaseMask,
     4,
   );
   for (const value of [0, 1, 4, 5, 7]) {
@@ -153,6 +164,110 @@ test("profile store persists waterwheel bucket switches per account", async () =
   } finally {
     await fixture.close();
   }
+});
+
+test("video reward settings default to all-on and reject non-boolean input", () => {
+  const normalized = normalizeProfileSettings({});
+  for (const key of VIDEO_REWARD_SETTING_KEYS) {
+    // 2026-12-08 用户决定：这 7 项默认开启，控制台逐项关闭。
+    assert.equal(normalized[key], true, key);
+    assert.equal(DEFAULT_PROFILE_SETTINGS[key], true, key);
+    assert.equal(PROFILE_SETTING_INPUT_KEYS.includes(key), true, key);
+    // 合法值：true/false 原样保留
+    assert.equal(normalizeProfileSettings({ [key]: true })[key], true, key);
+    assert.equal(normalizeProfileSettings({ [key]: false })[key], false, key);
+    assert.equal(mergeProfileSettings({}, { [key]: true })[key], true, key);
+    assert.equal(mergeProfileSettings({}, { [key]: false })[key], false, key);
+    // 非法值：normalize 回退默认值（开启）；merge 抛 400（fail-closed）
+    for (const value of ["true", 1, 0, null, undefined, {}, [], NaN]) {
+      assert.equal(normalizeProfileSettings({ [key]: value })[key], true, key);
+      if (value === undefined) continue;
+      assert.throws(
+        () => mergeProfileSettings({}, { [key]: value }),
+        (error) => (
+          error?.code === "INVALID_PROFILE_SETTINGS"
+          && error?.statusCode === 400
+        ),
+        key,
+      );
+    }
+  }
+});
+
+test("video reward default-on migration flips legacy stored false once and then respects the user", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-migration-"));
+  try {
+    const store = createProfileStore({
+      accountsDir: dir,
+      protect: (value) => `p:${value}`,
+      unprotect: (value) => String(value).replace(/^p:/, ""),
+    });
+    await store.importProfile({
+      id: "legacy",
+      credentials: {
+        CTOKEN: "c",
+        PC_USER_ID: "2088",
+        PC_TOKEN: "pc",
+        BABI_TOKEN: "babi",
+        OPEN_ID: "open",
+      },
+    });
+    // 模拟"旧版本落盘的显式 false"（直接改文件，绕过 updateProfileSettings 的迁移）。
+    const profilePath = path.join(dir, "legacy.json");
+    const legacyRecord = JSON.parse(await readFile(profilePath, "utf8"));
+    // 老账号：8 个"看广告/分享类"开关都被存成了显式 false。
+    for (const key of [...VIDEO_REWARD_SETTING_KEYS, "claimLevelUpShareReward"]) {
+      legacyRecord.settings[key] = false;
+    }
+    await writeFile(profilePath, `${JSON.stringify(legacyRecord, null, 2)}\n`, "utf8");
+
+    // 1) 无迁移标记 => 读取时就按 true 投影，但**纯读不落盘**（既有"只读设置不写文件"约束）。
+    const beforeRead = await readFile(profilePath, "utf8");
+    const migrated = await store.getProfileSettings("legacy");
+    for (const key of VIDEO_REWARD_DEFAULT_ON_KEYS) assert.equal(migrated[key], true, key);
+    assert.equal(VIDEO_REWARD_DEFAULT_ON_KEYS.includes("claimLevelUpShareReward"), true);
+    assert.equal(await readFile(profilePath, "utf8"), beforeRead);
+
+    // 2) 第一次真实写入顺带把 true 值与迁移标记一起落盘。
+    await store.updateProfileSettings("legacy", { claimPearlVideoReward: false });
+    const afterMigration = JSON.parse(await readFile(profilePath, "utf8"));
+    assert.equal(afterMigration.settingsMigrations.videoRewardsDefaultOn, true);
+    for (const key of VIDEO_REWARD_DEFAULT_ON_KEYS) {
+      if (key === "claimPearlVideoReward") continue;
+      assert.equal(afterMigration.settings[key], true, key);
+    }
+    assert.equal(afterMigration.settings.claimPearlVideoReward, false);
+
+    // 3) 有标记后用户显式关闭 => 保持 false，重复读取不会再次翻回 true。
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const settings = await store.getProfileSettings("legacy");
+      assert.equal(settings.claimPearlVideoReward, false);
+      assert.equal(settings.claimGuildVideoReward, true);
+    }
+    // 4) 迁移幂等：再跑一次纯函数不产生变更。
+    const record = JSON.parse(await readFile(profilePath, "utf8"));
+    assert.deepEqual(migrateVideoRewardDefaults(record), {
+      changed: false,
+      settings: record.settings,
+      settingsMigrations: record.settingsMigrations,
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("profile settings normalize waterwheel and video reward switches independently", () => {
+  const settings = normalizeProfileSettings({
+    autoReceiveWaterwheelBuckets: false,
+    claimWaterwheelVideoReward: true,
+    claimPearlVideoReward: true,
+  });
+  assert.equal(settings.autoReceiveWaterwheelBuckets, false);
+  assert.equal(settings.claimWaterwheelVideoReward, true);
+  assert.equal(settings.claimPearlVideoReward, true);
+  // 未显式关闭的其余入口保持默认开启
+  assert.equal(settings.claimGuildVideoReward, true);
+  assert.equal(settings.claimDoubleGoldVideo, true);
 });
 
 test("profile settings default pearl hire item reserve to one hundred", () => {
@@ -637,10 +752,11 @@ test("profile store encrypts sensitive fields and lists profiles without secrets
           autoSubmitCyclicStoryOrders: false,
           autoHandleCyclicNote: false,
           autoCompleteCyclicNoteHighestRewardTask: false,
-          customerOrderFlowerCurrencyRewardReleaseMask: 4,
+          customerOrderFlowerCurrencyRewardReleaseMask: 7,
           cyclicStoryOnlyHighestExperienceOrder: false,
           experienceGuardThresholdPercent: 0.5,
           flowerRackTargetArtId: null,
+          flowerRackAutoSelectTargetArt: false,
           materialShopMidnightRefreshEnabled: false,
           materialShopRefreshWindowStart: "23:50",
           materialShopRefreshMaxCostYuanbao: 4,
@@ -649,6 +765,18 @@ test("profile store encrypts sensitive fields and lists profiles without secrets
           teamOrderPaidRenewProtectionEnabled: true,
           teamOrderGuardMultiplier: 2,
           residentOrderDailyTarget: 200,
+          claimShopGiftbagYuanbaoVideo: true,
+          claimShopGiftbagWaterVideo: true,
+          claimWaterwheelVideoReward: true,
+          claimPearlVideoReward: true,
+          claimDoubleGoldVideo: true,
+          claimWaterSupplementVideo: true,
+          claimGuildVideoReward: true,
+          claimLevelSysReward: false,
+          claimRoadGrowReward: false,
+          claimMailRewards: false,
+          mailClaimRespectExperienceGuard: true,
+          claimLevelUpShareReward: true,
         },
         createdAt: "2026-06-29T08:00:00.000Z",
         updatedAt: "2026-06-29T08:00:00.000Z",
@@ -742,10 +870,11 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitCyclicStoryOrders: false,
       autoHandleCyclicNote: false,
       autoCompleteCyclicNoteHighestRewardTask: false,
-      customerOrderFlowerCurrencyRewardReleaseMask: 4,
+      customerOrderFlowerCurrencyRewardReleaseMask: 7,
       cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
+      flowerRackAutoSelectTargetArt: false,
       materialShopMidnightRefreshEnabled: false,
       materialShopRefreshWindowStart: "23:50",
       materialShopRefreshMaxCostYuanbao: 4,
@@ -754,6 +883,18 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       teamOrderPaidRenewProtectionEnabled: true,
       teamOrderGuardMultiplier: 2,
       residentOrderDailyTarget: 200,
+      claimShopGiftbagYuanbaoVideo: true,
+      claimShopGiftbagWaterVideo: true,
+      claimWaterwheelVideoReward: true,
+      claimPearlVideoReward: true,
+      claimDoubleGoldVideo: true,
+      claimWaterSupplementVideo: true,
+      claimGuildVideoReward: true,
+      claimLevelSysReward: false,
+      claimRoadGrowReward: false,
+      claimMailRewards: false,
+      mailClaimRespectExperienceGuard: true,
+      claimLevelUpShareReward: true,
     });
 
     const updated = await store.updateProfileSettings("main", {
@@ -768,10 +909,11 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitCyclicStoryOrders: false,
       autoHandleCyclicNote: false,
       autoCompleteCyclicNoteHighestRewardTask: false,
-      customerOrderFlowerCurrencyRewardReleaseMask: 4,
+      customerOrderFlowerCurrencyRewardReleaseMask: 7,
       cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
+      flowerRackAutoSelectTargetArt: false,
       materialShopMidnightRefreshEnabled: false,
       materialShopRefreshWindowStart: "23:50",
       materialShopRefreshMaxCostYuanbao: 4,
@@ -780,6 +922,18 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       teamOrderPaidRenewProtectionEnabled: true,
       teamOrderGuardMultiplier: 2,
       residentOrderDailyTarget: 200,
+      claimShopGiftbagYuanbaoVideo: true,
+      claimShopGiftbagWaterVideo: true,
+      claimWaterwheelVideoReward: true,
+      claimPearlVideoReward: true,
+      claimDoubleGoldVideo: true,
+      claimWaterSupplementVideo: true,
+      claimGuildVideoReward: true,
+      claimLevelSysReward: false,
+      claimRoadGrowReward: false,
+      claimMailRewards: false,
+      mailClaimRespectExperienceGuard: true,
+      claimLevelUpShareReward: true,
     });
     assert.deepEqual(await store.getProfileSettings("main"), {
       autoReceiveWaterwheelBuckets: true,
@@ -789,10 +943,11 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitCyclicStoryOrders: false,
       autoHandleCyclicNote: false,
       autoCompleteCyclicNoteHighestRewardTask: false,
-      customerOrderFlowerCurrencyRewardReleaseMask: 4,
+      customerOrderFlowerCurrencyRewardReleaseMask: 7,
       cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
+      flowerRackAutoSelectTargetArt: false,
       materialShopMidnightRefreshEnabled: false,
       materialShopRefreshWindowStart: "23:50",
       materialShopRefreshMaxCostYuanbao: 4,
@@ -801,6 +956,18 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       teamOrderPaidRenewProtectionEnabled: true,
       teamOrderGuardMultiplier: 2,
       residentOrderDailyTarget: 200,
+      claimShopGiftbagYuanbaoVideo: true,
+      claimShopGiftbagWaterVideo: true,
+      claimWaterwheelVideoReward: true,
+      claimPearlVideoReward: true,
+      claimDoubleGoldVideo: true,
+      claimWaterSupplementVideo: true,
+      claimGuildVideoReward: true,
+      claimLevelSysReward: false,
+      claimRoadGrowReward: false,
+      claimMailRewards: false,
+      mailClaimRespectExperienceGuard: true,
+      claimLevelUpShareReward: true,
     });
     assert.equal((await store.listProfiles())[0].settings.autoSubmitOrdinaryResidentOrdersForLevelUp, true);
 
@@ -815,10 +982,11 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoSubmitCyclicStoryOrders: false,
       autoHandleCyclicNote: false,
       autoCompleteCyclicNoteHighestRewardTask: false,
-      customerOrderFlowerCurrencyRewardReleaseMask: 4,
+      customerOrderFlowerCurrencyRewardReleaseMask: 7,
       cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
+      flowerRackAutoSelectTargetArt: false,
       materialShopMidnightRefreshEnabled: false,
       materialShopRefreshWindowStart: "23:50",
       materialShopRefreshMaxCostYuanbao: 4,
@@ -827,6 +995,18 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       teamOrderPaidRenewProtectionEnabled: true,
       teamOrderGuardMultiplier: 2,
       residentOrderDailyTarget: 200,
+      claimShopGiftbagYuanbaoVideo: true,
+      claimShopGiftbagWaterVideo: true,
+      claimWaterwheelVideoReward: true,
+      claimPearlVideoReward: true,
+      claimDoubleGoldVideo: true,
+      claimWaterSupplementVideo: true,
+      claimGuildVideoReward: true,
+      claimLevelSysReward: false,
+      claimRoadGrowReward: false,
+      claimMailRewards: false,
+      mailClaimRespectExperienceGuard: true,
+      claimLevelUpShareReward: true,
     });
   }
   finally {

@@ -27,12 +27,28 @@ const canonicalSettingsControls = {
   teamOrderTriggerProtectionEnabled: "teamOrderProtectionToggle",
   teamOrderPaidRenewProtectionEnabled: "teamOrderPaidRenewProtectionToggle",
   flowerRackTargetArtId: "flowerRackTargetSelect",
+  flowerRackAutoSelectTargetArt: "flowerRackAutoSelectToggle",
   pearlHireItemReserveCount: "pearlHireItemReserveInput",
   residentOrderDailyTarget: "residentOrderDailyTargetInput",
   materialShopMidnightRefreshEnabled: "materialShopMidnightRefreshToggle",
   materialShopRefreshWindowStart: "materialShopRefreshWindowStartInput",
   materialShopRefreshMaxCostYuanbao: "materialShopRefreshMaxCostSelect",
   teamOrderGuardMultiplier: "teamOrderGuardMultiplierInput",
+  // 「看视频奖励」7 个入口（默认开启，可逐项关闭）
+  claimWaterwheelVideoReward: "waterwheelVideoRewardToggle",
+  claimShopGiftbagYuanbaoVideo: "videoRewardShopGiftbagYuanbaoToggle",
+  claimShopGiftbagWaterVideo: "videoRewardShopGiftbagWaterToggle",
+  claimPearlVideoReward: "videoRewardPearlToggle",
+  claimDoubleGoldVideo: "videoRewardDoubleGoldToggle",
+  claimWaterSupplementVideo: "videoRewardWaterSupplementToggle",
+  claimGuildVideoReward: "videoRewardGuildToggle",
+  claimLevelUpShareReward: "videoRewardLevelUpShareToggle",
+  // 「等级奖励补领」2 个入口（默认开启）
+  claimLevelSysReward: "levelRewardSysToggle",
+  claimRoadGrowReward: "levelRewardRoadGrowToggle",
+  // 「邮件附件自动领取」2 个入口（默认开启）
+  claimMailRewards: "mailClaimRewardsToggle",
+  mailClaimRespectExperienceGuard: "mailClaimRespectExperienceGuardToggle",
 };
 
 test("special order UI projects category states and exact missing item details", async () => {
@@ -91,7 +107,7 @@ test("special order UI projects category states and exact missing item details",
   assert.match(app, /materialMissing:\s*materialView\.missing/);
 });
 
-test("system UI v2 settings boundary covers all 17 controls without the legacy snapshot path", async () => {
+test("system UI v2 settings boundary covers all 30 controls without the legacy snapshot path", async () => {
   const app = await readFile("work/system/public/app.js", "utf8");
   for (const [key, controlId] of Object.entries(canonicalSettingsControls)) {
     assert.match(app, new RegExp(`${key}: \\\"${controlId}\\\"`));
@@ -109,6 +125,106 @@ test("settings transaction actions stay above scrollable queue cards", async () 
   const transactionPanelRule = styles.match(/\.settings-transaction-panel\s*\{([^}]*)\}/)?.[1] || "";
   assert.match(transactionPanelRule, /position:\s*relative/);
   assert.match(transactionPanelRule, /z-index:\s*1/);
+});
+
+test("system UI wires every video reward switch to saved profile settings with a next-loop notice", async () => {
+  const [app, queueView] = await Promise.all([
+    readFile("work/system/public/app.js", "utf8"),
+    readFile("work/system/public/queue-dashboard-view.js", "utf8"),
+  ]);
+  const videoRewardSettings = [
+    ["claimWaterwheelVideoReward", "waterwheelVideoRewardToggle"],
+    ["claimShopGiftbagYuanbaoVideo", "videoRewardShopGiftbagYuanbaoToggle"],
+    ["claimShopGiftbagWaterVideo", "videoRewardShopGiftbagWaterToggle"],
+    ["claimPearlVideoReward", "videoRewardPearlToggle"],
+    ["claimDoubleGoldVideo", "videoRewardDoubleGoldToggle"],
+    ["claimWaterSupplementVideo", "videoRewardWaterSupplementToggle"],
+    ["claimGuildVideoReward", "videoRewardGuildToggle"],
+  ];
+  const controlMapping = app.slice(
+    app.indexOf("const PROFILE_SETTINGS_CONTROL_IDS"),
+    app.indexOf("const VIDEO_REWARD_CONTROL_PROMPTS"),
+  );
+  // 1) 7 个开关都在 PROFILE_SETTINGS_CONTROL_IDS 里，且 id 唯一。
+  for (const [key, controlId] of videoRewardSettings) {
+    assert.match(controlMapping, new RegExp(`${key}:\\s*"${controlId}"`), key);
+  }
+  // 24 个原有控件 + 1 个升级分享奖励 + 2 个等级奖励补领 = 27（本表不覆盖商城币收益放行等 1 项）
+  assert.equal(new Set(Object.values(canonicalSettingsControls)).size, 30);
+  // 2) 每个开关都有 change 分支，且调用 updateProfileSettings 写对应设置键。
+  const prompts = app.slice(
+    app.indexOf("const VIDEO_REWARD_CONTROL_PROMPTS"),
+    app.indexOf("const profileSettingsClient"),
+  );
+  const changeHandler = app.slice(
+    app.indexOf('document.addEventListener("change"'),
+    app.indexOf("await guardedRefreshAll"),
+  );
+  for (const [key, controlId] of videoRewardSettings) {
+    assert.match(prompts, new RegExp(`${controlId}:\\s*\\{[\\s\\S]*?settingKey: "${key}"`), controlId);
+    assert.match(prompts, new RegExp(`settingKey: "${key}",\\s*\\n\\s*label: "[^"]+"`), key);
+  }
+  assert.match(
+    changeHandler,
+    /const videoRewardControl = VIDEO_REWARD_CONTROL_PROMPTS\[event\.target\?\.id\]/,
+  );
+  assert.match(
+    changeHandler,
+    /updateProfileSettings\(\s*\{\s*\[videoRewardControl\.settingKey\]:\s*event\.target\.checked\s*\}/s,
+  );
+  assert.match(changeHandler, /下一轮自动化循环生效/);
+  assert.match(changeHandler, /不再发送该入口的领取请求/);
+  // 3) 中文文案不能暴露内部 env 名。
+  assert.doesNotMatch(prompts, /AUTO_CLAIM_[A-Z_]+/);
+  // 4) 视图层：水车卡 1 个开关 + 「看视频奖励」卡 6 个开关，全部来自账号设置且默认关闭语义。
+  const waterwheelCard = queueView.slice(
+    queueView.indexOf("function createWaterwheelCard"),
+    queueView.indexOf("function patchWaterwheelCard"),
+  );
+  assert.match(waterwheelCard, /waterwheelVideoRewardToggle/);
+  assert.match(waterwheelCard, /领取水车视频奖励/);
+  assert.match(waterwheelCard, /每日 6 次，水滴 ×30/);
+  const videoCard = queueView.slice(
+    queueView.indexOf("const VIDEO_REWARD_SWITCHES"),
+    queueView.indexOf("function createWaterwheelCard"),
+  );
+  for (const label of [
+    "商城礼包看视频领元宝",
+    "商城礼包看视频领水滴",
+    "观看视频领珍珠",
+    "看视频双倍金币",
+    "中午/晚上水滴补领",
+    "公会视频建设",
+  ]) {
+    assert.match(videoCard, new RegExp(label), label);
+  }
+  assert.match(videoCard, /每日 4 次/);
+  assert.match(videoCard, /每日 2 次，珍珠 ×500/);
+  assert.match(videoCard, /每日 1 次，元宝 ×10/);
+  assert.match(videoCard, /每日 3 次，水滴 ×30/);
+  // 5) 投影：checked 来自账号设置（默认开启 => !== false），disabled 来自账号设置可写性。
+  const builder = app.slice(
+    app.indexOf("function buildVideoRewardQueueView"),
+    app.indexOf("function buildSatinMaterialQueueView"),
+  );
+  assert.match(builder, /settings\[settingKey\] !== false/);
+  assert.match(builder, /disabled = !profile \|\| !canMutateProfileSettings/);
+  for (const key of videoRewardSettings.map(([key]) => key).filter((key) => key !== "claimWaterwheelVideoReward")) {
+    assert.match(builder, new RegExp(key), key);
+  }
+  const waterwheelBuilder = app.slice(
+    app.indexOf("function buildWaterwheelQueueView"),
+    app.indexOf("function buildVideoRewardQueueView"),
+  );
+  assert.match(waterwheelBuilder, /profile\?\.settings\?\.claimWaterwheelVideoReward !== false/);
+  assert.match(waterwheelBuilder, /videoRewardEnabled:\s*\n\s*profile\?\.settings\?\.claimWaterwheelVideoReward !== false/);
+  assert.match(waterwheelBuilder, /videoRewardDisabled:/);
+  // 6) 卡片顺序：水车之后、丝绸之前。
+  assert.match(
+    queueView,
+    /waterwheel: createWaterwheelCard\([\s\S]*?videoReward: createVideoRewardCard\([\s\S]*?satin: createSatinMaterialCard\(/,
+  );
+  assert.match(queueView, /patchVideoRewardCard\(records\.videoReward, view\.videoReward\)/);
 });
 
 test("system UI wires waterwheel parent and child switches to saved profile settings", async () => {
@@ -2136,6 +2252,7 @@ function refreshRaceProfile(id, settingOverrides = {}) {
     cyclicStoryOnlyHighestExperienceOrder: false,
     experienceGuardThresholdPercent: 0.5,
     flowerRackTargetArtId: null,
+    flowerRackAutoSelectTargetArt: false,
     materialShopMidnightRefreshEnabled: false,
     materialShopRefreshWindowStart: "23:50",
     materialShopRefreshMaxCostYuanbao: 4,
@@ -2144,6 +2261,18 @@ function refreshRaceProfile(id, settingOverrides = {}) {
     teamOrderPaidRenewProtectionEnabled: false,
     teamOrderGuardMultiplier: 2,
     residentOrderDailyTarget: 200,
+    claimShopGiftbagYuanbaoVideo: false,
+    claimShopGiftbagWaterVideo: false,
+    claimWaterwheelVideoReward: false,
+    claimPearlVideoReward: false,
+    claimDoubleGoldVideo: false,
+    claimWaterSupplementVideo: false,
+    claimGuildVideoReward: false,
+    claimLevelSysReward: false,
+    claimRoadGrowReward: false,
+    claimMailRewards: false,
+    mailClaimRespectExperienceGuard: true,
+    claimLevelUpShareReward: true,
   };
   Object.assign(settings, settingOverrides);
   return {

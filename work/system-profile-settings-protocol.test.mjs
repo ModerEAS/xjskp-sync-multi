@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { DEFAULT_PROFILE_SETTINGS } from "./system/profile-store.mjs";
+import {
+  DEFAULT_PROFILE_SETTINGS,
+  LEVEL_REWARD_SETTING_KEYS,
+  PROFILE_SETTING_INPUT_KEYS,
+  VIDEO_REWARD_SETTING_KEYS,
+} from "./system/profile-store.mjs";
 import {
   PROFILE_SETTINGS_CANONICAL_KEYS as CLIENT_PROFILE_SETTINGS_CANONICAL_KEYS,
 } from "./system/public/profile-settings-transaction-state.js";
@@ -37,6 +42,44 @@ test("protocol canonical keys stay aligned with the legacy settings contract", (
     PROFILE_SETTINGS_CANONICAL_KEYS.length,
     Object.keys(DEFAULT_PROFILE_SETTINGS).length,
   );
+  // 「看视频奖励」7 项：客户端与服务端键必须完全一致（顺序也一致）。
+  assert.deepEqual(
+    PROFILE_SETTINGS_CANONICAL_KEYS.filter((key) => VIDEO_REWARD_SETTING_KEYS.includes(key)),
+    [...VIDEO_REWARD_SETTING_KEYS],
+  );
+  assert.deepEqual(
+    CLIENT_PROFILE_SETTINGS_CANONICAL_KEYS.filter((key) => VIDEO_REWARD_SETTING_KEYS.includes(key)),
+    [...VIDEO_REWARD_SETTING_KEYS],
+  );
+  // 「等级奖励补领」2 项（默认开启）同样两端键集合一致。
+  assert.deepEqual(
+    PROFILE_SETTINGS_CANONICAL_KEYS.filter((key) => LEVEL_REWARD_SETTING_KEYS.includes(key)),
+    [...LEVEL_REWARD_SETTING_KEYS],
+  );
+  assert.deepEqual(
+    CLIENT_PROFILE_SETTINGS_CANONICAL_KEYS.filter((key) => LEVEL_REWARD_SETTING_KEYS.includes(key)),
+    [...LEVEL_REWARD_SETTING_KEYS],
+  );
+  assert.equal(new Set(PROFILE_SETTINGS_CANONICAL_KEYS).size, PROFILE_SETTINGS_CANONICAL_KEYS.length);
+});
+
+test("every video reward setting key round-trips through the protocol patch canonicalizer", () => {
+  assert.equal(VIDEO_REWARD_SETTING_KEYS.length, 7);
+  for (const key of VIDEO_REWARD_SETTING_KEYS) {
+    // 2026-12-08 用户决定：这 7 项默认开启，控制台逐项关闭。
+    assert.equal(DEFAULT_PROFILE_SETTINGS[key], true, key);
+    assert.equal(PROFILE_SETTING_INPUT_KEYS.includes(key), true, key);
+    assert.deepEqual(canonicalizeProfileSettingsPatch({ [key]: true }), { [key]: true });
+    assert.deepEqual(canonicalizeProfileSettingsPatch({ [key]: false }), { [key]: false });
+    assert.throws(
+      () => canonicalizeProfileSettingsPatch({ [key]: "true" }),
+      (error) => error?.code === "INVALID_PROFILE_SETTINGS",
+    );
+    assert.throws(
+      () => canonicalizeProfileSettingsPatch({ [key]: 1 }),
+      (error) => error?.code === "INVALID_PROFILE_SETTINGS",
+    );
+  }
 });
 
 test("partial patch canonicalization honors the canonical ordinary-order key", () => {
