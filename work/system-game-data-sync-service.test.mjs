@@ -324,6 +324,63 @@ test("manual-review and incompatible results never become success and retain the
   }
 });
 
+// 回归：包引用的那份 g-data 缺席时，同步必须明确失败（GAME_DATA_BASELINE_MISSING），
+// 绝不能退回"按 token 取最大"注册一份陈旧基线——那样后续审计会变成"数据不兼容"的假失败。
+// 对应 docs/specs/2026-12-09-static-config-baseline-strict。
+test("missing package-referenced baseline fails sync instead of registering the newest-looking stale file", async (t) => {
+  const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "xjskp-baseline-missing-"));
+  t.after(() => fs.rm(rootDir, { recursive: true, force: true }));
+  const workDir = path.join(rootDir, "work");
+  await fs.mkdir(path.join(workDir, "game-pkg-latest", "tar"), { recursive: true });
+  await Promise.all([
+    fs.writeFile(
+      path.join(workDir, "game-pkg-latest", "tar", "modules.json"),
+      JSON.stringify({ main: ["assets/resources/index.5447a.js"] }),
+      "utf8",
+    ),
+    fs.writeFile(
+      path.join(workDir, "resources-config-5447a.json"),
+      JSON.stringify({
+        paths: { 4271: ["mo/zh/data/g-data", 0, 1] },
+        versions: { native: [4271, "35eb7"] },
+      }),
+      "utf8",
+    ),
+    fs.writeFile(
+      path.join(workDir, "game-pkg-latest", "Manifest.xml"),
+      "<package><appVersion>522.0.15</appVersion></package>",
+      "utf8",
+    ),
+    fs.writeFile(path.join(workDir, "flower-names.json"), JSON.stringify({ 1: "花" }), "utf8"),
+    // 只放一份"token 更大"的陈旧数据，包引用的 35eb7 缺席。
+    fs.writeFile(path.join(workDir, "g-data.fe15e.text"), "{}", "utf8"),
+  ]);
+
+  const service = createGameDataSyncService({
+    rootDir,
+    runtimeDir: path.join(rootDir, "runtime"),
+    operationCoordinator: createGameDataOperationCoordinator(),
+    profileStore: { loadProfileCredentialFields: async () => credentials() },
+    runner: { runtime: async () => ({ ...quiescentRuntime(), runningCount: 0, activeTasks: [], legacyProcesses: [], desiredRuns: [], recoveryByProfile: {} }) },
+    queryOfficialMetadata: async () => ({
+      appId: "2021004163668677",
+      appVersion: "522.0.15",
+      packageUrl: "https://mdn.alipayobjects.com/gamecenteruprod_pkg/afts/file/example",
+    }),
+    syncCandidate: async (options) => {
+      assert.equal(options.currentStaticConfigPath, undefined, "must not hand a guessed baseline to the candidate sync");
+      assert.fail("candidate sync must not start without a real baseline");
+    },
+  });
+
+  await assert.rejects(service.sync("main"), (error) => (
+    error.statusCode === 422
+    && error.code === "GAME_DATA_BASELINE_MISSING"
+    && error.message === "本地缺少当前游戏包引用的数据基线，请先补齐该 g-data 文件"
+  ));
+  assert.equal(readActiveGameDataBundle({ rootDir }), null, "no baseline bundle may be registered");
+});
+
 function credentials() {
   return { CTOKEN: "ct-secret", PC_USER_ID: "2088", PC_TOKEN: "pc-secret" };
 }
