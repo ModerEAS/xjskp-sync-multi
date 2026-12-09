@@ -77,3 +77,115 @@
 2. **测试夹具响应形状错**：`requestSync` 内部 `washResponse` 读的是协议原始形状 `{ v, d, m }`，
    不是 `{ value, dsName }`。第一版用例写成后者 ⇒ 同步包不更新 ⇒ 同一轮反复领宝箱，3 条用例红。
    改成 `{ v: sync }` 后全绿。已写进 `notes.md` §2。
+
+## DI-2（分两次写盘）：居民订单里程碑档位冷却表 + 每日任务两处状态
+
+日期：2026-12-09　状态：**已实现、已验证、未提交**（等 lead）
+
+lead 要求「分两次写盘、一次汇报」：先搬里程碑、跑完验收，再搬每日任务、跑完验收，两份读数分开记。下文按这个顺序。
+
+### 第一次写盘：居民订单里程碑档位冷却表（`orderMilestoneFailureUntil`）
+
+| 项 | 内容 |
+| --- | --- |
+| 新模块 | `work/order-milestone-line.mjs`（**176 行**）：`applyOrderMilestoneLocalClaims`（纯函数）+ `autoReceiveOrderMilestones`（多收一个 `state` 参数） |
+| 状态宿主 | `work/automation-state.mjs` **30 → 32 行**：加 `orderMilestoneFailureUntil: new Map()` |
+| 新测试 | `work/order-milestone-line.test.mjs`（**120 行 / 5 条用例**） |
+| 既有测试 | `work/inspect-garden-cycle.flower-upgrade-and-order-milestone.test.mjs` **357 → 365 行**：4 处调用补 `state` 实参，**断言一字未改** |
+| 主文件 | `work/inspect-garden-dryrun.mjs` **8893 → 8737 行**（−156） |
+| 打包 | `merge-pkg.mjs` closure additions(1)：`order-milestone-line.mjs`；package.json added(1) |
+
+主文件只动了 4 处（全部唯一字符串锚点）：
+
+1. 删掉「注释 2 行 + `const orderMilestoneFailureUntil = new Map();` + `applyOrderMilestoneLocalClaims` + `autoReceiveOrderMilestones` + 尾空行」整段（**158 行**）；
+2. 删掉已无人使用的 `ORDER_MILESTONE_FAILURE_COOLDOWN_MS` import 行（−1 行）；
+3. 里程碑 import 块 3 行（+4 行：`import {` / `  autoReceiveOrderMilestones,` / `} from "./order-milestone-line.mjs";` 与前面空行）；
+4. 调用点补实参（行内改，行数不变）：`autoReceiveOrderMilestones(ws, gsToken, syncValue, cycle, {}, automationState)`。
+
+**函数体逐字比对**：`applyOrderMilestoneLocalClaims` **差异 0 行**；`autoReceiveOrderMilestones` **差异 1 行**（只有签名行），新增的唯一一行是 `const { orderMilestoneFailureUntil } = state;`。
+
+### 第二次写盘：每日任务两处状态（`dailyTaskEnterAttemptAtMs` + `dailyTaskFailureUntil`）
+
+| 项 | 内容 |
+| --- | --- |
+| 新模块 | `work/daily-task-line.mjs`（**188 行**）：`autoHandleDailyTasks` 整体搬出（多收一个 `state` 参数） |
+| 状态宿主 | `work/automation-state.mjs` **32 → 36 行**：加 `dailyTaskEnterAttemptAtMs`、`dailyTaskFailureUntil` |
+| 新测试 | `work/daily-task-line.test.mjs`（**176 行 / 8 条用例**） |
+| 主文件 | `work/inspect-garden-dryrun.mjs` **8737 → 8569 行**（−168） |
+| 打包 | `merge-pkg.mjs` closure additions(1)：`daily-task-line.mjs`；package.json added(1) |
+
+**DI-2 合计：主文件 8893 → 8569 行，净减 324 行；状态清单 3 / 20 完成。**
+
+#### 为什么两处状态必须一起搬（lead 专门问的点）
+
+`dailyTaskEnterAttemptAtMs` 与 `dailyTaskFailureUntil` 不是同一种东西：
+
+- `dailyTaskEnterAttemptAtMs` 是「上一次尝试进入每日任务面板的时间」，**一个数字**，作用是节流：
+  `now - 上次尝试 < DAILY_TASK_ENTER_RETRY_MS`（5 分钟）就不许再进面板；进去之后立刻写回当前时间。
+- `dailyTaskFailureUntil` 是「某个动作失败的冷却表」，**一个 Map**，键是 `接口名#参数 JSON`。
+
+两者在同一次调用里配合：先进面板（写时间戳）→ 面板里的动作失败（写冷却）→ 下一轮冷却挡住动作、
+时间戳挡住重复进入。**只搬其中一个会让另一半变成主文件里的孤儿全局变量**，所以一起搬进同一份 state。
+已有一条用例专门证明这点：同一次调用里两个字段都被写进**同一个**状态对象。
+
+#### 本批差异行数为什么是 4 而不是 1
+
+`dailyTaskEnterAttemptAtMs` 在函数里既有读也有写。写成 `const { dailyTaskEnterAttemptAtMs } = state;` 
+会让后面的写回变成「给常量赋值」⇒ 运行期 TypeError。所以这一处保留完整路径 `state.dailyTaskEnterAttemptAtMs`，
+**读和写各改一行**。合计差异 4 行：
+
+| # | 行 | 说明 |
+| --- | --- | --- |
+| 1 | 签名 | `options = {})` → `options = {}, state)`，另加 `export ` 前缀 |
+| 2 | 新增 | `const { dailyTaskFailureUntil } = state;`（放 `state` 里的 Map 可以安全解构） |
+| 3 | 改 | `now - dailyTaskEnterAttemptAtMs` → `now - state.dailyTaskEnterAttemptAtMs` |
+| 4 | 改 | `dailyTaskEnterAttemptAtMs = now;` → `state.dailyTaskEnterAttemptAtMs = now;` |
+
+其余 157 行逐字节相同。逻辑、判定顺序、冷却毫秒数、日志字段全部未变。
+
+### 测试读数（两次写盘各测一遍，全部实测）
+
+| 检查 | 第一次写盘后 | 第二次写盘后 | 基线 |
+| --- | --- | --- | --- |
+| `runGardenCycle` 59 文件 | **154 / 136 / 18** | **154 / 136 / 18** | 154 / 136 / 18 |
+| 18 条红名 | 新增 0、消失 0、**顺序完全一致** | 新增 0、消失 0、**顺序完全一致** | — |
+| 全量 59 文件 | **225 / 198 / 27** | **225 / 198 / 27** | 225 / 198 / 27 |
+| 27 条红名 | 新增 0、消失 0、**顺序完全一致** | 新增 0、消失 0、**顺序完全一致** | — |
+| 新增专项用例 | 里程碑 **5 / 5** | 每日任务 **8 / 8** | — |
+| DI 领域合并跑 | 17 / 17 | **39 / 39**（含 `daily-task-state` 12 条） | — |
+| 打包/基线/契约 | 17 / 17 | **17 / 17**（7/7、4/4、6/6） | — |
+| 类型门禁 | 致命 **0** / 基线 **0** | 致命 **0** / 基线 **0** | — |
+| `node --check` | 5 / 5 | 6 / 6 | — |
+| dryrun 对外导出 | **50** | **50** | 50 |
+
+### 反向对照（可复核，两次各做一遍）
+
+| 步骤 | 命令 | 读数 |
+| --- | --- | --- |
+| 第 1 次：把 `work/automation-state.mjs` 移出 `work/` | `node --test work/order-milestone-line.test.mjs work/benefit-box-line.test.mjs` | **2 tests / 0 pass / 2 fail**（整个文件装载失败 = §18.12「全红是装载问题」） |
+| 第 1 次：移回 | 同上 | **11 tests / 11 pass / 0 fail** |
+| 第 2 次：把 `work/daily-task-line.mjs` 移出 `work/` | `node --test work/daily-task-line.test.mjs` | **1 test / 0 pass / 1 fail** |
+| 第 2 次：移回 | 同上 | **8 tests / 8 pass / 0 fail** |
+
+### 里程碑 5 条专项用例对应 lead 的 4 条口径
+
+| 口径 | 用例 | 断言要点 |
+| --- | --- | --- |
+| 冷却生效 | a cooldown in the injected state suppresses the next round entirely | 同一 state 立刻再跑 ⇒ 领取请求 **0** 次、`receivedCount === 0` |
+| 冷却解除 | expiring the cooldown lets the next round request again | 把冷却时间改到过去 ⇒ 领取请求 **1** 次且领到 |
+| 实例隔离 | two different states do not share any cooldown | 另一份 `createAutomationState()` 看不到上一份的冷却 ⇒ 照常发请求 |
+| 漏传必炸 | a missing state throws before any request is sent | `undefined` ⇒ `TypeError`，且**抛在发请求之前**（`ws.calls.length === 0`） |
+| （补充）失败确实写入 | a failed tier writes a cooldown into the injected state | 失败后 `state.orderMilestoneFailureUntil.size === 1`，值是数字 |
+
+### 每日任务 8 条专项用例
+
+| 口径 | 用例 | 断言要点 |
+| --- | --- | --- |
+| 失败确实写入 | a failed action writes a cooldown into the injected state | 失败后 Map 有 1 条、解禁时间在将来、进入时间戳仍为 0 |
+| 冷却生效 | a cooldown in the injected state suppresses the next round | 第二轮该动作请求 **0** 次、`receivedCount === 0` |
+| 冷却解除 | expiring the cooldown lets the next round request again | 改到过去 ⇒ 第二轮请求 1 次且领到 |
+| 实例隔离 | two different states do not share any cooldown | 另一份状态冷却为空、时间戳为 0 ⇒ 照常发请求 |
+| 漏传必炸 | a missing state throws before any request is sent | `TypeError` 且 `ws.calls.length === 0` |
+| 进入时间戳写回 | the enter-attempt timestamp is written back to the same injected state | 隔日数据 ⇒ 进面板 1 次、`state.dailyTaskEnterAttemptAtMs` 是刚刚的时间 |
+| 进入节流读取 | the enter retry window is read from the injected state | 窗口内不进面板；把时间戳挪到 5 分钟外 ⇒ 重新进面板 |
+| 两字段同源 | one call writes both state fields into the same object | 同一次调用既写进入时间戳又写动作冷却 |

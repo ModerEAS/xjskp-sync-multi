@@ -12,6 +12,11 @@ import {
   raw,
 } from "./fixtures/cycle-test-helpers.mjs";
 
+import { createAutomationState } from "./automation-state.mjs";
+
+// DI-2 起 autoReceiveOrderMilestones 的状态由调用方注入（见 docs/specs/2026-12-09-dryrun-state-di/spec.md）。
+// 每个用例各自造一份新状态，保证冷却不跨用例串味；断言一律未改。
+
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：花朵升级与订单里程碑领取。
 // 只搬位置：测试名、断言与夹具调用逐字未改（改测试名会让验收基准对不上）。
 // 共用夹具在 work/fixtures/cycle-test-helpers.mjs。
@@ -206,7 +211,7 @@ test("orderMilestone enters the panel and receives each claimable tier once in a
     const result = await autoReceiveOrderMilestones(ws, "test-token", sync, 1, {
       nowMs,
       orderMilestoneConfig: ORDER_MILESTONE_TEST_CONFIG,
-    });
+    }, createAutomationState());
 
     assert.equal(result.entered, true);
     assert.equal(requestLog[0].iface, "gs.orderFlower.enter");
@@ -255,7 +260,9 @@ test("orderMilestone failure is blocked by the ten-minute cooldown on the next r
       orderMilestoneConfig: ORDER_MILESTONE_TEST_CONFIG,
     };
 
-    const first = await autoReceiveOrderMilestones(ws, "test-token", sync, 1, options);
+    // 同一份 state 贯穿两轮，第二轮才能看到第一轮写入的冷却（原断言要求零重复请求）。
+    const milestoneState = createAutomationState();
+    const first = await autoReceiveOrderMilestones(ws, "test-token", sync, 1, options, milestoneState);
     assert.equal(first.receivedCount, 0);
     assert.equal(first.failedActions.length, 1);
     assert.equal(first.failedActions[0].target, 1);
@@ -264,7 +271,7 @@ test("orderMilestone failure is blocked by the ten-minute cooldown on the next r
       1,
     );
 
-    const second = await autoReceiveOrderMilestones(ws, "test-token", first.syncValue, 2, options);
+    const second = await autoReceiveOrderMilestones(ws, "test-token", first.syncValue, 2, options, milestoneState);
     assert.equal(second.entered, true);
     assert.equal(second.receivedCount, 0);
     assert.equal(second.failedActions.length, 0);
@@ -290,6 +297,7 @@ test("orderMilestone failure is blocked by the ten-minute cooldown on the next r
       makeOrderMilestoneSync([20, 10, 5]),
       3,
       options,
+      createAutomationState(),
     );
     assert.equal(enterFailed.entered, false);
     assert.equal(enterFailed.receivedCount, 0);
@@ -335,7 +343,7 @@ test("orderMilestone treats missing cntMap 1/7/8 as unknown and never calls recv
     const result = await autoReceiveOrderMilestones(ws, "test-token", sync, 1, {
       nowMs,
       orderMilestoneConfig: ORDER_MILESTONE_TEST_CONFIG,
-    });
+    }, createAutomationState());
 
     assert.equal(result.orderMilestoneStatus.todayCountKnown, false);
     assert.equal(result.orderMilestoneStatus.todayCount, null);
