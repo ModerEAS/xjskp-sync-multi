@@ -964,5 +964,23 @@ DI-4 按依赖拆三批，本批是 4a。细则见 `docs/specs/2026-12-09-dryrun
 
 累计：dryrun **11245 → 7820**（净减 **3425** 行，−30.5%）。
 
-**下一批（DI-4b）**：`videoOrderFailureUntil` + 2146–2501 连续块（特价/视频订单 + 常量 + 2 个 helper），约 356 行；
-它依赖本批的 `logOrderStatusParsed`（已出去），所以顺序不能反。
+DI-4b 已于同日完成，见下方第 21 批。
+
+
+### 第 21 批（DI-4b）：特价 / 视频订单提交线
+
+细则见 `docs/specs/2026-12-09-dryrun-state-di/progress.md` 的 DI-4b 一节。
+
+| 项 | 读数 |
+| --- | --- |
+| dryrun | **7820 → 7460 行**（净减 **360**） |
+| 新模块 | `special-order-submit-line.mjs` 398 |
+| 状态宿主 | `automation-state.mjs` 58 → 60 行（12 个字段） |
+| 新测试 | `video-order-failure-cooldown.test.mjs` 64 行 / 5 条 |
+| 对外导出 | 仍 50 个 |
+| 循环依赖 | 无（新模块只依赖 11 个既有底层模块） |
+
+累计：dryrun **11245 → 7460**（净减 **3785** 行，−33.7%）。
+
+**下一批（DI-4c）**：`autoSubmitCustomerOrders`（约 806 行）整块搬出，目标主文件约 6665 行。
+它依赖本批的 `autoSubmitSpecialOrders`（已出去），顺序不能反。

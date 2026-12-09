@@ -158,3 +158,56 @@ lead 在 DI-3 开工前提醒「五个工厂单例不是 Map 也不是数字，�
   `ordinaryResidentOrderAuthorityIdentity`、`writeOrderStatusDocument`），
   **那 182 个一个没动**（§3 只改与当前任务相关的区域）。
 - 归入阶段二「遗留清理」。清掉它们大约能再减 180 行，且是纯删除、风险低，建议和 DI-6 收尾一起做。
+
+## 15. 冷却表「读在 helper、写在业务函数」，本批只测了读端（DI-4b）
+
+- videoOrderFailureUntil 的使用形态：isVideoActionCoolingDown 只读（2 个调用点），
+  autoSubmitSpecialOrders 里 3 处失败分支写、1 处成功分支清。
+- 新增的 work/video-order-failure-cooldown.test.mjs（5 条）覆盖读端：键拼法、窗口边界（差 1ms / 到点）、
+  非视频动作直接放行、两份 state 互不共享、漏传 state 当场 TypeError（含字段名写错也报）。
+- **没覆盖写端**：要断言「失败后表里确实多了这一条」，得构造完整的订单同步夹具（syncValue + 订单状态 + 动作列表 + 服务端拒绝响应）。
+  成本高于本批收益；写端目前由订单线 35 个既有测试文件兜底（它们覆盖了失败→下一轮不重试的整条链）。
+- 若以后要补，建议从 autoSubmitSpecialOrders 里抽一个更小的「失败即记冷却」纯函数
+  （如 recordVideoOrderFailure(action, state, nowMs)），单独测它比测整个函数便宜。
+  **这属于结构性拆分，须另立任务，本批不做。**
+
+## 16. 「调用点实参个数」断言的覆盖取证法（DI-4b 起照此办）
+
+- 断言会「自动纳入新函数」这件事**不能只靠推理**，必须做一次负向取证：
+  1. 备份主文件；
+  2. 在某个新函数的调用点上**少写一个实参**（或删掉新增的那行实参）；
+  3. 跑 work/dryrun-callsite-arity.test.mjs，必须变红，且报出**函数名 + 形参个数 + 实参个数**；
+  4. 还原，必须变绿；还原后核对行数（本批 7460）。
+- 本批实测输出：[{"name":"autoSubmitSpecialOrders","expected":8,"actual":7}]。
+- 这条取证代价约 30 秒，但它是「自维护口径真的生效了」的唯一证据。
+- **反例提醒**：isVideoActionCoolingDown 尾参是 nowMs = Date.now()，不在自维护口径内（口径要求尾参字面为 state）。
+  这类函数要单独写用例，或者干脆把 state 放末尾。本批选择前者（state 放中间能让两个内部调用点少改实参顺序）。
+
+## 17. DI-3 遗留一条失效源码断言（本批发现，未改）
+
+- 文件：work/level-reward-state.test.mjs:447，用例名
+  「dryrun wiring keeps the module imported, defaults off (pending verification) and the guard bypass explicit」。
+- 断言内容：dryrun 源码里必须还有这段导入
+  import { DEFAULT_MAX_CLAIMS_PER_ROUND, LEVEL_REWARD_IFACES, createLevelRewardClaimTracker, runLevelRewardClaimRound } from "./level-reward-state.mjs";
+- 现状：dryrun 里 level-reward-state.mjs 的导入块**已经不存在**，DEFAULT_MAX_CLAIMS_PER_ROUND 出现 0 次。
+- 取证：DI-3（7dad64d，2026-12-09 21:31）搬走 claimLevelRewardsOnce 时该导入块变死导入被一并删除；
+  该测试文件最后一次被改是 b78f71e（同日 15:10）⇒ **DI-3 把它改红，且一直红着**。
+- 为什么一直没被发现：work/level-reward-state.test.mjs **不在** 59 文件的 inspect-garden-cycle.* 集合里，
+  也不在订单线 35 文件里，所以各批标准读数都绕过了它。
+- 处理：按规矩本批**不改**（属阶段二第 5 项欠账「拆分期间被改写的源码断言，逐条确认没被放宽」）。
+  修法建议：把断言目标从 dryrun 换成 work/level-reward-line.mjs（真正接线的地方），
+  或在 dryrun 断言「已不再直接 import 等级奖励底层模块」，两者取其一，需与 lead 确认口径。
+- **教训**：批量搬迁删死导入时，被删的导入名可能正被某条源码断言盯着。
+  以后删死导入前，先 grep 测试目录里有没有该导入名的字面量。
+
+## 18. 全项目 265 文件跑出来的另外 4 条红（只记录，不属本批）
+
+- 范围：runtime/tmp/testlist.txt 里的 265 个测试文件，实测 **2203 / 2170 / 33**。
+- 33 条里 28 条能与 59 文件基线 + 水车收桶对上；剩余 4 条（不含 §17 那条）逐条看过原因：
+  1. system-experience-guard-view.test.mjs 两条：实际值多了 settlementUncertain: false，期望对象里没有
+     ⇒ 用例期望没跟上「经验结算」那批改动，属过期断言。
+  2. account-command-gateway-lifecycle.test.mjs 一条：命令网关共享用例。
+  3. system-server-api-runtime.test.mjs 一条：多账号批量启停接口用例。
+- 这 4 条与订单线 / 冷却表 / dryrun 搬迁都无关，**未逐条深挖**（超出本批范围），归入阶段二第 1 项「既有红逐条定性」。
+- **重要口径提醒**：「全量」= work/inspect-garden-cycle.*.test.mjs（59 文件 / 225 条用例），
+  不是 testlist.txt 的 265 文件（2203 条用例）。两者数字不能混着报。

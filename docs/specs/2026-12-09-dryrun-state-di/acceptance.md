@@ -136,3 +136,38 @@
   这意味着「验收集 18 红」这个数字**在一天中的某些时段会变成 19** —— 以后拿它当基线要先确认这条。
 - 订单线基线口径已修正：之前口头报的 **219 / 205 / 14** 复现不出来（当时没记文件清单）；
   现在把 **35 个文件钉死在 `runtime/tmp/_di4a-order-files.txt`**，实测 **224 / 209 / 15**，以这个为准。
+
+## DI-4b（特价 / 视频订单提交线）
+
+### 自动验收（全部实测）
+
+| 验收项 | 命令 | 结果 |
+| --- | --- | --- |
+| 全量红名零变化 | `node --test work/inspect-garden-cycle.*.test.mjs` | ✅ 225 / 197 / 28 = 基线 27 红 + 1 条已登记的既有红（水车收桶）；新增 0 / 消失 0 / 顺序一致 |
+| **订单线红名零变化** | `node --test`（35 个文件，清单钉死在 runtime/tmp/_di4a-order-files.txt） | ✅ **224 / 209 / 15**，15 条红名逐条一致、顺序一致 |
+| 验收集红名零变化 | `node --test --test-name-pattern=runGardenCycle`（59 个文件） | ✅ 154 / 135 / 19，19 条红名与 DI-4a 那次逐条一致、顺序一致 |
+| 视频单失败冷却状态 | `node --test work/video-order-failure-cooldown.test.mjs` | ✅ 5 / 5 |
+| 调用点源码断言 | `node --test work/dryrun-callsite-arity.test.mjs` | ✅ 4 / 4 |
+| **调用点断言真的覆盖新函数**（lead 要求） | 临时删掉调用点那条 state 实参后重跑 | ✅ 变红并报 `{"name":"autoSubmitSpecialOrders","expected":8,"actual":7}`；改回后 4 / 4 |
+| 打包 / 基线 / 契约 | 3 个测试文件 | ✅ 17 / 17 |
+| 类型门禁 | `node tools/typecheck.mjs` | ✅ 致命 0 / 基线 0 |
+| 语法检查 | `node --check` 4 文件 | ✅ 4 / 4 |
+| 反向对照 | 移出 work/special-order-submit-line.mjs | ✅ 1 / 0 / 1（装载失败）→ 移回 5 / 5 |
+| 对外导出 | `import("work/inspect-garden-dryrun.mjs")` | ✅ 仍 50 个 |
+| 打包清单同步 | `merge-pkg.mjs` | ✅ closure +1 / package.json +1 |
+
+### 人工验收（未做）
+
+- ❌ 实机验证未做（与前几批同性质：**不发新请求、不改默认值、不改冷却毫秒数**）。
+- 本批唯一的运行期语义变化是「冷却表的持有者从主文件全局变量变成状态对象字段」。
+  若要做实机：在 9905 上跑一次 once，观察特价/视频订单在服务端拒绝后的 5 分钟冷却是否照旧
+  （日志里同一槽位 5 分钟内只出现一次失败）。
+
+### 未验证 / 已知缺口
+
+- **「全量 27 红」这个基线本身会漂移到 28**：work/inspect-garden-cycle.waterwheel-bucket.test.mjs（水车收桶）
+  在全量跑里这轮也是红的。以后报全量读数必须注明是否含这条。
+- 冷却专项只覆盖**读端语义**（键拼法、窗口边界、非视频动作、两份状态隔离、漏传即抛）。
+  **写端**（autoSubmitSpecialOrders 里 3 处失败写 set、1 处成功清 delete）靠订单线 35 文件的既有用例兜底，
+  没有专门用例直接断言「失败后表里确实多了这一条」——需要构造完整的订单同步夹具，本批未做，已记 notes §15。
+- 跨进程/多账号共用同一份 automationState 的口径仍未覆盖（与 DI-1 起各批相同）。
