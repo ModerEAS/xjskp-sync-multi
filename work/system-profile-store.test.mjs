@@ -216,7 +216,7 @@ test("video reward default-on migration flips legacy stored false once and then 
     const profilePath = path.join(dir, "legacy.json");
     const legacyRecord = JSON.parse(await readFile(profilePath, "utf8"));
     // 老账号：8 个"看广告/分享类"开关都被存成了显式 false。
-    for (const key of [...VIDEO_REWARD_SETTING_KEYS, "claimLevelUpShareReward"]) {
+    for (const key of [...VIDEO_REWARD_SETTING_KEYS, "claimLevelUpShareReward", "claimFlowerArtFirstShareReward"]) {
       legacyRecord.settings[key] = false;
     }
     await writeFile(profilePath, `${JSON.stringify(legacyRecord, null, 2)}\n`, "utf8");
@@ -299,6 +299,37 @@ test("profile settings validate a configurable experience guard threshold percen
       normalizeProfileSettings({ experienceGuardThresholdPercent: value })
         .experienceGuardThresholdPercent,
       0.5,
+    );
+  }
+});
+
+test("profile settings default the experience guard mode to protect and accept only protect/follow", () => {
+  // 用户硬指令：新功能默认不改变现状 => 默认必须是 protect（0.5% 阈值 + 熔断 + 人工重新布防）。
+  assert.equal(DEFAULT_PROFILE_SETTINGS.experienceGuardMode, "protect");
+  assert.equal(normalizeProfileSettings({}).experienceGuardMode, "protect");
+  assert.equal(
+    PROFILE_SETTING_INPUT_KEYS.includes("experienceGuardMode"),
+    true,
+  );
+  for (const value of ["protect", "follow"]) {
+    assert.equal(
+      mergeProfileSettings({}, { experienceGuardMode: value }).experienceGuardMode,
+      value,
+    );
+  }
+  // 非法枚举显式报 400（不静默回落，避免用户以为切到了 follow 实际还是 protect）。
+  for (const value of ["FOLLOW", "Follow", "auto", "", true, 0, null, {}, []]) {
+    assert.throws(
+      () => mergeProfileSettings({}, { experienceGuardMode: value }),
+      (error) => (
+        error?.code === "INVALID_PROFILE_SETTINGS"
+        && error?.statusCode === 400
+      ),
+    );
+    // 读取旧文件里的非法值一律回落到 protect（fail-safe）。
+    assert.equal(
+      normalizeProfileSettings({ experienceGuardMode: value }).experienceGuardMode,
+      "protect",
     );
   }
 });
@@ -754,7 +785,9 @@ test("profile store encrypts sensitive fields and lists profiles without secrets
           autoCompleteCyclicNoteHighestRewardTask: false,
           customerOrderFlowerCurrencyRewardReleaseMask: 7,
           cyclicStoryOnlyHighestExperienceOrder: false,
-          experienceGuardThresholdPercent: 0.5,
+          experienceGuardMode: "protect",
+          experienceGuardMode: "protect",
+      experienceGuardThresholdPercent: 0.5,
           flowerRackTargetArtId: null,
           flowerRackAutoSelectTargetArt: false,
           materialShopMidnightRefreshEnabled: false,
@@ -777,6 +810,12 @@ test("profile store encrypts sensitive fields and lists profiles without secrets
           claimMailRewards: false,
           mailClaimRespectExperienceGuard: true,
           claimLevelUpShareReward: true,
+          claimFlowerArtFirstShareReward: true,
+          claimCollectionTierReward: false,
+          claimDailySignReward: false,
+          claimSignGradeReward: false,
+          claimTaskWeekReward: false,
+          claimRoadGrowBoxReward: false,
         },
         createdAt: "2026-06-29T08:00:00.000Z",
         updatedAt: "2026-06-29T08:00:00.000Z",
@@ -872,6 +911,7 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoCompleteCyclicNoteHighestRewardTask: false,
       customerOrderFlowerCurrencyRewardReleaseMask: 7,
       cyclicStoryOnlyHighestExperienceOrder: false,
+      experienceGuardMode: "protect",
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
       flowerRackAutoSelectTargetArt: false,
@@ -895,6 +935,12 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       claimMailRewards: false,
       mailClaimRespectExperienceGuard: true,
       claimLevelUpShareReward: true,
+      claimFlowerArtFirstShareReward: true,
+      claimCollectionTierReward: false,
+      claimDailySignReward: false,
+      claimSignGradeReward: false,
+      claimTaskWeekReward: false,
+      claimRoadGrowBoxReward: false,
     });
 
     const updated = await store.updateProfileSettings("main", {
@@ -911,6 +957,7 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoCompleteCyclicNoteHighestRewardTask: false,
       customerOrderFlowerCurrencyRewardReleaseMask: 7,
       cyclicStoryOnlyHighestExperienceOrder: false,
+      experienceGuardMode: "protect",
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
       flowerRackAutoSelectTargetArt: false,
@@ -934,6 +981,12 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       claimMailRewards: false,
       mailClaimRespectExperienceGuard: true,
       claimLevelUpShareReward: true,
+      claimFlowerArtFirstShareReward: true,
+      claimCollectionTierReward: false,
+      claimDailySignReward: false,
+      claimSignGradeReward: false,
+      claimTaskWeekReward: false,
+      claimRoadGrowBoxReward: false,
     });
     assert.deepEqual(await store.getProfileSettings("main"), {
       autoReceiveWaterwheelBuckets: true,
@@ -945,6 +998,7 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoCompleteCyclicNoteHighestRewardTask: false,
       customerOrderFlowerCurrencyRewardReleaseMask: 7,
       cyclicStoryOnlyHighestExperienceOrder: false,
+      experienceGuardMode: "protect",
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
       flowerRackAutoSelectTargetArt: false,
@@ -968,6 +1022,12 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       claimMailRewards: false,
       mailClaimRespectExperienceGuard: true,
       claimLevelUpShareReward: true,
+      claimFlowerArtFirstShareReward: true,
+      claimCollectionTierReward: false,
+      claimDailySignReward: false,
+      claimSignGradeReward: false,
+      claimTaskWeekReward: false,
+      claimRoadGrowBoxReward: false,
     });
     assert.equal((await store.listProfiles())[0].settings.autoSubmitOrdinaryResidentOrdersForLevelUp, true);
 
@@ -984,6 +1044,7 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       autoCompleteCyclicNoteHighestRewardTask: false,
       customerOrderFlowerCurrencyRewardReleaseMask: 7,
       cyclicStoryOnlyHighestExperienceOrder: false,
+      experienceGuardMode: "protect",
       experienceGuardThresholdPercent: 0.5,
       flowerRackTargetArtId: null,
       flowerRackAutoSelectTargetArt: false,
@@ -1007,6 +1068,12 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       claimMailRewards: false,
       mailClaimRespectExperienceGuard: true,
       claimLevelUpShareReward: true,
+      claimFlowerArtFirstShareReward: true,
+      claimCollectionTierReward: false,
+      claimDailySignReward: false,
+      claimSignGradeReward: false,
+      claimTaskWeekReward: false,
+      claimRoadGrowBoxReward: false,
     });
   }
   finally {
@@ -1264,3 +1331,58 @@ async function createProfileStoreFixture(options = {}) {
     },
   };
 }
+
+// 三批「到达型奖励」新开关（花艺三线 / 每日签到 + 累计档 / 周活跃 + 成长宝箱）：
+// 默认全部关闭 + fail-closed（只有显式 true 才开），写入必须过布尔校验。
+// 用户 2026-12-09 指令「没测试完的不要进入生产环境」+ AGENTS.md §18.2。
+test("new arrival-reward settings stay default-off and fail closed", () => {
+  const newKeys = [
+    "claimCollectionTierReward",
+    "claimDailySignReward",
+    "claimSignGradeReward",
+    "claimTaskWeekReward",
+    "claimRoadGrowBoxReward",
+  ];
+  for (const key of newKeys) {
+    assert.equal(DEFAULT_PROFILE_SETTINGS[key], false, key);
+    assert.equal(normalizeProfileSettings({})[key], false, key);
+    assert.equal(PROFILE_SETTING_INPUT_KEYS.includes(key), true, key);
+    // 非布尔 / 字符串 "true" / 1 / null 一律 400（fail-closed，不接受弱类型）。
+    for (const invalid of ["true", 1, null, undefined, {}]) {
+      assert.throws(
+        () => mergeProfileSettings({}, { [key]: invalid }),
+        (error) => error?.code === "INVALID_PROFILE_SETTINGS" && error?.statusCode === 400,
+        `${key}:${String(invalid)}`,
+      );
+    }
+  }
+  // 累计签到档「跟随主开关」：主开关关时强制关；主开关开且未显式 false 时跟随开。
+  assert.equal(
+    normalizeProfileSettings({ claimDailySignReward: false, claimSignGradeReward: true })
+      .claimSignGradeReward,
+    false,
+  );
+  assert.equal(
+    normalizeProfileSettings({ claimDailySignReward: true }).claimSignGradeReward,
+    true,
+  );
+  assert.equal(
+    normalizeProfileSettings({ claimDailySignReward: true, claimSignGradeReward: false })
+      .claimSignGradeReward,
+    false,
+  );
+  assert.equal(
+    mergeProfileSettings({}, { claimSignGradeReward: true }).claimSignGradeReward,
+    false,
+  );
+  assert.equal(
+    mergeProfileSettings({ claimDailySignReward: true }, { claimSignGradeReward: true })
+      .claimSignGradeReward,
+    true,
+  );
+  // 字符串 "true" 不算开启（normalize 层同样 fail-closed）。
+  assert.equal(
+    normalizeProfileSettings({ claimTaskWeekReward: "true" }).claimTaskWeekReward,
+    false,
+  );
+});

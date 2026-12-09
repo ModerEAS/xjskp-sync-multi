@@ -114,6 +114,25 @@ export const AUTOMATION_GAME_CONTRACT = Object.freeze({
     // IArg：mo.DS.setSingle("G.GS.roadGrowIface.IArg_recv", { id: 0 })。
     // 只领 c_task_roadGrow 的节点奖励（元宝/随机土壤），不会产生经验。
     iface("level-reward", "gs.roadGrow.recv", ["id"]),
+    // 成长之路宝箱（c_task_roadGrow.$grade/$gradeReward，idx = 下标 0..3，不是门槛值）。
+    // 客户端证据：game.js@8325419 RoadGrowCtrl.recvBox -> request2("gs.roadGrow.recvBox",{idx:e})；
+    //   入口 PRoadGrowRewardItem._tap_itemIcon@4166217；红点 Red_roadGrow.logic_rwdBox@406239
+    //   （score >= $grade[idx] 且 gradeRecord 内无该 idx）。
+    // IArg 证据：mo.DS.setSingle("G.GS.roadGrowIface.IArg_recvBox",{idx:0}) @8064256。
+    // 只发宝箱奖励（金币/VIP特权卡/花种），不含经验道具(2)。
+    iface("level-reward", "gs.roadGrow.recvBox", ["idx"]),
+    // 周活跃任务（c_task_week 5 行 30260001..30260005，门槛 100/200/350/500/650）。
+    // 客户端证据：game.js@8384704 TaskCtrl_week.recv -> request2("gs.taskWeek.recv",{id:e})；
+    //   入口 PTaskCell._tap_btn_get@2797004；进度 taskTot.week.progress[3026]、已领 recvMap[taskId]。
+    // IArg 证据：mo.DS.setSingle("G.GS.taskWeekIface.IArg_recv",{id:0}) @8065822。
+    // 奖励 = 元宝+水滴/雇佣书/加速卡/花坊币，不含经验道具(2)。
+    iface("task-week", "gs.taskWeek.recv", ["id"]),
+    // 花艺三线「达档即领」（c_flowerCollect type=11/12/13，见 work/collection-state.mjs）。
+    // 客户端证据：game.js 里 G.CollectRwdMgr.recv(type) -> request2("gs.collectRwd.recv", { type: t })；
+    // IArg 证据：mo.DS.setSingle("G.GS.collectRwdIface.IArg_recv", { type: 0 })。
+    // 注意本工程**只发 type**（不是 {id}）：服务端按 type 判定该线的可领档位。
+    // recvArtCreateRwd / recvArtCreateRwdByVase 不登记（死接口 / 需先做出作品的另一条玩法）。
+    iface("collection", "gs.collectRwd.recv", ["type"]),
 
     iface("main-task", "gs.taskMain.recv", [], { literal: true }),
     iface("daily-task", "gs.taskDly.enter", [], { literal: true }),

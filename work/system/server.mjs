@@ -25,6 +25,7 @@ import { createAccountDeleteService } from "./account-delete-service.mjs";
 import {
   createProfileStore,
 } from "./profile-store.mjs";
+import { getSettingAvailability } from "./setting-availability.mjs";
 import { createProfileCanonicalMigration } from "./profile-canonical-migration.mjs";
 import {
   PROFILE_SETTINGS_PROTOCOL_VERSION,
@@ -450,7 +451,13 @@ export function createSystemServer(options = {}) {
     }
 
     if (req.method === "GET" && url.pathname === "/api/profiles") {
-      sendJson(res, 200, await listProfilesWithLegacyMigration());
+      // 账号/设置接口附带「设置接线可用性」这一代码事实（登记处见 setting-availability.mjs），
+      // 控制台据此把还没接线的开关灰显不可选；前端不许自己猜哪些键没接线。
+      // 只加字段、不减字段，保持向后兼容（旧前端忽略该字段）。
+      sendJson(res, 200, {
+        ...(await listProfilesWithLegacyMigration()),
+        settingAvailability: getSettingAvailability(),
+      });
       return;
     }
 

@@ -12,6 +12,7 @@ import { createProfileStore } from "./system/profile-store.mjs";
 import { createProfileOperationCoordinator } from "./system/profile-operation-coordinator.mjs";
 import { writeActiveTask } from "./system/runtime-lock.mjs";
 import { createSystemServer } from "./system/server.mjs";
+import { getSettingAvailability } from "./system/setting-availability.mjs";
 import {
   createPersistentExperienceLevelGuard,
 } from "./experience-guard-state.mjs";
@@ -463,6 +464,9 @@ test("system API profile listing does not trigger legacy migration", async () =>
       status: { exists: true, complete: true, profileId: "legacy-main" },
     });
     assert.equal(migrationCalls, 0);
+    // 账号接口必须附带「设置接线可用性」这一代码事实：控制台据此把没接线的开关灰显不可选，
+    // 前端不许自己猜（登记处见 work/system/setting-availability.mjs）。只加字段、不减字段。
+    assert.deepEqual(listed.settingAvailability, getSettingAvailability());
 
     const missingToken = await fetch(`${base}/api/migration/legacy-credentials`, {
       method: "POST",
@@ -590,6 +594,15 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
         claimMailRewards: false,
         mailClaimRespectExperienceGuard: true,
         claimLevelUpShareReward: true,
+        // 以下为其它代理已加 / 本次新增的 canonical 键：全量快照必须逐字齐全，
+        // 否则 deepEqual 会红（真实服务端始终返回全量键）。
+        experienceGuardMode: "protect",
+        claimFlowerArtFirstShareReward: true,
+        claimCollectionTierReward: false,
+        claimDailySignReward: false,
+        claimSignGradeReward: false,
+        claimTaskWeekReward: false,
+        claimRoadGrowBoxReward: false,
       });
 
       const savedSettings = await postJson(`${base}/api/profiles/2088/settings/`, {
@@ -641,6 +654,15 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
         claimMailRewards: false,
         mailClaimRespectExperienceGuard: true,
         claimLevelUpShareReward: true,
+        // 以下为其它代理已加 / 本次新增的 canonical 键：全量快照必须逐字齐全，
+        // 否则 deepEqual 会红（真实服务端始终返回全量键）。
+        experienceGuardMode: "protect",
+        claimFlowerArtFirstShareReward: true,
+        claimCollectionTierReward: false,
+        claimDailySignReward: false,
+        claimSignGradeReward: false,
+        claimTaskWeekReward: false,
+        claimRoadGrowBoxReward: false,
       });
       assert.equal(savedSettings.settings.teamOrderTriggerProtectionEnabled, false);
       assert.equal(savedSettings.settings.experienceGuardThresholdPercent, 0.37);

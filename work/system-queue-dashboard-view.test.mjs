@@ -356,6 +356,50 @@ test("video reward card renders six default-on switches with Chinese frequency c
   }
 });
 
+// 用户 2026-12-09 原话：「把图标先做成灰的，实际接完了之后才让我能选」。
+// 未接线（服务端 settingAvailability 判定 wired:false）的开关必须：强制显示为关、不可点、旁边写原因；
+// 已接线的开关行为完全不变。
+test("level reward switches that are not wired are forced off, disabled, and labelled", () => {
+  const fixture = createFixture();
+  const renderer = createRenderer(fixture);
+  const view = queueView();
+  // 即使账号设置里存的是 true（历史脏数据），未接线开关也必须显示为关。
+  view.common.levelReward.claimDailySignRewardEnabled = true;
+  view.common.levelReward.unwired = {
+    claimDailySignReward: "尚未接线，暂不可选",
+    claimTaskWeekReward: "尚未接线，暂不可选",
+  };
+  renderer.render(view);
+
+  const daily = findById(fixture.document.body, "dailySignRewardToggle");
+  assert.equal(daily.checked, false, "未接线开关必须显示为关闭（不管存储值）");
+  assert.equal(daily.disabled, true, "未接线开关必须不可点");
+  const dailyNotice = findByAttribute(
+    fixture.document.body,
+    "data-queue-field",
+    "dailySignRewardToggle-unwired",
+  );
+  assert.ok(dailyNotice, "未接线开关必须写明原因");
+  assert.equal(dailyNotice.textContent, "尚未接线，暂不可选");
+  assert.equal(dailyNotice.hidden, false);
+
+  // 已接线的开关（等级奖励补领）行为不变：不额外禁用、不显示原因。
+  const wiredToggle = findById(fixture.document.body, "levelRewardSysToggle");
+  assert.equal(wiredToggle.disabled, false);
+  const wiredNotice = findByAttribute(
+    fixture.document.body,
+    "data-queue-field",
+    "levelRewardSysToggle-unwired",
+  );
+  assert.equal(wiredNotice.hidden, true, "已接线开关不显示未接线原因");
+
+  // 账号不可写时整卡禁用（旧行为不回退）。
+  const blocked = queueView();
+  blocked.common.levelReward.disabled = true;
+  renderer.render(blocked);
+  assert.equal(findById(fixture.document.body, "levelRewardSysToggle").disabled, true);
+});
+
 test("waterwheel video bucket child control has real indentation and narrow-screen wrapping styles", async () => {
   const styles = await readFile("work/system/public/styles.css", "utf8");
 

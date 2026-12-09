@@ -8,6 +8,8 @@ export const PROFILE_SETTINGS_CANONICAL_KEYS = Object.freeze([
   "autoCompleteCyclicNoteHighestRewardTask",
   "customerOrderFlowerCurrencyRewardReleaseMask",
   "experienceGuardThresholdPercent",
+  // 等级布防模式（protect/follow）；顺序必须与服务端 DEFAULT_PROFILE_SETTINGS 一致。
+  "experienceGuardMode",
   "flowerRackTargetArtId",
   "flowerRackAutoSelectTargetArt",
   "materialShopMidnightRefreshEnabled",
@@ -33,8 +35,17 @@ export const PROFILE_SETTINGS_CANONICAL_KEYS = Object.freeze([
   // （服务端定义在 claimLevelUpShareReward 之前，本列表必须同序，否则 deepEqual 断言会红）。
   "claimMailRewards",
   "mailClaimRespectExperienceGuard",
-  // 升级弹窗分享/看视频奖励（默认关闭，绕过广告直发）：顺序与服务端一致。
+  // 升级弹窗分享/看视频奖励（默认开启，绕过广告直发）：顺序与服务端一致。
   "claimLevelUpShareReward",
+  // 首次制作花艺品分享/看视频奖励（默认开启，绕过广告直发）：顺序与服务端一致。
+  "claimFlowerArtFirstShareReward",
+  // 三批「到达型奖励」新开关（默认关闭，待实机验证）：顺序必须与服务端
+  // DEFAULT_PROFILE_SETTINGS 末尾追加顺序逐字一致，否则 protocol 测试的 deepEqual 会红。
+  "claimCollectionTierReward",
+  "claimDailySignReward",
+  "claimSignGradeReward",
+  "claimTaskWeekReward",
+  "claimRoadGrowBoxReward",
 ]);
 
 const PROTOCOL_VERSION = 2;

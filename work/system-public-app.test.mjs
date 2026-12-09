@@ -1589,6 +1589,65 @@ test("full queue render keeps the cyclic-note child disabled when its parent is 
   assert.equal(child.disabled, true);
 });
 
+// 用户 2026-12-09 原话：「把图标先做成灰的，实际接完了之后才让我能选」。
+// 控制台只消费服务端下发的 settingAvailability 事实（不自己猜）：wired:false 的开关灰显不可选、
+// 显示为关闭并写明原因；wired:true 的开关行为完全不变。
+test("console greys out unwired settings from the server settingAvailability fact", async (t) => {
+  const profile = refreshRaceProfile("p1", {
+    claimLevelSysReward: true,
+    // 历史脏数据：文件里存着 true，但该键还没接线 ⇒ 界面必须显示为关。
+    claimDailySignReward: true,
+  });
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [profile],
+    // 声明「设置可写」（协议版本一致），这样已接线开关必须是可点的；未接线开关仍必须灰显。
+    sessionSettingsProtocolVersion: 2,
+    settingAvailability: [
+      {
+        key: "claimLevelSysReward",
+        label: "等级任务奖励补领",
+        wired: true,
+        probe: "claimLevelRewardsOnce",
+        reason: "已接线",
+      },
+      {
+        key: "claimDailySignReward",
+        label: "每日签到",
+        wired: false,
+        probe: "runSignClaimRound",
+        reason: "代码路径尚未接通",
+      },
+    ],
+  });
+
+  // 假 DOM 的 id 注册只在 setAttribute 时发生，控件用 .id= 赋值 ⇒ 必须从队列树里找真实节点。
+  const queueMatrix = harness.document.getElementById("queueMatrix");
+  const unwired = findRefreshRaceById(queueMatrix, "dailySignRewardToggle");
+  assert.ok(unwired, "卡片里必须存在每日签到开关（不隐藏，只是灰显）");
+  assert.equal(unwired.disabled, true, "未接线开关必须灰显不可点");
+  assert.equal(unwired.checked, false, "未接线开关必须显示为关闭（不管存储值）");
+  // 提示节点与开关在同一个 label 里（“旁边写明原因”）。
+  const notice = findRefreshRaceByAttribute(
+    unwired.parentNode,
+    "data-queue-field",
+    "dailySignRewardToggle-unwired",
+  );
+  assert.ok(notice, "未接线开关旁边必须写明原因");
+  assert.equal(notice.textContent, "尚未接线，暂不可选");
+  assert.equal(notice.hidden, false);
+
+  // 已接线开关：按账号设置显示为开、可点、不显示原因。
+  const wired = findRefreshRaceById(queueMatrix, "levelRewardSysToggle");
+  assert.equal(wired.checked, true);
+  assert.equal(wired.disabled, false);
+  const wiredNotice = findRefreshRaceByAttribute(
+    wired.parentNode,
+    "data-queue-field",
+    "levelRewardSysToggle-unwired",
+  );
+  assert.equal(wiredNotice.hidden, true);
+});
+
 test("console account delete button confirms, posts the delete endpoint, and clears the selected account", async () => {
   const [app, index, upperDashboardView] = await Promise.all([
     readFile("work/system/public/app.js", "utf8"),
@@ -1929,7 +1988,13 @@ async function createRefreshRaceHarness(t, options = {}) {
       headers: { ...(init.headers || {}) },
     });
     if (pathname === "/api/session") {
-      return refreshRaceJsonResponse({ token: "test-session" });
+      return refreshRaceJsonResponse({
+        token: "test-session",
+        // 可选的设置协议版本：默认不传（保持旧夹具行为）；需要验证「设置可写」的用例显式传 2。
+        ...(options.sessionSettingsProtocolVersion
+          ? { settingsProtocolVersion: options.sessionSettingsProtocolVersion }
+          : {}),
+      });
     }
     if (pathname === "/api/runtime") {
       runtimeCalls += 1;
@@ -1950,7 +2015,14 @@ async function createRefreshRaceHarness(t, options = {}) {
       const responses = options.profilesResponses || [options.profiles || []];
       const profiles = responses[Math.min(profilesCalls, responses.length - 1)];
       profilesCalls += 1;
-      return refreshRaceJsonResponse({ settingsProtocolVersion: 2, profiles });
+      // 服务端接线可用性事实（work/system/setting-availability.mjs）：默认不传，保持旧夹具行为。
+      return refreshRaceJsonResponse({
+        settingsProtocolVersion: 2,
+        profiles,
+        ...(Array.isArray(options.settingAvailability)
+          ? { settingAvailability: options.settingAvailability }
+          : {}),
+      });
     }
     if (pathname === "/api/migration/legacy-credentials") {
       return refreshRaceJsonResponse({ exists: false, complete: false, missingFields: [] });
@@ -2251,6 +2323,11 @@ function refreshRaceProfile(id, settingOverrides = {}) {
     customerOrderFlowerCurrencyRewardReleaseMask: 4,
     cyclicStoryOnlyHighestExperienceOrder: false,
     experienceGuardThresholdPercent: 0.5,
+    // canonical 设置键（protect/follow）：fixture 必须齐全，否则设置快照会被判为
+    // "missing canonical key" 并让整份账号列表被拒绝（真实服务端始终返回全量键）。
+    experienceGuardMode: "protect",
+    // 花艺首单分享奖励开关（另一位子代理的 canonical 键，同一份夹具必须一起齐全）。
+    claimFlowerArtFirstShareReward: true,
     flowerRackTargetArtId: null,
     flowerRackAutoSelectTargetArt: false,
     materialShopMidnightRefreshEnabled: false,
@@ -2273,6 +2350,13 @@ function refreshRaceProfile(id, settingOverrides = {}) {
     claimMailRewards: false,
     mailClaimRespectExperienceGuard: true,
     claimLevelUpShareReward: true,
+    // 三批「到达型奖励」新开关（默认关闭，待实机验证）：canonical 键必须齐全，
+    // 否则协议层判 "missing canonical key" 并拒绝整份快照（真实服务端始终返回全量键）。
+    claimCollectionTierReward: false,
+    claimDailySignReward: false,
+    claimSignGradeReward: false,
+    claimTaskWeekReward: false,
+    claimRoadGrowBoxReward: false,
   };
   Object.assign(settings, settingOverrides);
   return {
@@ -2337,6 +2421,15 @@ function findRefreshRaceById(root, id) {
   return null;
 }
 
+function findRefreshRaceByAttribute(root, name, value) {
+  if (root?.getAttribute?.(name) === value) return root;
+  for (const child of root?.children || []) {
+    const match = findRefreshRaceByAttribute(child, name, value);
+    if (match) return match;
+  }
+  return null;
+}
+
 function findRefreshRaceByProfileId(root, profileId) {
   if (root?.getAttribute?.("data-profile-id") === profileId) return root;
   for (const child of root?.children || []) {
@@ -2378,3 +2471,62 @@ async function flushRefreshRaceTasks() {
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
 }
+
+test("system UI exposes the experience guard mode radio and saves it through the settings transaction client", async () => {
+  const [app, queueView, guardView] = await Promise.all([
+    readFile("work/system/public/app.js", "utf8"),
+    readFile("work/system/public/queue-dashboard-view.js", "utf8"),
+    readFile("work/system/public/experience-guard-view.js", "utf8"),
+  ]);
+
+  // 卡片上是**单选**（两个选项 + 说明文案），不是布尔开关。
+  // id 在卡片里出现两次（创建 input + label 的 for），只断言存在且被 createControl 创建。
+  assert.match(queueView, /createControl\(\s*document,\s*"input",\s*"experienceGuardModeProtectInput"/s);
+  assert.match(queueView, /createControl\(\s*document,\s*"input",\s*"experienceGuardModeFollowInput"/s);
+  assert.match(queueView, /name: "experienceGuardMode"/);
+  assert.match(queueView, /自动跟进模式（选项 C）/);
+  assert.match(queueView, /保护模式（默认）/);
+  // 「下一轮生效」提示必须存在（worker 每轮读设置文件，切换不是即时生效）。
+  assert.match(app, /下一轮自动化循环生效/);
+  // 一个设置键映射两个控件 id，事务状态/失败重渲染都要覆盖到两个 radio。
+  assert.match(
+    app,
+    /experienceGuardMode: \[\s*"experienceGuardModeProtectInput",\s*"experienceGuardModeFollowInput",\s*\]/,
+  );
+  assert.match(app, /updateProfileSettings\(\s*\{\s*experienceGuardMode\s*\}\s*,/s);
+  // follow 模式的界面语义：阈值被忽略、持久化熔断仍然显示。
+  assert.match(guardView, /thresholdIgnored/);
+  assert.match(guardView, /normalizeExperienceGuardModeInput/);
+});
+
+// 三批「到达型奖励」新开关（花艺三线 / 每日签到 + 累计档 / 周活跃 + 成长宝箱）：
+// 控制台必须能逐项开关，且文案明确写「默认关闭（待实机验证）」。
+test("arrival reward switches are wired to canonical settings and default off in the console UI", async () => {
+  const [app, queueView] = await Promise.all([
+    readFile("work/system/public/app.js", "utf8"),
+    readFile("work/system/public/queue-dashboard-view.js", "utf8"),
+  ]);
+  const switches = [
+    ["claimCollectionTierReward", "collectionTierRewardToggle"],
+    ["claimDailySignReward", "dailySignRewardToggle"],
+    ["claimSignGradeReward", "signGradeRewardToggle"],
+    ["claimTaskWeekReward", "taskWeekRewardToggle"],
+    ["claimRoadGrowBoxReward", "roadGrowBoxRewardToggle"],
+  ];
+  for (const [key, controlId] of switches) {
+    // 1) 设置键 → 控件 id 映射（事务状态层也靠这张表禁用/重渲染控件）。
+    assert.match(app, new RegExp(`${key}: "${controlId}"`), key);
+    // 2) change 事件文案表里必须带 settingKey，才能写回账号设置。
+    assert.match(app, new RegExp(`settingKey: "${key}"`), key);
+    // 3) 视图构建必须把该键放进「默认关闭 → 只有显式 true 才算开」的循环里。
+    assert.ok(app.includes(`"${key}",`), key);
+  }
+  // 卡片开关从账号设置投影，只有显式 true 才显示为开（与服务端 normalize 同口径）。
+  assert.match(app, /view\[`\$\{settingKey\}Enabled`\] = settings\[settingKey\] === true/);
+  // 卡片 / 状态文案必须写明「默认关闭（待实机验证）」。
+  assert.match(queueView, /到达型奖励领取（默认关闭，待实机验证）/);
+  assert.match(queueView, /默认关闭（待实机验证）/);
+  for (const controlId of switches.map(([, controlId]) => controlId)) {
+    assert.ok(queueView.includes(`id: "${controlId}"`), controlId);
+  }
+});
