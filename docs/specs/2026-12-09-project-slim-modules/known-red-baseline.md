@@ -55,23 +55,58 @@ refreshes a missing special-order time once per Shanghai calendar day
 runGardenCycle consumes exactly one local bucket when the receive advances the daily claim count
 ```
 
-**状态：未定性，单独跟踪。** 2026-12-09 22:30 前后开始出现；当天上午 DI-1/2/3 三次跑都是 18 条、
-不含它，DI-4a 收尾跑变成 19 条。
+**状态：已查明并已修复（2026-12-09 23:5x）。根因是「跑测试时的墙上时钟」，不是代码回归。**
 
-已取证的 4 条（都不支持「依赖注入改坏了」这个说法）：
+### 根因
 
-1. 拿 DI 开始前的版本（提交 `ac89963`，主文件 8980 行）单文件回跑 → **同样红**；
-2. 单独跑这一条（`--test-name-pattern`）→ **同样红**，排除「跨用例状态串」；
-3. 在测试进程内直接探 `readVideoRewardAutomationSettings()` → `{enabled:false, source:"profile-setting"}`，
-   **设置读取链路正常**（日志里那些 `settingSource:"default"` 不是「设置没关」造成的）；
-4. 失败的断言是 `statusJson.waterwheel.storedBucketCount`（期望 1），
-   **不是收桶请求发了两次**（`gs.waterwheel.recv` 计数那条断言是通过的）。
+产品有一个**午夜临期清桶窗口**：每天 **22:30–24:00** 这 90 分钟内，
+`getWaterwheelMidnightFlushState`（判定在 `work/garden-action-time.mjs`）会让水车桶**强制领取**
+（临期不领就白扔了，这是产品有意为之）。
 
-补充：也不是当天新加的两个默认开开关引起的 —— 在隔离副本里补上
-`claimLevelUpShareReward: false` / `claimFlowerArtFirstShareReward: false` 重跑，照样红。
+但窗口打开时，**每轮收桶上限会被顶到 60**（`inspect-garden-dryrun.mjs` 里那句
+`Math.max(getWaterwheelMaxReceivesPerCycle(), 60)`），于是用例自己设的
+`WATERWHEEL_MAX_RECEIVES_PER_CYCLE=1` 就失效了，会发出第 2 次 `gs.waterwheel.recv`。
+用例第 171 行断言「收桶请求恰好 1 次」⇒ 失败。
 
-⇒ **验收集基线按 18~19 条记**。查清之前不要拿验收集的 fail 数量当回归信号，
-要么逐条比红名，要么用订单线 35 文件（224 / 209 / 15）当安全网。
+⇒ **本地时间一过 22:30 就必红，之前必绿。** 这就是「上午 18 条、晚上 19 条」的全部原因。
+
+### 为什么之前查不到
+
+因为 **DI-1（20:10）、DI-2（20:50）、DI-3（21:31）三次读数都在 22:30 前**，
+**DI-4a（23:04）、DI-4b（23:28）都在 22:30 后** —— 多出来的那条是**测量时刻跨过了那条线**，
+和依赖注入无关。这条逻辑自 `b4e2d75`（2026-12-04）就存在，一直没被触发过。
+
+### 更正此前记错的一条
+
+**之前写的第 4 条证据是反的**：失败的是**第 171 行「收桶请求恰好 1 次」**（实测 `2 !== 1`），
+**不是** `storedBucketCount`（第 174、179 行都是通过的）。
+同理「全量跑绿、验收集跑红 = 跑法不同导致」也不成立 —— 本文件 4 条用例名字全以 `runGardenCycle` 开头，
+带不带筛选做的事完全一样，结构上不可能有差异；那次观测只是两次测量**跨了 22:30**。
+
+### 修复（已做）
+
+同一个文件第 3 条用例**早就修过同一件事**（第 208 行设了 `WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0"`，
+注释里写着「若不关窗口，用例在 22:30 之后必然失败」），**第 2 条用例漏了这行**。
+本次按同样口径补上，**只加 6 行（5 行说明 + 1 行开关），没删改任何断言**。
+
+- 修复后真实时钟（23:5x，窗口内）：**4 / 0 全绿**
+- 反向取证：删掉那行 → 立刻 **3 / 1** 并报 `2 !== 1` → 加回 → 4 / 0
+- 独立复核：同一文件加环境变量 `WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES=0` 跑 → 4 / 0；不加 → 3 / 1
+- **验收集恢复为 154 / 136 / 18**，红名与原来逐条一致（修复前在窗口内是 19）
+
+⇒ **验收集的 fail 数量重新可以作为回归信号**，不必再逐条比红名。
+订单线 35 文件（224 / 209 / 15）仍是主要安全网。
+
+### 遗留（已并入阶段二欠账第 1 项）
+
+另有 **9 个测试文件**开了水车自动领取、引用了 `gs.waterwheel.recv`，但都**没有固定这个临期窗口**：
+`water-baseline`、`water-lazysync`、`waterwheel-video`、`waterwheel-water-authority`、
+`water-authority-snapshot`、`water-and-wait-errors`、`heartbeat-and-water`、
+`gateway-sync-and-runtime-guards`、`heartbeat-status-refresh`。
+今晚 23:04 / 23:26 两次全量读数里它们没红，说明目前没被触发，
+**但理论上 22:30–24:00 都可能变成时钟敏感的隐性红**，需要逐个确认后统一加固。
+
+详细取证见 `waterwheel-red-root-cause.md`（315 行，含假时钟对照表 F1–F6）。
 
 ---
 

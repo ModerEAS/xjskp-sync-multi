@@ -1002,19 +1002,14 @@ const runHistory = automationState.runHistory;
 
 - 全量 59 文件：**225 / 198 / 27**，红名新增 0、消失 0、顺序完全一致
 - **订单线 35 文件：224 / 209 / 15**，红名逐条一致（这是本批真正的安全网，见 §4 的 R4）
-- 验收集：**154 / 135 / 19** —— 多的 1 条是水车收桶用例
-  `runGardenCycle consumes exactly one local bucket when the receive advances the daily claim count`。
-  **已独立取证 4 条**：① 拿 DI 开始前的版本（`ac89963`，8980 行）单文件回跑 → 同样红；
-  ② 单独跑这一条（`--test-name-pattern`）→ 同样红，**排除用例间状态串**；
-  ③ 在测试进程内直接探 `readVideoRewardAutomationSettings()` → `{enabled:false, source:"profile-setting"}`，
-  **设置读取链路正常**，日志里的 `settingSource:"default"` 不是设置没关；
-  ④ 失败断言是 `statusJson.waterwheel.storedBucketCount`（期望 1），**不是收桶请求发了两次**
-  （`gs.waterwheel.recv` 计数那条断言是过的）。
-  把它写成「时钟敏感」**只能算猜测**：早上 154/136/18 时它是绿的，现在红了，但具体受什么影响
-  尚未定位；也不是我新加的两个默认开开关（补上 `claimLevelUpShareReward: false` /
-  `claimFlowerArtFirstShareReward: false` 重跑，照样红）。
-  **结论**：验收集基线记为 **18~19 条**，这条红单独跟踪，见
-  `docs/specs/2026-12-09-project-slim-modules/known-red-baseline.md`。
+- 验收集：**154 / 135 / 19**（当时真实时钟已在 22:30 之后）。
+  多的那 1 条是水车收桶用例，**当时未定性，现已查明并修复**（详见下方 §18.19b）：
+  产品每天 **22:30–24:00** 有「临期清桶窗口」，窗口内每轮收桶上限被顶到 60，
+  用例设的 `WATERWHEEL_MAX_RECEIVES_PER_CYCLE=1` 失效 ⇒ 发第 2 次 `gs.waterwheel.recv` ⇒
+  **第 171 行「收桶请求恰好 1 次」断言失败**（`2 !== 1`）。
+  修后验收集恢复 **154 / 136 / 18**。
+  ⚠️ 本节此前记的「失败断言是 `storedBucketCount`」「两种跑法一次绿一次红」**两条都是错的**，
+  更正见 §18.19b。
 - 新增专项：调用点断言 **4 / 4**（改前 3 红 1 绿）、运行历史 **6 / 6**；DI 全部专项 **53 / 53**；打包/基线/契约 **17 / 17**
 - 反向对照：移出 3 个模块全部全红，移回全绿；对外导出仍 **50 个**
 
@@ -1121,3 +1116,62 @@ arity 用例把它当成一次真调用去配对括号 ⇒ 直接抛「括号没
 2. **注释里的左括号**（见第 10 条）。
 3. **「间接调用点」漏补实参不会报错**：多传/少传 JS 都不管，只有当该函数体里用到 `state` 时才会 `TypeError`；
    若那一段包在 try 里就会被吞。所以靠断言，不靠运行。
+
+## 18.19b 水车收桶用例红的根因与修复（2026-12-09）
+
+一条挂了半晚、把「失败个数」这个信号搞失灵的既有红，已查明根因并修掉。
+
+### 根因：测试依赖墙上时钟，不是代码问题
+
+产品每天 **22:30–24:00** 有「临期清桶窗口」（判定在 `work/garden-action-time.mjs` 的
+`getWaterwheelMidnightFlushState`）—— 桶到零点就清零，临睡前不领就白扔，所以这段时间强制领取。
+这是产品**有意为之**的行为，不能改。
+
+问题在测试：窗口打开时，每轮收桶上限会被顶到 60
+（`inspect-garden-dryrun.mjs` 里那句 `Math.max(getWaterwheelMaxReceivesPerCycle(), 60)`），
+于是用例自己设的 `WATERWHEEL_MAX_RECEIVES_PER_CYCLE=1` **失效**，发出第 2 次收桶请求，
+第 171 行「恰好 1 次」的断言就失败。
+
+⇒ **本地时间过 22:30 就必红，之前必绿。** 这就是「上午 18 条、晚上 19 条」的全部原因：
+DI-1（20:10）、DI-2（20:50）、DI-3（21:31）三次读数都在 22:30 前；
+DI-4a（23:04）、DI-4b（23:28）都在 22:30 后。**和依赖注入一点关系都没有。**
+该逻辑自 `b4e2d75`（2026-12-04）就存在，此前从未被触发。
+
+### 更正两条记错的结论
+
+1. **失败断言认错了行**：是**第 171 行「收桶请求恰好 1 次」**（`2 !== 1`），
+   **不是** `storedBucketCount`（第 174、179 行都通过）。
+2. **「全量跑绿、验收集跑红 = 跑法不同」也不成立**：本文件 4 条用例名字全以 `runGardenCycle` 开头，
+   带不带筛选做的事**完全一样**，结构上不可能有差异。那次观测只是两次测量**跨了 22:30**。
+
+### 修复：补 1 行，不删断言
+
+同一个文件**第 3 条用例早就修过同一件事**（设了 `WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0"`，
+注释写着「若不关窗口，用例在 22:30 之后必然失败」），**第 2 条用例漏了这行**。
+本次按同口径补上，**只加 6 行（5 行说明 + 1 行开关），没删改任何断言**。
+
+**这条断言恰恰是 §18.3「发过了就不要再发一次」的守门断言，绝不能删、不能放宽。**
+要修的是让断言回到正确前提（关掉那个跟真实时钟挂钩的窗口），不是把检查拆掉。
+
+### 取证
+
+| 检查 | 结果 |
+| --- | --- |
+| 修复后真实时钟（23:5x，窗口内） | **4 / 0 全绿** |
+| 反向取证：删掉那行 | 立刻 **3 / 1** 并报 `2 !== 1`；加回 → 4 / 0 |
+| 独立复核：环境变量 `WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES=0` | 加了 4 / 0；不加 3 / 1 |
+| **验收集** | 恢复 **154 / 136 / 18**，红名与原来逐条一致 |
+
+⇒ **验收集的 fail 数量重新可以作为回归信号**，不必再只靠逐条比红名。
+
+### 遗留
+
+另有 **9 个测试文件**也开了水车自动领取、引用 `gs.waterwheel.recv`，但都没固定这个窗口
+（`water-baseline`、`water-lazysync`、`waterwheel-video`、`waterwheel-water-authority`、
+`water-authority-snapshot`、`water-and-wait-errors`、`heartbeat-and-water`、
+`gateway-sync-and-runtime-guards`、`heartbeat-status-refresh`）。
+今晚两次全量读数没红，说明目前没被触发，但**理论上 22:30–24:00 都可能变成隐性时钟敏感红**，
+已并入阶段二欠账第 1 项。
+
+完整取证（含假时钟对照表 F1–F6）见
+`docs/specs/2026-12-09-project-slim-modules/waterwheel-red-root-cause.md`。

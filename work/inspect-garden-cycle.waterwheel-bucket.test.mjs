@@ -110,6 +110,12 @@ test("runGardenCycle consumes exactly one local bucket when the receive advances
     PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_HANDLE_WATERWHEEL: "1",
     WATERWHEEL_MAX_RECEIVES_PER_CYCLE: "1",
+    // 产品有「午夜临期清桶窗口」（getWaterwheelMidnightFlushState：22:30–24:00 强制 forceReceive）。
+    // 窗口打开时每轮收桶上限会被顶到 60，本用例设的 WATERWHEEL_MAX_RECEIVES_PER_CYCLE=1 失效，
+    // 于是会发出第 2 次 gs.waterwheel.recv ⇒ 下面第 171 行「恰好 1 次」断言失败。
+    // 这里显式设 0 只为与真实时钟解耦；产品默认值仍是 90 分钟，不改产品行为。
+    // 反向取证：删掉这一行，22:30 之后跑立刻红并报 2 !== 1。
+    WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0",
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_FLOWER_RACK: "0",
