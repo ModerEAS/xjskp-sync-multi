@@ -693,6 +693,34 @@ import {
 import {
   autoReceiveFreeWaterDrops,
 } from "./garden-free-water-receive-line.mjs";
+import {
+  CUSTOMER_ORDER_ACTION_RULE_TEXT,
+  CUSTOMER_ORDER_STATUS_RULE_TEXT,
+  decorateDoubleGoldStatus,
+  decorateFlowerRows,
+  formatCompletedCount,
+  formatCustomerCheckOrders,
+  formatCustomerRequirements,
+  formatHistoryCustomerRequirement,
+  formatNullableCount,
+  formatOrderRequirements,
+  getNextMatureInSeconds,
+  getNextMatureTime,
+  getStatusDocumentContextCacheKey,
+  getStatusMode,
+  getStatusPageLifecycle,
+  landStatusText,
+  orderAutoSubmitText,
+  projectStatusDocumentContext,
+  readStatusDocument,
+  sortStatusFlowerInventory,
+  sortUncultivatedFlowerInventory,
+} from "./status-document-format.mjs";
+import {
+  debugLandRaw,
+  openGameWsSession,
+  reopenGameWsSessionWithRetry,
+} from "./game-ws-session-line.mjs";
 
 const STATUS_DOCUMENT_CONTEXT_CACHE_TTL_MS = 5 * 60 * 1000;
 let activeAutomationModuleHealth = null;
@@ -731,21 +759,6 @@ function emitAutomationReady(syncValue, context = {}) {
   return true;
 }
 
-function debugLandRaw(label, raw, decoded) {
-  if (!process.env.DEBUG_SYNC) return;
-  const rawLandMap = raw?.v?.["100"]?.["0"]?.["1"];
-  const decodedLandMap = decoded?.usrLandTot?.usrLand?.landMap;
-  console.log(JSON.stringify({
-    step: "debugLand",
-    label,
-    rawUsrLandTotKeys: raw?.v?.["100"] ? Object.keys(raw.v["100"]) : null,
-    rawLandKeys: rawLandMap ? Object.keys(rawLandMap).slice(0, 10) : null,
-    rawLandSample: sampleObjectMap(rawLandMap),
-    decodedLandKeys: decodedLandMap ? Object.keys(decodedLandMap).slice(0, 10) : null,
-    decodedLandSample: sampleObjectMap(decodedLandMap),
-  }));
-}
-
 function writeExperienceGuardStopStatus(syncValue, { cycle = null, action = null, iface = null, step = "experienceGuardStop" } = {}) {
   const { err, experienceGuard, summary } = createExperienceGuardStopSummary(syncValue, { cycle, step });
   logExperienceGuardActionSkip({ cycle, action, iface, experienceGuard });
@@ -755,62 +768,6 @@ function writeExperienceGuardStopStatus(syncValue, { cycle = null, action = null
     summary,
   });
   return err;
-}
-
-function decorateFlowerRows(rows, flowerNames, bag = {}) {
-  return rows.map((item) => {
-    const lvlNumber = Number(item.lvl);
-    const hasLevel = Number.isFinite(lvlNumber);
-    const cultivated = hasLevel && lvlNumber > 1;
-    const acquisition = getFlowerAcquisitionInfo(item.flowerId);
-    const cultivationCost = getFlowerCultivationCostInfo(item.flowerId);
-    const missingCultivationCost = buildMissingCultivationCostInfo(cultivationCost, bag);
-    return {
-      flowerId: item.flowerId,
-      flowerName: flowerName(item.flowerId, flowerNames),
-      count: item.count,
-      lvl: item.lvl || "-",
-      rawLvl: item.lvl ?? "",
-      cultivated,
-      cultivatedText: cultivated ? "是" : hasLevel && lvlNumber === 1 ? "否（等级1）" : "否",
-      seedId: acquisition.seedId,
-      eliteId: acquisition.eliteId,
-      acquisitionText: acquisition.sourceText,
-      acquisition,
-      cultivationCostText: cultivationCost.costText,
-      cultivationCost,
-      missingCultivationCostText: missingCultivationCost.costText,
-      missingCultivationCost,
-      maturitySeconds: item.maturitySeconds ?? null,
-      maturityRawCd: item.maturityRawCd ?? null,
-      maturityTimeStep: item.maturityTimeStep ?? null,
-      maturityText: formatMaturitySeconds(item.maturitySeconds),
-      baseMaturityText: formatMaturitySeconds(item.maturityRawCd),
-      advanceHarvestIntervalReductionSeconds: item.advanceHarvestIntervalReductionSeconds ?? 0,
-      advanceHarvestIntervalReductionText: formatPlainSeconds(item.advanceHarvestIntervalReductionSeconds ?? 0),
-      advanceEffects: item.advanceEffects || {},
-      advanceSlots: item.advanceSlots || [],
-      maturitySource: item.maturitySource || "-",
-      plantedCount: item.plantedCount ?? 0,
-      cTimeText: formatDateTime(item.cTime),
-    };
-  });
-}
-
-function sortStatusFlowerInventory(rows) {
-  return [...rows].sort((a, b) => {
-    if (a.cultivated !== b.cultivated) return a.cultivated ? -1 : 1;
-    return Number(a.count || 0) - Number(b.count || 0) || Number(a.flowerId || 0) - Number(b.flowerId || 0);
-  });
-}
-
-function sortUncultivatedFlowerInventory(rows) {
-  return [...rows].sort((a, b) => {
-    const acquiredA = a.rawLvl !== "";
-    const acquiredB = b.rawLvl !== "";
-    if (acquiredA !== acquiredB) return acquiredA ? -1 : 1;
-    return Number(a.count || 0) - Number(b.count || 0) || Number(a.flowerId || 0) - Number(b.flowerId || 0);
-  });
 }
 
 function compactFlowerOrderStatus(order) {
@@ -4760,65 +4717,6 @@ function printSummary(step, cycle, syncValue, extra = {}) {
   });
 }
 
-function getStatusMode(context = {}) {
-  if (context.statusMode) return context.statusMode;
-  if (context.step === "loopStatusRefresh") return "loop-refresh";
-  if (String(context.step || "").includes("Error")) return "error";
-  return "cycle-action";
-}
-
-function getStatusPageLifecycle(context = {}) {
-  const stopped = context.summary?.automationStopped?.stopped === true
-    || Boolean(context.summary?.automationStopped?.reason);
-  return {
-    stopped,
-    refreshEnabled: !stopped,
-    countdownEnabled: !stopped,
-  };
-}
-
-function readStatusDocument(jsonPath) {
-  try {
-    if (!fs.existsSync(jsonPath)) return null;
-    return JSON.parse(fs.readFileSync(jsonPath, "utf8"));
-  } catch {}
-  return null;
-}
-
-function cloneStatusContextValue(value) {
-  if (value == null) return value;
-  try {
-    return structuredClone(value);
-  } catch {
-    return value;
-  }
-}
-
-function projectStatusDocumentContext(status = {}) {
-  const summary = status?.summary && typeof status.summary === "object"
-    ? status.summary
-    : {};
-  return {
-    statusMode: status?.statusMode ?? null,
-    lastActionWaterDropFlow: cloneStatusContextValue(status?.lastActionWaterDropFlow ?? null),
-    resources: {
-      waterDropFlow: cloneStatusContextValue(status?.resources?.waterDropFlow ?? null),
-    },
-    moduleHealth: cloneStatusContextValue(status?.moduleHealth ?? null),
-    accountScheduler: cloneStatusContextValue(status?.accountScheduler ?? null),
-    customerOrderScheduler: cloneStatusContextValue(status?.customerOrderScheduler ?? null),
-    summary: {
-      cycleErrors: cloneStatusContextValue(summary.cycleErrors ?? null),
-      accountScheduler: cloneStatusContextValue(summary.accountScheduler ?? null),
-      customerOrderScheduler: cloneStatusContextValue(summary.customerOrderScheduler ?? null),
-    },
-  };
-}
-
-function getStatusDocumentContextCacheKey(jsonPath) {
-  return path.resolve(String(jsonPath));
-}
-
 function readStatusDocumentContext(jsonPath) {
   const cacheKey = getStatusDocumentContextCacheKey(jsonPath);
   const cached = statusDocumentContextCache.get(cacheKey);
@@ -4859,85 +4757,6 @@ function readLastActionWaterDropFlow(jsonPath, previousStatus = null) {
   } catch {}
   return null;
 }
-
-function getNextMatureTime(land) {
-  const times = land.rows
-    .map((row) => row.nextTime ? Date.parse(row.nextTime) : 0)
-    .filter((time) => time && time > Date.now())
-    .sort((a, b) => a - b);
-  return times[0] ? new Date(times[0]).toISOString() : null;
-}
-
-function getNextMatureInSeconds(land) {
-  const times = land.rows
-    .map((row) => row.nextTime ? Date.parse(row.nextTime) : 0)
-    .filter((time) => time && time > Date.now())
-    .sort((a, b) => a - b);
-  return times[0] ? Math.max(0, Math.ceil((times[0] - Date.now()) / 1000)) : null;
-}
-
-function decorateDoubleGoldStatus(status) {
-  return {
-    ...status,
-    remainingText: status?.active ? formatDuration(status.remainingMs) : "未开启",
-    eTimeText: formatDateTime(status?.eTime),
-  };
-}
-
-function landStatusText(row) {
-  if (row.empty) return "空地";
-  if (row.mature) return "可收获";
-  if (row.state === 1) return "已种植/待浇水";
-  if (row.state === 2) return "成长中";
-  if (row.state === 3) return "可收获";
-  return `状态${row.state}`;
-}
-
-function formatOrderRequirements(requirements = []) {
-  if (!requirements.length) return "-";
-  return requirements
-    .map((item) => `${item.name} ${item.have}/${item.need}${item.missing ? ` 缺${item.missing}` : ""}`)
-    .join("；");
-}
-
-function formatCustomerRequirements(requirements = []) {
-  if (!requirements.length) return "-";
-  return requirements
-    .map((item) => `${item.name} ${item.have}/${item.need}${item.missing ? ` 缺${item.missing}` : ""}`)
-    .join("；");
-}
-
-function orderAutoSubmitText(order) {
-  if (order.canFinish) return "会提交";
-  if (order.isVideo) return "跳过：视频/广告";
-  return "不会提交";
-}
-
-function formatCompletedCount(order) {
-  return order?.completedCount ?? "-";
-}
-
-function formatNullableCount(value) {
-  return value ?? "-";
-}
-
-function formatHistoryCustomerRequirement(requirements = []) {
-  if (!requirements.length) return "-";
-  return formatCustomerRequirements(requirements);
-}
-
-function formatCustomerCheckOrders(orders = []) {
-  if (!orders.length) return "-";
-  return orders
-    .map((order) => {
-      const req = formatHistoryCustomerRequirement(order.flowerRequirements);
-      return `NPC${order.npcId ?? "-"} ${order.statusText ?? "-"} ${order.artLabel ?? "-"} ${req}`;
-    })
-    .join("；");
-}
-
-const CUSTOMER_ORDER_STATUS_RULE_TEXT = "不限制双倍金币时间；花坊币收益按官方 item 1002 与 cPrice×order.num 计算；按账号独立的花坊币收益放行列表精确选择 1/2/3，多选值均在满足既有库存/制作规则时制作或提交；已知但未选中的收益按官方按钮拒绝顾客订单，不更新历史审计记录；收益未知、订单/配置数据不足或放行列表为空时保持待处理并 fail-closed；历史最高收益仅作为审计数据，不参与当前放行决策；只有最终完成后才更新历史审计记录";
-const CUSTOMER_ORDER_ACTION_RULE_TEXT = "derive flower-shop coin from official item id 1002 and cPrice multiplied by order num; the account-scoped exact release list for rewards 1/2/3 decides which known orders may use the existing make/finish flow; confirmed insufficient recipe-flower stock or an inactive flower art takes priority and uses the official gs.orderCustomer.rejectOrder button; known rewards outside the selected list use the same official reject button; unknown reward, recipe/order data, or an empty release list remains pending and fail closed; historical maximum is audit-only and never gates the current decision, while history updates only after final completion";
 
 function writeStatusDocuments(syncValue, context = {}) {
   const outDir = process.env.STATUS_DOC_DIR || "outputs";
@@ -8496,142 +8315,6 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   ws.observeSync(syncValue, { cycle });
   accountScheduler?.observeAuthoritativeSnapshot?.(syncValue);
   return syncValue;
-}
-
-async function openGameWsSession(gsInfo, gsLoginArg, previousSyncValue = null, options = {}) {
-  const connectStep = options.connectStep || "wsConnect";
-  const loginStep = options.loginStep || "gsLogin";
-  const debugLabel = options.debugLabel || loginStep;
-  const wsFactory = options.wsFactory || ((url) => new GameWs(url));
-  const ws = wsFactory(`wss://${gsInfo.host}:${gsInfo.port_ssl}`);
-  await runAtAutomationRequestBoundary(
-    options,
-    () => ws.connect(),
-    () => ws.close?.(),
-  );
-  console.log(JSON.stringify({ step: connectStep, ok: true }));
-
-  const gsLoginRaw = await runAtAutomationRequestBoundary(
-    options,
-    () => ws.request("gs.index.login", gsLoginArg, null),
-  );
-  const gsLoginRsp = washResponse(gsLoginRaw);
-  if (gsLoginRsp.errMsg) throw new Error(`GS login err: ${JSON.stringify(gsLoginRsp.errMsg)}`);
-  const gsLoginValue = gsLoginRsp.value;
-  debugLandRaw(debugLabel, gsLoginRaw, gsLoginValue);
-  const gsToken = gsLoginValue?.$other?.token || gsLoginArg.token;
-  const loginWithNobleState = gsLoginValue
-    ? markNobleSessionState(gsLoginValue, { authoritativeComplete: true })
-    : null;
-  const loginSyncValue = previousSyncValue && gsLoginValue
-    ? previousSyncValue
-    : null;
-  const syncValue = loginWithNobleState
-    ? {
-        ...mergeAuthoritativeWaterDropSync(loginSyncValue, loginWithNobleState, loginStep, {
-          rawSourcePrefix: loginStep,
-          mergedSourcePrefix: "merged",
-        }),
-        [NOBLE_SESSION_STATE_FIELD]: loginWithNobleState[NOBLE_SESSION_STATE_FIELD],
-      }
-    : gsLoginValue;
-  console.log(JSON.stringify({
-    step: loginStep,
-    dsName: gsLoginRsp.dsName,
-    usrId: gsLoginValue?.$usrTot?.data?.id || gsLoginValue?.$usrTot?.usr?.id,
-    gsTokenLen: String(gsToken).length,
-  }));
-  return {
-    ws: createStopGuardedWs(ws, options),
-    gsToken,
-    syncValue,
-  };
-}
-
-async function reopenGameWsSessionWithRetry(options = {}) {
-  const {
-    ws,
-    gsInfo,
-    gsLoginArg,
-    syncValue,
-    cycle = null,
-    reason = "ws-timeout",
-    openSession = openGameWsSession,
-    refreshLandFn = refreshLand,
-    connectStep = "wsReconnect",
-    loginStep = "gsReconnectLogin",
-    debugLabel = "gsReconnectLogin",
-  } = options;
-  const reconnectDelaysMs = Array.isArray(options.reconnectDelaysMs) && options.reconnectDelaysMs.length
-    ? options.reconnectDelaysMs
-    : CLIENT_GAME_WS_RECONNECT_DELAYS_MS;
-
-  try {
-    ws?.close?.();
-  } catch {}
-
-  let attempt = 0;
-  while (true) {
-    await throwIfAutomationStopped(options);
-    attempt++;
-    console.log(JSON.stringify({ step: "wsReconnectStart", cycle, reason, attempt }));
-    try {
-      const reopened = await openSession(gsInfo, gsLoginArg, syncValue, {
-        connectStep,
-        loginStep,
-        debugLabel,
-        signal: options.signal,
-        stopPath: options.stopPath,
-      });
-      await throwIfAutomationStopped(options);
-      let refreshedSyncValue = reopened.syncValue;
-      try {
-        refreshedSyncValue = await refreshLandFn(
-          reopened.ws,
-          reopened.gsToken,
-          refreshedSyncValue,
-          "cycleRefreshAfterReconnect",
-        );
-      } catch (refreshErr) {
-        rethrowGlobalAutomationError(refreshErr);
-        console.log(JSON.stringify({
-          step: "cycleRefreshAfterReconnectError",
-          cycle,
-          message: refreshErr.message,
-        }));
-      }
-      return {
-        ws: reopened.ws,
-        gsToken: reopened.gsToken,
-        syncValue: refreshedSyncValue,
-      };
-    } catch (err) {
-      if (isSessionExpiredError(err) || isUserStoppedError(err)) throw err;
-      if (attempt >= reconnectDelaysMs.length) {
-        console.log(JSON.stringify({
-          step: "wsReconnectExhausted",
-          cycle,
-          reason,
-          attempt,
-          message: err.message,
-        }));
-        throw err;
-      }
-      const retryDelayMs = getWsReconnectDelayMs(attempt, options);
-      console.log(JSON.stringify({
-        step: "wsReconnectError",
-        cycle,
-        reason,
-        attempt,
-        message: err.message,
-        retryInSeconds: Math.ceil(retryDelayMs / 1000),
-      }));
-      await waitForAutomationDelay(retryDelayMs, {
-        ...options,
-        waitFn: options.waitFn || wait,
-      });
-    }
-  }
 }
 
 // 2026-12-09 优雅停止（docs/specs/2026-12-09-graceful-stop/）：

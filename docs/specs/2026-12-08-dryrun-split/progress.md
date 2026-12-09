@@ -679,7 +679,7 @@ bin\node\node.exe --test --test-name-pattern=runGardenCycle work/inspect-garden-
 | `autoSubmitOrdinaryResidentOrders`（仍在 dryrun） | 227 | **1 个**（居民订单提交） | 吃 `logOrderStatusParsed`（→ `runHistory`）+ `handleTeamOrderCheckpoint`，同上 |
 | `logOrderStatusParsed`（仍在 dryrun） | 122 | **1 个**（订单状态解析日志） | 吃 `runHistory`，本阶段不搬；**它是订单线 3 个提交函数的共同阻塞点** |
 | `writeStatusDocuments` + `printSummary`（仍在 dryrun） | 1637 + 139 | **1 个**（状态文档写出） | 吃 `statusDocumentContextCache` 等模块级状态，属第 13 批；纯格式化子函数（`landStatusText`/`getNextMatureTime`/`decorateDoubleGoldStatus` 等 8 个，约 70 行）**可以搬** |
-| `work/inspect-garden-dryrun.mjs` | **9296** | **仍有多个域**（周期编排 + 状态宿主 + 状态文档 + 订单/领取线的状态绑定函数） | 继续按第 13 批（状态文档纯格式化）推进，见「终局路线」 |
+| `work/inspect-garden-dryrun.mjs` | **8979** | **仍有多个域**（周期编排 + 状态宿主 + 22 个状态绑定函数） | **纯搬迁已到此为止**（详见本文末尾「纯搬迁到此为止」一节）；再瘦身只能走 `docs/specs/2026-12-09-dryrun-state-di/spec.md`（DI 化，Draft 待确认） |
 
 ### 第 11 批：订单线（特殊订单刷新 / 宫廷订单+主线任务 / 团队订单运行时 / 轮回剧情）
 
@@ -807,3 +807,94 @@ bin\node\node.exe --test --test-name-pattern=runGardenCycle work/inspect-garden-
 | `runGardenCycle` 59 文件 | **154 / 136 / 18**（两批各自独立验证，红名零变化） |
 | 全量 225 条 | **225 / 198 / 27**（同上） |
 | 循环依赖 | 无（新模块全部只依赖既有单职责模块，无人反向 import dryrun） |
+
+### 第 13 批：状态文档纯格式化线
+
+| 模块 | 行数 | 顶层声明 | 内容 |
+| --- | ---: | ---: | --- |
+| `work/status-document-format.mjs` | **218** | 22 | 花架行装饰与两个排序、状态模式/页面生命周期、读状态文档、上下文克隆与投影、缓存键；下次成熟时间与秒数、双倍金币装饰、土地状态文案；订单/顾客需求文案、自动提交文案、完成数与空值格式化、历史顾客单文案；两条顾客订单规则文案常量 |
+
+- dryrun：**9296 → 9125 行**（删 194 行、加 23 行 import）
+- 逐字校验：**22/22 段**；dryrun 里这 22 个名字的顶层声明**已全部不存在**（反向校验通过）
+- 类型门禁：**致命 0 / 基线 0**；`merge-pkg.mjs` closure +1 / package.json +1
+- dryrun 对外导出仍 **50 个**
+
+**测试数字（前后完全一致）**：
+
+| 检查 | 搬前 | 搬后 |
+| --- | --- | --- |
+| `runGardenCycle` 59 文件 | 154 / 136 / 18 | **154 / 136 / 18**（新增 0、消失 0、顺序一致） |
+| 全量 225 条 | 225 / 198 / 27 | **225 / 198 / 27**（同上） |
+| 领域测试 8 个文件 | — | **53 / 51 / 2**（2 条均属已定性红集） |
+
+**本批的取舍（为什么没有把状态文档缓存也搬走）**：
+`readStatusDocumentContext` / `rememberStatusDocumentContext` / `clearStatusDocumentContextCache` 三个函数都直接读写
+`statusDocumentContextCache`（模块级可变状态），`readLastActionWaterDropFlow` 又依赖 `readStatusDocumentContext`，
+所以这 **4 个函数（40 行）留在主文件**，与状态宿主同处；搬走的 22 个都是纯函数/纯常量。
+
+### 第 14 批：游戏连接会话线
+
+| 模块 | 行数 | 顶层声明 | 内容 |
+| --- | ---: | ---: | --- |
+| `work/game-ws-session-line.mjs` | **180** | 3 | `openGameWsSession`（连接 + `gs.index.login` + 首次同步包合并）、`reopenGameWsSessionWithRetry`（断线重连 + 退避 + 重连后土地刷新）、`debugLandRaw`（`DEBUG_SYNC` 时打印原始同步包） |
+
+- dryrun：**9125 → 8979 行**（删 151 行、加 5 行 import）
+- 逐字校验：**3/3 段**；反向校验无残留
+- 类型门禁：**致命 0 / 基线 0**；`merge-pkg.mjs` closure +1 / package.json +1
+- dryrun 对外导出仍 **50 个**（`openGameWsSession` / `reopenGameWsSessionWithRetry` 原名在 export 块里，靠 import 后自动满足）
+- 依赖全部落在既有模块（`automation-errors` / `automation-session-ws` / `experience-settlement` / `game-protocol-codec` / `garden-land-refresh-line` / `garden-waterdrop-authority`），**无循环依赖**
+
+**测试数字（前后完全一致）**：
+
+| 检查 | 搬前 | 搬后 |
+| --- | --- | --- |
+| `runGardenCycle` 59 文件 | 154 / 136 / 18 | **154 / 136 / 18**（新增 0、消失 0、顺序一致） |
+| 全量 225 条 | 225 / 198 / 27 | **225 / 198 / 27**（同上） |
+| 领域测试 5 个文件（含打包/契约/基线） | — | **31 / 30 / 1**（1 条属已定性红集） |
+
+**这批是「白捡」的**：本来以为连接线被 `mainInternal`（649 行，吃模块级状态）卡住，
+实测 `mainInternal` 只卡住 **`main`（8 行）** 与 `writeExperienceGuardStopStatus`（11 行）这两个薄壳，
+`openGameWsSession` / `reopenGameWsSessionWithRetry` / `debugLandRaw` 的依赖**全部是 import**（除 `debugLandRaw` 自身）。
+所以把 `debugLandRaw` 一起搬、三个进同一个文件，循环风险为零。
+
+### 纯搬迁到此为止（**结论**，2026-12-09 第 14 批后实测）
+
+dryrun 现在 **8979 行 / 87 个顶层声明**。按「是否引用模块级可变状态」把剩余声明分成三类（脚本可复核）：
+
+| 类别 | 个数 | 行数 | 说明 |
+| --- | ---: | ---: | --- |
+| A. 完全自足（不引用状态、也不引用同文件其它声明） | **9** | **180** | 全是 4–74 行的小helper，见下表 |
+| B. 只引用同文件其它**非状态**声明 | 11 | — | 但它们引用的目标（`writeStatusDocuments` / `mainInternal` / `logOrderStatusParsed` 等）本身在 C 类 ⇒ **实际也搬不动** |
+| C. 直接引用模块级可变状态 | **25** | — | 按第 18.12 条硬规矩一律留主文件 |
+
+A 类明细：
+
+| 声明 | 行数 | 它属于哪个域 | 为什么不再单独搬 |
+| --- | ---: | --- | --- |
+| `logPlantSelectionParsed` | 74 | 种植选择日志 | 消费者是 `runGardenCycle`（C 类），单搬只是把 74 行换个地方 + 加 import，不构成域分离 |
+| `getOrdinaryResidentPreflightActions` | 29 | 居民订单前置动作 | 消费者 `autoSubmitOrdinaryResidentOrders`（C 类）；**且它是 dryrun 对外导出名**，单搬会产生半域文件 |
+| `compactFlowerOrderStatus` | 26 | 订单状态压缩（日志用） | 消费者 `logOrderStatusParsed`（C 类） |
+| `applyOrderMilestoneLocalClaims` | 19 | 里程碑本地标记 | 消费者 `autoReceiveOrderMilestones`（C 类） |
+| `isWaterwheelVideoRewardEnabledForCycle` | 17 | 水车视频桶开关 | 消费者 `autoReceiveWaterwheelBuckets`（C 类） |
+| `getOrdinaryResidentOrderGateReason` | 9 | 居民订单门槛原因 | 同 `getOrdinaryResidentPreflightActions` |
+| `videoOrderCooldownKey` | 4 | 视频订单冷却键 | 消费者 `autoSubmitSpecialOrders`（C 类） |
+| `STATUS_DOCUMENT_CONTEXT_CACHE_TTL_MS` | 1 | 状态文档缓存 TTL | 只被留在主文件的缓存函数用 |
+| `VIDEO_ORDER_FAILURE_COOLDOWN_MS` | 1 | 视频订单冷却毫秒 | 只被 C 类的 `autoSubmitSpecialOrders` 用 |
+
+**判定：纯搬迁到此为止。** 上面 9 个加起来 180 行，**逐个搬都只是「把 4–74 行挪个地方再 import 回来」**，
+按第 18.13 条「改 A 时会不会被迫翻过 B」的判据，搬它们不产生任何编辑隔离收益，
+反而会把「订单/水车/里程碑」三个域各切成两半（一半在新模块、一半在 dryrun），
+**增加以后 DI 化时的查找成本**。要真正再瘦身，只能走「模块级状态 DI 化」这条路。
+
+### 第 11–14 批累计结果
+
+| 检查 | 结果 |
+| --- | --- |
+| dryrun 行数 | **11245 → 8979**（净减 **2266** 行，−20.2%） |
+| 新模块 | 8 个（special-order-refresh 141 / palace-order-line 264 / team-order-runtime 952 / cyclic-story-line 364 / free-water-receive-line 305 / share-reward-line 143 / status-document-format 218 / game-ws-session-line 180） |
+| 类型门禁 | 致命 **0** / 基线 **0**（每批各跑一次，收尾又跑一次） |
+| 逐字校验 | **48/48 段**（19 + 4 + 22 + 3） |
+| `runGardenCycle` 59 文件 | **154 / 136 / 18**（四批各自独立验证，红名零变化、顺序一致） |
+| 全量 225 条 | **225 / 198 / 27**（同上） |
+| 循环依赖 | 无 |
+| dryrun 对外导出 | 仍 **50 个** |
