@@ -131,14 +131,14 @@ test("flower rack card shows this batch pending gold and how long it has been se
 
   const loaded = structuredClone(view);
   loaded.secondary.flowerRack.pendingGoldVisible = true;
-  loaded.secondary.flowerRack.pendingGoldText = "2万零112 金币（按 2 倍结算）";
+  loaded.secondary.flowerRack.pendingGoldText = "约 2万零112 金币（按当前 2 倍结算）";
   loaded.secondary.flowerRack.elapsedVisible = true;
   loaded.secondary.flowerRack.elapsedText = "已挂 10分40秒，还剩 38分00秒";
   fixture.clearWrites();
   renderer.render(loaded);
   assert.equal(gold.parentNode.parentNode.hidden, false);
   assert.equal(elapsed.parentNode.parentNode.hidden, false);
-  assert.equal(gold.textContent, "2万零112 金币（按 2 倍结算）");
+  assert.equal(gold.textContent, "约 2万零112 金币（按当前 2 倍结算）");
   assert.equal(elapsed.textContent, "已挂 10分40秒，还剩 38分00秒");
   assertDomRecords(fixture.structuralWrites, []);
 

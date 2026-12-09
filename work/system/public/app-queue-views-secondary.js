@@ -239,7 +239,12 @@ function buildFlowerRackBatchView(flowerRack) {
   const pendingGold = singleGold != null && pending > 0
     ? Math.round(singleGold * pending * multiplier)
     : null;
-  const multiplierText = multiplier > 1 ? `（按 ${multiplier} 倍结算）` : "";
+  // 金币是「按当前倍率估算的到手总额」，不是已落账金额：花架行只有 iid/num/sellStartTime，
+  // 没有「已存金额」，真正的结算发生在收取那一刻（倍率可能在此之间变化）。文案必须写「约」，
+  // 否则用户会把它当成准数。
+  const multiplierText = multiplier > 1
+    ? `（按当前 ${multiplier} 倍结算）`
+    : "（按当前 1 倍结算）";
   // 「已挂多久」：售卖中的格子同时给出已挂时长与距可收剩余；已到期的格子直接写「金币可收」。
   const elapsedMs = maxFinite(sellingRows.map((item) => item?.elapsedMs));
   const remainingMs = maxFinite(sellingRows.map((item) => item?.remainingMs));
@@ -250,7 +255,7 @@ function buildFlowerRackBatchView(flowerRack) {
   return {
     pendingGoldVisible: pendingGold != null && pendingGold > 0,
     pendingGoldText: pendingGold != null && pendingGold > 0
-      ? `${formatChineseInteger(pendingGold)} 金币${multiplierText}`
+      ? `约 ${formatChineseInteger(pendingGold)} 金币${multiplierText}`
       : "",
     elapsedVisible: Boolean(elapsedText),
     elapsedText,

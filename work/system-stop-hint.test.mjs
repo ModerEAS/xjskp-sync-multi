@@ -101,12 +101,16 @@ test("任务面板渲染器单独更新两条提示，重复快照零写入", ()
   const fixture = createTrackedFixture();
   const renderer = createUpperDashboardRenderer(fixture.getNode);
 
-  renderer.renderTask(createTaskView({
+  const runningView = createTaskView({
     stopHint: { visible: true, state: "progress", text: STOPPING_TEXT },
     inflightHint: { visible: true, state: "warning", text: "上次中断时有 1 条在途请求结果未知，已归档、不会重发" },
-  }));
+  });
+  // 首帧把节点写到位（其余任务面板字段这里不看）。
+  renderer.renderTask(runningView);
   assert.deepEqual(
-    fixture.writes.map(({ target, kind, name, value }) => ({ target, kind, name, value })),
+    fixture.writes
+      .filter(({ target }) => target === "stopPendingHint" || target === "inflightRecoveryHint")
+      .map(({ target, kind, name, value }) => ({ target, kind, name, value })),
     [
       { target: "stopPendingHint", kind: "attribute-set", name: "data-state", value: "progress" },
       { target: "stopPendingHint", kind: "property", name: "textContent", value: STOPPING_TEXT },
@@ -116,10 +120,7 @@ test("任务面板渲染器单独更新两条提示，重复快照零写入", ()
   );
 
   fixture.clearWrites();
-  renderer.renderTask(createTaskView({
-    stopHint: { visible: true, state: "progress", text: STOPPING_TEXT },
-    inflightHint: { visible: true, state: "warning", text: "上次中断时有 1 条在途请求结果未知，已归档、不会重发" },
-  }));
+  renderer.renderTask(runningView);
   assert.deepEqual(fixture.writes, []);
 
   // 超过 30 秒：只改收尾提示那一行，其他节点一个都不动。
@@ -148,6 +149,46 @@ test("任务面板渲染器单独更新两条提示，重复快照零写入", ()
       { target: "inflightRecoveryHint", kind: "property", name: "hidden", value: true },
     ],
   );
+});
+
+test("任务面板渲染参数接上点击中的停止与 inflightRecovery，停止完成后回到隐藏", async () => {
+  const renderModule = await import("./system/public/app-render.js");
+  const state = {
+    profiles: [{ id: "main", label: "主号", hasCredentials: true, serverIdx: 726 }],
+    selectedProfileId: "main",
+    pendingAction: { action: "stop", profileId: "main", startedAt: Date.now() },
+    runtime: {
+      inflightRecovery: {
+        count: 1,
+        last: { profileId: "main", iface: "gs.orderTeam.submitOrder", archivedAt: "2026-12-09T05:20:00.000Z" },
+      },
+    },
+  };
+  let captured = null;
+  renderModule.setDeps({
+    state,
+    upperDashboard: { renderTask: (view) => { captured = view; } },
+    currentProfile: () => state.profiles[0],
+    currentProfileRun: () => null,
+    formatDateTime: (value) => String(value),
+    modeText: () => "循环",
+    pendingActionText: messages.pendingActionText,
+    buildStopPendingHint: messages.buildStopPendingHint,
+    buildInflightRecoveryHint: messages.buildInflightRecoveryHint,
+  });
+
+  renderModule.renderTask();
+  assert.equal(captured.stopHint.visible, true);
+  assert.equal(captured.stopHint.text, STOPPING_TEXT);
+  assert.equal(captured.inflightHint.visible, true);
+  assert.match(captured.inflightHint.text, /不会重发/);
+
+  // 停止返回后：pendingAction 清空 + 没有遗留归档 → 两行都隐藏（不会留永久转圈）。
+  state.pendingAction = null;
+  state.runtime = {};
+  renderModule.renderTask();
+  assert.equal(captured.stopHint.visible, false);
+  assert.equal(captured.inflightHint.visible, false);
 });
 
 test("控制台把两条提示接到任务面板，并复用现有行内提示样式", async () => {
