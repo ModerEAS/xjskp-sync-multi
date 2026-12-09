@@ -496,3 +496,161 @@ test("system API profile listing does not trigger legacy migration", async () =>
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+// 2026-12-09 优雅停止（docs/specs/2026-12-09-graceful-stop/）：
+// 控制台退出必须先等自动化收尾；超时不能把退出绑架，但必须留下 timedOut 证据。
+
+function buildStopEvidenceRunner(overrides = {}) {
+  return {
+    snapshot: async () => ({ activeTasks: [], activeByProfile: {}, runningCount: 0, legacyProcesses: [] }),
+    runtime: async () => ({ activeTasks: [], activeByProfile: {}, runningCount: 0, legacyProcesses: [] }),
+    stop: async () => ({ stopped: false }),
+    ...overrides,
+  };
+}
+
+test("/api/runtime exposes the stop report and the inflight recovery summary", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-runtime-stop-evidence-"));
+  const publicDir = path.join(dir, "public");
+  const runtimeDir = path.join(dir, "runtime");
+  await mkdir(publicDir, { recursive: true });
+  await mkdir(path.join(runtimeDir, "system", "inflight", "recovered"), { recursive: true });
+  await writeFile(path.join(runtimeDir, "system", "last-stop.json"), JSON.stringify({
+    version: 1,
+    at: "2026-12-09T05:00:00.000Z",
+    scope: "profile",
+    trigger: "user",
+    timedOut: false,
+    forced: true,
+    pendingProfiles: [],
+    profiles: [{
+      profileId: "main",
+      stopped: true,
+      reason: "user-stopped",
+      stopPhases: [
+        { phase: "graceful", waitedMs: 2_000, exited: false, extended: true },
+        { phase: "hard", waitedMs: 2_000, exited: false },
+        { phase: "killed", waitedMs: 12, exited: true },
+      ],
+    }],
+  }), "utf8");
+  await writeFile(
+    path.join(runtimeDir, "system", "inflight", "recovered", "main-2026-12-09T05-00-00-000Z.json"),
+    JSON.stringify({
+      version: 1,
+      profileId: "main",
+      iface: "gs.orderTeam.submitOrder",
+      argFingerprint: "sha256:deadbeef",
+      pid: 1234,
+      startedAt: "2026-12-09T04:59:00.000Z",
+      phase: "sent",
+    }),
+    "utf8",
+  );
+  const runner = buildStopEvidenceRunner();
+  const server = createSystemServer({
+    rootDir: dir,
+    runtimeDir,
+    publicDir,
+    runner,
+    coordinatedRunner: createTestCoordinatedRunner(runner),
+    localRequestToken: "test-stop-evidence",
+  });
+  await server.listen(0);
+  try {
+    const body = await (await fetch(`http://127.0.0.1:${server.port}/api/runtime`)).json();
+    assert.equal(body.stop.trigger, "user");
+    assert.equal(body.stop.forced, true);
+    assert.deepEqual(body.stop.profiles[0].stopPhases.map((phase) => phase.phase), ["graceful", "hard", "killed"]);
+    assert.equal(body.inflightRecovery.count, 1);
+    assert.equal(body.inflightRecovery.last.iface, "gs.orderTeam.submitOrder");
+    assert.equal(body.inflightRecovery.last.profileId, "main");
+  } finally {
+    await server.close().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("system server drains the automation runner before closing the HTTP server", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-server-drain-order-"));
+  const publicDir = path.join(dir, "public");
+  const runtimeDir = path.join(dir, "runtime");
+  await mkdir(publicDir, { recursive: true });
+  const events = [];
+  const runner = buildStopEvidenceRunner({
+    shutdown: async () => {
+      events.push("shutdown");
+      return { stopped: true };
+    },
+    stop: async () => {
+      events.push("stop");
+      return { stopped: true };
+    },
+  });
+  const server = createSystemServer({
+    rootDir: dir,
+    runtimeDir,
+    publicDir,
+    runner,
+    coordinatedRunner: createTestCoordinatedRunner(runner),
+    localRequestToken: "test-drain-order",
+  });
+  await server.listen(0);
+  await server.close();
+  assert.deepEqual(events, ["shutdown"], "关闭控制台必须先调用 runner.shutdown 收尾");
+  assert.equal(server.port, null);
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("system server records a timedOut stop report instead of hanging on a stuck drain", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-server-drain-timeout-"));
+  const publicDir = path.join(dir, "public");
+  const runtimeDir = path.join(dir, "runtime");
+  await mkdir(publicDir, { recursive: true });
+  let releaseShutdown = () => {};
+  const shutdownGate = new Promise((resolve) => {
+    releaseShutdown = resolve;
+  });
+  const runner = buildStopEvidenceRunner({
+    snapshot: async () => ({
+      activeTasks: [],
+      activeByProfile: { main: { profileId: "main" } },
+      runningCount: 1,
+      legacyProcesses: [],
+    }),
+    runtime: async () => ({
+      activeTasks: [],
+      activeByProfile: { main: { profileId: "main" } },
+      runningCount: 1,
+      legacyProcesses: [],
+    }),
+    shutdown: async () => {
+      await shutdownGate;
+      return { stopped: true };
+    },
+  });
+  const server = createSystemServer({
+    rootDir: dir,
+    runtimeDir,
+    publicDir,
+    runner,
+    coordinatedRunner: createTestCoordinatedRunner(runner),
+    localRequestToken: "test-drain-timeout",
+    shutdownDrainTimeoutMs: 50,
+  });
+  await server.listen(0);
+  try {
+    await server.close();
+    const report = JSON.parse(
+      await fsPromises.readFile(path.join(runtimeDir, "system", "last-stop.json"), "utf8"),
+    );
+    assert.equal(report.timedOut, true);
+    assert.equal(report.trigger, "shutdown");
+    assert.deepEqual(report.pendingProfiles, ["main"]);
+  } finally {
+    releaseShutdown();
+    await new Promise((resolve) => setImmediate(resolve));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+

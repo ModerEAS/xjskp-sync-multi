@@ -83,6 +83,96 @@ export async function waitForGracefulExit(run, timeoutMs) {
   });
 }
 
+// 分阶段优雅停止的第一阶段（软停排空）：
+// - 基础期 baseMs 内等「已退出 / 已不健康」；
+// - 基础期到了以后，只有探测到**新鲜的在途请求记录**才继续等，总时长不超过 drainMs；
+//   这样「已经停了」和「测试里的假 worker」不会被无谓地拖到 30 秒；
+// - 返回 { exited, waitedMs, extended }，extended=true 表示因为还有动作在途而延长过等待。
+// probe / isInflightFresh 都是注入的异步探测函数，便于单测与复用（活动 run 与持久化进程两种路径）。
+export async function waitForDrain(options = {}) {
+  const probe = options.probe || (async () => false);
+  const isInflightFresh = options.isInflightFresh || (async () => false);
+  const baseMs = Math.max(0, Number(options.baseMs) || 0);
+  const drainMs = Math.max(baseMs, Number(options.drainMs ?? baseMs) || 0);
+  const pollMs = Math.max(1, Number(options.pollMs) || 50);
+  const now = options.now || Date.now;
+  const sleep = options.sleep || delay;
+  const startedAt = now();
+  let extended = false;
+  while (true) {
+    if (await probe()) return { exited: true, waitedMs: now() - startedAt, extended };
+    const at = now();
+    if (at - startedAt >= baseMs) {
+      if (at - startedAt >= drainMs) return { exited: false, waitedMs: at - startedAt, extended };
+      if (await isInflightFresh()) {
+        extended = true;
+      } else {
+        return { exited: false, waitedMs: now() - startedAt, extended };
+      }
+    }
+    const untilBase = Math.max(0, startedAt + baseMs - now());
+    const sleepMs = untilBase > 0 ? Math.min(pollMs, untilBase) : Math.min(pollMs, 100);
+    await sleep(sleepMs);
+  }
+}
+
+// 停止报告：写在 runtime/system/last-stop.json，作为「上次怎么停的」可复核证据。
+// 阶段轨迹（graceful/hard/killed）由 process-manager-stop.mjs 收集后传入。
+export function stopReportPath(runtimeDir) {
+  return path.join(runtimeDir, "system", "last-stop.json");
+}
+
+export async function writeStopReport(runtimeDir, report) {
+  const filePath = stopReportPath(runtimeDir);
+  await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  await fsp.writeFile(temporaryPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  try {
+    await fsp.rename(temporaryPath, filePath);
+  } catch (error) {
+    await fsp.rm(temporaryPath, { force: true }).catch(() => {});
+    throw error;
+  }
+  return report;
+}
+
+export async function readStopReport(runtimeDir) {
+  try {
+    return JSON.parse(await fsp.readFile(stopReportPath(runtimeDir), "utf8"));
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    return null;
+  }
+}
+
+export function buildStopReport({
+  scope = "all",
+  trigger = "user",
+  results = [],
+  timedOut = false,
+  pendingProfiles = [],
+  now = () => new Date(),
+}) {
+  const profiles = results
+    .filter(Boolean)
+    .map((result) => ({
+      profileId: result.profileId ?? null,
+      stopped: result.stopped === true,
+      reason: result.reason ?? null,
+      stopPhases: Array.isArray(result.stopPhases) ? result.stopPhases : [],
+    }));
+  return {
+    version: 1,
+    at: now().toISOString(),
+    scope,
+    trigger,
+    timedOut: Boolean(timedOut),
+    forced: profiles.some((profile) => profile.stopPhases.some((phase) => phase.phase === "killed")),
+    pendingProfiles,
+    profiles,
+  };
+}
+
 export function summarizeActive(run) {
   const exit = run.exitRecord || null;
   return {

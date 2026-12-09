@@ -82,6 +82,73 @@ test("cyclic-note uses its dedicated tab, selected state, and collection host", 
   assert.equal(findById(fixture.nodes.queueMatrix, "cyclicNoteHost").hidden, true);
 });
 
+test("customer order card shows how many orders were skipped for an unknown reward", () => {
+  const fixture = createFixture();
+  const renderer = createRenderer(fixture);
+  const view = queueView();
+  renderer.render(view);
+  const skipLeaf = findByAttribute(
+    fixture.document.body,
+    "data-queue-field",
+    "customer-order-unknown-reward-skip",
+  );
+  assert.ok(skipLeaf, "顾客订单卡必须暴露「未知收益跳过」叶子");
+  // 0 单不显示：不给用户「跳过 0 单」这种噪音。
+  assert.equal(skipLeaf.hidden, true);
+
+  const skipped = structuredClone(view);
+  skipped.common.customer.unknownRewardSkipVisible = true;
+  skipped.common.customer.unknownRewardSkipText = "未知收益跳过 3 单";
+  fixture.clearWrites();
+  renderer.render(skipped);
+  assert.equal(skipLeaf.hidden, false);
+  assert.equal(skipLeaf.textContent, "未知收益跳过 3 单");
+  // 只改一个叶子，不重建卡片。
+  assertDomRecords(fixture.structuralWrites, []);
+
+  // 回到 0 单时再次隐藏（不残留上一次的文案）。
+  fixture.clearWrites();
+  renderer.render(view);
+  assert.equal(skipLeaf.hidden, true);
+  assert.equal(skipLeaf.textContent, "");
+  assertDomRecords(fixture.structuralWrites, []);
+});
+
+test("flower rack card shows this batch pending gold and how long it has been selling", () => {
+  const fixture = createFixture();
+  const renderer = createRenderer(fixture);
+  const view = queueView();
+  renderer.render(view);
+  const gold = findByAttribute(fixture.document.body, "data-queue-field", "flower-rack-pending-gold");
+  const elapsed = findByAttribute(fixture.document.body, "data-queue-field", "flower-rack-elapsed");
+  assert.ok(gold, "花架卡必须有「本批待收金币」格");
+  assert.ok(elapsed, "花架卡必须有「这批已挂多久」格");
+  // 拿不到时整格隐藏（不显示「-」占位）。
+  assert.equal(gold.parentNode.parentNode.hidden, true);
+  assert.equal(elapsed.parentNode.parentNode.hidden, true);
+  assert.equal(gold.parentNode.parentNode.classList.contains("queue-stat"), true);
+  assert.equal(elapsed.parentNode.parentNode.classList.contains("queue-stat"), true);
+
+  const loaded = structuredClone(view);
+  loaded.secondary.flowerRack.pendingGoldVisible = true;
+  loaded.secondary.flowerRack.pendingGoldText = "2万零112 金币（按 2 倍结算）";
+  loaded.secondary.flowerRack.elapsedVisible = true;
+  loaded.secondary.flowerRack.elapsedText = "已挂 10分40秒，还剩 38分00秒";
+  fixture.clearWrites();
+  renderer.render(loaded);
+  assert.equal(gold.parentNode.parentNode.hidden, false);
+  assert.equal(elapsed.parentNode.parentNode.hidden, false);
+  assert.equal(gold.textContent, "2万零112 金币（按 2 倍结算）");
+  assert.equal(elapsed.textContent, "已挂 10分40秒，还剩 38分00秒");
+  assertDomRecords(fixture.structuralWrites, []);
+
+  // 同一视图重复渲染零写（保持原有「轮询不抖动」契约）。
+  fixture.clearWrites();
+  renderer.render(structuredClone(loaded));
+  assertDomRecords(fixture.writes, []);
+  assertDomRecords(fixture.structuralWrites, []);
+});
+
 test("customer order card renders daily count and exact reward release controls", () => {
   const fixture = createFixture();
   const renderer = createRenderer(fixture);

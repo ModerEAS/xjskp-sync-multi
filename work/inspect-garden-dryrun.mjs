@@ -346,6 +346,160 @@ import {
   summarizeCyclicStoryStatus,
 } from "./cyclic-story-state.mjs";
 import { readActiveGameRelease } from "./game-release-version.mjs";
+// 游戏协议编解码（签名/schema 反解/响应清洗），逐字搬自本文件。
+import {
+  CRYPTO_KEY,
+  DEFAULT_APP_VERSION,
+  DEFAULT_PACKAGE_ID,
+  decodeValue,
+  de,
+  en,
+  extractSchemas,
+  findExistingPackageFile,
+  GAME_JS_CANDIDATES,
+  gameParam,
+  getLoginPackageInfo,
+  getRuntimeGameJsPath,
+  md5,
+  PACKAGE_MANIFEST_CANDIDATES,
+  parseField,
+  readPackageAppVersionFromManifest,
+  resolveType,
+  schemaGameJsPath,
+  schemas,
+  washResponse,
+  xorAll,
+  xorRev,
+} from "./game-protocol-codec.mjs";
+// 游戏协议网关（请求 + 回包折回），逐字搬自本文件。
+import { mergeAccountGatewaySync, requestSync } from './game-protocol-gateway.mjs';
+// 账号设置读取与默认值（阈值/上限/冷却），逐字搬自本文件后按三层再拆。
+import {
+  PLANT_SELECTION_RULE_TEXT,
+  DEFAULT_PROFILE_SETTINGS,
+  ACCOUNT_MODULE_INTERVAL_MS,
+  DOUBLE_GOLD_RENEW_LEAD_MS,
+  MAX_MATERIAL_SHOP_REFRESH_ATTEMPTS_PER_CYCLE,
+  DAILY_TASK_ENTER_RETRY_MS,
+  DAILY_TASK_FAILURE_COOLDOWN_MS,
+  BENEFIT_BOX_FAILURE_COOLDOWN_MS,
+  MAIL_FAILURE_COOLDOWN_MS,
+  ORDER_MILESTONE_FAILURE_COOLDOWN_MS,
+} from "./automation-settings-defaults.mjs";
+import {
+  normalizeProfileSettings,
+  readProfileAutomationSettings,
+} from "./automation-settings-normalize.mjs";
+import {
+  getOrdinaryResidentAutoSubmitSetting,
+  getCyclicStoryAutoSubmitSetting,
+  getCyclicNoteOrdinaryResidentAutoSubmitSetting,
+  getCyclicNoteNaturalCompletionSetting,
+  getResidentOrderDailyTarget,
+  getPearlHireItemReserveCount,
+  getExperienceGuardMode,
+  getExperienceGuardThresholdPercent,
+  formatExperienceGuardThresholdPercent,
+  getCyclicStoryOnlyHighestExperienceSetting,
+  getWaterwheelAutomationSetting,
+  resolveOrdinaryResidentSingleSampleValidation,
+  readVideoRewardAutomationSettings,
+  getTeamOrderTriggerProtectionEnabled,
+  getTeamOrderPaidRenewProtectionEnabled,
+  getTeamOrderGuardMultiplier,
+  getFlowerArtFirstShareDailyLimit,
+  getVideoShareMinIntervalMs,
+  shouldClaimDoubleGoldVideo,
+  getSignClaimMaxPerRound,
+  getLevelRewardClaimMaxPerRound,
+  getTaskExtraClaimMaxPerRound,
+  getCollectionClaimMaxPerRound,
+  getMailMaxActionsPerCycle,
+  getOrderMilestoneMaxActionsPerCycle,
+  getVideoOrderMaxPerCycle,
+  getWaterwheelMaxReceivesPerCycle,
+  getPearlMaxHiresPerCycle,
+  getImmediateFillPlantBudget,
+  getFreeSpeedUpThresholdMs,
+  getCustomerOrderGenerationDuringWaitRetryIntervalMs,
+  isCustomerOrderGenerationDuringWaitEnabled,
+} from "./automation-settings-readers.mjs";
+// 静态配置表读取（c_shop_giftbag / c_share / c_lvl），逐字搬自本文件。
+import {
+  loadShopGiftbagConfigRows,
+  loadShareConfigRows,
+  checkVideoShareQuota,
+  summarizeAccountLevel,
+  roundPercent,
+} from "./automation-config-cache.mjs";
+// HTTP 请求原语（webgw / GW POST 封装 + env 配置），逐字搬自本文件。
+import {
+  cfg,
+  validateConfig,
+  postJson,
+  postForm,
+  webgw,
+  gwRequest,
+} from "./automation-http-client.mjs";
+// 会话/ws 长连接/心跳/日志 tee（无状态部分），逐字搬自本文件。
+import {
+  installDirectLogTee,
+  GAME_ID,
+  APP_ID,
+  PACKAGE_NAME,
+  MDCL,
+  MDGID,
+  DEFAULT_SERVER_IDX,
+  CYCLIC_NOTE_ENTER_IFACE,
+  CYCLIC_STORY_ENTER_IFACE,
+  resolveGatewayServerIndex,
+  createClientSession1,
+  readPackUuid,
+  readLoginQueryParam,
+  waitForAutomationDelay,
+  createStopGuardedWs,
+  recoverInflightOnStartup,
+  clearInflightForSession,
+  rethrowGlobalAutomationError,
+  sampleObjectMap,
+  getOnlineHeartTickIntervalMs,
+  getStatusRefreshIntervalMs,
+  getAccountSnapshotIntervalMs,
+  getAssetSyncIntervalMs,
+  GameWs,
+  logStructured,
+  durationTextOrNull,
+  isDeterministicStructuredRejection,
+  formatAutomationModuleError,
+  fmtDuration,
+  remainingMs,
+  CLIENT_GAME_WS_RECONNECT_DELAYS_MS,
+  getWsReconnectDelayMs,
+} from "./automation-session-ws.mjs";
+// 订单动作权威刷新与提交校验，逐字搬自本文件。
+import {
+  parseTimeMs,
+  requestResidentOrderAction,
+  specialOrderAuthorityIdentity,
+  ordinaryResidentOrderAuthorityIdentity,
+} from "./automation-order-authority.mjs";
+// 经验保护线（ws 包装层），逐字搬自本文件。
+import {
+  createExperienceGuardedWs,
+  createAutomationAccountCommandGateway,
+  stableSettlementSnapshot,
+  createAutomationExperienceLevelGuard,
+} from "./automation-experience-guard-ws.mjs";
+// 经验保护线（判定层），逐字搬自本文件。
+import {
+  summarizeLand,
+  summarizeCyclicNoteWithResourceActionTime,
+  summarizeExperienceGuard,
+  isExperienceRewardIface,
+  logExperienceGuardActionSkip,
+  refreshExperienceGuardSync,
+  createExperienceGuardStopSummary,
+} from "./automation-experience-guard-line.mjs";
 import {
   evaluateTeamOrderCapability,
   getTeamOrderNobleExpAdd,
@@ -359,6 +513,27 @@ import {
   createTeamOrderRunId,
 } from "./team-order-archive.mjs";
 import { readAutomationStopRequest } from "./automation-stop.mjs";
+// 自动化错误分类与请求边界（会话过期/经验保护/用户停止/超时），逐字搬自本文件。
+import {
+  buildAutomationStoppedSummary,
+  classifyAutomationError,
+  createUserStoppedError,
+  hasStructuredSessionExpiredType,
+  isExperienceActionBlockedError,
+  isExperienceGuardError,
+  isSessionExpiredError,
+  isSessionExpiredPayload,
+  isUserStoppedError,
+  isWsRequestTimeoutError,
+  runAtAutomationRequestBoundary,
+  SESSION_EXPIRED_STOP_MESSAGE,
+  throwIfAutomationStopped,
+  wait,
+  EXPERIENCE_GUARD_EXIT_CODE,
+  SESSION_EXPIRED_EXIT_CODE,
+  ExperienceActionBlockedError,
+  ExperienceGuardStopError,
+} from "./automation-errors.mjs";
 import {
   createAccountCommandGateway,
   createExperienceCommandClient,
@@ -393,1294 +568,21 @@ import {
   saveTeamOrderExperienceHistory,
 } from "./team-order-experience-history.mjs";
 
-const PLANT_SELECTION_RULE_TEXT = "palace order flower shortages first, then owned flower inventory count ascending, then flowerId ascending";
-const DEFAULT_PROFILE_SETTINGS = {
-  autoReceiveWaterwheelBuckets: true,
-  skipWaterwheelVideoBuckets: false,
-  autoSubmitOrdinaryResidentOrdersForLevelUp: false,
-  experienceGuardThresholdPercent: DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
-  // 等级布防模式（protect/follow）。**默认必须是 protect**（= 现状 + 人工重新布防）；
-  // follow = 用户 2026-12-09 拍板的「选项 C」：阈值按 0 处理、等级上涨自动跟进上限。
-  experienceGuardMode: DEFAULT_EXPERIENCE_GUARD_MODE,
-  materialShopMidnightRefreshEnabled: false,
-  materialShopRefreshWindowStart: DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_START,
-  materialShopRefreshMaxCostYuanbao: DEFAULT_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO,
-  pearlHireItemReserveCount: 100,
-  teamOrderTriggerProtectionEnabled: true,
-  teamOrderPaidRenewProtectionEnabled: true,
-  teamOrderGuardMultiplier: DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
-  residentOrderDailyTarget: RESIDENT_ORDER_DAILY_TARGET_DEFAULT,
-  autoSubmitCyclicStoryOrders: false,
-  cyclicStoryOnlyHighestExperienceOrder: false,
-  customerOrderFlowerCurrencyRewardReleaseMask:
-    DEFAULT_CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_RELEASE_MASK,
-  // 花架上架花艺（用户显式选择；null = 未设置）
-  flowerRackTargetArtId: null,
-  // 未设置花艺时是否自动挑一个上架：**默认 false**（未实机验证，不进生产）。
-  // 关闭时行为与旧版本完全一致：不上架、不制作、零副作用。
-  // 挑选手册见 work/flower-rack-target-art.mjs（净收益 = 售价 - 花材机会成本）。
-  flowerRackAutoSelectTargetArt: false,
-  // 看视频奖励 7 个入口：**默认开启**（用户 2026-12-08 决定），控制台可逐项关闭。
-  // 注意：真正的开关解析走 video-reward.mjs resolveVideoRewardSettings（账号设置优先、env 兜底、
-  // 缺省开启）；这里只是规范化投影，必须与它保持一致，否则状态文档会显示"关"而实际在发请求。
-  claimShopGiftbagYuanbaoVideo: true,
-  claimShopGiftbagWaterVideo: true,
-  claimWaterwheelVideoReward: true,
-  claimPearlVideoReward: true,
-  claimDoubleGoldVideo: true,
-  claimWaterSupplementVideo: true,
-  claimGuildVideoReward: true,
-  // 到达型等级奖励补领（c_task_sys_lvl 等级档 + c_task_roadGrow 等级节点）：**默认关闭**。
-  // 用户硬指令「没测试完的功能不要进生产环境」：gs.taskSys.<混淆方法> / gs.roadGrow.recv
-  // 尚未实机验证，默认 false + 只有显式 true 才开启（fail-closed）。
-  claimLevelSysReward: false,
-  claimRoadGrowReward: false,
-  // 花艺三线达档奖励领取（c_flowerCollect type=11/12/13 的 52 档）：**默认关闭（待实机验证）**。
-  // 实解三线合计 7110 元宝 + 加速卡/金币/水滴/称号，且不含经验道具 2（纯白拿），
-  // 但 gs.collectRwd.recv 从未实机跑过（一次发一档还是发全部可领档未验证），
-  // 按用户 2026-12-09 指令「没测试完的不要进入生产环境」默认关闭，由控制台开关控制。
-  claimCollectionTierReward: false,
-  // 周活跃任务 + 成长之路宝箱：**默认关闭**（接口未实机验证，fail-closed）。
-  claimTaskWeekReward: false,
-  claimRoadGrowBoxReward: false,
-  // 邮件附件自动领取：**默认关闭**（同上，gs.mail.pick 未实机验证）。
-  // 风险提示：邮件附件过期会被服务端删除且无法找回，开启后收益明确；验证通过后再默认开。
-  claimMailRewards: false,
-  // 领邮件前先过等级布防：这是**保护性**开关（不是收益开关），只在已开启的领取流程里做二次确认，
-  // 因此保持默认 true；显式 false 才关闭。
-  mailClaimRespectExperienceGuard: true,
-  // 升级弹窗「分享/看视频」奖励：**默认开启**（用户明确要求「升级时把视频奖励一起领」）。
-  // ⚠️ 之前这里漏了这个键，导致 maybeLevelUpShareRewardAction 读到的永远是 undefined
-  //    => 功能实际上完全没生效（fail-closed 反而把它关死了）。键名与
-  //    work/level-up-share-reward.mjs 的 LEVEL_UP_SHARE_SETTING_KEY 必须一致。
-  claimLevelUpShareReward: true,
-  // 首次制作花艺品「分享/看视频」奖励（c_share[6]）：**默认开启**（用户 2026-12-09 决策）。
-  // 按 artId 一次性发放；候选 = flowerArtTot.flowerArt.makeList − sRecvList − 本地已尝试；
-  // 单轮最多 1 次、每天最多 5 次；两阶段落盘（崩溃不重发）。
-  claimFlowerArtFirstShareReward: true,
-  // 每日签到 + 累计签到档：**默认关闭（待实机验证）**，只有显式 true 才开启（fail-closed）。
-  // 与 work/system/profile-store.mjs 同口径（本项目已因两处不一致踩坑三次）。
-  claimDailySignReward: false,
-  claimSignGradeReward: false,
-};
-const ACCOUNT_MODULE_INTERVAL_MS = Object.freeze({
-  flowerUpgrade: 5 * 60 * 1000,
-  fmlLand: 2 * 60 * 1000,
-  flowerRack: 2 * 60 * 1000,
-  pearl: 5 * 60 * 1000,
-  materialShop: 5 * 60 * 1000,
-  cyclicStory: 2 * 60 * 1000,
-  cyclicNote: 2 * 60 * 1000,
-  dailyTask: 2 * 60 * 1000,
-  benefitBox: 60 * 60 * 1000,
-  orderMilestone: 10 * 60 * 1000,
-  // 签到按自然日刷新（判据是 $usrTot.sign.lTime 落在本地今天），30 分钟一次足够；
-  // 已签 / 已领累计档时 runSignClaimRound 内部 zero-request 早退，不会重复签。
-  dailySign: 30 * 60 * 1000,
-});
 const STATUS_DOCUMENT_CONTEXT_CACHE_TTL_MS = 5 * 60 * 1000;
 let activeAutomationModuleHealth = null;
 let lastGardenArtifactCompletion = null;
 const statusDocumentContextCache = new Map();
 
-function summarizeLand(syncValue, timeInput) {
-  return summarizeBaseLand(syncValue, resolveGardenNowMs(syncValue, timeInput));
-}
-
-function formatConsoleArgForLog(arg) {
-  if (typeof arg === "string") return arg;
-  try {
-    return JSON.stringify(arg);
-  } catch {
-    return String(arg);
-  }
-}
-
-function installDirectLogTee() {
-  if (process.env.XJSKP_MANAGED_LOGGING === "1") return;
-  const logPath = process.env.AUTO_PLANT_LOG_PATH;
-  if (!logPath) return;
-
-  const wrap = (method) => {
-    const original = console[method].bind(console);
-    console[method] = (...args) => {
-      try {
-        fs.appendFileSync(logPath, `${args.map(formatConsoleArgForLog).join(" ")}\n`, "utf8");
-      } catch {
-        // Keep automation running even if the log file is temporarily unavailable.
-      }
-      original(...args);
-    };
-  };
-
-  wrap("log");
-  wrap("warn");
-  wrap("error");
-}
-
 installDirectLogTee();
-
-function normalizeProfileSettings(settings = {}) {
-  const hasNewSetting = Object.hasOwn(settings || {}, "autoSubmitOrdinaryResidentOrdersForLevelUp");
-  const levelUpEnabled = hasNewSetting
-    ? settings.autoSubmitOrdinaryResidentOrdersForLevelUp === true
-    : settings?.autoSubmitOrdinaryResidentOrders === true;
-  return {
-    ...DEFAULT_PROFILE_SETTINGS,
-    autoReceiveWaterwheelBuckets:
-      typeof settings?.autoReceiveWaterwheelBuckets === "boolean"
-        ? settings.autoReceiveWaterwheelBuckets
-        : DEFAULT_PROFILE_SETTINGS.autoReceiveWaterwheelBuckets,
-    skipWaterwheelVideoBuckets:
-      typeof settings?.skipWaterwheelVideoBuckets === "boolean"
-        ? settings.skipWaterwheelVideoBuckets
-        : DEFAULT_PROFILE_SETTINGS.skipWaterwheelVideoBuckets,
-    autoSubmitOrdinaryResidentOrdersForLevelUp: levelUpEnabled,
-    autoSubmitOrdinaryResidentOrders: levelUpEnabled,
-    autoSubmitCyclicStoryOrders: settings?.autoSubmitCyclicStoryOrders === true,
-    cyclicStoryOnlyHighestExperienceOrder:
-      settings?.cyclicStoryOnlyHighestExperienceOrder === true,
-    autoHandleCyclicNote: settings?.autoHandleCyclicNote === true,
-    autoCompleteCyclicNoteHighestRewardTask:
-      settings?.autoCompleteCyclicNoteHighestRewardTask === true,
-    customerOrderFlowerCurrencyRewardReleaseMask:
-      normalizeCustomerOrderFlowerCurrencyRewardReleaseMask(
-        settings?.customerOrderFlowerCurrencyRewardReleaseMask,
-      ),
-    experienceGuardThresholdPercent:
-      isValidExperienceGuardThresholdPercent(settings?.experienceGuardThresholdPercent)
-        ? settings.experienceGuardThresholdPercent
-        : DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
-    // 枚举二选一；旧设置文件没有这个键 / 写了非法值 => 回落到 protect（fail-safe，保持现状）。
-    experienceGuardMode: normalizeExperienceGuardMode(settings?.experienceGuardMode),
-    materialShopMidnightRefreshEnabled:
-      settings?.materialShopMidnightRefreshEnabled === true,
-    materialShopRefreshWindowStart:
-      /^([01]\d|2[0-3]):[0-5]\d$/.test(settings?.materialShopRefreshWindowStart)
-        ? settings.materialShopRefreshWindowStart
-        : DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_START,
-    materialShopRefreshMaxCostYuanbao:
-      MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO_OPTIONS.includes(
-        settings?.materialShopRefreshMaxCostYuanbao,
-      )
-        ? settings.materialShopRefreshMaxCostYuanbao
-        : DEFAULT_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO,
-    pearlHireItemReserveCount: normalizePearlHireItemReserveCount(settings?.pearlHireItemReserveCount),
-    teamOrderTriggerProtectionEnabled:
-      settings?.teamOrderTriggerProtectionEnabled !== false,
-    teamOrderPaidRenewProtectionEnabled:
-      settings?.teamOrderPaidRenewProtectionEnabled !== false,
-    teamOrderGuardMultiplier: isValidTeamOrderGuardMultiplier(
-      settings?.teamOrderGuardMultiplier,
-    )
-      ? settings.teamOrderGuardMultiplier
-      : DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
-    residentOrderDailyTarget: normalizeResidentOrderDailyTarget(
-      settings?.residentOrderDailyTarget,
-    ),
-    // 看视频奖励：缺省即开启，只有显式 false 才关闭（与 video-reward.mjs 解析器一致）。
-    claimShopGiftbagYuanbaoVideo: settings?.claimShopGiftbagYuanbaoVideo !== false,
-    claimShopGiftbagWaterVideo: settings?.claimShopGiftbagWaterVideo !== false,
-    claimWaterwheelVideoReward: settings?.claimWaterwheelVideoReward !== false,
-    claimPearlVideoReward: settings?.claimPearlVideoReward !== false,
-    claimDoubleGoldVideo: settings?.claimDoubleGoldVideo !== false,
-    claimWaterSupplementVideo: settings?.claimWaterSupplementVideo !== false,
-    claimGuildVideoReward: settings?.claimGuildVideoReward !== false,
-    // 等级奖励补领：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
-    claimLevelSysReward: settings?.claimLevelSysReward === true,
-    claimRoadGrowReward: settings?.claimRoadGrowReward === true,
-    // 花艺三线达档奖励：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
-    claimCollectionTierReward: settings?.claimCollectionTierReward === true,
-    // 周活跃任务 + 成长之路宝箱：默认关闭（待实机验证），只有显式 true 才开启。
-    claimTaskWeekReward: settings?.claimTaskWeekReward === true,
-    claimRoadGrowBoxReward: settings?.claimRoadGrowBoxReward === true,
-    // 邮件附件自动领取：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
-    claimMailRewards: settings?.claimMailRewards === true,
-    // 邮件领取前的经验布防：缺省即开启（fail-safe），只有显式 false 才关闭。
-    mailClaimRespectExperienceGuard:
-      settings?.mailClaimRespectExperienceGuard !== false,
-    // 升级分享奖励：默认开启（用户要求升级时领），只有显式 false 才关闭。
-    claimLevelUpShareReward: settings?.claimLevelUpShareReward !== false,
-    // 首次制作花艺品分享奖励：缺省即开启，只有显式 false 才关闭。
-    claimFlowerArtFirstShareReward: settings?.claimFlowerArtFirstShareReward !== false,
-    // 每日签到 + 累计档：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
-    // 累计档跟随主开关：主开关关时强制关。
-    claimDailySignReward: settings?.claimDailySignReward === true,
-    claimSignGradeReward: settings?.claimDailySignReward === true
-      && settings?.claimSignGradeReward !== false,
-    // 花架上架花艺：与 work/system/profile-store.mjs 同口径（normalizeFlowerRackTargetArtId）。
-    flowerRackTargetArtId: normalizeFlowerRackTargetArtId(settings?.flowerRackTargetArtId),
-    // 自动挑花艺：**fail-closed**，只有显式 true 才开启（默认 false）。
-    flowerRackAutoSelectTargetArt: settings?.flowerRackAutoSelectTargetArt === true,
-  };
-}
-
-function normalizePearlHireItemReserveCount(value, fallback = 100) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
-}
-
-// 每日居民订单目标：0 表示关闭上限，其余 1..RESIDENT_ORDER_DAILY_TARGET_MAX；非法值回退默认 200。
-function normalizeResidentOrderDailyTarget(
-  value,
-  fallback = RESIDENT_ORDER_DAILY_TARGET_DEFAULT,
-) {
-  return typeof value === "number"
-    && Number.isSafeInteger(value)
-    && value >= 0
-    && value <= RESIDENT_ORDER_DAILY_TARGET_MAX
-    ? value
-    : fallback;
-}
-
-// 读取账号设置的原始 JSON（不做规范化）：用于区分「显式配置」与「未配置」。
-// 返回 {} 表示没有配置文件 / 读取失败（调用方按未配置处理）。
-function readRawProfileAutomationSettings() {
-  const settingsPath = process.env.PROFILE_SETTINGS_PATH;
-  if (!settingsPath) return {};
-  try {
-    const raw = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
-    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-  } catch {
-    return {};
-  }
-}
-
-function readProfileAutomationSettings() {
-  const settingsPath = process.env.PROFILE_SETTINGS_PATH;
-  if (!settingsPath) return normalizeProfileSettings();
-  try {
-    return normalizeProfileSettings(JSON.parse(fs.readFileSync(settingsPath, "utf8")));
-  } catch (err) {
-    console.warn(JSON.stringify({
-      step: "profileSettingsReadWarning",
-      path: settingsPath,
-      message: err.message,
-    }));
-    return normalizeProfileSettings();
-  }
-}
-
-function getPearlHireItemReserveCount() {
-  return readProfileAutomationSettings().pearlHireItemReserveCount;
-}
-
-function getResidentOrderDailyTarget() {
-  return readProfileAutomationSettings().residentOrderDailyTarget;
-}
-
-function getWaterwheelAutomationSetting() {
-  const settings = readProfileAutomationSettings();
-  const configuredAutoReceiveEnabled = settings.autoReceiveWaterwheelBuckets === true;
-  const configuredSkipVideoBucketsEnabled = settings.skipWaterwheelVideoBuckets === true;
-  const runtimeEnabled = process.env.AUTO_HANDLE_WATERWHEEL !== "0";
-  const effectiveAutoReceiveEnabled = runtimeEnabled && configuredAutoReceiveEnabled;
-  const effectiveSkipVideoBucketsEnabled = (
-    effectiveAutoReceiveEnabled && configuredSkipVideoBucketsEnabled
-  );
-  const source = process.env.PROFILE_SETTINGS_PATH ? "profile-setting" : "profile-default";
-  const reason = !runtimeEnabled
-    ? "runtime-disabled"
-    : configuredAutoReceiveEnabled
-      ? null
-      : "profile-setting-disabled";
-  const reasonText = reason === "runtime-disabled"
-    ? "AUTO_HANDLE_WATERWHEEL 已关闭水车自动处理"
-    : reason === "profile-setting-disabled"
-      ? "账号已关闭领取水车水桶"
-      : null;
-
-  return {
-    configuredAutoReceiveEnabled,
-    effectiveAutoReceiveEnabled,
-    configuredSkipVideoBucketsEnabled,
-    effectiveSkipVideoBucketsEnabled,
-    source,
-    reason,
-    reasonText,
-  };
-}
-
-// 等级布防模式（protect / follow）：每轮读一次设置文件（readProfileAutomationSettings 不缓存），
-// 所以控制台切换后**下一轮自动化循环**生效，不需要重启任务。
-function getExperienceGuardMode() {
-  return normalizeExperienceGuardMode(
-    readProfileAutomationSettings().experienceGuardMode,
-  );
-}
-
-function getExperienceGuardThresholdPercent() {
-  const settings = readProfileAutomationSettings();
-  // follow 模式：阈值**强制按 0 处理**（不受 experienceGuardThresholdPercent 影响），
-  // 否则升级前仍会被 0.5% 保护线卡住，等于没放宽；protect 模式行为与旧版本一致。
-  return resolveExperienceGuardThresholdPercent(
-    normalizeExperienceGuardMode(settings.experienceGuardMode),
-    settings.experienceGuardThresholdPercent,
-  );
-}
-
-function getTeamOrderGuardMultiplier() {
-  return readProfileAutomationSettings().teamOrderGuardMultiplier;
-}
-
-function formatExperienceGuardThresholdPercent(value) {
-  const thresholdPercent = isValidExperienceGuardThresholdPercent(value)
-    ? value
-    : DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT;
-  return thresholdPercent.toFixed(2);
-}
-
-const ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS = [
-  "AUTO_SUBMIT_SPECIAL_ORDERS",
-  "AUTO_SUBMIT_CUSTOMER_ORDERS",
-  "AUTO_SUBMIT_PALACE_ORDERS",
-  "AUTO_SUBMIT_MAIN_TASKS",
-  "AUTO_HANDLE_TEAM_ORDERS",
-  "AUTO_HANDLE_GARDEN_LAND",
-  "AUTO_HANDLE_FLOWER_RACK",
-  "AUTO_HANDLE_PEARL",
-  "AUTO_HANDLE_FML_LAND",
-  "AUTO_HANDLE_FREE_WATER",
-  "AUTO_HANDLE_WATERWHEEL",
-  "AUTO_HANDLE_MATERIAL_SHOP",
-  "AUTO_WATER",
-  "AUTO_SPEEDUP_FREE",
-];
-
-function resolveOrdinaryResidentSingleSampleValidation(env = process.env) {
-  const requested = env.ORDINARY_RESIDENT_ORDER_SINGLE_SAMPLE === "1";
-  if (!requested) {
-    return {
-      requested: false,
-      enabled: false,
-      reason: null,
-      bypassSpecialOrderDailyLimit: false,
-    };
-  }
-
-  const unsafeReasons = [];
-  if (env.ACTION !== "auto-loop") unsafeReasons.push("ACTION must be auto-loop");
-  if (Number(env.MAX_CYCLES) !== 1) unsafeReasons.push("MAX_CYCLES must be 1");
-  if (Number(env.ORDINARY_RESIDENT_ORDER_MAX_STEPS_PER_CYCLE) !== 1) {
-    unsafeReasons.push("ORDINARY_RESIDENT_ORDER_MAX_STEPS_PER_CYCLE must be 1");
-  }
-  if (env.AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS !== "1") {
-    unsafeReasons.push("AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS must be 1");
-  }
-  for (const key of ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS) {
-    if (env[key] !== "0") unsafeReasons.push(`${key} must be 0`);
-  }
-  if (unsafeReasons.length) {
-    const error = new Error(
-      `Unsafe ordinary resident single-sample runtime: ${unsafeReasons.join("; ")}`,
-    );
-    error.code = "ORDINARY_RESIDENT_SINGLE_SAMPLE_UNSAFE";
-    error.reasons = unsafeReasons;
-    throw error;
-  }
-
-  return {
-    requested: true,
-    enabled: true,
-    reason: "single-sample-validation",
-    bypassSpecialOrderDailyLimit: true,
-  };
-}
-
-function getOrdinaryResidentAutoSubmitSetting() {
-  const singleSampleValidation = resolveOrdinaryResidentSingleSampleValidation();
-  if (singleSampleValidation.enabled) {
-    return {
-      ordinaryAutoSubmitEnabled: true,
-      levelUpEnabled: true,
-      reason: null,
-      source: "single-sample-validation",
-      singleSampleValidationEnabled: true,
-      bypassSpecialOrderDailyLimit: true,
-    };
-  }
-  if (process.env.AUTO_SUBMIT_SPECIAL_ORDERS === "0") {
-    return {
-      ordinaryAutoSubmitEnabled: false,
-      levelUpEnabled: false,
-      reason: "disabled",
-      source: "runtime-disabled",
-      singleSampleValidationEnabled: false,
-      bypassSpecialOrderDailyLimit: false,
-    };
-  }
-  if (process.env.AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS === "0") {
-    return {
-      ordinaryAutoSubmitEnabled: false,
-      levelUpEnabled: false,
-      reason: "ordinary-auto-submit-disabled-by-runtime-setting",
-      source: "runtime-disabled",
-      singleSampleValidationEnabled: false,
-      bypassSpecialOrderDailyLimit: false,
-    };
-  }
-  const settings = readProfileAutomationSettings();
-  return settings.autoSubmitOrdinaryResidentOrdersForLevelUp === true
-      ? {
-        ordinaryAutoSubmitEnabled: true,
-        levelUpEnabled: true,
-        reason: null,
-        source: "profile-setting",
-        singleSampleValidationEnabled: false,
-        bypassSpecialOrderDailyLimit: false,
-      }
-    : {
-        ordinaryAutoSubmitEnabled: false,
-        levelUpEnabled: false,
-        reason: "ordinary-auto-submit-disabled-by-profile-setting",
-        source: "profile-setting",
-        singleSampleValidationEnabled: false,
-        bypassSpecialOrderDailyLimit: false,
-      };
-}
-
-function getCyclicStoryAutoSubmitSetting() {
-  const settings = readProfileAutomationSettings();
-  return settings.autoSubmitCyclicStoryOrders === true
-    ? {
-        enabled: true,
-        reason: null,
-        source: "profile-setting",
-      }
-    : {
-        enabled: false,
-        reason: "auto-submit-disabled-by-profile-setting",
-        source: "profile-setting",
-      };
-}
-
-function getCyclicStoryOnlyHighestExperienceSetting() {
-  const settings = readProfileAutomationSettings();
-  return settings.cyclicStoryOnlyHighestExperienceOrder === true
-    ? {
-        enabled: true,
-        reason: null,
-        source: "profile-setting",
-      }
-    : {
-        enabled: false,
-        reason: "highest-experience-only-disabled-by-profile-setting",
-        source: "profile-setting",
-      };
-}
-
-function getCyclicNoteOrdinaryResidentAutoSubmitSetting() {
-  const setting = getOrdinaryResidentAutoSubmitSetting();
-  if (setting.source === "runtime-disabled") return setting;
-  return {
-    ...setting,
-    ordinaryAutoSubmitEnabled: true,
-    levelUpEnabled: true,
-    reason: null,
-    source: "cyclic-note-natural-target",
-    bypassSpecialOrderDailyLimit: false,
-  };
-}
-
-function summarizeCyclicNoteWithResourceActionTime(syncValue, options = {}, { forceCurrentTime = false } = {}) {
-  const actionTime = resolveResourceActionTime(syncValue, forceCurrentTime
-    ? { ...options, actionTime: null, timeAuthority: syncValue?.$timeAuthority || null }
-    : options);
-  return summarizeCyclicNoteStatus(syncValue, {
-    nowMs: actionTime.nowMs,
-    timeTrusted: actionTime.timeTrusted === true,
-    clockSource: actionTime.clockSource,
-    timeAuthorityReason: actionTime.timeAuthorityReason
-      || (actionTime.timeTrusted === true ? null : "no-trusted-time-authority"),
-    ...(options.cyclicNoteConfig ? { cyclicNoteConfig: options.cyclicNoteConfig } : {}),
-    ...(options.itemNameMap ? { itemNameMap: options.itemNameMap } : {}),
-  });
-}
 
 function isSafePositiveCyclicNoteBatchId(value) {
   return Number.isSafeInteger(value) && value > 0;
 }
 
-function getCyclicNoteNaturalCompletionSetting() {
-  const settings = readProfileAutomationSettings();
-  const configuredEnabled = settings.autoHandleCyclicNote === true;
-  const onlyHighestRewardTask = settings.autoCompleteCyclicNoteHighestRewardTask === true;
-  const runtimeEnabled = process.env.AUTO_HANDLE_CYCLIC_NOTE !== "0";
-  return {
-    configuredEnabled,
-    onlyHighestRewardTask,
-    runtimeEnabled,
-    enabled: configuredEnabled && runtimeEnabled,
-    source: "profile-settings",
-    reason: !configuredEnabled
-      ? "cyclic-note-automation-disabled"
-      : !runtimeEnabled ? "runtime-disabled" : "enabled",
-  };
-}
 
-let cachedAccountLevelConfigPath = null;
-let cachedAccountLevelRows = null;
-
-// 免费礼包（路径 C）的清单来源是静态表 c_shop_giftbag，不是 gs.shopGiftbag.enter 的返回体
-// （enter 只回 G.IShopGiftbag 的 dRecord/buyTimeRecord 等记录）。这里按配置路径缓存解码结果。
-const cShopGiftbagRowsCache = new Map();
-
-function loadShopGiftbagConfigRows(configPath = process.env.STATIC_CONFIG_PATH || getDefaultStaticConfigPath()) {
-  if (cShopGiftbagRowsCache.has(configPath)) return cShopGiftbagRowsCache.get(configPath);
-  let rows = [];
-  try {
-    if (fs.existsSync(configPath)) {
-      const raw = JSON.parse(fs.readFileSync(configPath, "utf8"));
-      const table = findConfigTable(raw, "c_shop_giftbag");
-      if (table) rows = decodeConfigRows(table, "c_shop_giftbag");
-    }
-  } catch {
-    rows = [];
-  }
-  cShopGiftbagRowsCache.set(configPath, rows);
-  return rows;
-}
-
-// 每日额度门控的上限来源：静态表 c_share（88 行）。必须实解，不许估算（AGENTS 18.1）。
-// 与 loadShopGiftbagConfigRows 同样是「按配置路径缓存解码结果」。
-const cShareRowsCache = new Map();
-
-function loadShareConfigRows(configPath = process.env.STATIC_CONFIG_PATH || getDefaultStaticConfigPath()) {
-  if (cShareRowsCache.has(configPath)) return cShareRowsCache.get(configPath);
-  let rows = [];
-  try {
-    if (fs.existsSync(configPath)) {
-      const raw = JSON.parse(fs.readFileSync(configPath, "utf8"));
-      const table = findConfigTable(raw, "c_share");
-      if (table) rows = decodeConfigRows(table, "c_share");
-    }
-  } catch {
-    rows = [];
-  }
-  cShareRowsCache.set(configPath, rows);
-  return rows;
-}
-
-/**
- * 单入口额度检查：读同步包 shareTot（当日已领次数）+ c_share.limit（当日上限）。
- * 纯计算在 work/video-reward.mjs；这里只负责取配置与取同步包。
- * 上限或已领次数读不到时**不拦**（fail-open，见该文件头注释的论证），只由调用方打日志。
- */
-function checkVideoShareQuota(shareId, syncValue, nowMs = Date.now()) {
-  return isShareQuotaExhausted(shareId, {
-    shareTot: parseShareTot(syncValue),
-    limitInfo: readShareDailyLimit(shareId, { configRows: loadShareConfigRows() }),
-    nowMs,
-  });
-}
-
-function firstFiniteNumber(source, keys) {
-  for (const key of keys) {
-    const n = toFiniteNumber(source?.[key], null);
-    if (n != null) return n;
-  }
-  return null;
-}
-
-function loadAccountLevelRows(configPath = process.env.STATIC_CONFIG_PATH || getDefaultStaticConfigPath()) {
-  if (cachedAccountLevelRows && cachedAccountLevelConfigPath === configPath) return cachedAccountLevelRows;
-  cachedAccountLevelConfigPath = configPath;
-  cachedAccountLevelRows = new Map();
-  try {
-    if (!fs.existsSync(configPath)) return cachedAccountLevelRows;
-    cachedAccountLevelRows = loadAccountLevelConfig(configPath).levels;
-  } catch {
-    cachedAccountLevelRows = new Map();
-  }
-  return cachedAccountLevelRows;
-}
-
-function summarizeAccountLevel(syncValue, options = {}) {
-  const user = getAccountUserData(syncValue);
-  const level = firstFiniteNumber(user, ["lvl", "lv", "level", "usrLvl", "usrLevel"]);
-  const currentExp = firstFiniteNumber(user, ["lvlExp", "lvExp", "exp", "curExp", "currentExp", "usrExp"]);
-  const directRequiredExp = firstFiniteNumber(user, ["nextExp", "needExp", "requiredExp", "maxExp", "upExp", "levelExp"]);
-  const levelRow = level == null ? null : loadAccountLevelRows().get(level);
-  const requiredExp = directRequiredExp ?? toFiniteNumber(levelRow?.exp, null);
-  const serverIdx = toFiniteNumber(options.serverIdx ?? syncValue?.$loginServerIdx ?? syncValue?.serverIdx, null);
-  const progressText = formatAccountLevelProgress({ currentExp, requiredExp });
-  return {
-    level,
-    currentExp,
-    requiredExp,
-    nextLevel: level == null ? null : level + 1,
-    progressText,
-    serverIdx,
-    serverText: serverIdx == null ? null : `区服 ${serverIdx}`,
-    source: serverIdx == null ? null : "gwLogin.acc.lastGsIdx",
-    lastGsIdx: serverIdx,
-    sourcePath: "$usrTot.data + c_lvl",
-  };
-}
-
-function roundPercent(value) {
-  return Number.isFinite(value) ? Number(value.toFixed(2)) : null;
-}
-
-function summarizeExperienceGuard(syncValue, options = {}) {
-  const accountLevel = options.accountLevel || summarizeAccountLevel(syncValue, options);
-  const guardMode = normalizeExperienceGuardMode(
-    options.experienceGuardMode === undefined
-      ? getExperienceGuardMode()
-      : options.experienceGuardMode,
-  );
-  const thresholdPercent = isValidExperienceGuardThresholdPercent(options.thresholdPercent)
-    ? options.thresholdPercent
-    : getExperienceGuardThresholdPercent();
-  // follow 模式下阈值恒为 0，但等级布防安全阀仍然启用：不能再用 thresholdPercent > 0
-  // 判断"布防是否在保护"，否则异常跳跃熔断会在 UI/状态文档里显示成正常。
-  // 注意这里必须用**解析后**的阈值：protect 模式下多数调用方不传 options.thresholdPercent，
-  // 若用原始入参判断会把 protect 的越级熔断整段关掉。
-  const guardActive = isExperienceGuardActive(guardMode, thresholdPercent);
-  const thresholdPercentText = formatExperienceGuardThresholdPercent(thresholdPercent);
-  const thresholdLabel = thresholdPercent > 0
-    ? `${thresholdPercentText}%门槛`
-    : "不设门槛";
-  const currentExp = toFiniteNumber(accountLevel.currentExp, null);
-  const requiredExp = toFiniteNumber(accountLevel.requiredExp, null);
-  const known = currentExp != null && requiredExp != null && requiredExp > 0;
-  const progressPercentRaw = known ? (currentExp / requiredExp) * 100 : null;
-  const progressPercent = progressPercentRaw == null ? null : roundPercent(progressPercentRaw);
-  const remainingExp = known ? Math.max(0, requiredExp - currentExp) : null;
-  const threshold = calculateExperienceGuardThreshold(requiredExp, thresholdPercent);
-  const thresholdReached =
-    thresholdPercent > 0
-    && known
-    && remainingExp <= threshold.thresholdRemainingExp;
-  const persistentState = syncValue?.$experienceGuardState || null;
-  const settlementUncertain = persistentState?.invalid === true
-    && persistentState?.invalidReason === "experience-guard-settlement-unresolved";
-  const persistentBlocked = guardActive && (
-    persistentState?.breached === true
-    || persistentState?.invalid === true
-  );
-  const remainingToProtectionExp = known
-    ? Math.max(0, remainingExp - threshold.thresholdRemainingExp)
-    : null;
-  const blocked = options.stopped === true || thresholdReached || persistentBlocked;
-  const reason = persistentState?.invalid && guardActive
-    ? persistentState.invalidReason || "experience-guard-state-invalid"
-    : persistentState?.breached && guardActive
-      ? "experience-level-ceiling-breached"
-      : !known
-    ? "unknown"
-    : thresholdReached
-      ? "experience-protection-boundary"
-    : blocked
-      ? "experience-action-blocked"
-      : "action-level-check";
-  const progressText = progressPercent == null ? "-" : `${progressPercent.toFixed(1)}%`;
-  const remainingText = remainingExp == null ? "-" : formatWanNumber(remainingExp);
-  const remainingToProtectionText =
-    remainingToProtectionExp == null ? "-" : formatWanNumber(remainingToProtectionExp);
-  const blockedText = blocked
-    ? (thresholdPercent > 0
-        ? `已到${thresholdPercentText}%保护线，有经验动作暂停，无经验动作继续`
-        : "检测到异常经验，已停止后续收益动作")
-    : (thresholdPercent > 0
-        ? "收益动作正常，执行前按预测经验上界复核"
-        : guardMode === "follow"
-          ? "follow 模式：阈值已忽略，等级上涨自动跟进；异常跳跃仍会熔断"
-          : "有经验动作正常执行");
-  return {
-    ...threshold,
-    armedLevel: persistentState?.armedLevel ?? null,
-    ceilingLevel: persistentState?.ceilingLevel ?? null,
-    breached: persistentState?.breached === true,
-    breachEvidence: persistentState?.breachEvidence ?? null,
-    stateRevision: persistentState?.stateRevision ?? null,
-    settlementUncertain,
-    // 等级布防模式与自动跟进统计（状态文档/UI 展示用）。
-    experienceGuardMode: guardMode,
-    thresholdIgnored: guardMode === "follow",
-    autoFollowCount: Math.max(0, Number(persistentState?.autoFollowCount) || 0),
-    lastAutoFollowAt: persistentState?.lastAutoFollowAt ?? null,
-    lastAutoFollow: persistentState?.lastAutoFollow ?? null,
-    autoFollowAnomaly: persistentState?.breachEvidence?.autoFollowAnomaly === true,
-    experienceProtectionBlocked: guardActive && (
-      thresholdReached || persistentState?.breached === true
-    ),
-    thresholdReached,
-    legacyThresholdReached: thresholdReached,
-    remainingToProtectionExp,
-    known,
-    blocked,
-    level: accountLevel.level ?? null,
-    currentExp,
-    requiredExp,
-    remainingExp,
-    progressPercent,
-    reason,
-    reasonText: persistentBlocked
-      ? (settlementUncertain
-          ? "收益请求未确认（网络中断或任务停止），当前仅等待权威核对；未判定为经验保护线命中"
-          : persistentState.invalid
-            ? `经验等级保护状态不可用（${persistentState.invalidReason || "状态损坏"}），有经验动作暂停，无经验动作继续`
-            : `经验等级上限已越过：布防等级 ${persistentState.armedLevel ?? "未知"}，上限等级 ${persistentState.ceilingLevel ?? "未知"}，当前权威等级 ${persistentState.lastAuthoritativeLevel ?? "未知"}；需明确重新布防后恢复收益动作`)
-      : known
-      ? `经验保护（${thresholdLabel}）：当前 ${progressText}，距离升级 ${remainingText}，距保护线 ${remainingToProtectionText}，${blockedText}`
-      : `经验保护（${thresholdLabel}）：经验值未知，等待刷新后判定`,
-  };
-}
-
-class ExperienceGuardStopError extends Error {
-  constructor(experienceGuard) {
-    super(experienceGuard?.reasonText || "经验保护检测到异常经验，已停止后续收益动作");
-    this.name = "ExperienceGuardStopError";
-    this.reason = "experience-guard";
-    this.category = "experience-guard";
-    this.exitCode = EXPERIENCE_GUARD_EXIT_CODE;
-    this.experienceGuard = experienceGuard || null;
-  }
-}
-
-class ExperienceActionBlockedError extends Error {
-  constructor(experienceGuard) {
-    super(experienceGuard?.reasonText || "经验保护已跳过当前有经验动作");
-    this.name = "ExperienceActionBlockedError";
-    this.reason = "experience-action-blocked";
-    this.category = "experience-guard";
-    this.skipped = true;
-    this.experienceGuard = experienceGuard || null;
-  }
-}
-
-function isExperienceGuardError(err) {
-  return err?.reason === "experience-guard" || err instanceof ExperienceGuardStopError;
-}
-
-function isExperienceActionBlockedError(err) {
-  return err?.reason === "experience-action-blocked"
-    || err instanceof ExperienceActionBlockedError;
-}
-
-const cfg = {
-  ctoken: process.env.CTOKEN,
-  pcUserId: process.env.PC_USER_ID,
-  pcToken: process.env.PC_TOKEN,
-  babiToken: process.env.BABI_TOKEN,
-  openId: process.env.OPEN_ID,
-  gwHost: process.env.GW_HOST || "https://hygnhmzfb.babigame.cn:443/gw",
-};
-
-function validateConfig() {
-  for (const [key, value] of Object.entries(cfg)) {
-    if (["gwHost"].includes(key)) continue;
-    if (!value) throw new Error(`Missing env ${key}`);
-  }
-}
-
-const GAME_ID = "xjskp";
-const APP_ID = "2021004163668677";
-const PACKAGE_NAME = "cn.hysj.zfb.minigame";
-const DEFAULT_APP_VERSION = "351.0.2";
-const DEFAULT_PACKAGE_ID = 520;
-const PACKAGE_MANIFEST_CANDIDATES = [
-  new URL("./game-pkg-latest/Manifest.xml", import.meta.url),
-  new URL("./game-pkg/Manifest.xml", import.meta.url),
-];
-const GAME_JS_CANDIDATES = [
-  "work/game-pkg-latest/tar/game.js",
-  "work/game-pkg/tar/game.js",
-];
-const MDCL = 538;
-const MDGID = 163;
-const DEFAULT_SERVER_IDX = 730;
-const CRYPTO_KEY = "smallaitt";
-const SPLIT = "$#|#$";
-const DEFAULT_ONLINE_HEART_TICK_INTERVAL_MS = 60 * 1000;
-const SESSION_EXPIRED_EXIT_CODE = 42;
-const EXPERIENCE_GUARD_EXIT_CODE = 43;
-const SESSION_EXPIRED_STOP_MESSAGE = "检测到账号在其他设备登录或会话已失效，自动化循环已自动停止。";
-const CYCLIC_NOTE_ENTER_IFACE = CYCLIC_NOTE_IFACES.enter;
-const CYCLIC_STORY_ENTER_IFACE = CYCLIC_STORY_IFACES.enter;
 const runHistory = createRunHistory();
 let lastOnlineHeartTickAttemptAtMs = 0;
 let lastFmlLandScanAttemptAtMs = 0;
-
-function xorAll(code, key = CRYPTO_KEY) {
-  for (let i = 0; i < key.length; i++) code ^= key.charCodeAt(i);
-  return code;
-}
-
-function xorRev(code, key = CRYPTO_KEY) {
-  for (let i = key.length - 1; i >= 0; i--) code ^= key.charCodeAt(i);
-  return code;
-}
-
-function en(text, key = CRYPTO_KEY) {
-  return JSON.stringify(Array.from(text, (ch) => xorAll(ch.charCodeAt(0), key)));
-}
-
-function de(text, key = CRYPTO_KEY) {
-  return JSON.parse(text).map((n) => String.fromCharCode(xorRev(n, key))).join("");
-}
-
-function md5(text) {
-  return crypto.createHash("md5").update(text).digest("hex");
-}
-
-function findExistingPackageFile(candidates) {
-  return candidates.find((file) => fs.existsSync(file));
-}
-
-function readPackageAppVersionFromManifest(manifestPath = null, fallback = DEFAULT_APP_VERSION) {
-  const activeRelease = manifestPath ? null : readActiveGameRelease({ rootDir: process.cwd() });
-  const candidates = manifestPath ? [manifestPath] : [activeRelease?.code?.packageManifestPath, ...PACKAGE_MANIFEST_CANDIDATES].filter(Boolean);
-  for (const candidate of candidates) {
-    try {
-      const xml = fs.readFileSync(candidate, "utf8");
-      const appVersion = xml.match(/<appVersion>\s*([^<\s]+)\s*<\/appVersion>/i)?.[1]?.trim();
-      if (appVersion) return appVersion;
-    } catch {
-      // Try the next package manifest candidate.
-    }
-  }
-  return fallback;
-}
-
-function getLoginPackageInfo(up = {}, options = {}) {
-  const manifestAppVersion = readPackageAppVersionFromManifest(options.manifestPath || null, null);
-  const appVersion = manifestAppVersion || up?.appVersion || DEFAULT_APP_VERSION;
-  return {
-    appVersion,
-    appVersionSource: manifestAppVersion ? "local-manifest" : up?.appVersion ? "pack-userParams" : "default",
-    manifestAppVersion,
-    packageId: Number(up?.packageId || DEFAULT_PACKAGE_ID),
-    zoneCode: up?.zoneCode || "my",
-  };
-}
-
-function resolveGatewayServerIndex(gwLogin) {
-  const serverIdx = toFiniteNumber(gwLogin?.acc?.lastGsIdx, null);
-  if (serverIdx == null || serverIdx <= 0) {
-    const err = new Error("账号信息缺少区服 lastGsIdx，请重新导入或验证账号。");
-    err.code = "MISSING_ACCOUNT_SERVER";
-    err.category = "login-state";
-    throw err;
-  }
-  return serverIdx;
-}
-
-function gameParam(iface, arg, token = null) {
-  const action = iface.slice(iface.indexOf(".") + 1);
-  const a = en(JSON.stringify([action, arg || {}, token]));
-  return { sign: md5(a + CRYPTO_KEY), a };
-}
-
-// /game/login 需要客户端会话标识 session1（形如 s1 + 17 位随机串 + 毫秒时间戳），
-// 以及 pack/init 下发并回显的 uuid，否则服务端返回 bizCode 902054。
-function createClientSession1() {
-  const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-  let suffix = "";
-  for (let index = 0; index < 17; index += 1) {
-    suffix += alphabet[Math.floor(Math.random() * alphabet.length)];
-  }
-  return `s1${suffix}${Date.now()}`;
-}
-
-function readPackUuid(pack) {
-  const candidate = pack?.url || pack?.data?.url;
-  if (!candidate) return "";
-  try {
-    return new URL(candidate).searchParams.get("uuid") || "";
-  } catch {
-    return "";
-  }
-}
-
-function readLoginQueryParam(gameLogin, name) {
-  const candidate = gameLogin?.url || gameLogin?.data?.url;
-  if (!candidate) return "";
-  try {
-    return new URL(candidate).searchParams.get(name) || "";
-  } catch {
-    return "";
-  }
-}
-
-let schemaGameJsPath = null;
-
-function getRuntimeGameJsPath() {
-  const activeRelease = readActiveGameRelease({ rootDir: process.cwd() });
-  if (activeRelease?.code?.gameJsPath) return activeRelease.code.gameJsPath;
-  const gameJsPath = findExistingPackageFile(GAME_JS_CANDIDATES);
-  if (!gameJsPath) throw new Error("Cannot find game.js under work/game-pkg-latest or work/game-pkg");
-  return gameJsPath;
-}
-
-function extractSchemas() {
-  schemaGameJsPath = getRuntimeGameJsPath();
-  const src = fs.readFileSync(schemaGameJsPath, "utf8");
-  const schemas = {};
-  let pos = 0;
-  const needle = 'mo.DS.setSingle("';
-  while ((pos = src.indexOf(needle, pos)) >= 0) {
-    const nameStart = pos + needle.length;
-    const nameEnd = src.indexOf('"', nameStart);
-    const name = src.slice(nameStart, nameEnd);
-    let objStart = src.indexOf("{", nameEnd);
-    if (objStart < 0) {
-      pos = nameEnd + 1;
-      continue;
-    }
-    let depth = 0;
-    let quote = null;
-    let escaped = false;
-    let objEnd = -1;
-    for (let i = objStart; i < src.length; i++) {
-      const ch = src[i];
-      if (quote) {
-        if (escaped) escaped = false;
-        else if (ch === "\\") escaped = true;
-        else if (ch === quote) quote = null;
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        quote = ch;
-        continue;
-      }
-      if (ch === "{") depth++;
-      if (ch === "}") {
-        depth--;
-        if (depth === 0) {
-          objEnd = i;
-          break;
-        }
-      }
-    }
-    if (objEnd > objStart) {
-      const literal = src.slice(objStart, objEnd + 1);
-      try {
-        schemas[name] = Function(`"use strict"; return (${literal});`)();
-      } catch {
-        // Ignore rare schema literals that are not standalone.
-      }
-    }
-    pos = objEnd > 0 ? objEnd + 1 : nameEnd + 1;
-  }
-  return schemas;
-}
-
-const schemas = extractSchemas();
-
-function resolveType(type, ns = "G") {
-  if (!type || ["number", "string", "boolean", "any"].includes(type)) return type;
-  if (type === "Date" || type === "INumMap") return type;
-  if (type.startsWith("{") && type.endsWith("}")) return type;
-  if (type.endsWith("[]")) return `${resolveType(type.slice(0, -2), ns)}[]`;
-  if (type.includes(".")) return type;
-  return `${ns}.${type}`;
-}
-
-function parseField(spec, ns = "G") {
-  if (typeof spec === "number") return { miniKey: String(spec), type: null };
-  if (typeof spec !== "string") return { miniKey: String(spec), type: null };
-  const idx = spec.indexOf(":");
-  if (idx < 0) return { miniKey: spec, type: null };
-  return { miniKey: spec.slice(0, idx), type: resolveType(spec.slice(idx + 1).trim(), ns) };
-}
-
-function decodeValue(value, type, ns = "G") {
-  if (value == null || !type) return value;
-  if (type === "Date") return typeof value === "number" ? new Date(value).toISOString() : value;
-  if (type === "INumMap") return value;
-  if (type.endsWith("[]")) {
-    const inner = type.slice(0, -2);
-    return Array.isArray(value) ? value.map((item) => decodeValue(item, inner, ns)) : value;
-  }
-  const mapMatch = type.match(/^\{\[[^\]]+\]:(.+)\}$/);
-  if (mapMatch) {
-    const innerRaw = mapMatch[1].trim();
-    if (innerRaw.startsWith("{")) return value;
-    const inner = resolveType(innerRaw, ns);
-    if (typeof value !== "object") return value;
-    const out = {};
-    for (const [k, v] of Object.entries(value)) out[k] = decodeValue(v, inner, ns);
-    return out;
-  }
-  const schema = schemas[type];
-  if (!schema || typeof value !== "object") return value;
-  const out = {};
-  const nextNs = type.includes(".") ? type.slice(0, type.lastIndexOf(".")) : ns;
-  for (const [field, spec] of Object.entries(schema)) {
-    const { miniKey, type: fieldType } = parseField(spec, nextNs);
-    if (Object.prototype.hasOwnProperty.call(value, miniKey)) {
-      out[field] = decodeValue(value[miniKey], fieldType, nextNs);
-    }
-  }
-  return out;
-}
-
-function washResponse(raw) {
-  if (!raw || typeof raw !== "object") return { value: raw, dsName: null, errMsg: null };
-  let value = raw.v;
-  let dsName = null;
-  if (raw.d && value != null) {
-    dsName = de(raw.d);
-    value = decodeValue(value, dsName);
-  }
-  return { value, dsName, errMsg: raw.m || null, receivedMs: raw.r, rspMs: raw.t };
-}
-
-function isSessionExpiredPayload(value) {
-  if (value == null) return false;
-  if (typeof value === "string") {
-    const text = value.toLowerCase();
-    return text.includes("会话已过期")
-      || text.includes("会话过期")
-      || text.includes("会话已失效")
-      || text.includes("登录失效")
-      || text.includes("重新登录")
-      || text.includes("其他设备登录")
-      || text.includes("别的设备登录")
-      || text.includes("账号已在其他设备")
-      || text.includes("token invalid")
-      || text.includes("invalid token")
-      || text.includes("unauthorized")
-      || text.includes('"type":90000')
-      || value.includes('"type": 90000');
-  }
-  if (value instanceof Error) return isSessionExpiredPayload(value.message);
-  if (typeof value !== "object") return false;
-  if (Number(value.type) === 90000) return true;
-  return Object.values(value).some((item) => isSessionExpiredPayload(item));
-}
-
-function isSessionExpiredError(err) {
-  return isSessionExpiredPayload(err);
-}
-
-function hasStructuredSessionExpiredType(value, seen = new Set()) {
-  if (value == null || typeof value !== "object" || seen.has(value)) return false;
-  seen.add(value);
-  if (Number(value.type) === 90000) return true;
-  return Object.values(value).some((item) => hasStructuredSessionExpiredType(item, seen));
-}
-
-function createUserStoppedError(reason = "user-stop") {
-  const error = new Error("用户停止");
-  error.reason = "user-stopped";
-  error.category = "operator";
-  error.stopReason = reason;
-  return error;
-}
-
-function isUserStoppedError(error) {
-  return error?.reason === "user-stopped";
-}
-
-async function throwIfAutomationStopped(options = {}) {
-  if (options.signal?.aborted) {
-    throw createUserStoppedError(options.signal.reason || "user-stop");
-  }
-  const stopPath = options.stopPath || process.env.TEAM_ORDER_STOP_PATH;
-  if (!stopPath) return;
-  const request = await readAutomationStopRequest(stopPath);
-  if (request) throw createUserStoppedError(request.reason);
-}
-
-async function waitForAutomationDelay(milliseconds, options = {}) {
-  const waitFn = options.waitFn || wait;
-  const nowFn = options.delayNowFn || Date.now;
-  const stopPath = options.stopPath || process.env.TEAM_ORDER_STOP_PATH;
-  const deadline = nowFn() + Math.max(0, Number(milliseconds) || 0);
-  while (true) {
-    await throwIfAutomationStopped(options);
-    const remainingMs = Math.max(0, deadline - nowFn());
-    if (remainingMs <= 0) return;
-    const waitMs = stopPath ? Math.min(50, remainingMs) : remainingMs;
-    let onAbort = null;
-    const aborted = options.signal
-      ? new Promise((_, reject) => {
-        onAbort = () => reject(createUserStoppedError(options.signal.reason || "user-stop"));
-        options.signal.addEventListener("abort", onAbort, { once: true });
-        if (options.signal.aborted) onAbort();
-      })
-      : null;
-    try {
-      if (aborted) {
-        await Promise.race([Promise.resolve().then(() => waitFn(waitMs)), aborted]);
-      } else {
-        await waitFn(waitMs);
-      }
-    } finally {
-      if (onAbort) options.signal.removeEventListener("abort", onAbort);
-    }
-  }
-}
-
-async function runAtAutomationRequestBoundary(options, request, onStop = null) {
-  await throwIfAutomationStopped(options);
-  const outcome = Promise.resolve()
-    .then(request)
-    .then(
-      (value) => ({ kind: "value", value }),
-      (error) => ({ kind: "error", error }),
-    );
-  const stopPath = options.stopPath || process.env.TEAM_ORDER_STOP_PATH;
-  let onAbort = null;
-  const aborted = options.signal
-    ? new Promise((resolve) => {
-      onAbort = () => resolve({
-        kind: "stop",
-        error: createUserStoppedError(options.signal.reason || "user-stop"),
-      });
-      options.signal.addEventListener("abort", onAbort, { once: true });
-      if (options.signal.aborted) onAbort();
-    })
-    : null;
-  try {
-    while (true) {
-      const candidates = [outcome];
-      if (aborted) candidates.push(aborted);
-      if (stopPath) candidates.push(wait(50).then(() => null));
-      const settled = await Promise.race(candidates);
-      if (!settled) {
-        await throwIfAutomationStopped(options);
-        continue;
-      }
-      if (settled.kind !== "value") throw settled.error;
-      await throwIfAutomationStopped(options);
-      return settled.value;
-    }
-  } catch (error) {
-    if (isUserStoppedError(error)) {
-      try {
-        onStop?.();
-      } catch {}
-    }
-    throw error;
-  } finally {
-    if (onAbort) options.signal.removeEventListener("abort", onAbort);
-  }
-}
-
-function createStopGuardedWs(ws, options = {}) {
-  return {
-    ...ws,
-    async request(...args) {
-      return await runAtAutomationRequestBoundary(
-        options,
-        () => ws.request(...args),
-        () => ws.close?.(),
-      );
-    },
-    close() {
-      return ws.close?.();
-    },
-  };
-}
-
-function classifyAutomationError(err) {
-  const rawMessage = err?.message || String(err || "");
-  const protectedClassification = err?.automationClassification;
-  if (isUserStoppedError(err)) {
-    return {
-      reason: "user-stopped",
-      category: "operator",
-      exitCode: 0,
-      message: "用户停止",
-      rawMessage,
-    };
-  }
-  // Protected business rejections keep their business meaning unless the
-  // response object itself carries the authoritative session-expiry type.
-  if (
-    protectedClassification?.category === "business-rejected"
-    && hasStructuredSessionExpiredType(err)
-  ) {
-    return {
-      reason: "session-expired",
-      category: "login-state",
-      exitCode: SESSION_EXPIRED_EXIT_CODE,
-      message: SESSION_EXPIRED_STOP_MESSAGE,
-      rawMessage,
-    };
-  }
-  if (protectedClassification?.category) {
-    const category = String(protectedClassification.category);
-    return {
-      reason: `protected-${category}`,
-      category,
-      exitCode: category === "business-rejected" ? 0 : 1,
-      message: rawMessage,
-      rawMessage,
-      automationClassification: protectedClassification,
-    };
-  }
-  if (isSessionExpiredError(err)) {
-    return {
-      reason: "session-expired",
-      category: "login-state",
-      exitCode: SESSION_EXPIRED_EXIT_CODE,
-      message: SESSION_EXPIRED_STOP_MESSAGE,
-      rawMessage,
-    };
-  }
-  if (isExperienceGuardError(err)) {
-    return {
-      reason: "experience-guard",
-      category: "experience-guard",
-      exitCode: EXPERIENCE_GUARD_EXIT_CODE,
-      message: err?.experienceGuard?.reasonText || rawMessage,
-      rawMessage,
-      experienceGuard: err?.experienceGuard || null,
-    };
-  }
-  if (err?.code === "MISSING_ACCOUNT_SERVER") {
-    return {
-      reason: "missing-account-server",
-      category: "login-state",
-      exitCode: 1,
-      message: rawMessage,
-      rawMessage,
-    };
-  }
-  if (isWsRequestTimeoutError(err)) {
-    return {
-      reason: "ws-timeout",
-      category: "network",
-      exitCode: 1,
-      message: rawMessage,
-      rawMessage,
-    };
-  }
-  return {
-    reason: "error",
-    category: "runtime",
-    exitCode: 1,
-    message: rawMessage,
-    rawMessage,
-  };
-}
-
-function buildAutomationStoppedSummary(err, options = {}) {
-  const classified = classifyAutomationError(err);
-  const now = options.now ? options.now() : new Date();
-  const stoppedAt = formatDateTime(now);
-  return {
-    loopError: classified.message,
-    loopErrorAt: stoppedAt,
-    automationStopped: {
-      stopped: true,
-      reason: classified.reason,
-      category: classified.category,
-      message: classified.message,
-      rawMessage: classified.rawMessage,
-      cycle: options.cycle ?? null,
-      step: options.step || null,
-      stoppedAt,
-      exitCode: classified.exitCode,
-      ...(classified.experienceGuard ? { experienceGuard: classified.experienceGuard } : {}),
-    },
-    ...(classified.experienceGuard ? { experienceGuard: classified.experienceGuard } : {}),
-  };
-}
 
 function emitAutomationReady(syncValue, context = {}) {
   if (
@@ -1707,42 +609,6 @@ function emitAutomationReady(syncValue, context = {}) {
   return true;
 }
 
-function isWsRequestTimeoutError(err) {
-  const message = err?.message || String(err || "");
-  return message.includes("WS request timeout ")
-    || message.includes("WS connect timeout ")
-    || message.includes("WS closed while waiting for ")
-    || message.includes("WS error while waiting for ")
-    || message.startsWith("WS error ")
-    || message.includes("Received network error or non-101 status code")
-    || message.includes("WebSocket is not open")
-    || message.includes("WS stale sync ");
-}
-
-function rethrowGlobalAutomationError(err) {
-  if (
-    isSessionExpiredError(err)
-    || isWsRequestTimeoutError(err)
-    || isExperienceGuardError(err)
-    || isUserStoppedError(err)
-  ) {
-    throw err;
-  }
-}
-
-function getTeamOrderTriggerProtectionEnabled() {
-  return readProfileAutomationSettings().teamOrderTriggerProtectionEnabled !== false;
-}
-
-function getTeamOrderPaidRenewProtectionEnabled() {
-  return readProfileAutomationSettings().teamOrderPaidRenewProtectionEnabled !== false;
-}
-
-function sampleObjectMap(map, limit = 5) {
-  if (!map || typeof map !== "object") return null;
-  return Object.fromEntries(Object.entries(map).slice(0, limit));
-}
-
 function debugLandRaw(label, raw, decoded) {
   if (!process.env.DEBUG_SYNC) return;
   const rawLandMap = raw?.v?.["100"]?.["0"]?.["1"];
@@ -1758,506 +624,6 @@ function debugLandRaw(label, raw, decoded) {
   }));
 }
 
-async function postJson(url, body, headers = {}) {
-  const rsp = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...headers },
-    body: JSON.stringify(body),
-  });
-  const text = await rsp.text();
-  if (!rsp.ok) throw new Error(`${rsp.status} ${url}: ${text.slice(0, 300)}`);
-  return JSON.parse(text);
-}
-
-async function postForm(url, form, headers = {}) {
-  const rsp = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
-    body: new URLSearchParams(form),
-  });
-  const text = await rsp.text();
-  if (!rsp.ok) throw new Error(`${rsp.status} ${url}: ${text.slice(0, 300)}`);
-  return JSON.parse(text);
-}
-
-async function webgw(service, action, station, body) {
-  return postJson(
-    `https://webgwmobiler.alipay.com/gamecenterhome/${service}/${action}/${station}?ctoken=${encodeURIComponent(cfg.ctoken)}`,
-    body,
-    {
-      "x-game-token-pcweb": cfg.pcToken,
-      "x-game-uid-pcweb": cfg.pcUserId,
-      "x-webgw-appId": "180020010001270314",
-      "x-webgw-version": "2.0",
-      origin: "https://www.wanyiwan.top",
-      referer: "https://www.wanyiwan.top/game/xjskp",
-    },
-  );
-}
-
-async function gwRequest(iface, arg, token = null) {
-  const p = gameParam(iface, arg, token);
-  const rsp = await fetch(cfg.gwHost, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams(p),
-  });
-  const text = await rsp.text();
-  if (!rsp.ok) throw new Error(`${rsp.status} GW: ${text.slice(0, 300)}`);
-  return JSON.parse(text);
-}
-
-function wait(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function getOnlineHeartTickIntervalMs(env = process.env) {
-  const seconds = Number(env.ONLINE_HEART_TICK_INTERVAL_SECONDS);
-  if (Number.isFinite(seconds) && seconds > 0) {
-    return Math.max(10, Math.floor(seconds)) * 1000;
-  }
-  return DEFAULT_ONLINE_HEART_TICK_INTERVAL_MS;
-}
-
-function getStatusRefreshIntervalMs(env = process.env) {
-  const seconds = Number(env.STATUS_REFRESH_INTERVAL_SECONDS);
-  if (Number.isFinite(seconds)) {
-    if (seconds <= 0) return 0;
-    return Math.max(1, Math.floor(seconds)) * 1000;
-  }
-  return 5000;
-}
-
-function getAccountSnapshotIntervalMs(env = process.env) {
-  const seconds = Number(env.ACCOUNT_SNAPSHOT_INTERVAL_SECONDS);
-  if (Number.isFinite(seconds)) {
-    if (seconds <= 0) return 0;
-    return Math.max(10, Math.floor(seconds)) * 1000;
-  }
-  return 30 * 1000;
-}
-
-function getAssetSyncIntervalMs(env = process.env) {
-  const seconds = Number(env.ASSET_SYNC_INTERVAL_SECONDS);
-  if (Number.isFinite(seconds)) {
-    if (seconds <= 0) return 0;
-    return Math.max(10, Math.floor(seconds)) * 1000;
-  }
-  return 0;
-}
-
-function getWsRequestTimeoutMs(env = process.env) {
-  const milliseconds = Number(env.WS_REQUEST_TIMEOUT_MS);
-  if (!Number.isFinite(milliseconds)) return 20_000;
-  return Math.max(1_000, Math.floor(milliseconds));
-}
-
-class GameWs {
-  constructor(url, options = {}) {
-    this.url = url;
-    this.seq = 1;
-    this.pending = new Map();
-    this.requestTimeoutMs = Number.isFinite(Number(options.requestTimeoutMs))
-      ? Math.max(1, Math.floor(Number(options.requestTimeoutMs)))
-      : getWsRequestTimeoutMs(options.env || process.env);
-  }
-  settlePending(key, outcome, value) {
-    const pending = this.pending.get(key);
-    if (!pending) return false;
-    this.pending.delete(key);
-    clearTimeout(pending.timer);
-    pending[outcome](value);
-    return true;
-  }
-  rejectPending(kind) {
-    for (const [key, pending] of Array.from(this.pending.entries())) {
-      this.settlePending(
-        key,
-        "reject",
-        new Error(`WS ${kind} while waiting for ${pending.iface}`),
-      );
-    }
-  }
-  async connect() {
-    this.ws = new WebSocket(this.url);
-    this.ws.addEventListener("message", (event) => {
-      this.onMessage(event.data).catch((err) => console.error(JSON.stringify({ step: "wsMessage", warn: err.message })));
-    });
-    this.ws.addEventListener("close", () => {
-      this.rejectPending("closed");
-    });
-    this.ws.addEventListener("error", () => {
-      this.rejectPending("error");
-    });
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`WS connect timeout ${this.url}`)), 15000);
-      this.ws.addEventListener("open", () => {
-        clearTimeout(timer);
-        resolve();
-      }, { once: true });
-      this.ws.addEventListener("error", (event) => {
-        clearTimeout(timer);
-        reject(new Error(`WS error ${this.url}: ${event.message || "unknown"}`));
-      }, { once: true });
-    });
-  }
-  async onMessage(data) {
-    let text;
-    if (typeof data === "string") text = data;
-    else if (data instanceof Blob) text = await data.text();
-    else if (data instanceof ArrayBuffer) text = Buffer.from(data).toString("utf8");
-    else text = Buffer.from(data).toString("utf8");
-    const chunks = text.startsWith(SPLIT) ? text.slice(SPLIT.length).split(SPLIT) : text.split(SPLIT);
-    for (const chunk of chunks) {
-      if (!chunk) continue;
-      let msg;
-      try {
-        msg = JSON.parse(chunk);
-      } catch {
-        continue;
-      }
-      if (msg.e === "response" && msg.d && this.pending.has(msg.d.k)) {
-        this.settlePending(msg.d.k, "resolve", msg.d);
-      }
-    }
-  }
-  request(iface, arg, token = null) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error(`WebSocket is not open: ${iface}`));
-    }
-    const k = String(this.seq++);
-    const d = {
-      r: iface.slice(0, iface.indexOf(".")),
-      p: gameParam(iface, arg, token),
-      k,
-    };
-    const payload = SPLIT + JSON.stringify({ e: "request", d });
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.settlePending(
-          k,
-          "reject",
-          new Error(`WS request timeout ${iface}`),
-        );
-      }, this.requestTimeoutMs);
-      this.pending.set(k, { iface, resolve, reject, timer });
-      try {
-        this.ws.send(payload);
-      } catch (error) {
-        this.settlePending(k, "reject", error);
-      }
-    });
-  }
-  close() {
-    this.rejectPending("closed");
-    this.ws?.close();
-  }
-}
-
-async function requestSync(ws, gsToken, iface, arg = {}, errorPrefix = iface, options = {}) {
-  if (options.signal?.aborted) {
-    throw options.signal.reason instanceof Error
-      ? options.signal.reason
-      : new Error(String(options.signal.reason || "request aborted"));
-  }
-  const timeAuthorityNowFn = typeof options.timeAuthorityNowFn === "function"
-    ? options.timeAuthorityNowFn
-    : Date.now;
-  const requestStartedAtMs = Number.isFinite(Number(options.requestStartedAtMs))
-    ? Number(options.requestStartedAtMs)
-    : timeAuthorityNowFn();
-  const raw = await ws.request(
-    iface,
-    arg,
-    gsToken,
-    options.requestContext || {},
-  );
-  const responseAtMs = timeAuthorityNowFn();
-  if (options.signal?.aborted) {
-    throw options.signal.reason instanceof Error
-      ? options.signal.reason
-      : new Error(String(options.signal.reason || "request aborted"));
-  }
-  const rsp = washResponse(raw);
-  if (rsp.errMsg) {
-    const err = new Error(`${errorPrefix}: ${JSON.stringify(rsp.errMsg)}`);
-    err.errMsg = rsp.errMsg;
-    err.dsName = rsp.dsName;
-    err.iface = iface;
-    err.requestStartedAtMs = requestStartedAtMs;
-    err.responseAtMs = responseAtMs;
-    err.automationClassification = {
-      category: "business-rejected",
-      phase: "response-received",
-      settlement: "rejected",
-      reason: "explicit-business-rejection",
-      iface,
-    };
-    throw err;
-  }
-  if (iface === "gs.usr.heartTick" || !rsp.value || typeof rsp.value !== "object") {
-    return {
-      ...rsp,
-      requestStartedAtMs,
-      responseAtMs,
-    };
-  }
-  const hardSyncedValue = attachHardSyncState(rsp.value, {
-    serverMs: rsp.value?.$other?.ms,
-    requestStartedAtMs,
-    responseAtMs,
-    maxAgeMs: options.timeAuthorityMaxAgeMs,
-  });
-  return {
-    ...(hardSyncedValue === rsp.value ? rsp : { ...rsp, value: hardSyncedValue }),
-    requestStartedAtMs,
-    responseAtMs,
-  };
-}
-
-const TEAM_TRIGGER_RESIDENT_ORDER_IFACES = new Set([
-  "gs.orderFlower.finishOrder",
-  "gs.orderFlower.finishSatinOrder",
-  "gs.orderFlower.finishDecorateOrder",
-]);
-
-function isAuthorizedTeamColdStartRequest(iface, requestContext = {}) {
-  const decision = requestContext?.teamTriggerDecision;
-  const before = Number(requestContext?.residentBoardTotalBefore);
-  const after = Number(requestContext?.residentBoardTotalAfter);
-  return TEAM_TRIGGER_RESIDENT_ORDER_IFACES.has(iface)
-    && [49, 99].includes(before)
-    && after === before + 1
-    && decision?.blocked === false
-    && decision?.coldStartBypass === true
-    && decision?.reason === "cold-start-user-authorized"
-    && typeof decision?.teamOrderReservationId === "string"
-    && decision.teamOrderReservationId.length > 0;
-}
-
-async function requestResidentOrderAction(
-  ws,
-  gsToken,
-  action,
-  errorPrefix = `${action?.iface || "resident order"} failed`,
-) {
-  return requestSync(
-    ws,
-    gsToken,
-    action.iface,
-    action.args || {},
-    errorPrefix,
-    {
-      requestContext: {
-        teamTriggerDecision: action.teamTriggerDecision || null,
-        residentBoardTotalBefore: action.residentBoardTotalBefore ?? null,
-        residentBoardTotalAfter: action.residentBoardTotalAfter ?? null,
-        specialOrderExpectation: action.specialOrderExpectation || null,
-        ordinaryOrderExpectation: action.ordinaryOrderExpectation || null,
-        videoOrderExpectation: action.videoOrderExpectation || null,
-      },
-    },
-  );
-}
-
-function classifyAutomationExperienceInterface(iface) {
-  if (iface === WATERWHEEL_IFACES.skip) {
-    return {
-      kind: "none",
-      source: "official-waterwheel-skip-no-reward",
-    };
-  }
-  // 视频单领取（gs.usr.share）只发 videoRwd（元宝/装饰币），不产生经验。
-  // 若不显式归类，会被判成“经验上界未知”而永久跳过。
-  if (iface === ORDER_FLOWER_IFACES.shareReward) {
-    return {
-      kind: "none",
-      source: "order-video-share-no-experience",
-    };
-  }
-  // 商城礼包列表（gs.shopGiftbag.enter）只读拉列表，本身不发奖励；真正领取走 gs.usr.share
-  // （已被上面的 shareReward 归类覆盖）。不显式归类会被判成“经验上界未知”而永久跳过。
-  if (iface === SHOP_GIFTBAG_IFACES.enter) {
-    return {
-      kind: "none",
-      source: "shop-giftbag-enter-readonly-no-experience",
-    };
-  }
-  // 到达型等级奖励补领：c_task_sys_lvl 只有 rwdO 奖励列（旧版元宝/新版金币），
-  // c_task_roadGrow.rewards 只有元宝或随机土壤，两张表都没有经验道具(2)。
-  // 不显式归类会被判成「经验上界未知」而永久跳过（经验保护 fail-closed）。
-  if (
-    iface === LEVEL_REWARD_IFACES.taskSysLevel
-    || iface === LEVEL_REWARD_IFACES.roadGrowRecv
-  ) {
-    return {
-      kind: "none",
-      source: "level-reward-no-experience",
-    };
-  }
-  return classifyExperienceInterface(iface);
-}
-
-function isExperienceRewardIface(iface) {
-  return classifyAutomationExperienceInterface(iface).kind !== "none";
-}
-
-function experienceEvidenceSource(evidence) {
-  const canonicalAbsolute = (evidence?.absoluteCandidates || []).some(
-    (candidate) => (
-      candidate.source === "$usrTot.data.lvlExp"
-      || candidate.source === "$usrTot.oi.bd[2]"
-    ),
-  );
-  if (canonicalAbsolute && evidence?.responseLevel != null) {
-    return "authoritative-absolute";
-  }
-  if (canonicalAbsolute) return "absolute-experience-without-level";
-  if (
-    !(evidence?.absoluteCandidates || []).length
-    && !(evidence?.deltaCandidates || []).length
-  ) {
-    return "no-experience-evidence";
-  }
-  return "unverified-experience-evidence";
-}
-
-function buildExperienceSettlementAudit({
-  step = "experienceSettlementAudit",
-  cycle = null,
-  requestId = null,
-  iface = null,
-  settlementKind = null,
-  estimate = null,
-  evidence,
-  experienceSource = experienceEvidenceSource(evidence),
-  conflict = evidence?.conflict ?? false,
-  conflictReason = evidence?.conflictReason ?? null,
-} = {}) {
-  return {
-    step,
-    cycle,
-    requestId,
-    iface,
-    settlementKind,
-    predictionSource: estimate?.source ?? null,
-    predictedMinExp: estimate?.minExp ?? null,
-    predictedMaxExp: estimate?.maxExp ?? null,
-    predictionDetails: estimate?.details ?? null,
-    beforeLevel: evidence?.beforeLevel ?? null,
-    beforeExp: evidence?.beforeExp ?? null,
-    responseLevel: evidence?.responseLevel ?? null,
-    absoluteCandidates: evidence?.absoluteCandidates || [],
-    deltaCandidates: evidence?.deltaCandidates || [],
-    deduplicatedDelta: evidence?.deduplicatedDelta ?? null,
-    resolvedLevel: evidence?.resolvedLevel ?? null,
-    resolvedExp: evidence?.resolvedExp ?? null,
-    actualExpDelta: evidence?.actualExpDelta ?? null,
-    resolution: evidence?.resolution || null,
-    experienceSource,
-    conflict,
-    conflictReason,
-  };
-}
-
-function logExperienceGuardActionSkip({ cycle = null, action = null, iface = null, experienceGuard = null, error = null } = {}) {
-  console.log(JSON.stringify({
-    step: "experienceGuardActionSkip",
-    cycle,
-    action,
-    iface,
-    thresholdPercent:
-      experienceGuard?.thresholdPercent ?? DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
-    thresholdRemainingExp: experienceGuard?.thresholdRemainingExp ?? null,
-    protectionLimitExp: experienceGuard?.protectionLimitExp ?? null,
-    remainingToProtectionExp: experienceGuard?.remainingToProtectionExp ?? null,
-    level: experienceGuard?.level ?? null,
-    currentExp: experienceGuard?.currentExp ?? null,
-    requiredExp: experienceGuard?.requiredExp ?? null,
-    progressPercent: experienceGuard?.progressPercent ?? null,
-    remainingExp: experienceGuard?.remainingExp ?? null,
-    reason: experienceGuard?.reason || "experience-protection-boundary",
-    reasonText: experienceGuard?.reasonText || null,
-    experienceGuardCategory: experienceGuard?.reason || "experience-protection-boundary",
-    experienceEstimateSource: experienceGuard?.predictionSource || null,
-    customerOrderNobleStateUnknown:
-      experienceGuard?.predictionSource === "customer-order-noble-state-unknown",
-    blocked: true,
-    error,
-  }));
-}
-
-async function refreshExperienceGuardSync(
-  ws,
-  gsToken,
-  syncValue,
-  label = "experienceGuardLazySync",
-  cycle = null,
-  options = {},
-) {
-  const guard = summarizeExperienceGuard(syncValue, {
-    thresholdPercent: options.thresholdPercent,
-  });
-  const lazy = await requestSync(ws, gsToken, "gs.usr.lazySync", {}, "Experience guard lazySync failed");
-  const evidence = parseExperienceSettlementEvidence(syncValue, lazy.value);
-  const next = lazy.value ? mergeLandSync(syncValue, lazy.value) : syncValue;
-  const refreshedGuard = summarizeExperienceGuard(next, {
-    thresholdPercent: options.thresholdPercent,
-  });
-  const audit = buildExperienceSettlementAudit({
-    cycle,
-    requestId: options.requestId ?? null,
-    iface: "gs.usr.lazySync",
-    settlementKind: "authority-refresh",
-    evidence,
-  });
-  options.onAudit?.(audit);
-  console.log(JSON.stringify({
-    step: label,
-    cycle,
-    iface: "gs.usr.lazySync",
-    dsName: lazy.dsName,
-    err: null,
-    beforeProgressPercent: guard.progressPercent,
-    afterProgressPercent: refreshedGuard.progressPercent,
-    beforeCurrentExp: guard.currentExp,
-    afterCurrentExp: refreshedGuard.currentExp,
-    remainingExp: refreshedGuard.remainingExp,
-    blocked: refreshedGuard.blocked,
-    experienceSource: audit.experienceSource,
-    resolution: evidence.resolution,
-    conflict: evidence.conflict,
-    conflictReason: evidence.conflictReason,
-  }));
-  if (evidence.regression) {
-    options.onAudit?.({
-      ...audit,
-      step: "experienceSnapshotRegression",
-    });
-    console.warn(JSON.stringify({
-      ...audit,
-      step: "experienceSnapshotRegression",
-    }));
-  }
-  return options.returnEvidence
-    ? {
-        syncValue: next,
-        evidence,
-        experienceSource: audit.experienceSource,
-      }
-    : next;
-}
-
-function createExperienceGuardStopSummary(syncValue, options = {}) {
-  const experienceGuard = summarizeExperienceGuard(syncValue, { stopped: true });
-  const err = new ExperienceGuardStopError(experienceGuard);
-  return {
-    err,
-    experienceGuard,
-    summary: buildAutomationStoppedSummary(err, options),
-  };
-}
-
 function writeExperienceGuardStopStatus(syncValue, { cycle = null, action = null, iface = null, step = "experienceGuardStop" } = {}) {
   const { err, experienceGuard, summary } = createExperienceGuardStopSummary(syncValue, { cycle, step });
   logExperienceGuardActionSkip({ cycle, action, iface, experienceGuard });
@@ -2267,33 +633,6 @@ function writeExperienceGuardStopStatus(syncValue, { cycle = null, action = null
     summary,
   });
   return err;
-}
-
-function createExperienceGuardedWs(ws, gsToken, syncRef, options = {}) {
-  return createExperienceCommandClient(ws, gsToken, syncRef, options, {
-    DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
-    ExperienceActionBlockedError,
-    ExperienceGuardStopError,
-    buildExperienceSettlementAudit,
-    classifyAutomationExperienceInterface,
-    estimateExperienceAction,
-    evaluateExperienceAction,
-    formatExperienceGuardThresholdPercent,
-    getExperienceGuardThresholdPercent,
-    isAuthorizedTeamColdStartRequest,
-    isValidExperienceGuardThresholdPercent,
-    loadExperienceSettlementConfig,
-    logExperienceGuardActionSkip,
-    mergeLandSync,
-    parseExperienceSettlementEvidence,
-    refreshExperienceGuardSync,
-    summarizeAccountLevel,
-    summarizeExperienceGuard,
-    washResponse,
-    isSessionExpiredError,
-    isWsRequestTimeoutError,
-    isUserStoppedError,
-  });
 }
 
 function normalizeExplicitCustomerOrderFlowerCurrencyRewardReleaseMask(value) {
@@ -2804,15 +1143,6 @@ function sortUncultivatedFlowerInventory(rows) {
   });
 }
 
-function isSummaryOnlyLog() {
-  return process.env.SUMMARY_ONLY === "1";
-}
-
-function logStructured(fullEntry, compactEntry = fullEntry) {
-  const entry = isSummaryOnlyLog() ? compactEntry : fullEntry;
-  console.log(JSON.stringify(entry, null, isSummaryOnlyLog() ? 0 : 2));
-}
-
 function compactFlowerOrderStatus(order) {
   if (!order) return null;
   return {
@@ -3297,160 +1627,6 @@ async function refreshCyclicNoteStatus(
   return { syncValue: next, status, skipped: false, skipReason: null };
 }
 
-function specialOrderAuthorityIdentity(order) {
-  if (!order?.exists || order.stateKnown !== true || order.canFinish !== true
-    || order.isVideo || !Array.isArray(order.requirements) || !order.requirements.length) {
-    return null;
-  }
-  const finishCnt = Number(order.finishCnt);
-  const cTimeMs = parseTimeMs(order.cTime);
-  const cdTimeMs = parseTimeMs(order.cdTime);
-  if (!Number.isSafeInteger(finishCnt) || finishCnt < 0 || cTimeMs <= 0 || cdTimeMs <= 0) {
-    return null;
-  }
-  return JSON.stringify({
-    requirements: order.requirements
-      .map((item) => [item.itemId, item.need])
-      .sort((left, right) => Number(left[0]) - Number(right[0]) || Number(left[1]) - Number(right[1])),
-    npcId: order.npcId ?? null,
-    dialogId: order.dialogId ?? null,
-    finishCnt,
-    isVideo: order.isVideo === true ? 1 : 0,
-    cTime: order.cTime,
-    cdTime: order.cdTime,
-  });
-}
-
-function ordinaryResidentOrderAuthorityIdentity(order) {
-  if (!order?.exists || order.stateKnown !== true || order.canFinish !== true
-    || order.isVideo || !Number.isSafeInteger(Number(order.boxId))) return null;
-  const finishCnt = Number(order.finishCnt ?? 0);
-  const cTimeMs = parseTimeMs(order.cTime);
-  const cdTimeMs = parseTimeMs(order.cdTime);
-  if (!Number.isSafeInteger(finishCnt) || finishCnt < 0 || cTimeMs <= 0 || cdTimeMs <= 0) {
-    return null;
-  }
-  return JSON.stringify({
-    boxId: Number(order.boxId),
-    requirements: (order.requirements || [])
-      .map((item) => [item.itemId, item.need])
-      .sort((left, right) => Number(left[0]) - Number(right[0]) || Number(left[1]) - Number(right[1])),
-    finishCnt,
-    isVideo: order.isVideo === true ? 1 : 0,
-    cTime: order.cTime,
-    cdTime: order.cdTime,
-  });
-}
-
-function resolveResidentOrderValidationCapability(requestContext = {}) {
-  // requestResidentOrderAction carries the plan-time release evidence on the
-  // request context: teamTriggerDecision is populated for every authorized
-  // 49/99 crossing by getAutoSubmitOrderActions and re-validated by the
-  // preflight plan before the send. The final authority re-summarize must use
-  // that same released protection state; without it a still-unchanged order is
-  // re-reported as stopped (resident-board-stop) and the send is rejected.
-  const decision = requestContext?.teamTriggerDecision;
-  if (decision && decision.blocked === false) {
-    return {
-      ready: true,
-      teamOrderTriggerProtectionEnabled: false,
-      requiresExperienceTriggerDecision: true,
-      source: "authorized-crossing-decision",
-      reason: decision.reason ?? null,
-      reservationId: decision.teamOrderReservationId ?? null,
-    };
-  }
-  return null;
-}
-
-function validateResidentOrderAfterAuthorityRefresh({
-  iface,
-  arg,
-  syncValue,
-  requestContext,
-} = {}) {
-  const expected = requestContext?.specialOrderExpectation;
-  const ordinaryExpected = requestContext?.ordinaryOrderExpectation;
-  const videoExpected = requestContext?.videoOrderExpectation;
-  if (!expected && !ordinaryExpected && !videoExpected) return { ok: true };
-  if (videoExpected) {
-    // 视频单在权威快照里必须仍然是同一张 isVideo 订单，且 shareId 对应，
-    // 防止把已经完成/已刷新的订单再领一次。
-    if (iface !== "gs.usr.share") {
-      return { ok: false, reason: "video-order-expectation-invalid" };
-    }
-    const status = summarizeOrderFlowerStatus(syncValue, {
-      nowMs: videoExpected.nowMs ?? Date.now(),
-    });
-    const actual = videoExpected.kind === "ordinary"
-      ? status?.ordinary?.orders?.find(
-        (order) => Number(order.boxId) === Number(videoExpected.boxId),
-      )
-      : status?.[videoExpected.kind];
-    if (
-      !actual
-      || actual.isVideo !== true
-      || actual.videoClaimable !== true
-      || Number(actual.videoShareId) !== Number(videoExpected.shareId)
-    ) {
-      return {
-        ok: false,
-        reason: "video-order-final-authority-unproven",
-        kind: videoExpected.kind,
-        status: actual?.status ?? "missing",
-      };
-    }
-    return { ok: true };
-  }
-  if (ordinaryExpected) {
-    if (iface !== "gs.orderFlower.finishOrder" || Number(arg?.boxId) !== ordinaryExpected.boxId) {
-      return { ok: false, reason: "ordinary-resident-order-expectation-invalid" };
-    }
-    const status = summarizeOrderFlowerStatus(syncValue, {
-      nowMs: ordinaryExpected.nowMs ?? Date.now(),
-    });
-    const actual = status?.ordinary?.orders?.find((order) => Number(order.boxId) === ordinaryExpected.boxId);
-    const identity = ordinaryResidentOrderAuthorityIdentity(actual);
-    return identity === ordinaryExpected.identity
-      ? { ok: true }
-      : { ok: false, reason: "ordinary-resident-order-final-authority-unproven" };
-  }
-  if (!expected.kind || !expected.identity || iface !== expected.iface) {
-    return { ok: false, reason: "resident-order-expectation-invalid" };
-  }
-  // The final authority re-summarize must use the same team-order capability
-  // as the submit plan. Without it, an authorized 49/99 crossing reverts to
-  // default protection and the still-unchanged order is reported as stopped
-  // (resident-board-stop), so the send is rejected before it starts.
-  const validationCapability = resolveResidentOrderValidationCapability(requestContext);
-  const status = summarizeOrderFlowerStatus(syncValue, {
-    nowMs: expected.nowMs ?? Date.now(),
-    ...(validationCapability
-      ? { teamOrderCapability: validationCapability }
-      : {}),
-  });
-  const actual = status?.[expected.kind];
-  const identity = specialOrderAuthorityIdentity(actual);
-  if (!identity) {
-    return {
-      ok: false,
-      reason: "resident-order-final-authority-unproven",
-      kind: expected.kind,
-      status: actual?.status ?? "missing",
-      stateReason: actual?.stateReason ?? null,
-    };
-  }
-  if (identity !== expected.identity) {
-    return {
-      ok: false,
-      reason: "resident-order-final-task-identity-changed",
-      kind: expected.kind,
-      status: actual?.status ?? null,
-    };
-  }
-  return { ok: true };
-}
-
 async function refreshFlowerArtActivation(
   ws,
   gsToken,
@@ -3552,23 +1728,6 @@ async function refreshOnlineState(ws, gsToken, syncValue, label = "heartTick", o
   }
 }
 
-function getFreeWaterThreshold() {
-  return Math.max(
-    0,
-    toFiniteNumber(
-      process.env.AUTO_FREE_WATER_THRESHOLD,
-      DEFAULT_FREE_WATER_THRESHOLD,
-    ),
-  );
-}
-
-function getWaterwheelMaxReceivesPerCycle() {
-  return Math.max(
-    1,
-    Math.floor(toFiniteNumber(process.env.WATERWHEEL_MAX_RECEIVES_PER_CYCLE, 8)),
-  );
-}
-
 function getWaterwheelSyncPollConfig() {
   return {
     attempts: Math.max(0, Math.floor(toFiniteNumber(process.env.WATERWHEEL_SYNC_POLL_ATTEMPTS, 5))),
@@ -3599,249 +1758,6 @@ function summarizeCurrentWaterwheel(
     autoReceiveDisabledReasonText: automationSetting.reasonText,
     skipVideoBuckets: automationSetting.configuredSkipVideoBucketsEnabled,
   });
-}
-
-function createAutomationAccountCommandGateway(
-  transport,
-  gsToken,
-  syncValue,
-  options = {},
-) {
-  const syncRef = { current: syncValue };
-  const experienceLevelGuard = createAutomationExperienceLevelGuard(options);
-  const profileId = String(options.profileId || process.env.PROFILE_ID || "default");
-  const contextRef = {
-    ...options,
-    profileId,
-    experienceLevelGuard,
-    // 网关每轮调它：follow 模式阈值按 0、布防安全阀继续生效、observe/getDecision 带 mode。
-    // 允许调用方注入（测试/单轮覆盖用），与其它 options 的回退写法保持一致。
-    getExperienceGuardMode:
-      options.getExperienceGuardMode || (() => getExperienceGuardMode()),
-    resolveProtectedActionSettlement:
-      options.resolveProtectedActionSettlement || resolveProtectedActionSettlement,
-    validateActionAfterAuthorityRefresh:
-      options.validateActionAfterAuthorityRefresh || validateResidentOrderAfterAuthorityRefresh,
-  };
-  return createAccountCommandGateway({
-    transport,
-    token: gsToken,
-    syncRef,
-    contextRef,
-    createExperienceClient: (
-      safeTransport,
-      defaultToken,
-      sharedSyncRef,
-      sharedContextRef,
-    ) => createExperienceGuardedWs(
-      safeTransport,
-      defaultToken,
-      sharedSyncRef,
-      sharedContextRef,
-    ),
-    runAtRequestBoundary: runAtAutomationRequestBoundary,
-    onRateLimited: ({ iface, backoffMs, message }) => {
-      console.log(JSON.stringify({
-        step: "requestRateLimited",
-        profileId,
-        iface,
-        backoffMs,
-        message: String(message).slice(0, 500),
-      }));
-    },
-  });
-}
-
-function stableSettlementSnapshot(value) {
-  if (Array.isArray(value)) return value.map((item) => stableSettlementSnapshot(item));
-  if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.keys(value)
-      .sort()
-      .map((key) => [key, stableSettlementSnapshot(value[key])]),
-  );
-}
-
-function isProtectedActionAuthorityIface(actionIface, authorityIface) {
-  if (actionIface === "gs.usrLand.harvest" || actionIface === "gs.usrLand.harvestOneKey") {
-    return authorityIface === "gs.usrLand.refresh";
-  }
-  if (actionIface.startsWith("gs.orderFlower.finish")) {
-    return new Set(["gs.orderFlower.enter", "gs.orderFlower.refreshOrder"]).has(authorityIface);
-  }
-  if (actionIface === ORDER_CUSTOMER_IFACES.finishOrder) {
-    return authorityIface === "gs.orderCustomer.enter"
-      || authorityIface === "gs.orderCustomer.refreshOrder";
-  }
-  if (actionIface === ORDER_PALACE_IFACES.finishOrder) {
-    return authorityIface === ORDER_PALACE_IFACES.enter
-      || authorityIface === ORDER_PALACE_IFACES.refreshOrder;
-  }
-  return false;
-}
-
-function resolveProtectedActionSettlement({
-  pending,
-  responseIface,
-  syncValue,
-  recoveryRequest = null,
-} = {}) {
-  const actionIface = String(pending?.iface || "");
-  const authorityIface = String(responseIface || "");
-  const legacyRecovery = recoveryRequest
-    && !recoveryRequest.invalid
-    && recoveryRequest.recoveryMode === "legacy-unverified"
-    && recoveryRequest.pendingRequestId === pending?.requestId;
-  if (legacyRecovery) {
-    if (!isProtectedActionAuthorityIface(actionIface, authorityIface)) {
-      return { status: "not-applicable" };
-    }
-    return {
-      status: "rejected",
-      source: "operator-confirmed-legacy-recovery",
-      reason: recoveryRequest.operatorReason || "operator-confirmed-legacy-recovery",
-      recoveryRequestId: recoveryRequest.requestId,
-    };
-  }
-  if (actionIface === "gs.usrLand.harvest" || actionIface === "gs.usrLand.harvestOneKey") {
-    if (authorityIface !== "gs.usrLand.refresh") {
-      return { status: "not-applicable" };
-    }
-    const landId = Number(pending?.actionArgs?.landId);
-    if (!Number.isFinite(landId)) {
-      return {
-        status: "unknown",
-        source: authorityIface,
-        reason: "harvest-land-id-missing",
-      };
-    }
-    const row = summarizeLand(syncValue).rows.find((item) => item.landId === landId);
-    if (!row) {
-      return {
-        status: "unknown",
-        source: authorityIface,
-        reason: "harvest-land-not-present-in-authority",
-      };
-    }
-    if (!row.mature) {
-      return {
-        status: "confirmed",
-        source: authorityIface,
-        reason: "harvest-land-no-longer-mature",
-      };
-    }
-    const beforeSnapshot = pending?.actionEvidence?.land?.snapshot;
-    const currentLand = syncValue?.usrLandTot?.usrLand?.landMap?.[String(landId)]
-      ?? syncValue?.usrLandTot?.usrLand?.landMap?.[landId]
-      ?? null;
-    const recoveryMatches = Boolean(
-      recoveryRequest
-      && !recoveryRequest.invalid
-      && recoveryRequest.pendingRequestId === pending.requestId
-      && beforeSnapshot
-      && currentLand
-      && JSON.stringify(stableSettlementSnapshot(currentLand))
-        === JSON.stringify(stableSettlementSnapshot(beforeSnapshot)),
-    );
-    return recoveryMatches
-      ? {
-          status: "rejected",
-          source: authorityIface,
-          reason: "harvest-land-still-mature-matches-before-action",
-          recoveryRequestId: recoveryRequest.requestId,
-        }
-      : {
-          status: "unknown",
-          source: authorityIface,
-          reason: beforeSnapshot
-            ? "harvest-land-still-mature-authority-changed"
-            : "harvest-land-still-mature-missing-before-fingerprint",
-        };
-  }
-
-  if (actionIface.startsWith("gs.orderFlower.finish")) {
-    if (!new Set(["gs.orderFlower.enter", "gs.orderFlower.refreshOrder"]).has(authorityIface)) {
-      return { status: "not-applicable" };
-    }
-    const boxId = pending?.actionArgs?.boxId ?? pending?.actionArgs?.orderId;
-    if (boxId == null) {
-      return { status: "unknown", source: authorityIface, reason: "flower-order-id-missing" };
-    }
-    const order = summarizeOrderFlowerStatus(syncValue).ordinary?.orders
-      ?.find((item) => String(item.boxId) === String(boxId));
-    return order
-      ? { status: "unknown", source: authorityIface, reason: "flower-order-still-present" }
-      : { status: "confirmed", source: authorityIface, reason: "flower-order-no-longer-present" };
-  }
-
-  if (actionIface === ORDER_CUSTOMER_IFACES.finishOrder) {
-    if (authorityIface !== "gs.orderCustomer.enter" && authorityIface !== "gs.orderCustomer.refreshOrder") {
-      return { status: "not-applicable" };
-    }
-    const npcId = pending?.actionArgs?.npcId;
-    if (npcId == null) {
-      return { status: "unknown", source: authorityIface, reason: "customer-order-id-missing" };
-    }
-    const order = summarizeOrderCustomerStatus(syncValue).orders
-      ?.find((item) => String(item.npcId) === String(npcId));
-    return order
-      ? { status: "unknown", source: authorityIface, reason: "customer-order-still-present" }
-      : { status: "confirmed", source: authorityIface, reason: "customer-order-no-longer-present" };
-  }
-
-  if (actionIface === ORDER_PALACE_IFACES.finishOrder) {
-    if (authorityIface !== ORDER_PALACE_IFACES.enter && authorityIface !== ORDER_PALACE_IFACES.refreshOrder) {
-      return { status: "not-applicable" };
-    }
-    return {
-      status: "unknown",
-      source: authorityIface,
-      reason: "palace-order-authority-does-not-identify-finished-action",
-    };
-  }
-
-  return { status: "not-applicable" };
-}
-
-function createAutomationExperienceLevelGuard(options = {}) {
-  const profileId = String(options.profileId || process.env.PROFILE_ID || "default");
-  const experienceGuardStatePath = resolveExperienceGuardStatePath({
-    statePath: options.experienceGuardStatePath || process.env.EXPERIENCE_GUARD_STATE_PATH,
-    settingsPath: options.profileSettingsPath || process.env.PROFILE_SETTINGS_PATH,
-    profileId,
-  });
-  const experienceLevelGuard = options.experienceLevelGuard
-    || (experienceGuardStatePath
-      ? createPersistentExperienceLevelGuard({
-          profileId,
-          statePath: experienceGuardStatePath,
-          requireIdentity: true,
-          // 可审计日志：follow 模式每次自动跟进都会发一条（protect 模式永不触发）。
-          // 字段：step/profileId/fromLevel/toLevel/source/observedAt。
-          onEvent: (event) => {
-            console.log(JSON.stringify({ ...event, pid: process.pid }));
-          },
-          rearmPath:
-            options.experienceGuardRearmPath
-            || process.env.EXPERIENCE_GUARD_REARM_PATH,
-        })
-      : null);
-  return experienceLevelGuard;
-}
-
-function mergeAccountGatewaySync(syncValue, gatewaySyncValue) {
-  const experienceReconciled = mergeExperienceSync(syncValue, gatewaySyncValue);
-  const next = Object.hasOwn(gatewaySyncValue || {}, "orderFlowerTot")
-    ? mergeLandSync(experienceReconciled, {
-      orderFlowerTot: gatewaySyncValue.orderFlowerTot,
-    })
-    : experienceReconciled;
-  return gatewaySyncValue?.$experienceGuardState
-    ? {
-        ...next,
-        $experienceGuardState: gatewaySyncValue.$experienceGuardState,
-      }
-    : next;
 }
 
 async function refreshWaterwheelState(ws, gsToken, syncValue, label = "waterwheelEnter", options = {}) {
@@ -5160,11 +3076,6 @@ async function refreshFmlLandStatusSnapshot(
   }
 }
 
-function getPearlMaxHiresPerCycle() {
-  const n = Number(process.env.PEARL_MAX_HIRES_PER_CYCLE);
-  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 4;
-}
-
 function serializePearlStatus(status) {
   return {
     ...status,
@@ -5937,8 +3848,6 @@ export async function autoHandleFlowerRack(ws, gsToken, syncValue, cycle, option
     status: nextStatus,
   };
 }
-
-const MAX_MATERIAL_SHOP_REFRESH_ATTEMPTS_PER_CYCLE = 16;
 
 function getMaterialShopMidnightRefreshOptions(env = process.env) {
   const settings = readProfileAutomationSettings();
@@ -6758,17 +4667,6 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
   }
   ws.observeSync(next, { cycle: options.cycle ?? null });
   return next;
-}
-
-function getCustomerOrderGenerationDuringWaitRetryIntervalMs() {
-  const seconds = toFiniteNumber(process.env.CUSTOMER_ORDER_GEN_DURING_WAIT_RETRY_SECONDS, 30);
-  return Math.max(1, seconds ?? 30) * 1000;
-}
-
-function isCustomerOrderGenerationDuringWaitEnabled() {
-  return process.env.AUTO_SUBMIT_CUSTOMER_ORDERS !== "0"
-    && process.env.CUSTOMER_ORDER_GEN_BEFORE_ACTION !== "0"
-    && process.env.CUSTOMER_ORDER_GEN_DURING_WAIT !== "0";
 }
 
 function getCustomerOrderGenerationDuringWaitDueInMs(syncValue, nowMs, lastAttemptAtMs = 0, retryIntervalMs = 30_000) {
@@ -7723,12 +5621,6 @@ function buildTeamOrderRunnerContext(syncValue, config, context = {}) {
   };
 }
 
-function getVideoOrderMaxPerCycle() {
-  const raw = Number(process.env.VIDEO_ORDER_MAX_PER_CYCLE);
-  if (!Number.isSafeInteger(raw) || raw <= 0) return ORDER_VIDEO_MAX_PER_CYCLE_DEFAULT;
-  return Math.min(5, raw);
-}
-
 // 视频单失败冷却：服务端拒绝（如 orderFlower_tips1 频率限制、每日分享次数用尽）后
 // 同一槽位/分享组合 5 分钟内不再重试，避免每轮刷失败日志，同时不影响其它动作。
 const VIDEO_ORDER_FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
@@ -8585,8 +6477,6 @@ async function autoSubmitMainTasks(ws, gsToken, syncValue, cycle = null) {
 
 // 每日任务：领取已完成任务奖励 + 顶部分数宝箱。
 // 数据：taskTot.dly（taskMap/progress/recvMap/score/boxes），档位取自 c_task_dly.$boxes。
-const DAILY_TASK_ENTER_RETRY_MS = 5 * 60 * 1000;
-const DAILY_TASK_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
 let dailyTaskEnterAttemptAtMs = 0;
 const dailyTaskFailureUntil = new Map();
 
@@ -8599,15 +6489,6 @@ const dailyTaskFailureUntil = new Map();
 // 同步包里没有签到账本时不判「未解锁」以外的任何事，**只读不发**（不拿 enterSign 试探）。
 // 红线：付费补签（patchDay>0 扣元宝）在 sign-claim.mjs 里参数形状被钉死为 { patchDay: null }。
 const SIGN_CLAIM_TRACKER = createSignClaimTracker();
-
-function getSignClaimMaxPerRound() {
-  const configured = Number(
-    process.env.AUTO_CLAIM_SIGN_MAX_PER_ROUND || DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND,
-  );
-  return Number.isFinite(configured) && configured >= 0
-    ? Math.floor(configured)
-    : DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND;
-}
 
 async function claimDailySignOnce(ws, gsToken, syncValue, cycle) {
   try {
@@ -8809,7 +6690,6 @@ async function autoHandleDailyTasks(ws, gsToken, syncValue, cycle = null, option
   };
 }
 
-const BENEFIT_BOX_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
 const benefitBoxFailureUntil = new Map();
 
 async function autoReceiveBenefitBox(ws, gsToken, syncValue, cycle = null, options = {}) {
@@ -8908,14 +6788,7 @@ async function autoReceiveBenefitBox(ws, gsToken, syncValue, cycle = null, optio
 // 领取接口：只发 gs.mail.pick {msId, allId}（二选一非 0，见 impl-mail.md §1.1）。
 // 永不发送：gs.mail.del / gs.mail.delOneKey（删除是破坏性操作）、gs.mail.read / oper（不影响领取）。
 // 每轮上限默认 8 封，按过期时间升序（临期优先）；失败按 mailKey 记 10 分钟冷却。
-const MAIL_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
 const mailFailureCooldown = createMailFailureCooldown({ cooldownMs: MAIL_FAILURE_COOLDOWN_MS });
-
-function getMailMaxActionsPerCycle() {
-  const raw = Number(process.env.AUTO_CLAIM_MAIL_MAX_PER_CYCLE);
-  if (!Number.isSafeInteger(raw) || raw <= 0) return DEFAULT_MAIL_ACTIONS_PER_CYCLE;
-  return Math.min(DEFAULT_MAIL_ACTIONS_PER_CYCLE, raw);
-}
 
 async function autoClaimMails(ws, gsToken, syncValue, cycle = null, options = {}) {
   const settings = options.settings || readProfileAutomationSettings();
@@ -9045,16 +6918,7 @@ async function autoClaimMails(ws, gsToken, syncValue, cycle = null, options = {}
 
 // 居民订单里程碑：客户端 orderFlowerCtrl.recvOrderRwd(target)，
 // 门槛 c_orderRwd.$targetNum=[15,30,45,60]，当日完成数 = cntMap[1]+[7]+[8] 的 tdyCnt。
-const ORDER_MILESTONE_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
-const ORDER_MILESTONE_MAX_ACTIONS_PER_CYCLE_DEFAULT = 4;
 const orderMilestoneFailureUntil = new Map();
-
-function getOrderMilestoneMaxActionsPerCycle() {
-  // 非数字环境变量不能让整段领取循环静默失效，回退到默认上限。
-  const raw = Number(process.env.ORDER_MILESTONE_MAX_ACTIONS_PER_CYCLE);
-  if (!Number.isSafeInteger(raw) || raw <= 0) return ORDER_MILESTONE_MAX_ACTIONS_PER_CYCLE_DEFAULT;
-  return Math.min(ORDER_MILESTONE_MAX_ACTIONS_PER_CYCLE_DEFAULT, raw);
-}
 
 // 服务端响应可能不带 recvIds：本地先把已成功的档位标记为已领（跨轮次累计），
 // 避免下一轮重复请求同一档位，也避免重复请求的报错给已经成功的档位打上 10 分钟冷却。
@@ -9527,16 +7391,6 @@ function parseNumberList(value) {
     .split(/[,\s]+/)
     .map((item) => Number(item.trim()))
     .filter((item) => Number.isFinite(item));
-}
-
-function parseTimeMs(value) {
-  if (value == null || value === "") return 0;
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) return 0;
-    return value < 10_000_000_000 ? value * 1000 : value;
-  }
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms : 0;
 }
 
 function compactCustomerNpcIdList(value) {
@@ -11196,13 +9050,6 @@ function resolvePlantSelectionRuleText() {
   return isImmediateFillPlantingEnabled() ? PLANT_FILL_SELECTION_RULE_TEXT : PLANT_SELECTION_RULE_TEXT;
 }
 
-function getImmediateFillPlantBudget(waterDropCount) {
-  const water = Math.max(0, Math.floor(Number(waterDropCount) || 0));
-  // Sowing consumes one water drop per land; the watering step refuses to run
-  // unless the remaining drops still cover every seeded land, so keep half in reserve.
-  return Math.floor(water / 2);
-}
-
 async function plantEmptyLandsImmediateFill(ws, gsToken, syncValue, options = {}) {
   const forcedFlowerId = Number(options.forcedFlowerId ?? process.env.FLOWER_ID) || 0;
   const maxPasses = Math.max(1, Math.floor(Number(options.maxPasses) || 2));
@@ -11350,10 +9197,6 @@ function getPlantingRuleStatus() {
       ? "有空地立即补种（不等整组空出）：按持有花种库存从少到多依次种满空地，一种花种用完再换下一种。"
       : "保留同组同熟窗口：同一 16 块地分组的当前或预测成熟跨度超过 60 秒时，即使水滴足够也跳过补种。",
   };
-}
-
-function durationTextOrNull(ms) {
-  return ms == null ? null : formatDuration(ms);
 }
 
 function decoratePlantingBlocker(blocker) {
@@ -11808,11 +9651,6 @@ async function waterOneSeededLand(ws, gsToken, syncValue, landId) {
   };
 }
 
-function getFreeSpeedUpThresholdMs() {
-  const seconds = Number(process.env.FREE_SPEEDUP_SECONDS || 59);
-  return (Number.isFinite(seconds) && seconds > 0 ? seconds : 59) * 1000;
-}
-
 function isNearMatureLandRow(row, now, thresholdMs) {
   const nextMs = row.nextTime ? Date.parse(row.nextTime) : 0;
   return row.state === 2 && nextMs > now && nextMs - now <= thresholdMs;
@@ -12000,17 +9838,6 @@ function getFlowerUpgradeFingerprint(syncValue, candidate) {
     candidate.eliteCost,
     eliteCount,
   ].join(":");
-}
-
-function isDeterministicStructuredRejection(error) {
-  return Boolean(error && typeof error === "object" && error.code != null);
-}
-
-function formatAutomationModuleError(error) {
-  if (error && typeof error === "object") {
-    return error.message || (error.code != null ? `server-rejected:${error.code}` : "server-rejected");
-  }
-  return String(error?.message || error || "unknown-error");
 }
 
 async function handleTimeCriticalGrowth(
@@ -12315,10 +10142,6 @@ function getNextMatureInSeconds(land) {
   return times[0] ? Math.max(0, Math.ceil((times[0] - Date.now()) / 1000)) : null;
 }
 
-function fmtDuration(ms) {
-  return formatDuration(ms);
-}
-
 function decorateDoubleGoldStatus(status) {
   return {
     ...status,
@@ -12334,13 +10157,6 @@ function landStatusText(row) {
   if (row.state === 2) return "成长中";
   if (row.state === 3) return "可收获";
   return `状态${row.state}`;
-}
-
-function remainingMs(row) {
-  if (row.empty) return null;
-  if (row.mature) return 0;
-  if (!row.nextTime) return null;
-  return Date.parse(row.nextTime) - Date.now();
 }
 
 function formatOrderRequirements(requirements = []) {
@@ -14029,30 +11845,6 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
 const VIDEO_SHARE_CLAIM_CACHE = new Map();
 
 /**
- * 读取账号设置并解析「看视频奖励」7 个入口的开关。
- *
- * 开关来源：**账号设置优先、env 兜底**（见 video-reward.mjs resolveVideoRewardEntryEnabled）。
- *   - 账号设置（WebUI「看视频奖励」卡片 / 水车卡片）里是布尔值 => 以它为准；
- *   - 账号设置缺省（undefined）=> 才回退旧 env 变量，保证向后兼容；
- *   - 都没有 => 关闭（默认全关，行为与未接线前完全一致）。
- *
- * 旧 env 总开关 AUTO_CLAIM_VIDEO_SHARE / AUTO_CLAIM_SHARE_IDS / AUTO_CLAIM_FREE_GIFTBAG
- * 仍然有效，但只在对应账号设置项缺失时生效。
- */
-function readVideoRewardAutomationSettings() {
-  const settings = readProfileAutomationSettings();
-  // 注意：readProfileAutomationSettings 会把缺省项规范化成默认 false，
-  // 那样就永远无法区分「用户显式关闭」与「用户没配置过」，env 兜底会失效。
-  // 所以这里额外读一次原始 JSON，用「原始值是否为布尔」判断账号设置是否真的表达过意图。
-  const resolved = resolveVideoRewardSettings({ settings: readRawProfileAutomationSettings() });
-  const enabled = {};
-  for (const [key, value] of Object.entries(resolved)) {
-    enabled[key] = value.enabled === true;
-  }
-  return { settings, resolved, enabled };
-}
-
-/**
  * 水车视频桶「领桶前先领视频奖励」(A+)的开关。
  * 账号设置 claimWaterwheelVideoReward 优先；缺省时回退旧 env AUTO_CLAIM_VIDEO_SHARE。
  * 读取失败一律按关闭处理（fail-closed）。
@@ -14066,12 +11858,6 @@ function isWaterwheelVideoRewardEnabledForCycle() {
   } catch {
     return false;
   }
-}
-
-/** 同一 shareId 的最小领取间隔（A 与 A+ 两条路径共享，避免同一轮重复扣额度） */
-function getVideoShareMinIntervalMs() {
-  const configured = Number(process.env.AUTO_CLAIM_SHARE_INTERVAL_MS || 60000);
-  return Number.isFinite(configured) && configured > 0 ? configured : 60000;
 }
 
 /**
@@ -14150,12 +11936,6 @@ function getLegacyShareIdTargets() {
  *   3) 单轮最多 1 次请求；每天最多 5 次（AUTO_FLOWER_ART_SHARE_DAILY_LIMIT 可调）；
  *   4) 两阶段落盘：发请求前先写 pending，请求中崩溃 → 下次只记「结果未知」，绝不重发。
  */
-function getFlowerArtFirstShareDailyLimit() {
-  const configured = Number(process.env.AUTO_FLOWER_ART_SHARE_DAILY_LIMIT || "");
-  return Number.isFinite(configured) && configured > 0
-    ? Math.floor(configured)
-    : FLOWER_ART_FIRST_SHARE_DAILY_LIMIT;
-}
 
 async function maybeFlowerArtFirstShareRewardAction(ws, gsToken, syncValue, cycle) {
   try {
@@ -14227,22 +12007,6 @@ async function maybeLevelUpShareRewardAction(ws, gsToken, syncValue, cycle) {
       message: String(error?.message || error),
     }));
   }
-}
-
-// 双倍金币续期提前量：buff 剩余时间低于该值时补一次 share(11) 续满 4 小时。
-// 默认 20 分钟：远大于一轮循环（30~58s）与请求超时，保证不会在"未续上"的窗口里掉 buff；
-// 又远小于 4 小时（$videoDoubleTime=14400s），一天最多约 12 次请求（vs c_share[11].limit=999）。
-const DOUBLE_GOLD_RENEW_LEAD_MS = (() => {
-  const configured = Number(process.env.AUTO_DOUBLE_GOLD_RENEW_LEAD_SECONDS || 1200);
-  return Number.isFinite(configured) && configured > 0 ? configured * 1000 : 20 * 60 * 1000;
-})();
-
-/** buff 未知（没有 videoDouble 同步数据）时保守补一次，避免永远不续。 */
-function shouldClaimDoubleGoldVideo(syncValue) {
-  if (!syncValue || typeof syncValue !== "object") return true;
-  const doubleGold = getDoubleGoldStatus(syncValue, Date.now());
-  if (!doubleGold.active) return true;
-  return Number(doubleGold.remainingMs) < DOUBLE_GOLD_RENEW_LEAD_MS;
 }
 
 /**
@@ -14494,15 +12258,6 @@ async function claimFreeGiftbagsOnce(ws, gsToken, cycle, options = {}) {
 // 失败 10 分钟冷却。任何异常都只记日志，不阻塞主循环。
 const LEVEL_REWARD_CLAIM_TRACKER = createLevelRewardClaimTracker();
 
-function getLevelRewardClaimMaxPerRound() {
-  const configured = Number(
-    process.env.AUTO_CLAIM_LEVEL_REWARD_MAX_PER_ROUND || DEFAULT_MAX_CLAIMS_PER_ROUND,
-  );
-  return Number.isFinite(configured) && configured > 0
-    ? Math.floor(configured)
-    : DEFAULT_MAX_CLAIMS_PER_ROUND;
-}
-
 // ───────────── 周活跃任务档位 + 成长之路宝箱（默认关闭，待实机验证） ─────────────
 // 账本来自登录同步包，不需要额外查询：
 //   taskTot.week.progress[3026] / recvMap / uTime  -> 周活跃度、已领档位、跨周重置
@@ -14511,15 +12266,6 @@ function getLevelRewardClaimMaxPerRound() {
 // （gs.roadGrow.recvBox {idx}）—— 因为任务/节点领奖会抬高成长积分。
 // 成长之路**节点**领取已由等级奖励轮次负责，这里不重复。
 const TASK_EXTRA_CLAIM_TRACKER = createTaskExtraClaimTracker();
-
-function getTaskExtraClaimMaxPerRound() {
-  const configured = Number(
-    process.env.AUTO_CLAIM_TASK_EXTRA_MAX_PER_ROUND || DEFAULT_TASK_EXTRA_MAX_PER_ROUND,
-  );
-  return Number.isFinite(configured) && configured > 0
-    ? Math.floor(configured)
-    : DEFAULT_TASK_EXTRA_MAX_PER_ROUND;
-}
 
 async function claimTaskExtraRewardsOnce(ws, gsToken, syncValue, cycle) {
   try {
@@ -14576,15 +12322,6 @@ async function claimLevelRewardsOnce(ws, gsToken, syncValue, cycle) {
 // 单轮上限按 type 各自截断（默认 5/型），失败 10 分钟冷却；领取后立刻用返回同步包核对账本，
 // 核对不出结果就停发该 type（宁可漏一轮也不重发）。
 const COLLECTION_CLAIM_TRACKER = createCollectionClaimTracker();
-
-function getCollectionClaimMaxPerRound() {
-  const configured = Number(
-    process.env.AUTO_CLAIM_COLLECTION_MAX_PER_ROUND || DEFAULT_COLLECTION_MAX_CLAIMS_PER_ROUND,
-  );
-  return Number.isFinite(configured) && configured > 0
-    ? Math.floor(configured)
-    : DEFAULT_COLLECTION_MAX_CLAIMS_PER_ROUND;
-}
 
 async function claimCollectionTiersOnce(ws, gsToken, syncValue, cycle) {
   try {
@@ -16197,25 +13934,6 @@ async function openGameWsSession(gsInfo, gsLoginArg, previousSyncValue = null, o
   };
 }
 
-const CLIENT_GAME_WS_RECONNECT_DELAYS_MS = Object.freeze([0, 2_000, 5_000, 10_000, 30_000]);
-
-function getWsReconnectDelayMs(attempt, options = {}) {
-  const schedule = Array.isArray(options.reconnectDelaysMs) && options.reconnectDelaysMs.length
-    ? options.reconnectDelaysMs
-    : CLIENT_GAME_WS_RECONNECT_DELAYS_MS;
-  const baseDelayMs = Math.max(
-    0,
-    Number(schedule[Math.min(attempt, schedule.length - 1)]) || 0,
-  );
-  const jitterRatio = Number.isFinite(Number(options.reconnectJitterRatio))
-    ? Math.max(0, Number(options.reconnectJitterRatio))
-    : 0.15;
-  if (!baseDelayMs || !jitterRatio) return baseDelayMs;
-  const randomFn = options.randomFn || Math.random;
-  const jitter = Math.round(baseDelayMs * jitterRatio * ((randomFn() * 2) - 1));
-  return Math.max(0, baseDelayMs + jitter);
-}
-
 async function autoSubmitCyclicStoryOrders(ws, gsToken, syncValue, cycle = null) {
   const autoSubmitSetting = getCyclicStoryAutoSubmitSetting();
   const onlyHighestExperienceSetting = getCyclicStoryOnlyHighestExperienceSetting();
@@ -16472,8 +14190,21 @@ async function reopenGameWsSessionWithRetry(options = {}) {
   }
 }
 
+// 2026-12-09 优雅停止（docs/specs/2026-12-09-graceful-stop/）：
+// 会话外层负责在途请求记录的「启动恢复 + 退出清理」：
+//   - 启动时若发现上次「请求已发出、结果未知」的残留：归档 + 打 inflightRecovered 日志，绝不自动重发；
+//   - 无论正常结束 / 用户停止 / 异常退出，都在 finally 清掉记录（只有崩溃/强杀才会把它留给下一次启动）。
 async function main(options = {}) {
+  try {
+    return await mainInternal(options);
+  } finally {
+    await clearInflightForSession(options);
+  }
+}
+
+async function mainInternal(options = {}) {
   await throwIfAutomationStopped(options);
+  await recoverInflightOnStartup(options);
   const moduleHealth = options.moduleHealth || createAutomationModuleHealthRegistry();
   activeAutomationModuleHealth = moduleHealth;
   validateConfig();

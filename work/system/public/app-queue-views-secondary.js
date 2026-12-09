@@ -190,6 +190,11 @@ function buildFlowerRackQueueView(row) {
   const autoLabelText = targetArtSource === "auto" && autoSelectReason
     ? `自动：${autoSelectReason}`
     : "";
+  // 「本批待收金币 / 这批已挂多久」：全部来自后端已有的花架行汇总，纯展示。
+  // 逐格字段：num（本批件数）、elapsedMs（已挂）、remainingMs（距可收还剩）、state（empty/selling/collectable）。
+  // 单格金币口径与后端选品一致：单件 cPrice + 进阶技能加成，再乘本批件数 × 倍率。
+  // 倍率取后端已算好的 collectGoldMultiplier（收取那一刻的实际倍率），拿不到就按 1 倍显示。
+  const batch = buildFlowerRackBatchView(flowerRack);
   return {
     state: normalizeQueueState(row),
     hasData: Boolean(row),
@@ -204,9 +209,84 @@ function buildFlowerRackQueueView(row) {
     // 账号设置：未选择花艺时是否允许自动挑一个上架（默认开）。
     // 默认关闭（未实机验证）：只有显式 true 才算开启，缺键按关闭处理。
     autoSelectEnabled: profile?.settings?.flowerRackAutoSelectTargetArt === true,
+    pendingGoldText: batch.pendingGoldText,
+    pendingGoldVisible: batch.pendingGoldVisible,
+    elapsedText: batch.elapsedText,
+    elapsedVisible: batch.elapsedVisible,
     status: row?.status || "-",
     rule: row?.rule || selectedOption.description,
   };
+}
+
+// 花架「本批待收金币 / 已挂多久」展示投影。
+// 数据只读后端已经落盘的花架行（flowerRack.rows / targetArt / collectGoldMultiplier），
+// 不发任何游戏请求、不参与「要不要上架/要不要收」的判定。
+function buildFlowerRackBatchView(flowerRack) {
+  const rows = Array.isArray(flowerRack?.rows) ? flowerRack.rows : [];
+  const targetArt = flowerRack?.targetArt || null;
+  const groupSize = Number(targetArt?.groupSize) > 0 ? Number(targetArt.groupSize) : null;
+  const singleGold = resolveFlowerRackSingleGold(targetArt);
+  const multiplier = Number(flowerRack?.collectGoldMultiplier) > 0
+    ? Number(flowerRack.collectGoldMultiplier)
+    : 1;
+  const sellingRows = rows.filter((item) => item?.state === "selling");
+  const collectableRows = rows.filter((item) => item?.collectable === true);
+  const plannedRows = sellingRows.length ? sellingRows : collectableRows;
+  const pending = plannedRows.reduce((total, item) => {
+    const num = Number(item?.num) > 0 ? Number(item.num) : (groupSize || 0);
+    return total + num;
+  }, 0);
+  const pendingGold = singleGold != null && pending > 0
+    ? Math.round(singleGold * pending * multiplier)
+    : null;
+  const multiplierText = multiplier > 1 ? `（按 ${multiplier} 倍结算）` : "";
+  // 「已挂多久」：售卖中的格子同时给出已挂时长与距可收剩余；已到期的格子直接写「金币可收」。
+  const elapsedMs = maxFinite(sellingRows.map((item) => item?.elapsedMs));
+  const remainingMs = maxFinite(sellingRows.map((item) => item?.remainingMs));
+  const elapsedText = elapsedMs != null
+    ? `已挂 ${formatFlowerRackDuration(elapsedMs)}`
+      + (remainingMs != null ? `，还剩 ${formatFlowerRackDuration(remainingMs)}` : "")
+    : collectableRows.length ? "已到期，金币可收" : "";
+  return {
+    pendingGoldVisible: pendingGold != null && pendingGold > 0,
+    pendingGoldText: pendingGold != null && pendingGold > 0
+      ? `${formatChineseInteger(pendingGold)} 金币${multiplierText}`
+      : "",
+    elapsedVisible: Boolean(elapsedText),
+    elapsedText,
+  };
+}
+
+// 单件金币：后端选品结果里的 salePrice（cPrice + 进阶技能加成）。
+// 旧状态没有 salePrice 时退回 baseSalePrice；都拿不到就返回 null（界面不显示金币）。
+function resolveFlowerRackSingleGold(targetArt) {
+  for (const candidate of [targetArt?.salePrice, targetArt?.baseSalePrice]) {
+    const gold = Number(candidate);
+    if (Number.isFinite(gold) && gold > 0) return gold;
+  }
+  return null;
+}
+
+function maxFinite(values) {
+  const numbers = values
+    .map((value) => Number(value))
+    .filter((value) => Number.isFinite(value) && value >= 0);
+  return numbers.length ? Math.max(...numbers) : null;
+}
+
+// 时长文案与后端 status-format.formatDuration 同口径（后端宽 → 前端不重造单位）。
+function formatFlowerRackDuration(ms) {
+  const total = Math.ceil(Number(ms) / 1000);
+  if (!Number.isFinite(total) || total < 0) return "-";
+  if (total === 0) return "可收获";
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const pad = (value) => String(value).padStart(2, "0");
+  if (days) return `${days}天${pad(hours)}小时${pad(minutes)}分${pad(seconds)}秒`;
+  if (hours) return `${hours}小时${pad(minutes)}分${pad(seconds)}秒`;
+  return `${minutes}分${pad(seconds)}秒`;
 }
 
 function normalizeFlowerRackArtId(value) {

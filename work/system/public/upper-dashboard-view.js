@@ -82,6 +82,8 @@ export function createUpperDashboardRenderer(getNode) {
       setBooleanPropertyIfChanged(nodes.stopButton, "disabled", view.stopDisabled);
       setBooleanPropertyIfChanged(nodes.resetCredentialsButton, "disabled", view.resetDisabled);
       setBooleanPropertyIfChanged(nodes.deleteProfileButton, "disabled", view.deleteDisabled);
+      patchHintLine(nodes.stopPendingHint, view.stopHint);
+      patchHintLine(nodes.inflightRecoveryHint, view.inflightHint);
     },
     renderSummary(view) {
       setTextIfChanged(nodes.statusAgeLabel, view.statusLabel);
@@ -126,7 +128,7 @@ function cacheNodes(getNode) {
     "selectedProfileLabel", "selectedProfileIdWrap", "selectedProfileIdValue",
     "taskMode", "taskPid", "taskStartedAt", "nextRunText",
     "startButton", "onceButton", "ordersButton", "stopButton", "resetCredentialsButton",
-    "deleteProfileButton",
+    "deleteProfileButton", "stopPendingHint", "inflightRecoveryHint",
     "statusAgeLabel", "statusAgeValue", "landTotal", "landEmpty", "landGrowing", "landMature",
     "nextMatureText", "waterDropText", "waterNextText", "waterNeedText",
     "resourceGoldValue", "resourcePearlValue", "resourceFlowerShopCoinValue",
@@ -139,6 +141,17 @@ function cacheNodes(getNode) {
     ...WIZARD_COPY_STATES.map((state) => wizardCopyId(state)),
   ];
   return Object.fromEntries(ids.map((id) => [id, getNode(id)]));
+}
+
+// 任务面板的行内提示（停止收尾 / 上次中断归档）：没有该字段时按「隐藏」处理，
+// 保证旧调用方（其他渲染入口、旧测试夹具）不会因为缺字段而抛错。
+function patchHintLine(node, hint) {
+  const visible = hint?.visible === true;
+  setBooleanPropertyIfChanged(node, "hidden", !visible);
+  // 隐藏时不再改文案/配色：收尾结束只要把这一行藏掉，界面回到原样（不留永久转圈）。
+  if (!visible) return;
+  setAttributeIfChanged(node, "data-state", hint.state || "neutral");
+  setTextIfChanged(node, hint.text);
 }
 
 function patchWizardCopy(nodes, activeState) {

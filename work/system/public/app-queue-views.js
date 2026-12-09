@@ -72,6 +72,12 @@ function buildQueueDashboardView(activeTab, byArea) {
   };
 }
 
+// 只在确实是「非负整数的跳过单数」时才取用；其余（缺失/脏值）一律按「拿不到」处理。
+// 纯展示用，不参与任何判定。
+function toQueueCountOrNull(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 function buildGenericQueueView(row) {
   return {
     state: normalizeQueueState(row),
@@ -130,6 +136,12 @@ function buildCustomerOrderQueueView(row) {
     || customerOrders.pendingCustomerOrderActions?.length
     || row?.pending
     || 0;
+  // 「本轮因收益算不出来被跳过的单数」：后端在花坊币收益选择结果里已经算好
+  // （flowerCurrencySelection.unknownRewardOrderCount），前端只做展示，不新增请求、不改判定；
+  // 为 0 时整行不显示（避免「跳过 0 单」这种噪音）。
+  const unknownRewardCount = toQueueCountOrNull(
+    customerOrders.flowerCurrencySelection?.unknownRewardOrderCount,
+  );
   return {
     ...buildGenericQueueView(row),
     state: !profile || releaseMask === 0 ? "blocked" : normalizeQueueState(row),
@@ -137,6 +149,10 @@ function buildCustomerOrderQueueView(row) {
     pending: valueOrDash(pending),
     dailyCompleted: valueOrDash(dailyCompleted),
     dailyLimit: valueOrDash(dailyLimit.dailyLimit),
+    unknownRewardSkipVisible: unknownRewardCount != null && unknownRewardCount > 0,
+    unknownRewardSkipText: unknownRewardCount != null && unknownRewardCount > 0
+      ? "未知收益跳过 " + unknownRewardCount + " 单"
+      : "",
     reward1: (releaseMask & 1) !== 0,
     reward2: (releaseMask & 2) !== 0,
     reward3: (releaseMask & 4) !== 0,

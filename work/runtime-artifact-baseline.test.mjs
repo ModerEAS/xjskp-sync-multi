@@ -59,8 +59,11 @@ test("production request cadence and system-log tee seams remain guarded", async
   assert.match(source, /scheduler\.runDue\("onlineHeartbeat"/);
   assert.match(source, /task: \(\) => refreshOnlineState\(ws, gsToken, next, "loopHeartTick"/);
   assert.match(source, /if \(isSessionExpiredError\(err\) \|\| isWsRequestTimeoutError\(err\)\) throw err/);
-  assert.match(source, /fs\.appendFileSync\(logPath,/);
-  assert.match(source, /wrap\("log"\);\s*wrap\("warn"\);\s*wrap\("error"\);/s);
+  // 日志 tee 的实现已搬到 work/automation-session-ws.mjs（第三步第 3 批）；
+  // 两条断言原样保留，只是改成对「定义所在文件」断言。
+  const sessionSource = await readFile("work/automation-session-ws.mjs", "utf8");
+  assert.match(sessionSource, /fs\.appendFileSync\(logPath,/);
+  assert.match(sessionSource, /wrap\("log"\);\s*wrap\("warn"\);\s*wrap\("error"\);/s);
 });
 
 test("Task 1 baseline records deterministic artifact, read, lifecycle, request and log metrics offline", () => {

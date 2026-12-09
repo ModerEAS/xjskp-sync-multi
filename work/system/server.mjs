@@ -35,6 +35,8 @@ import { deriveBabiCredentials } from "../derive-babi-credentials.mjs";
 import { fileURLToPath } from "node:url";
 import { getSettingAvailability } from "./setting-availability.mjs";
 import { readServerLock, serverLockPath } from "./runtime-lock.mjs";
+import { readStopReport } from "./process-manager-helpers.mjs";
+import { summarizeInflightRecovery } from "../automation-inflight.mjs";
 import { spawn } from "node:child_process";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -351,6 +353,11 @@ export function createSystemServer(options = {}) {
           lockPath: serverLockPath(runtimeDir),
           lock: await readServerLock(runtimeDir),
         },
+        // 优雅停止证据（docs/specs/2026-12-09-graceful-stop/）：
+        // stop = 上次停止走了哪些阶段（graceful/hard/killed）、是否超时；
+        // inflightRecovery = 上次崩溃/强杀留下「结果未知」的请求归档摘要（已按失败处理，未重发）。
+        stop: await readStopReport(runtimeDir),
+        inflightRecovery: await summarizeInflightRecovery(runtimeDir),
         ...(await (runner.snapshot ? runner.snapshot() : runner.runtime())),
       });
       return;

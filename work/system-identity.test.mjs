@@ -8,9 +8,13 @@ const packageName = "xjskp-sync-multi-next";
 const releasePathPattern = /release\\xjskp-sync-multi-next/i;
 
 test("isolated package identity and default port do not fall back to sync-multi", async () => {
+  // work/system/server.mjs 已按职责拆成 server.mjs（组合根）+ server-helpers.mjs（常量/工具）
+  // + server-lifecycle.mjs（listen 生命周期）；按原文件顺序拼接后断言，断言正则一个字不改。
+  const serverSourceFiles = ["server.mjs", "server-helpers.mjs", "server-lifecycle.mjs"];
   const [packageText, serverText, marker, readme] = await Promise.all([
     fs.readFile(path.join(rootDir, "package.json"), "utf8"),
-    fs.readFile(path.join(rootDir, "work", "system", "server.mjs"), "utf8"),
+    Promise.all(serverSourceFiles.map((file) => fs.readFile(path.join(rootDir, "work", "system", file), "utf8")))
+      .then((parts) => parts.join("\n")),
     fs.readFile(path.join(rootDir, "PORTABLE-RUNTIME.txt"), "utf8"),
     fs.readFile(path.join(rootDir, "README.md"), "utf8"),
   ]);

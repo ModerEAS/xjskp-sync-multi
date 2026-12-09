@@ -29,6 +29,7 @@ import {
   createTeamOrderSessionRuntime,
   finalizeUserStopped,
 } from "./inspect-garden-dryrun.mjs";
+import { readStopReport } from "./system/process-manager-helpers.mjs";
 import { parseAutomationProgressLine } from "./system/automation-progress.mjs";
 import {
   createDesiredRunStore,
@@ -199,6 +200,7 @@ test("createAutomationRunner marks and messages a worker before graceful stop wi
       runtimeDir,
       workerFactory: () => worker,
       processProvider: async () => [],
+      gracefulStopMs: 20,
       now: () => new Date("2026-07-26T00:00:00.000Z"),
     });
 
@@ -208,7 +210,7 @@ test("createAutomationRunner marks and messages a worker before graceful stop wi
       path.join(runtimeDir, "status", "main", "team-order-stop.json"),
     );
 
-    assert.deepEqual(worker.messages, [{ type: "stop", reason: "user-stop" }]);
+    assert.deepEqual(worker.messages, [{ type: "stop", reason: "user-stop", mode: "hard" }]);
     assert.equal(worker.terminateCalls, 0);
     assert.equal(marker.reason, "user-stop");
     assert.equal(stopped.reason, "user-stopped");
@@ -248,7 +250,7 @@ test("createAutomationRunner force-terminates an unresponsive active worker only
     await runner.startLoop(makeProfile("main"));
     await runner.stop("main");
 
-    assert.deepEqual(worker.messages, [{ type: "stop", reason: "user-stop" }]);
+    assert.deepEqual(worker.messages, [{ type: "stop", reason: "user-stop", mode: "hard" }]);
     assert.equal(worker.terminateCalls, 1);
     assert.equal(killCalls, 0);
     assert.equal(await readActiveTask(runtimeDir, "main"), null);
@@ -304,8 +306,21 @@ test("persisted stop writes the account marker, waits grace, and kills only once
     assert.equal(killCalls, 1);
     assert.equal(stopped.reason, "user-stopped");
     assert.equal(stopped.category, "operator");
+    // 持久化任务没有可发信号的控制通道：软停 → 直接强杀（没有 hard 阶段）。
+    assert.deepEqual(
+      stopped.stopPhases.map((phase) => phase.phase),
+      ["graceful", "killed"],
+    );
     assert.equal(await readActiveTask(runtimeDir, "main"), null);
     assert.equal((await readLastTaskExit(runtimeDir, "main")).reason, "user-stopped");
+
+    const report = await readStopReport(runtimeDir);
+    assert.equal(report.trigger, "user");
+    assert.equal(report.forced, true);
+    assert.deepEqual(
+      report.profiles[0].stopPhases.map((phase) => phase.phase),
+      ["graceful", "killed"],
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -639,3 +654,4 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
     await rm(dir, { recursive: true, force: true });
   }
 });
+

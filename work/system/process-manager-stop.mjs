@@ -1,9 +1,21 @@
 import path from "node:path";
 import { writeAutomationStopRequest } from "../automation-stop.mjs";
+import { inflightPath, readInflightFreshness } from "../automation-inflight.mjs";
 import { STARTUP_NOT_READY_MESSAGE } from "./process-manager-env.mjs";
-import { buildAutomationStartError, buildLastTaskExit, buildOperatorStop, buildShutdownStop, delay, summarizeActive, summarizePersistedTask, summarizePersistenceWarning, waitForExit, waitForGracefulExit } from "./process-manager-helpers.mjs";
+import { buildAutomationStartError, buildLastTaskExit, buildOperatorStop, buildShutdownStop, buildStopReport, delay, summarizeActive, summarizePersistedTask, summarizePersistenceWarning, waitForDrain, waitForExit, waitForGracefulExit, writeStopReport } from "./process-manager-helpers.mjs";
 import { readLastTaskExit } from "./runtime-lock.mjs";
 
+// 强杀之后等 exit 事件落账的固定宽限（杀完不立刻返回，避免「进程其实还在，账本已清」）。
+const KILL_EXIT_WAIT_MS = 500;
+
+// 分阶段优雅停止（2026-12-09 优雅停止，spec: docs/specs/2026-12-09-graceful-stop/）：
+//   ① 软停：写停止标记，等子进程做完当前动作、在动作边界自己退出；
+//      基础期 gracefulStopMs（默认 2000ms，老默认值不变）；只要还检测到**新鲜的在途请求记录**，
+//      就继续等，总时长不超过 gracefulStopDrainMs（默认 30000ms，覆盖一个 20 秒 WS 超时）。
+//   ② 硬停：给 worker 发 {type:"stop"}（触发 abort，只打断剩余等待），再等 gracefulStopHardMs。
+//      进程模式没有可发的优雅信号，只能干等（记录 signal:"none"）。
+//   ③ 强杀：worker.terminate() / killProcessFn()，再等最多 500ms 让 exit 落账。
+// 只有「用户停止 / 控制台关闭」走三阶段；看门狗卡死与启动失败清理维持立即终止。
 export function createStop(ctx) {
   const {
     runtimeDir,
@@ -17,7 +29,46 @@ export function createStop(ctx) {
     recentExits,
     desiredRunStore,
     gracefulStopMs,
+    gracefulStopDrainMs,
+    gracefulStopHardMs,
+    stopPhaseLogger,
+    warnFn,
   } = ctx;
+
+  function logStopPhase(payload) {
+    try {
+      stopPhaseLogger?.({ step: "stopPhase", at: now().toISOString(), ...payload });
+    } catch {}
+  }
+
+  function triggerOf(stopOptions) {
+    return stopOptions?.preserveDesiredState ? "shutdown" : "user";
+  }
+
+  function isProfileInflightFresh(profileId) {
+    return async () => {
+      try {
+        const freshness = await readInflightFreshness(
+          inflightPath(runtimeDir, profileId),
+          { now: () => now() },
+        );
+        return freshness.fresh === true;
+      } catch {
+        return false;
+      }
+    };
+  }
+
+  async function writeStopReportSafely(report) {
+    try {
+      await writeStopReport(runtimeDir, report);
+    } catch (err) {
+      warnFn?.(JSON.stringify({
+        step: "stopReportWriteFailed",
+        message: err?.message || String(err),
+      }));
+    }
+  }
 
   async function stop(profileId = null, stopOptions = {}) {
     if (profileId == null) {
@@ -33,13 +84,26 @@ export function createStop(ctx) {
         const result = await stopProfile(id, stopOptions);
         if (result.stopped) stoppedTasks.push(result);
       }
+      await writeStopReportSafely(buildStopReport({
+        scope: "all",
+        trigger: triggerOf(stopOptions),
+        results: stoppedTasks,
+        now,
+      }));
       return {
         stopped: stoppedTasks.length > 0,
         count: stoppedTasks.length,
         stoppedTasks,
       };
     }
-    return await stopProfile(profileId, stopOptions);
+    const singleResult = await stopProfile(profileId, stopOptions);
+    await writeStopReportSafely(buildStopReport({
+      scope: "profile",
+      trigger: triggerOf(stopOptions),
+      results: [singleResult],
+      now,
+    }));
+    return singleResult;
   }
 
   async function stopProfile(profileId, stopOptions = {}) {
@@ -171,11 +235,11 @@ export function createStop(ctx) {
         : buildOperatorStop(now());
       run.stopOverride = stopped;
       const wait = waitForExit(run);
-      await stopActiveRun(run, stopped);
+      const stopPhases = await stopActiveRun(run, stopped);
       const result = await wait;
       activeRuns.delete(profileId);
       await ctx.safeClearActiveTask(profileId, run);
-      return { stopped: true, ...result };
+      return { stopped: true, ...result, stopPhases };
     }
 
     const persisted = await ctx.getPersistedActive(await loadProcessesFresh(), profileId);
@@ -183,21 +247,55 @@ export function createStop(ctx) {
     const stopped = stopOptions.preserveDesiredState
       ? buildShutdownStop(now())
       : buildOperatorStop(now());
+    const stopPhases = [];
     if (persisted.healthy) {
       const statusDir = persisted.task.statusDir
         || path.join(runtimeDir, "status", profileId);
+      let markerWritten = true;
       try {
         await writeAutomationStopRequest(
           path.join(statusDir, "team-order-stop.json"),
           "user-stop",
         );
       } catch (err) {
+        markerWritten = false;
         await ctx.reportRuntimePersistenceWarning("write automation stop request", profileId, err, persisted.task);
       }
-      await delay(gracefulStopMs);
-      const afterGrace = await ctx.getPersistedActive(await loadProcessesFresh(), profileId);
-      if (afterGrace.healthy) {
+      const probe = async () => {
+        const status = await ctx.getPersistedActive(await loadProcessesFresh(), profileId);
+        return !status.healthy;
+      };
+      const graceful = await waitForDrain({
+        probe,
+        isInflightFresh: isProfileInflightFresh(profileId),
+        baseMs: gracefulStopMs,
+        drainMs: Math.max(gracefulStopDrainMs, gracefulStopMs),
+      });
+      stopPhases.push({
+        phase: "graceful",
+        waitedMs: graceful.waitedMs,
+        exited: graceful.exited,
+        extended: graceful.extended,
+        marker: markerWritten,
+      });
+      logStopPhase({ phase: "graceful", profileId, ...stopPhases[stopPhases.length - 1] });
+      if (!graceful.exited) {
+        // 持久化任务只有 pid，没有可发信号的控制通道：硬停期无事可做，直接进强杀。
+        // （硬停期只对「当前进程里还能 postMessage 的 worker」有意义。）
+        const killStartedAt = Date.now();
         await killProcessFn(Number(persisted.task.pid));
+        const killed = await waitForDrain({
+          probe,
+          baseMs: KILL_EXIT_WAIT_MS,
+          drainMs: KILL_EXIT_WAIT_MS,
+        });
+        stopPhases.push({
+          phase: "killed",
+          waitedMs: Date.now() - killStartedAt,
+          exited: killed.exited,
+          signal: "none",
+        });
+        logStopPhase({ phase: "killed", profileId, ...stopPhases[stopPhases.length - 1] });
       }
     }
     const exit = buildLastTaskExit({
@@ -208,30 +306,86 @@ export function createStop(ctx) {
     }, stopped);
     await ctx.safeWriteLastTaskExit(exit, persisted.task);
     await ctx.safeClearActiveTask(profileId, persisted.task);
-    return { stopped: true, ...summarizePersistedTask(persisted), ...stopped };
+    return { stopped: true, ...summarizePersistedTask(persisted), ...stopped, stopPhases };
   }
 
   async function stopActiveRun(run, stopped = null) {
     if (stopped) run.stopOverride = stopped;
-    if (["user-stopped", "system-shutdown"].includes(stopped?.reason)) {
+    const stopPhases = [];
+    const isOperatorStop = ["user-stopped", "system-shutdown"].includes(stopped?.reason);
+    if (isOperatorStop) {
       const stopPath = path.join(run.statusDir, "team-order-stop.json");
       const stopReason = stopped.reason === "system-shutdown" ? "system-shutdown" : "user-stop";
+      let markerWritten = true;
       try {
         await writeAutomationStopRequest(stopPath, stopReason);
       } catch (err) {
+        markerWritten = false;
         await ctx.reportRuntimePersistenceWarning("write automation stop request", run.profileId, err, run);
       }
-      if (run.runtimeMode === "worker" && run.worker?.postMessage) {
-        run.worker.postMessage({ type: "stop", reason: stopReason });
+      // worker 若连 postMessage 都没有（测试假 worker / 旧实现），没有可发的优雅信号：
+      // 保持旧行为直接进入强杀，不无谓等待。
+      const canSignalWorker = run.runtimeMode === "worker" && Boolean(run.worker?.postMessage);
+      const canDrain = run.runtimeMode !== "worker" || canSignalWorker;
+      if (canDrain) {
+        const probe = async () => isRunExited(run);
+        const graceful = await waitForDrain({
+          probe,
+          isInflightFresh: isProfileInflightFresh(run.profileId),
+          baseMs: gracefulStopMs,
+          drainMs: Math.max(gracefulStopDrainMs, gracefulStopMs),
+        });
+        stopPhases.push({
+          phase: "graceful",
+          waitedMs: graceful.waitedMs,
+          exited: graceful.exited,
+          extended: graceful.extended,
+          marker: markerWritten,
+        });
+        logStopPhase({ phase: "graceful", profileId: run.profileId, ...stopPhases[stopPhases.length - 1] });
+        if (!graceful.exited && canSignalWorker) {
+          try {
+            run.worker.postMessage({ type: "stop", reason: stopReason, mode: "hard" });
+          } catch {}
+          const hard = await waitForDrain({
+            probe,
+            baseMs: gracefulStopHardMs,
+            drainMs: gracefulStopHardMs,
+          });
+          stopPhases.push({
+            phase: "hard",
+            waitedMs: hard.waitedMs,
+            exited: hard.exited,
+            signal: "postMessage",
+          });
+          logStopPhase({ phase: "hard", profileId: run.profileId, ...stopPhases[stopPhases.length - 1] });
+        }
       }
-      const canRequestGracefulStop = run.runtimeMode !== "worker" || Boolean(run.worker?.postMessage);
-      if (canRequestGracefulStop && await waitForGracefulExit(run, gracefulStopMs)) return;
+      if (isRunExited(run)) return stopPhases;
     }
+    const killStartedAt = Date.now();
     if (run.runtimeMode === "worker" && run.worker?.terminate) {
       await run.worker.terminate();
-      return;
+    } else {
+      await killProcessFn(Number(run.pid));
     }
-    await killProcessFn(Number(run.pid));
+    // 只有「用户停止 / 控制台关闭」在强杀后等一小段 exit 落账；
+    // 看门狗/启动失败清理维持旧行为（打死就返回），避免异常路径被多等拖慢。
+    if (isOperatorStop) {
+      const exited = await waitForGracefulExit(run, KILL_EXIT_WAIT_MS);
+      stopPhases.push({
+        phase: "killed",
+        waitedMs: Date.now() - killStartedAt,
+        exited,
+        signal: run.runtimeMode === "worker" ? "terminate" : "kill",
+      });
+      logStopPhase({ phase: "killed", profileId: run.profileId, ...stopPhases[stopPhases.length - 1] });
+    }
+    return stopPhases;
+  }
+
+  function isRunExited(run) {
+    return Boolean(run.finalized || run.exitCode != null || run.signal);
   }
 
   async function shutdown() {

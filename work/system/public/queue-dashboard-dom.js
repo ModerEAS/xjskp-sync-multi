@@ -5,6 +5,8 @@ function createMetrics(document, definitions) {
   if (!definitions.length) return { root: null, nodes: new Map() };
   const root = createElement(document, "div", ["queue-stats"]);
   const nodes = new Map();
+  // 每个指标格的「格子本体」（.queue-stat）：整格显示/隐藏时要用它，而不是内部的值叶子。
+  const roots = new Map();
   for (const definition of definitions) {
     const metricRoot = createElement(document, "span", ["queue-stat"]);
     metricRoot.append(createTextLeaf(document, "span", definition.label));
@@ -20,8 +22,17 @@ function createMetrics(document, definitions) {
     }
     metricRoot.append(valueWrap);
     root.append(metricRoot);
+    for (const part of definition.parts) {
+      if (part.field) roots.set(part.field, metricRoot);
+    }
   }
-  return { root, nodes, get: (field) => nodes.get(field) };
+  return {
+    root,
+    nodes,
+    roots,
+    get: (field) => nodes.get(field),
+    getRoot: (field) => roots.get(field),
+  };
 }
 
 function patchMetric(metrics, field, value) {

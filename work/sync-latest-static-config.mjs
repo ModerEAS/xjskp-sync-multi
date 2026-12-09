@@ -4,7 +4,15 @@ import { pathToFileURL } from "node:url";
 
 import { fetchOfficialGameInfo } from "./official-game-info.mjs";
 import { createProfileStore } from "./system/profile-store.mjs";
-import { cfg } from "./sync-static-config-constants.mjs";
+import {
+  cfg,
+  APP_ID,
+  DEFAULT_APP_VERSION,
+  GAME_ID,
+  LATEST_PACKAGE_EXTRACT_DIR,
+  STATIC_CONFIG_OUT_DIR,
+  SYNC_EVIDENCE_PATH,
+} from "./sync-static-config-constants.mjs";
 import { sha256 } from "./sync-static-config-codec.mjs";
 import { downloadAndExtractLatestGamePackage } from "./sync-static-config-package.mjs";
 import {
