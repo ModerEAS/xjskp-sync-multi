@@ -138,3 +138,11 @@ test("runHistory: the transition alias carries the marker that DI-6 must delete"
   const nearby = SOURCE.slice(Math.max(0, aliasIndex - 200), aliasIndex + 60);
   assert.ok(nearby.includes("DI-4 过渡"), "过渡标记必须紧挨着别名那一行");
 });
+
+test("customerOrderProcessor: 间接调用点也必须带 state（自维护口径盖不住函数引用）", () => {
+  // waitWithOnlineHeartTick 里是 `options.customerOrderProcessor || autoSubmitCustomerOrders` 取引用再调用，
+  // 扫描器看到的是 customerOrderProcessor(，不是 autoSubmitCustomerOrders(，所以自维护口径盖不住这一处。
+  const sites = callSites(SOURCE, "customerOrderProcessor");
+  assert.equal(sites.length, 1, `顾客订单处理器的调用点应当恰好 1 个，实际 ${sites.length} 个`);
+  assert.equal(sites[0].args.length, 7, `间接调用点必须传 7 个实参（最后一个是 state），实际 ${sites[0].args.length} 个`);
+});

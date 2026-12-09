@@ -984,3 +984,20 @@ DI-4b 已于同日完成，见下方第 21 批。
 
 **下一批（DI-4c）**：`autoSubmitCustomerOrders`（约 806 行）整块搬出，目标主文件约 6665 行。
 它依赖本批的 `autoSubmitSpecialOrders`（已出去），顺序不能反。
+
+### 第 22 批（DI-4c）：顾客订单线
+
+细则见 `docs/specs/2026-12-09-dryrun-state-di/progress.md` 的 DI-4c 一节。
+
+| 项 | 读数 |
+| --- | --- |
+| dryrun | **7460 → 6641 行**（净减 **819**） |
+| 新模块 | `customer-order-line.mjs` **875**（单函数 806 行整块搬出，本系列最大一块） |
+| 状态宿主 | 未改动（`runHistory` 在 DI-4a 已进 `automation-state.mjs`，仍 60 行） |
+| 新测试 | 无新增文件；`dryrun-callsite-arity.test.mjs` 140 → **148**（加一条「间接调用点」断言） |
+| 对外导出 | 仍 50 个 |
+| 循环依赖 | 无（新模块只依赖 16 个既有模块） |
+
+累计：dryrun **11245 → 6641**（净减 **4604** 行，**−40.9%**）。
+
+**DI-4 三批（4a / 4b / 4c）全部完成。** 下一步按 spec §5 进 **DI-5**（见 `docs/specs/2026-12-09-dryrun-state-di/spec.md` §5 的分批表）。

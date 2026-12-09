@@ -21,6 +21,7 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "customer-order-line.mjs",
   "special-order-submit-line.mjs",
   "order-status-log.mjs",
   "ordinary-resident-order-line.mjs",

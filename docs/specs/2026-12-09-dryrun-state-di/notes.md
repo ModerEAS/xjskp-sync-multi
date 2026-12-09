@@ -211,3 +211,36 @@ lead 在 DI-3 开工前提醒「五个工厂单例不是 Map 也不是数字，�
 - 这 4 条与订单线 / 冷却表 / dryrun 搬迁都无关，**未逐条深挖**（超出本批范围），归入阶段二第 1 项「既有红逐条定性」。
 - **重要口径提醒**：「全量」= work/inspect-garden-cycle.*.test.mjs（59 文件 / 225 条用例），
   不是 testlist.txt 的 265 文件（2203 条用例）。两者数字不能混着报。
+
+## 19. §17 那条失效断言的修法，lead 已定（2026-12-09）
+
+- **口径：第一种 —— 把断言目标改成 `work/level-reward-line.mjs`（真正接线的地方）。**
+- lead 给的理由（要点）：这类源码断言的目的是「保证接线还在」，那它就该盯着**真正发请求的那个模块**；
+  主文件的 import 列表会随着搬迁一直变，盯它等于盯一个注定漂移的东西 —— 这次就是这么失效的。
+- **不采用第二种口径**（断言主文件「已经不再直接 import 底层模块」）：它断言的是「搬迁的中间状态」，
+  等 DI-6 把这整条线搬完，这个断言就永远成立、等于自己废掉自己。
+- **现在不动手**，原因：它属阶段二欠账清单第 5 项；且改它要动测试文件，会和当前批次的读数混在一起。
+  **等所有 DI 批次搬完再统一改。**
+- 将来执行时的检查清单：① 断言目标换成 `level-reward-line.mjs` 后，要确认它真的 import 了那几个底层函数；
+  ② 跑 `work/level-reward-state.test.mjs` 与 DI 全部专项；③ 顺手 grep 一遍还有没有别的「盯着主文件 import 列表」的源码断言。
+- 相关证据与文件位置见 §17。
+
+## 20. DI-4c 的两个新坑（都是「自制扫描器 vs 真实语法」的边界）
+
+1. **单引号 import 骗过了我的依赖扫描器**：`work/inspect-garden-dryrun.mjs:330` 写的是
+   `import { mergeAccountGatewaySync, requestSync } from './game-protocol-gateway.mjs';` —— **单引号**。
+   我的解析器只认双引号，于是 `requestSync` 没进「它依赖谁」清单，新模块少了这个 import。
+   `node --check` 全过（语法正确、只是名字在运行期不存在），**类型门禁一枪打中**
+   （`customer-order-line.mjs:262 Cannot find name 'requestSync'`）。
+   - 教训一：**别自己写扫描器去替 tsc 干活**（§18.11 早就写了这句，这次又验证一次）。
+   - 教训二：临时脚本只用来**出计划**，最终判定一律交给类型门禁 + 真跑测试。
+2. **注释里写「函数名＋左括号」会把源码扫描断言弄崩**：我在新模块头注释里写了
+   `扫描器看到的是 customerOrderProcessor(`，而 `dryrun-callsite-arity.test.mjs` 是对**整份源码字符串**做文本扫描，
+   它把注释里那个左括号当真调用去配对括号 ⇒ 直接抛「括号没配对」，第 5 条断言红。
+   - 改法：注释里避免「标识符紧跟左括号」这种形状（改成「`customerOrderProcessor 的调用处`」）。
+   - 教训：**源码断言扫描的是字符串，不是 AST；注释、字符串字面量都在它的射程内。**
+     以后再往源码里加注释，若注释里要提到某个函数，别把左括号带上。
+3. **自维护口径盖不住「先取引用再调用」**：`waitWithOnlineHeartTick` 里是
+   `options.customerOrderProcessor || autoSubmitCustomerOrders` 取引用、之后调 `customerOrderProcessor(...)`。
+   扫描器看到的名字不是被搬函数名 ⇒ 自维护口径只在 3 个直调点上生效。
+   已给 `work/dryrun-callsite-arity.test.mjs` 加第 5 条断言专门守它，并做了「删掉实参必须变红」的负向取证。
