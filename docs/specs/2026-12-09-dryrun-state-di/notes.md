@@ -114,3 +114,47 @@ lead 在 DI-3 开工前提醒「五个工厂单例不是 Map 也不是数字，�
 - 本轮动作：**只登记，不实现、不提方案**（lead 2026-12-09 明确）。
 - 附：`DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND` / `resolveSignEntryGate` 两个改动前就存在的无用导入，见 §7；
   已按 lead 指示归入阶段二「拆分欠账」的遗留清理项，本轮不改。
+
+## 11. 类型门禁抓不到「模块里有声明、但忘了 export」（DI-4a 实测复现）
+
+- **现象**：`autoSubmitOrdinaryResidentOrders` 搬到新模块时忘了加 `export `，主文件却照常 import 它。
+  类型门禁**没有报**（当时它只报了另一个模块漏 import `fs` 那一条），是跑测试才炸出来的（154 / 16 / 138，全红）。
+- **已用探针分离出两种情形**（都为实测）：
+
+| 情形 | 类型门禁 | 说明 |
+| --- | --- | --- |
+| 导入一个**模块里根本没有**的名字 | ✅ 报 `TS2305` | 探针：`import { definitelyNotExportedName } from "./automation-state.mjs"` |
+| 导入一个**模块里有声明但没 export** 的名字 | ❌ **不报** | 复现：去掉 `export ` 后跑门禁仍是「致命 0」 |
+
+- **根因未查明**。怀疑与 `checkJs` 下「未导出的顶层声明仍算模块内符号」有关，但没有证据，不瞎猜。
+- **应对**：本批新增的 `work/dryrun-callsite-arity.test.mjs` 只守参数个数，守不住这一条；
+  真正兜住它的是**跑一遍会 import dryrun 的测试**（装载期就会抛 `does not provide an export named ...`）。
+  也就是说：**搬迁后「至少跑一个会真正 import 主文件的测试」不能省**，`node --check` 与类型门禁都不够。
+- 已记入阶段二观察项：若以后要补，可以让门禁额外扫「dryrun 里 import 的名字 ≠ 目标模块 export 列表」。
+
+## 12. 水车收桶有一条时钟敏感的既有时红（DI-4a 期间暴露）
+
+- 用例：`runGardenCycle consumes exactly one local bucket when the receive advances the daily claim count`
+  （`work/inspect-garden-cycle.waterwheel-bucket.test.mjs`）。
+- 表现：`gs.waterwheel.recv` 发了 **2** 次，用例断言 1 次。
+- **不是 DI-4a 引入**：把主文件换回改动前的 HEAD 版（8231 行）跑同一条，**同样失败**；
+  同一时点连跑 3 次稳定失败，说明它取决于时钟（用例自己造了 30 秒生成窗口的水桶状态），不是随机抖动。
+- 影响：验收集红数会 **18/19 之间漂移**。以后拿「154 / 136 / 18」当基线前，先单独确认这条。
+- 建议：进 `known-red-baseline.md`，归类为「时间敏感 / 待修」，并考虑改成注入 `nowMs` 而不是用真实时钟。
+
+## 13. 订单线测试基线口径修正（DI-4a 期间）
+
+- 我在 DI-4 侦察报告里口头报的「订单线 35 个文件 219 / 205 / 14」**复现不出来** —— 当时没把文件清单记下来。
+- 现在把清单钉死在 `runtime/tmp/_di4a-order-files.txt`（35 个文件，dryrun 订单/顾客/特价/居民/宫殿/时间权威相关），
+  实测基线 **224 / 209 / 15**，15 条红名与 27 条总红里的订单相关项完全对得上。
+- **以后一律以这份清单 + 224 / 209 / 15 为准**；之前那个 219 / 205 / 14 是我记错了。
+
+## 14. dryrun 里有 182 个改动前就存在的死导入（只记录，不改）
+
+- DI-4a 搬迁时做「孤儿 import」扫描，发现**改动前就已经有 182 个导入名在主文件里出现 0 次**（只在 import 行出现）。
+  例：`mergeExperienceSync`、`getState as getBaseState`、`loadAccountLevelConfig`。
+- 本轮只删「因为本批搬迁才变成孤儿」的 7 个（`createRunHistory`、`getDefaultStaticConfigPath`、
+  `getPalaceReservedFlowerBag`、`loadOrderFlowerConfig`、`markOrdinaryResidentOrderRefill`、
+  `ordinaryResidentOrderAuthorityIdentity`、`writeOrderStatusDocument`），
+  **那 182 个一个没动**（§3 只改与当前任务相关的区域）。
+- 归入阶段二「遗留清理」。清掉它们大约能再减 180 行，且是纯删除、风险低，建议和 DI-6 收尾一起做。

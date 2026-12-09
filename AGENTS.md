@@ -938,3 +938,86 @@ DI-1（1）+ DI-2（3）+ DI-3（6）= **10 / 20** 个状态。
 2. **`Get-Content` 的行数与 node 的 `split` 行数不一致**（前者丢尾部空行），核对行数一律用 node。
 3. **删导入块要连它的说明注释一起删**：dryrun 里每个 `import` 块上方常有 2–4 行说明该业务域的注释，
    只删 import 会留下孤儿注释。本批按「整块连注释删」处理，并在脚本里用起止锚点双断言。
+
+## 18.17 DI-4a：状态依赖注入化第四批（第一批）（2026-12-09）
+
+DI-4 拆三批（4a → 4b → 4c，按依赖顺序）。本批是 4a：先出共享底座 `logOrderStatusParsed`。
+
+### 做了什么
+
+| 状态 | 形状 | 落在哪 | 逐字差异 |
+| --- | --- | --- | ---: |
+| `runHistory` | 普通对象（两个数组各 200 条上限） | `automation-state.mjs` 新增字段 | — |
+
+| 函数 | 行数 | 落在哪 | 逐字差异 |
+| --- | ---: | --- | ---: |
+| `compactFlowerOrderStatus` | 25 | `work/order-status-log.mjs` | 0 |
+| `logOrderStatusParsed` | 121 | 同上 | 2 |
+| `getOrdinaryResidentPreflightActions` | 28 | `work/ordinary-resident-order-line.mjs` | 0 |
+| `getOrdinaryResidentOrderGateReason` | 8 | 同上 | 0 |
+| `autoSubmitOrdinaryResidentOrders` | 224 | 同上 | 3 |
+
+主文件 **8231 → 7820 行**（净减 411）。`automation-state.mjs` 55 → **58 行**。
+
+### 过渡别名（lead 批的方案 A）
+
+`runHistory` 还有一个读者 `writeStatusDocuments`（1629 行）要到 DI-6 才搬，那里有 8 处直接读它。
+为把 churn 压到 0，主文件保留**一行过渡别名**：
+
+```js
+// 🔴 DI-4 过渡别名，DI-6 搬 writeStatusDocuments 时必须删
+const runHistory = automationState.runHistory;
+```
+
+**为什么安全**：两边都是 `const`，结构上不可能被重新赋值；别名指向的仍是同一只对象，
+所以「两份历史」这个风险实际不存在。搜索「DI-4 过渡」可定位，`work/run-history-state.test.mjs`
+与 `work/dryrun-callsite-arity.test.mjs` 各有一条断言守着（同引用 + 只此一处绑定）。
+
+### 第 7 条硬规矩：搬迁要配一条「调用点实参个数」的源码断言
+
+类型门禁只守「名字找不找得到」，**不守参数个数**。DI 化每个函数都多收一个 `state`，
+漏补实参时 JS 不报错（多余参数被忽略、缺的变 `undefined`），而有的调用点包在 try/catch 里，
+错误会被吞成「记一条日志、返回 null」—— 静默空转。
+
+本批新增 `work/dryrun-callsite-arity.test.mjs`（**先写、先让它红、再改代码变绿**）：
+
+| 断言 | 口径 |
+| --- | --- |
+| 指定函数的调用点实参个数 | 写死名字的那种，本批用 `logOrderStatusParsed` = 12 处 × 3 实参 |
+| 自维护口径 | 扫全量源码里「最后一个形参正好是 `state` 且无默认值」的函数，要求其**每个调用点实参个数 == 形参个数** |
+| 历史只一处绑定 | 闭包里 `createRunHistory` 只调用 1 次，且 `runHistory` 只有一处 `= automationState.runHistory` |
+| 过渡标记 | 「DI-4 过渡」恰好 1 处，且紧挨别名行 |
+
+自维护那条会在 DI-4b、4c 搬函数时**自动**把新函数纳入检查，不用改测试。
+
+### 本批两条实测教训（都已复现取证）
+
+1. **类型门禁抓不到「模块里有声明但忘了 `export`」**。本批就踩了：新模块漏 `export `，门禁报「致命 0」。
+   探针分离出两种情形：导入一个**根本不存在**的名字会被报 `TS2305`；导入一个**有声明但没 export** 的名字不报。
+   ⇒ **搬迁后至少跑一个会真正 import 主文件的测试**，`node --check` 和类型门禁都不够。
+2. **补实参时要注意「尾随逗号」风格的多行调用**。`option,\n    );` 这种写法下往 `)` 前硬插 `, x` 会得到 `    , x);` → 语法错。
+   正确做法：`)` 前若是「逗号 + 换行 + 缩进」，就新增一行 `      x,`（本批 12 处里有 1 处属于这种）。
+
+### 读数
+
+- 全量 59 文件：**225 / 198 / 27**，红名新增 0、消失 0、顺序完全一致
+- **订单线 35 文件：224 / 209 / 15**，红名逐条一致（这是本批真正的安全网，见 §4 的 R4）
+- 验收集：**154 / 135 / 19** —— 多的 1 条是水车收桶用例
+  `runGardenCycle consumes exactly one local bucket when the receive advances the daily claim count`。
+  **已独立取证 4 条**：① 拿 DI 开始前的版本（`ac89963`，8980 行）单文件回跑 → 同样红；
+  ② 单独跑这一条（`--test-name-pattern`）→ 同样红，**排除用例间状态串**；
+  ③ 在测试进程内直接探 `readVideoRewardAutomationSettings()` → `{enabled:false, source:"profile-setting"}`，
+  **设置读取链路正常**，日志里的 `settingSource:"default"` 不是设置没关；
+  ④ 失败断言是 `statusJson.waterwheel.storedBucketCount`（期望 1），**不是收桶请求发了两次**
+  （`gs.waterwheel.recv` 计数那条断言是过的）。
+  把它写成「时钟敏感」**只能算猜测**：早上 154/136/18 时它是绿的，现在红了，但具体受什么影响
+  尚未定位；也不是我新加的两个默认开开关（补上 `claimLevelUpShareReward: false` /
+  `claimFlowerArtFirstShareReward: false` 重跑，照样红）。
+  **结论**：验收集基线记为 **18~19 条**，这条红单独跟踪，见
+  `docs/specs/2026-12-09-project-slim-modules/known-red-baseline.md`。
+- 新增专项：调用点断言 **4 / 4**（改前 3 红 1 绿）、运行历史 **6 / 6**；DI 全部专项 **53 / 53**；打包/基线/契约 **17 / 17**
+- 反向对照：移出 3 个模块全部全红，移回全绿；对外导出仍 **50 个**
+
+### 状态清单进度
+
+DI-1（1）+ DI-2（3）+ DI-3（6）+ DI-4a（1）= **11 / 20**。被搬出的函数累计 **14 个、约 1035 行**。

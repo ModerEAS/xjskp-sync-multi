@@ -948,3 +948,21 @@ C 类里被状态绑住的函数会按 spec 的 DI-3 到 DI-6 逐批解锁，每
 
 dryrun 剩余 **10 个状态、约 5500 行**仍是「周期编排 + 状态宿主」之外的硬骨头
 （`mainInternal` 一条线就 649 行）。DI-4 起进入大块头批次，建议单独一批、单独验收。
+
+### 第 20 批（DI-4a）：运行历史 + 订单状态解析 + 普通居民订单线
+
+DI-4 按依赖拆三批，本批是 4a。细则见 `docs/specs/2026-12-09-dryrun-state-di/progress.md` 的 DI-4a 一节。
+
+| 项 | 读数 |
+| --- | --- |
+| dryrun | **8231 → 7820 行**（净减 **411**） |
+| 新模块 | `order-status-log.mjs` 178 / `ordinary-resident-order-line.mjs` 300 |
+| 状态宿主 | `automation-state.mjs` 55 → 58 行（11 个字段） |
+| 新测试 | `dryrun-callsite-arity.test.mjs` 140 / `run-history-state.test.mjs` 127 |
+| 对外导出 | 仍 50 个 |
+| 循环依赖 | 无（两个新模块只依赖既有单职责模块 + 彼此单向：普通居民订单线 → 订单状态解析线） |
+
+累计：dryrun **11245 → 7820**（净减 **3425** 行，−30.5%）。
+
+**下一批（DI-4b）**：`videoOrderFailureUntil` + 2146–2501 连续块（特价/视频订单 + 常量 + 2 个 helper），约 356 行；
+它依赖本批的 `logOrderStatusParsed`（已出去），所以顺序不能反。
