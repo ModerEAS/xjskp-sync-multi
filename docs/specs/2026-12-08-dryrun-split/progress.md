@@ -672,8 +672,138 @@ bin\node\node.exe --test --test-name-pattern=runGardenCycle work/inspect-garden-
 | 模块/函数 | 当前行数 | 有几个功能域 | 下一步 |
 | --- | ---: | --- | --- |
 | `work/level-up-share-reward.mjs` | 533 | **1 个**（升级分享奖励） | 按 §18.13 **不再拆** |
-| `autoReceiveWaterwheelBuckets`（仍在 dryrun） | 603 | **1 个**（收水车桶） | 等第 12、13 批解锁依赖后**整体搬进自己的文件即达标**，不做结构性拆函数 |
-| `autoReceiveFreeWaterDrops`（仍在 dryrun） | 276 | **1 个**（收水滴） | 同上 |
+| `work/garden-team-order-runtime.mjs`（第 11 批新出） | 952 | **1 个**（团队订单运行时：会话工厂 + 上下文 + 检查点） | 按 §18.13 **不再拆** |
+| `autoReceiveWaterwheelBuckets`（仍在 dryrun） | 603 | **1 个**（收水车桶） | 仍被两处挡住：`claimVideoShareWithThrottle`（吃 `VIDEO_SHARE_CLAIM_CACHE`）与 `isWaterwheelVideoRewardEnabledForCycle`。**第 12 批实测：这两个不搬走它就搬不动**，等 DI 化或第 13 批后再整体搬 |
 | `autoSubmitCustomerOrders`（仍在 dryrun） | 807 | **1 个**（顾客订单提交） | 被 `runHistory` 模块级状态挡住，需先 DI 化，本阶段不搬 |
-| `logOrderStatusParsed`（仍在 dryrun） | 122 | **1 个**（订单状态解析日志） | 同样吃 `runHistory`，跟随上一条 |
-| `work/inspect-garden-dryrun.mjs` | **11245** | **仍有多个域**（编排 + 状态宿主 + 状态文档 + 尚未搬的 4 个域） | 继续按第 11–14 批推进，见「终局路线」 |
+| `autoSubmitSpecialOrders`（仍在 dryrun） | 342 | **1 个**（特殊订单提交） | 吃 `videoOrderFailureUntil` + `isVideoActionCoolingDown` + `logOrderStatusParsed`，同上 |
+| `autoSubmitOrdinaryResidentOrders`（仍在 dryrun） | 227 | **1 个**（居民订单提交） | 吃 `logOrderStatusParsed`（→ `runHistory`）+ `handleTeamOrderCheckpoint`，同上 |
+| `logOrderStatusParsed`（仍在 dryrun） | 122 | **1 个**（订单状态解析日志） | 吃 `runHistory`，本阶段不搬；**它是订单线 3 个提交函数的共同阻塞点** |
+| `writeStatusDocuments` + `printSummary`（仍在 dryrun） | 1637 + 139 | **1 个**（状态文档写出） | 吃 `statusDocumentContextCache` 等模块级状态，属第 13 批；纯格式化子函数（`landStatusText`/`getNextMatureTime`/`decorateDoubleGoldStatus` 等 8 个，约 70 行）**可以搬** |
+| `work/inspect-garden-dryrun.mjs` | **9296** | **仍有多个域**（周期编排 + 状态宿主 + 状态文档 + 订单/领取线的状态绑定函数） | 继续按第 13 批（状态文档纯格式化）推进，见「终局路线」 |
+
+### 第 11 批：订单线（特殊订单刷新 / 宫廷订单+主线任务 / 团队订单运行时 / 轮回剧情）
+
+| 模块 | 行数 | 顶层声明 | 内容 |
+| --- | ---: | ---: | --- |
+| `work/garden-special-order-refresh.mjs` | **141** | 7 | 订单花进入、自然日跨天补刷、特殊订单库存真值刷新 |
+| `work/garden-palace-order-line.mjs` | **264** | 4 | 刷新宫廷订单、标记完成、自动提交宫廷订单、自动提交主线任务 |
+| `work/garden-team-order-runtime.mjs` | **952** | 3 | `createTeamOrderSessionRuntime`（797）+ `handleTeamOrderCheckpoint`（77）+ `buildTeamOrderRunnerContext`（12） |
+| `work/garden-cyclic-story-line.mjs` | **364** | 5 | 轮回便签批号守卫、便签状态刷新、花艺激活、轮回剧情状态、自动提交轮回剧情订单 |
+
+- dryrun：**11245 → 9684 行**（删 1582 行、加 21 行 import）；第 12 批继续降到 **9296 行**
+- 逐字校验：**19/19 段**（按顶层声明切片，两侧剥掉行首 `export ` 后逐字节比对）
+- 类型门禁：**致命 0 / 基线 0**
+- `merge-pkg.mjs`：closure additions **4**、package.json added **4**
+- dryrun 对外导出仍是 **50 个**（`refreshSpecialOrders` / `createTeamOrderSessionRuntime` / `buildTeamOrderRunnerContext` 三个原名仍在 export 块里，靠 import 后自动满足，未改 export 块）
+
+**测试数字（前后完全一致）**：
+
+| 检查 | 搬前 | 搬后 |
+| --- | --- | --- |
+| `runGardenCycle` 59 文件（含 16 条文件级条目） | 154 / 136 / 18 | **154 / 136 / 18**（18 条红名**新增 0、消失 0、顺序完全一致**） |
+| 全量 225 条 | 225 / 198 / 27 | **225 / 198 / 27**（27 条红名**新增 0、消失 0、顺序完全一致**） |
+| 领域测试 21 个文件 | — | **116 / 104 / 12**（12 条红**全部落在已定性红集内**，逐条核对通过） |
+| `system-package-plan` / `runtime-artifact-baseline` / `automation-game-contract` | — | **7/7、4/4、6/6 = 17/17** |
+
+**这批没搬成 / 主动没搬的（如实说明）**：
+
+1. **`autoSubmitSpecialOrders`（342 行）搬不动**：吃 `videoOrderFailureUntil`（`Map`）、`isVideoActionCoolingDown`、
+   `videoOrderCooldownKey`、`VIDEO_ORDER_FAILURE_COOLDOWN_MS`、`logOrderStatusParsed`。
+   前四个是**模块级可变状态的持有者**（第 18.12 条），按硬规矩只能留主文件。
+2. **`autoSubmitOrdinaryResidentOrders`（227 行）搬不动**：吃 `logOrderStatusParsed`（→ `runHistory`）、
+   `getOrdinaryResidentOrderGateReason`、`getOrdinaryResidentPreflightActions`、`handleTeamOrderCheckpoint`。
+3. **`logOrderStatusParsed`（122 行）是订单线 3 个提交函数的共同阻塞点**：它吃 `runHistory` + `compactFlowerOrderStatus`。
+   `runHistory` 是 `const runHistory = createRunHistory(...)`（模块级可变状态）⇒ 同样只能留主文件。
+   **三个函数一起记入「临时超标待拆清单」**，等 DI 化单独任务。
+4. **`handleTeamOrderCheckpoint` 差点搬不了**：它调用 `createTeamOrderSessionRuntime` 与 `buildTeamOrderRunnerContext`。
+   如果只搬它一个，就会变成「新模块 → import dryrun」的**反向依赖（循环）**。
+   **本批把三个一起搬进 `garden-team-order-runtime.mjs`，循环依赖消失** —— 这也是唯一可行的解法。
+
+#### 本批踩到的方法论问题（已解决，写下来防复发）
+
+**问题：静态「自由变量分析」会漏判模块级可变状态。**
+
+我写的分析器只把 `let` / `var` 当成状态，对下面这些形态**一律漏判**（第 12 批复核时才发现）：
+
+| 形态 | 例子 | 漏判原因 |
+| --- | --- | --- |
+| `const X = new Map()` | `mailFailureCooldown`、`dailyTaskFailureUntil`、`benefitBoxFailureUntil`、`orderMilestoneFailureUntil` | 字面量是 `const` |
+| `const X = { value: false }` | `VIDEO_ORDER_PATH_B_WARNED`、`FREE_GIFTBAG_ENTER_KEYS_LOGGED` | 字面量是 `const`（字段会变） |
+| `const X = createYyyTracker()` | `SIGN_CLAIM_TRACKER`、`LEVEL_REWARD_CLAIM_TRACKER`、`TASK_EXTRA_CLAIM_TRACKER`、`COLLECTION_CLAIM_TRACKER` | 字面量是 `const` |
+
+**修法（第 12 批起采用）**：判定公式改成
+「`let` / `var` **或** `new Map()` **或** `new Set()` **或** `{ value: ... }` **或** `= createXxx(...)` **或** 体内写 `value = true|false`」
+一律视为状态。
+**第 12 批复核：旧判据给出的「可搬 22 个」里，有 5 个其实是状态宿主**
+（`VIDEO_ORDER_PATH_B_WARNED`、`FREE_GIFTBAG_ENTER_KEYS_LOGGED`、`dailyTaskFailureUntil`、`LEVEL_REWARD_CLAIM_TRACKER`，以及函数内部的 `new Set()` 判据）。
+**教训：状态判定不能只认关键字，要认「持有可变数据的表达式形态」。**
+
+### 第 12 批：领取线（免费水滴 / 分享奖励）
+
+| 模块 | 行数 | 顶层声明 | 内容 |
+| --- | ---: | ---: | --- |
+| `work/garden-free-water-receive-line.mjs` | **305** | 1 | `autoReceiveFreeWaterDrops`（275 行正文 + 文件头/import） |
+| `work/garden-share-reward-line.mjs` | **143** | 3 | 旧 env shareId 兜底清单、首次制作花艺品分享奖励、升级弹窗分享奖励 |
+
+- dryrun：**9684 → 9296 行**（删 396 行、加 8 行 import）
+- 逐字校验：**4/4 段**；当前 dryrun 里这 4 个名字的顶层声明**已全部不存在**（反向校验通过）
+- 类型门禁：**致命 0 / 基线 0**
+- `merge-pkg.mjs`：closure additions **2**、package.json added **2**
+- dryrun 对外导出仍是 **50 个**；export 块具名条目 **46 个**
+
+**测试数字（前后完全一致）**：
+
+| 检查 | 搬前 | 搬后 |
+| --- | --- | --- |
+| `runGardenCycle` 59 文件 | 154 / 136 / 18 | **154 / 136 / 18**（18 条红名**新增 0、消失 0、顺序完全一致**） |
+| 全量 225 条 | 225 / 198 / 27 | **225 / 198 / 27**（27 条红名**新增 0、消失 0、顺序完全一致**） |
+| 领域测试（水滴/分享/视频/水车，实存 12 个文件） | — | **99 / 98 / 1**（1 条 = `waitWithOnlineHeartTick records status refresh errors...`，属已定性红集） |
+
+#### 关于「领取线」只搬出 2 个模块（**这是本批最重要的结论**）
+
+终局路线原本把「签到 / 宝箱 / 邮件 / 里程碑 / 福利袋 / 视频分享」全列进第 12 批，
+**实测：这些一个都搬不动**，因为每一个都直接持有模块级可变状态（第 18.12 条硬规矩：一律留主文件）。
+
+| 声明 | 行数 | 状态阻塞物 |
+| --- | ---: | --- |
+| `autoHandleDailyTasks` | 162 | `dailyTaskEnterAttemptAtMs`（`let`）+ `dailyTaskFailureUntil`（`Map`） |
+| `claimFreeGiftbagsOnce` | 136 | `FREE_GIFTBAG_CACHE`（`Map`）+ `FREE_GIFTBAG_ENTER_KEYS_LOGGED`（可变标志对象） |
+| `autoReceiveOrderMilestones` | 133 | `orderMilestoneFailureUntil`（`Map`） |
+| `autoClaimMails` | 128 | `mailFailureCooldown`（`createMailFailureCooldown(...)` 单例） |
+| `autoReceiveBenefitBox` | 96 | `benefitBoxFailureUntil`（`Map`） |
+| `claimConfiguredVideoShares` | 85 | `claimVideoShareWithThrottle`（→ `VIDEO_SHARE_CLAIM_CACHE`）+ `getLegacyShareIdTargets` |
+| `claimDailySignOnce` | 38 | `SIGN_CLAIM_TRACKER`（`createSignClaimTracker()`） |
+| `claimLevelRewardsOnce` | 28 | `LEVEL_REWARD_CLAIM_TRACKER`（`createLevelRewardClaimTracker()`） |
+| `claimTaskExtraRewardsOnce` | 26 | `TASK_EXTRA_CLAIM_TRACKER`（`createTaskExtraClaimTracker()`） |
+| `claimCollectionTiersOnce` | 22 | `COLLECTION_CLAIM_TRACKER`（`createCollectionClaimTracker()`） |
+
+**结论：领取线剩下的 854 行，必须等「模块级状态 DI 化」这个单独任务做完才能搬。**
+本轮按规矩**只记录、不硬搬**，全部留在主文件并记入「临时超标待拆清单」。
+
+#### 为什么本批换了执行器（`batch12-run.mjs`，支持「整段范围搬运」）
+
+原来 `batch-run.mjs` 是按**单个声明**切片搬运。第 12 批的两段源码里，
+`getLegacyShareIdTargets` 与 `maybeFlowerArtFirstShareRewardAction` 之间夹着 **32 行 JSDoc**（两段，
+分别是「升级弹窗分享」和「花艺品首分享」的证据说明）；
+按单声明切片会把这两段 JSDoc **留在 dryrun 里变成孤儿注释**。
+
+**改法**：新执行器接受 `moves: [{ startDecl, endDecl, exportDecls }]`，块 = 首声明（含其紧贴上方注释）→ 末声明末尾，
+**逐字节原样搬运**，只给 `exportDecls` 里列的顶层声明加 `export ` 前缀。
+锚点唯一性检查仍然在（整段原文必须在文件里恰好出现一次）。
+
+**顺带发现的原文件问题（只记录、未改）**：dryrun 里「升级弹窗分享」那段 JSDoc 排在
+「首次制作花艺品分享」的 JSDoc **上方**（函数顺序是花艺品在前、升级弹窗在后），
+是早前多次编辑留下的错位。**本批按原字节整段搬运、未调整顺序**，避免顺手改注释文本；
+新模块头部已加一行 `i` 标记说明此事。若以后要理顺，属独立的小清理任务。
+
+### 第 11–12 批累计结果
+
+| 检查 | 结果 |
+| --- | --- |
+| dryrun 行数 | **11245 → 9296**（净减 **1949** 行，约 −17%） |
+| 新模块 | 6 个（special-order-refresh 141 / palace-order-line 264 / team-order-runtime 952 / cyclic-story-line 364 / free-water-receive-line 305 / share-reward-line 143） |
+| 类型门禁 | 致命 **0** / 基线 **0** |
+| 逐字校验 | **23/23 段**（19 + 4） |
+| `runGardenCycle` 59 文件 | **154 / 136 / 18**（两批各自独立验证，红名零变化） |
+| 全量 225 条 | **225 / 198 / 27**（同上） |
+| 循环依赖 | 无（新模块全部只依赖既有单职责模块，无人反向 import dryrun） |

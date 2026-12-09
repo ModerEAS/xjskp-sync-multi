@@ -21,6 +21,12 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "garden-free-water-receive-line.mjs",
+  "garden-share-reward-line.mjs",
+  "garden-cyclic-story-line.mjs",
+  "garden-palace-order-line.mjs",
+  "garden-special-order-refresh.mjs",
+  "garden-team-order-runtime.mjs",
   "customer-order-refresh.mjs",
   "customer-order-state.mjs",
   "garden-land-plant-line.mjs",
