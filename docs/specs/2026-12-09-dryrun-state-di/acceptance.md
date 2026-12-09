@@ -65,3 +65,42 @@
 - 每日任务专项用例只覆盖「当日任务数据」与「隔日数据」两种同步包形状，
   未覆盖 `taskTot.dly` 完全缺失、`score` 缺失（走自算下限）等稀有形状——这些由既有 `daily-task-state.test.mjs` 覆盖。
 - 多账号共用同一份 `automationState` 的口径仍未覆盖（与 DI-1 相同）。
+
+## DI-3（六个小状态：邮件 / 签到 / 视频订单 path B / 等级奖励 / 周活跃 / 花艺达档）
+
+### 自动验收（全部实测，三次写盘各跑一遍）
+
+| 验收项 | 命令 | 第 1 次（邮件） | 第 2 次（签到+视频） | 第 3 次（三条薄壳） |
+| --- | --- | --- | --- | --- |
+| 验收集红名零变化 | `node --test --test-name-pattern=runGardenCycle work/inspect-garden-cycle.*.test.mjs` | ✅ 154 / 136 / 18 | ✅ 154 / 136 / 18 | ✅ 154 / 136 / 18 |
+| 全量红名零变化 | `node --test work/inspect-garden-cycle.*.test.mjs` | ✅ 225 / 198 / 27 | ✅ 225 / 198 / 27 | ✅ 225 / 198 / 27 |
+| 红名逐条比对 | 与 `_pre-b9-reds.txt` / `_full-b9-reds.txt` 比 | ✅ 新增 0 / 消失 0 / 顺序完全一致 | ✅ 同 | ✅ 同 |
+| 专项用例 | `node --test work/mail-line.test.mjs` 等 6 个 | ✅ 5 / 5 | ✅ 4 / 4 + 3 / 3 | ✅ 12 / 12 |
+| DI 全部专项合并 | 10 个测试文件一起跑 | — | — | ✅ 55 / 55 |
+| 打包闭包 | `system-package-plan.test.mjs` | — | — | ✅ 7 / 7（DI-3 合计 17 / 17） |
+| 运行期产物基线 | `runtime-artifact-baseline.test.mjs` | — | — | ✅ 4 / 4 |
+| 游戏接口契约 | `automation-game-contract.test.mjs` | — | — | ✅ 6 / 6 |
+| 类型门禁 | `node tools/typecheck.mjs` | ✅ 致命 0 | ✅ 致命 0 | ✅ 致命 0（收尾再跑） |
+| 语法检查 | `node --check` | ✅ 4 / 4 | ✅ 6 / 6 | ✅ 15 / 15（收尾全量复跑） |
+| 反向对照 | 逐个把新模块移出 `work/` | ✅ 1/0/1 → 5/5 | ✅ 1/0/1 → 4/4 与 3/3 | ✅ 三组各 1/0/1 → 4/4 |
+| 对外导出数 | `import("work/inspect-garden-dryrun.mjs")` | ✅ 50 | ✅ 50 | ✅ 50 |
+| 打包清单同步 | `node runtime/tmp/merge-pkg.mjs` | ✅ +1 / +1 | ✅ +2 / +2 | ✅ +3 / +3 |
+
+### 人工验收（未做）
+
+- ❌ **实机验证未做**。本批与 DI-1/DI-2 同性质：纯内部重构（不发新请求、不改默认值、
+  冷却与节流毫秒数一字未动、开关默认值一字未动），只在既有链路上把六个全局变量改成参数。
+  若 lead 要求实机，需在 9905 上跑一次 once，比对 `mailClaimFailed` / `dailySignCycleFailed` /
+  `levelRewardCycleFailed` / `taskExtraCycleFailed` / `collectionCycleFailed` /
+  `videoOrderPathBNotWired` 六类日志是否与改前一致。
+
+### 未验证 / 已知缺口
+
+- **签到 / 等级奖励 / 周活跃 / 花艺达档四条线的「冷却生效 / 冷却解除」行为未在本批重复验证**：
+  那些判定在对应的 `sign-claim.test.mjs`、`level-reward.test.mjs` 等里，是把 tracker 直接传进
+  `runXxxRound` 测的。本批专项用例只证明「记账本确实来自注入的 state」，不重复测下游判定 ——
+  这一点在用例文件头部已写明，避免以后误以为覆盖过了。
+- **邮件线是唯一做了完整冷却闭环的**（失败写冷却 → 冷却挡住下一轮 → 冷却过期恢复 → 两份状态隔离）。
+- `VIDEO_ORDER_PATH_B_WARNED` 的口径已用两条用例守住：「同一个状态连调三次只打一行日志」
+  （全局只打一次的语义没变）、「两份状态各打一行」（与改前 `?cache-bust` 出多份 dryrun 时的行为一致）。
+- 多账号共用同一份 `automationState` 的口径仍未覆盖（与 DI-1 相同）。

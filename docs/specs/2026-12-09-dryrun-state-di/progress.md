@@ -189,3 +189,136 @@ lead 要求「分两次写盘、一次汇报」：先搬里程碑、跑完验收
 | 进入时间戳写回 | the enter-attempt timestamp is written back to the same injected state | 隔日数据 ⇒ 进面板 1 次、`state.dailyTaskEnterAttemptAtMs` 是刚刚的时间 |
 | 进入节流读取 | the enter retry window is read from the injected state | 窗口内不进面板；把时间戳挪到 5 分钟外 ⇒ 重新进面板 |
 | 两字段同源 | one call writes both state fields into the same object | 同一次调用既写进入时间戳又写动作冷却 |
+
+## DI-3（分三次写盘）：六个小状态一次搬完
+
+日期：2026-12-09　状态：**已实现、已验证、未提交**（等 lead）
+
+lead 指定的六个状态是 `mailFailureCooldown`、`SIGN_CLAIM_TRACKER`、`LEVEL_REWARD_CLAIM_TRACKER`、
+`TASK_EXTRA_CLAIM_TRACKER`、`COLLECTION_CLAIM_TRACKER`、`VIDEO_ORDER_PATH_B_WARNED`，连带六个函数。
+按「分批写盘、每批各自验收」拆成三次：邮件线 / 签到线 + 视频订单线 / 等级奖励 + 周活跃 + 花艺达档线。
+
+### 六种状态的形状不一样，取用方式也不一样（本批新增的第 5 条规矩）
+
+lead 预判得对：这批不能硬套 DI-2 的第 4 条规矩。六只状态实测分五类：
+
+| 形状 | 实例 | 取用方式 | 差异行数 |
+| --- | --- | --- | ---: |
+| 只调方法的 Map 类 | `benefitBoxFailureUntil` 等（DI-1/DI-2） | 解构 | 1 |
+| **带方法的对象**（普通对象带闭包，不依赖 this） | `mailFailureCooldown` | **可解构**，方法与闭包一起搬走 | 2 |
+| **整体透传给下游**的普通对象 | 三个 `createXxxClaimTracker()` | 解构成局部量再传（写 `state.x` 等价） | 4 |
+| 会被**整体赋值** | `dailyTaskEnterAttemptAtMs`（DI-2） | 全路径 `state.x` | 4 |
+| **`{ value }` 盒子** | `VIDEO_ORDER_PATH_B_WARNED` | 保留盒子，写 `state.x.value` | 3 |
+
+判断口诀：**先看这只东西在函数里是「被调方法」「被整体传出去」「被整体赋值」还是「被 .value 读写」**，
+四种对应改法不同，差异行数从 1 到 4 都有；共同点仍是「只改从哪拿，不改逻辑」。
+
+### 第一次写盘：邮件附件领取线（`mailFailureCooldown`）
+
+| 项 | 内容 |
+| --- | --- |
+| 新模块 | `work/mail-line.mjs`（**161 行**）：`autoClaimMails`（125 行）整体搬出 |
+| 状态宿主 | `work/automation-state.mjs` **36 → 41 行**：加 `mailFailureCooldown`（工厂带 `cooldownMs`，由 state 工厂现造一只） |
+| 新测试 | `work/mail-line.test.mjs`（**155 行 / 5 条用例**） |
+| 主文件 | **8569 → 8430 行**（−139 = 区段 134 + 导入 6 − 新增导入 1） |
+| 逐字差异 | **2 行**（签名 + 新增 `const { mailFailureCooldown } = state;`） |
+
+主文件同时清掉 5 个只被这条线用到的 `mail-state` 导入名（导入块 9 → 4 行）与 `MAIL_FAILURE_COOLDOWN_MS`。
+
+### 第二次写盘：签到线 + 视频订单 path B
+
+| 项 | 内容 |
+| --- | --- |
+| 新模块 | `work/sign-line.mjs`（**69 行** / 函数 37 行）、`work/video-order-line.mjs`（**34 行** / 函数 9 行） |
+| 状态宿主 | **41 → 46 行**：加 `signClaimTracker`、`videoOrderPathBWarned: { value: false }` |
+| 新测试 | `work/sign-line.test.mjs`（**88 行 / 4 条**）、`work/video-order-line.test.mjs`（**92 行 / 3 条**） |
+| 主文件 | **8430 → 8351 行**（−79） |
+| 逐字差异 | 签到 **4 行**、视频 path B **3 行** |
+
+#### 签到线为什么比邮件线多两行：取状态必须挪到 try 外面
+
+`claimDailySignOnce` 整个包在 `try/catch` 里。按最省改法写成 `tracker: state.signClaimTracker`，
+漏传 state 时抛出的 `TypeError` 会被自己的 `catch` 吞掉 —— 变成「记一条 dailySignCycleFailed 日志、返回 null」，
+每个周期静默空转。这正是 DI 第 2 条硬规矩要防的事，所以取状态那一行必须**挪到 try 外面**。
+
+这是本批唯一一处「结构位置发生移动」的改动，其余五处都只是同位置换写法。
+求值顺序不变（都发生在第一次请求之前），只是把「读状态」从 catch 的保护范围里挪出来。
+
+#### 视频订单 path B：`{ value: false }` 盒子原样保留
+
+`VIDEO_ORDER_PATH_B_WARNED` 原本是 `{ value: false }`，本来就是为了让函数能改它又不必用 `let`。
+搬出去有两条路：改成裸布尔字段（要改两行读写），或保留盒子（读写仍是 `.value`）。
+**选了保留盒子**：只把对象名换成 `state.videoOrderPathBWarned`，语义面最小，差异 3 行。
+
+### 第三次写盘：等级奖励 + 周活跃/成长宝箱 + 花艺三线达档
+
+| 项 | 内容 |
+| --- | --- |
+| 新模块 | `work/level-reward-line.mjs`（**44 行** / 21 行函数）、`work/task-extra-line.mjs`（**50 行** / 25 行）、`work/collection-line.mjs`（**44 行** / 21 行） |
+| 状态宿主 | **46 → 55 行**：加三个 `createXxxClaimTracker()` |
+| 新测试 | `level-reward-line.test.mjs`（**86 / 4 条**）、`task-extra-line.test.mjs`（**86 / 4 条**）、`collection-line.test.mjs`（**81 / 4 条**） |
+| 主文件 | **8351 → 8231 行**（−120 = 区段 95 + 三个导入块连注释 25 + 三个 reader 行 3 − 新增导入 3） |
+| 逐字差异 | 三个函数各 **4 行**（签名 + 2 行新增 + `tracker: XXX,` → `tracker,`） |
+
+三个函数都是「设 → 跑一轮 → catch 打日志」的薄壳，形状完全一样，所以走同一套改法。
+顺带清掉三个 `*-state.mjs` 导入块（连它们的 9 行说明注释）与三个只被它们用到的 reader 名字。
+
+**顺带发现的原文件小问题（只记录、未改）**：`LEVEL_REWARD_CLAIM_TRACKER` 的注释块排在
+`claimTaskExtraRewardsOnce` 之前，而它自己的函数 `claimLevelRewardsOnce` 排在后面 —— 声明与注释错位，
+是早前多次插入留下的。搬迁时按「注释跟状态走、函数跟函数走」处理，未调整原顺序。另外
+`DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND`、`resolveSignEntryGate` 两个名字在 dryrun 里**只剩导入行、没有使用处**，
+属改动前就存在的无用导入，本批未动（不属本次搬迁范围）。
+
+### DI-3 合计
+
+| 项 | 数值 |
+| --- | --- |
+| 主文件 | **8569 → 8231 行**（净减 **338**） |
+| 状态宿主 | `automation-state.mjs` **36 → 55 行**（10 个字段） |
+| 新模块 | 6 个，合计 **402 行** |
+| 新专项用例 | 6 个文件、**24 条用例** |
+| 六个函数逐字差异 | 2 / 4 / 3 / 4 / 4 / 4 行 |
+
+### 测试读数（三次写盘各测一遍，全部实测）
+
+| 检查 | 第 1 次（邮件） | 第 2 次（签到+视频） | 第 3 次（三条薄壳） | 基线 |
+| --- | --- | --- | --- | --- |
+| `runGardenCycle` 59 文件 | **154 / 136 / 18** | **154 / 136 / 18** | **154 / 136 / 18** | 154 / 136 / 18 |
+| 18 条红名 | 新增 0、消失 0、顺序一致 | 同 | 同 | — |
+| 全量 59 文件 | **225 / 198 / 27** | **225 / 198 / 27** | **225 / 198 / 27** | 225 / 198 / 27 |
+| 27 条红名 | 新增 0、消失 0、顺序一致 | 同 | 同 | — |
+| 本批新增专项 | 邮件 **5 / 5** | 签到 **4 / 4** + 视频 **3 / 3** | 三条线 **12 / 12** | — |
+| DI 全部专项合并跑 | — | — | **55 / 55**（10 个文件） | — |
+| 打包/基线/契约 | — | — | **17 / 17** | — |
+| 类型门禁 | 致命 **0** | 致命 **0** | 致命 **0**（收尾又跑一次） | — |
+| `node --check` | 4 / 4 | 6 / 6 | 15 / 15（收尾全量复跑） | — |
+| dryrun 对外导出 | **50** | **50** | **50** | 50 |
+
+### 反向对照（六次，可复核）
+
+| 移出哪个模块 | 命令 | 读数 |
+| --- | --- | --- |
+| `work/mail-line.mjs` | `node --test work/mail-line.test.mjs` | **1 / 0 / 1**（全红=装载问题）→ 移回 **5 / 5** |
+| `work/sign-line.mjs` | `node --test work/sign-line.test.mjs` | **1 / 0 / 1** → 移回 **4 / 4** |
+| `work/video-order-line.mjs` | `node --test work/video-order-line.test.mjs` | **1 / 0 / 1** → 移回 **3 / 3** |
+| `work/level-reward-line.mjs` | `node --test work/level-reward-line.test.mjs` | **1 / 0 / 1** → 移回 **4 / 4** |
+| `work/task-extra-line.mjs` | `node --test work/task-extra-line.test.mjs` | **1 / 0 / 1** → 移回 **4 / 4** |
+| `work/collection-line.mjs` | `node --test work/collection-line.test.mjs` | **1 / 0 / 1** → 移回 **4 / 4** |
+
+### 本批类型门禁抓到一次真错（值得记一笔）
+
+第 3 次写盘时，三个测试文件是用模板批量生成的，模板里变量名写错：
+「两份状态互不共享」那条用例用的是 `first` / `second`，而断言却写成 `state.xxx` ——
+`state` 在那个用例作用域里不存在。三个文件同时报 `TS2304 Cannot find name 'state'`，门禁 5 处致命直接红。
+修好模板重写后门禁归零。**没有这道门禁，这条错要等到用例运行时才变成 ReferenceError**，
+而且要跑三次才能逐个发现。
+
+### 状态清单进度
+
+本批搬走 **6 个**状态。累计：DI-1（1）+ DI-2（3）+ DI-3（6）= **10 / 20**。
+被搬出的函数累计 **9 个**：96 + 134 + 161 + 125 + 37 + 9 + 21 + 25 + 21 = **629 行**。
+
+### 下一步（DI-4 预备）
+
+剩余 10 个状态、约 5500 行仍被绑在主文件里。按 spec §5，DI-4 起进入「大块头」批次
+（`mainInternal` 那条线一次就占 649 行），风险比前三批高，建议单独一批、单独验收。

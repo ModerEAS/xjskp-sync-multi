@@ -866,3 +866,75 @@ DI-1 搬走 1 个，**合计 4 / 20**。
    `spanOf` 命中 0 次直接抛错。改成按整行字面量做唯一锚点。
 3. **既有测试的调用点需要补 state 实参**：里程碑那条线被 4 个既有用例调用，且其中一对用例（失败→第二轮）
   必须**共用同一份 state** 才能验证冷却，不能各造一份。已改成先 `const milestoneState = createAutomationState();` 再连续传两次。
+
+## 18.16 DI-3：状态依赖注入化第三批（2026-12-09）
+
+本批**分三次写盘**：邮件线 →（签到线 + 视频订单 line B）→（等级奖励 + 周活跃 + 花艺达档），
+每次写完都各自跑完验收再动下一批。
+
+### 做了什么
+
+| 状态 | 形状 | 落在哪 | 逐字差异 |
+| --- | --- | --- | ---: |
+| `mailFailureCooldown` | 带方法的普通对象（闭包式） | `work/mail-line.mjs` | 2 行 |
+| `signClaimTracker` | 普通对象（整体透传给下游） | `work/sign-line.mjs` | 4 行 |
+| `videoOrderPathBWarned` | `{ value: boolean }` 盒子 | `work/video-order-line.mjs` | 3 行 |
+| `levelRewardClaimTracker` | 普通对象（整体透传） | `work/level-reward-line.mjs` | 4 行 |
+| `taskExtraClaimTracker` | 普通对象（整体透传） | `work/task-extra-line.mjs` | 4 行 |
+| `collectionClaimTracker` | 普通对象（整体透传） | `work/collection-line.mjs` | 4 行 |
+
+| 文件 | 行数 | 作用 |
+| --- | ---: | --- |
+| `work/automation-state.mjs` | 36 → **55** | 工厂里加 6 个字段，仍是**只造不建** |
+| `work/mail-line.mjs` | **161** | `autoClaimMails`（125 行） |
+| `work/sign-line.mjs` | **69** | `claimDailySignOnce`（37 行） |
+| `work/video-order-line.mjs` | **34** | `claimVideoOrderRewards`（9 行） |
+| `work/level-reward-line.mjs` | **44** | `claimLevelRewardsOnce`（21 行） |
+| `work/task-extra-line.mjs` | **50** | `claimTaskExtraRewardsOnce`（25 行） |
+| `work/collection-line.mjs` | **44** | `claimCollectionTiersOnce`（21 行） |
+
+六个测试文件合计 **588 行 / 24 条用例**。主文件 **8569 → 8231 行**（净减 338）。
+
+### 第 5 条硬规矩：状态按「在函数里怎么被用」分五类
+
+| 在函数里的用法 | 取用方式 | 差异行数 |
+| --- | --- | ---: |
+| 只调它的方法 | `const { x } = state;` | 1 |
+| 只调方法的**普通对象**（方法用闭包，不用 `this`） | 同样可以解构 | 2 |
+| 整只透传给下游（`tracker: XXX`） | 解构成局部量再传，或直接 `state.x`（等价） | 4 |
+| 被**整体赋值**（`x = now;`） | 必须全路径 `state.x` | 4 |
+| **`.value` 盒子** | 保留盒子，写 `state.x.value` | 3 |
+
+**关键判据是「方法体里有没有 `this`」，不是「有没有方法」。**
+本项目五个工厂全是闭包式，都没有 `this`，所以都能解构。
+
+### 第 6 条硬规矩：取状态必须放在 `try` 外面
+
+四个薄壳（签到 / 等级奖励 / 周活跃 / 花艺达档）**整个函数体包在 `try/catch` 里**，catch 里只打日志并 `return null`。
+如果把取状态写在 `runXxxRound({ here })` 的实参里，漏传 state 的 `TypeError` 会被自己的 catch 吞掉，
+表现为「每周期记一条失败日志、返回 null」的静默空转 —— 正是第 2 条硬规矩要防的情况。
+
+**规矩**：凡是整个函数体在 try 里的搬迁目标，`const ... = state.xxx;` 一律挪到 `try {` 之前。
+求值顺序不变（都在第一次请求之前），只是把「读状态」移出 catch 的保护范围。
+
+### 读数
+
+- 验收集 59 文件：**154 / 136 / 18**，红名**新增 0、消失 0、顺序完全一致**（三次写盘各测一遍，都是这个数）
+- 全量 59 文件：**225 / 198 / 27**，同上
+- 新增专项用例 **24 / 24**；DI 全部专项合并跑 **55 / 55**；打包/基线/契约 **17 / 17**；类型门禁 致命 **0**
+- 反向对照：六个新模块逐个移出 `work/`，全部 **1 / 0 / 1**（全红 = 装载问题），移回后分别 5/5、4/4、3/3、4/4、4/4、4/4
+- 对外导出仍 **50 个**；无循环依赖
+
+### 状态清单进度
+
+DI-1（1）+ DI-2（3）+ DI-3（6）= **10 / 20** 个状态。
+被搬出的函数累计 **9 个、629 行**。剩 10 个状态、约 5500 行，DI-4 起进入大块头批次。
+
+### 踩坑记录
+
+1. **类型门禁抓到模板变量名错**：三个测试文件用同一模板批量生成，「两份状态互不共享」那条用例的断言
+   写成 `state.xxx` 而该作用域里只有 `first` / `second`。`node --check` 全过（语法没问题），
+   类型门禁一次性报 5 处 `TS2304`。**模板生成的文件必须等类型门禁，语法检查抓不到名字错。**
+2. **`Get-Content` 的行数与 node 的 `split` 行数不一致**（前者丢尾部空行），核对行数一律用 node。
+3. **删导入块要连它的说明注释一起删**：dryrun 里每个 `import` 块上方常有 2–4 行说明该业务域的注释，
+   只删 import 会留下孤儿注释。本批按「整块连注释删」处理，并在脚本里用起止锚点双断言。
