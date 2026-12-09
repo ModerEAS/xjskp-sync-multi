@@ -9,6 +9,77 @@ const SETTLEMENT_RECOVERY_MODE_FINGERPRINT = "fingerprint";
 const SETTLEMENT_RECOVERY_MODE_LEGACY_UNVERIFIED = "legacy-unverified";
 const MAX_SETTLEMENT_OPERATOR_REASON_LENGTH = 500;
 
+// 等级布防模式（账号设置 experienceGuardMode，枚举二选一，默认 protect）：
+//   - protect：**现状行为**。0.5% 阈值 + 等级上限布防；等级越过 ceilingLevel 即熔断，
+//     之后所有有经验动作全停，直到控制台人工「重新布防」。
+//   - follow ：用户 2026-12-09 选定的「选项 C 放宽等级布防」。阈值按 0 处理（不卡升级），
+//     等级正常上涨时自动把 armedLevel/ceilingLevel 跟到新等级（= 自动重新布防），不进入熔断。
+//     **安全阀保留**：单次权威观察等级跳跃异常（默认 >= 2 级）或经验与等级自相矛盾时，
+//     仍然熔断并停收益动作，等待人工重新布防（防「数据异常 / 封号前兆」）。
+export const EXPERIENCE_GUARD_MODES = Object.freeze({
+  PROTECT: "protect",
+  FOLLOW: "follow",
+});
+export const DEFAULT_EXPERIENCE_GUARD_MODE = EXPERIENCE_GUARD_MODES.PROTECT;
+// ---- follow 模式安全阀口径（用户 2026-12-09 拍板）------------------------------
+// 背景：9905（测试号）放开等级后从 8 级一路涨，单轮涨 2~3 级是**正常现象**：
+//   公会的解锁条件是 c_open.sys_fml.cnd = ["$mainTask","1150001"]，而
+//   c_task_main#1150001 = 「等级提升至 13 级」——9905 卡在 8 级连公会都开不了，
+//   所以「放开等级、让它升到 13 级以上」本身就是测试目标（公会/公会赛/森林能量）。
+// 因此安全阀不能用「涨 1 级就熔断」的旧口径，两根标尺一起用：
+//   1) 等级跳跃：一次权威观察内涨 >= 5 级才熔断（2~4 级视为低等级快速升级的常态）；
+//   2) 经验倍数：单次动作带来的经验 >= 当前等级升级所需经验 × 10 才熔断。
+//      依据：正常经验动作（花艺三线/任务奖励）单次只占本级所需经验的零点几个百分点；
+//      即便「系统任务 173 条共 11489 经验」这种批量奖励，对 8 级所需 5000 经验也只有
+//      ~2.3 倍；而异常回写/封号前兆常见的是一次动作灌进 10 万级经验（对 8 级 = 20 倍）。
+//      → 倍数比绝对数值稳：等级越高，同样的绝对经验越不可能异常。
+//      信号来源：observeAuthoritative 的 evidence.actualExpDelta（动作响应里的经验道具增量，
+//      见 garden-state.mjs parseExperienceSettlementEvidence）；没有 evidence 时跳过这条。
+//   3) 经验与等级自相矛盾（等级涨了但当前经验 >= 本级升级所需经验）也熔断。
+// 任一条命中即 breached，follow 模式不会自动解除，必须人工「重新布防」。
+// 两个阈值都可通过构造参数覆盖（maxAutoFollowLevelJump / maxAutoFollowExpMultiplier），
+// 生产环境用默认值；测试和排障按需调整。
+export const DEFAULT_EXPERIENCE_GUARD_MAX_AUTO_FOLLOW_LEVEL_JUMP = 5;
+export const DEFAULT_EXPERIENCE_GUARD_MAX_AUTO_FOLLOW_EXP_MULTIPLIER = 10;
+
+export function isValidExperienceGuardMode(value) {
+  return value === EXPERIENCE_GUARD_MODES.PROTECT
+    || value === EXPERIENCE_GUARD_MODES.FOLLOW;
+}
+
+export function normalizeExperienceGuardMode(
+  value,
+  fallback = DEFAULT_EXPERIENCE_GUARD_MODE,
+) {
+  if (isValidExperienceGuardMode(value)) return value;
+  return isValidExperienceGuardMode(fallback)
+    ? fallback
+    : DEFAULT_EXPERIENCE_GUARD_MODE;
+}
+
+function normalizeMaxAutoFollowLevelJump(value) {
+  const number = Number(value);
+  return Number.isInteger(number) && number >= 1
+    ? number
+    : DEFAULT_EXPERIENCE_GUARD_MAX_AUTO_FOLLOW_LEVEL_JUMP;
+}
+
+function normalizeMaxAutoFollowExpMultiplier(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 1
+    ? number
+    : DEFAULT_EXPERIENCE_GUARD_MAX_AUTO_FOLLOW_EXP_MULTIPLIER;
+}
+
+// 从动作证据里取「这一次动作带来的经验增量」。
+// 兼容 evidence.actualExpDelta（garden-state 的 canonical 字段）与 deduplicatedDelta（旧字段）。
+function readEvidenceExpGain(evidence) {
+  if (!evidence || typeof evidence !== "object") return null;
+  return nonNegativeNumber(evidence.actualExpDelta)
+    ?? nonNegativeNumber(evidence.deduplicatedDelta)
+    ?? null;
+}
+
 function finiteNumber(value, fallback = null) {
   const number = Number(value);
   return Number.isFinite(number) ? number : fallback;
@@ -389,10 +460,33 @@ export function createPersistentExperienceLevelGuard({
   statePath = null,
   rearmPath = null,
   requireIdentity = false,
+  // 默认 protect（现状）：调用方不传模式时行为与旧版本完全一致。
+  experienceGuardMode = DEFAULT_EXPERIENCE_GUARD_MODE,
+  // follow 模式安全阀（口径见上方常量注释）：
+  //   单次观察等级跳跃 >= maxAutoFollowLevelJump 即熔断（默认 5 级）；
+  //   单次动作经验 >= 当前等级所需经验 × maxAutoFollowExpMultiplier 即熔断（默认 10 倍）。
+  maxAutoFollowLevelJump = DEFAULT_EXPERIENCE_GUARD_MAX_AUTO_FOLLOW_LEVEL_JUMP,
+  maxAutoFollowExpMultiplier = DEFAULT_EXPERIENCE_GUARD_MAX_AUTO_FOLLOW_EXP_MULTIPLIER,
+  // 可选事件回调：目前只发 experienceGuardAutoFollow（自动跟进）日志。
+  // 回调异常绝不影响布防状态机（日志失败不能拖垮收益保护）。
+  onEvent = null,
   nowFn = Date.now,
   fileSystem = fs,
 } = {}) {
   const profileId = normalizeProfileId(rawProfileId);
+  const defaultGuardMode = normalizeExperienceGuardMode(experienceGuardMode);
+  const autoFollowMaxLevelJump = normalizeMaxAutoFollowLevelJump(maxAutoFollowLevelJump);
+  const autoFollowMaxExpMultiplier = normalizeMaxAutoFollowExpMultiplier(
+    maxAutoFollowExpMultiplier,
+  );
+  const emitGuardEvent = (event) => {
+    if (typeof onEvent !== "function") return;
+    try {
+      onEvent(event);
+    } catch {
+      // 事件回调只用于记录日志，失败必须静默，不能影响布防状态推进。
+    }
+  };
   const resolvedStatePath = statePath ? path.resolve(String(statePath)) : null;
   const resolvedRearmPath = resolvedStatePath
     ? resolveExperienceGuardRearmPath({ rearmPath, statePath: resolvedStatePath, profileId })
@@ -594,6 +688,127 @@ export function createPersistentExperienceLevelGuard({
     fileSystem.rmSync(resolvedRearmPath, { force: true });
   };
 
+  // ---------------------------------------------------------------------------
+  // follow 模式（选项 C）：等级正常上涨时自动跟进 ceiling，不进入 breached。
+  // ---------------------------------------------------------------------------
+  const describeAutoFollowExpLevelMismatch = ({ currentExp, requiredExp }) => {
+    const observedExp = nonNegativeNumber(currentExp);
+    const required = nonNegativeNumber(requiredExp);
+    if (observedExp == null || required == null || required <= 0) return null;
+    // 等级要向上跟进，但当前经验已达到/超过本级升级所需经验：正常结算里升级瞬间经验会
+    // 回卷到新等级阈值之下（例：9905 等级 8 时 147/5000），>= requiredExp 只能来自
+    // 等级表与经验快照错位（跨会话回写/服务端数据异常）。这种情况不能当正常升级跟进。
+    return observedExp >= required
+      ? "experience-guard-auto-follow-exp-level-mismatch"
+      : null;
+  };
+
+  // 单次动作经验相对本级所需经验的倍数是否异常（evidence 缺 actualExpDelta 时返回 null）。
+  const describeAutoFollowExpGainAnomaly = ({ evidence, requiredExp }) => {
+    const gainedExp = readEvidenceExpGain(evidence);
+    const required = nonNegativeNumber(requiredExp);
+    if (gainedExp == null || required == null || required <= 0) return null;
+    const ratio = gainedExp / required;
+    return ratio >= autoFollowMaxExpMultiplier
+      ? "experience-guard-auto-follow-exp-gain-anomaly"
+      : null;
+  };
+
+  const applyFollowModeProgress = (next, previous, context) => {
+    if (next.ceilingLevel == null) return;
+    const ceilingLevel = Number(next.ceilingLevel);
+    // 安全阀已熔断（异常跳跃/经验等级矛盾）：follow 模式绝不自动解除，只能人工重新布防。
+    if (next.breached === true && next.breachEvidence?.autoFollowAnomaly === true) {
+      next.lastAutoFollowBlockedAt = context.observedAt;
+      return;
+    }
+    if (context.observedLevel > ceilingLevel) {
+      const previousLevel = positiveLevel(previous.lastAuthoritativeLevel);
+      const jumpLevels = previousLevel == null ? 0 : context.observedLevel - previousLevel;
+      // 三根标尺（任一条命中即安全阀熔断，见文件头常量注释）：
+      //   ① 一次观察等级涨 >= 5 级（2~4 级是低等级快速升级的常态）；
+      //   ② 单次动作经验 >= 本级所需经验 × 10（异常回写/封号前兆的量级）；
+      //   ③ 等级涨了但当前经验 >= 本级升级所需经验（等级表与经验快照自相矛盾）。
+      const anomalyReason = jumpLevels >= autoFollowMaxLevelJump
+        ? "experience-guard-auto-follow-level-jump"
+        : describeAutoFollowExpGainAnomaly(context)
+          ?? describeAutoFollowExpLevelMismatch(context);
+      const expGain = readEvidenceExpGain(context.evidence);
+      if (anomalyReason) {
+        next.breached = true;
+        next.breachEvidence = {
+          ...(next.breachEvidence && typeof next.breachEvidence === "object"
+            ? next.breachEvidence
+            : {}),
+          source: String(context.source || "authority-sync"),
+          observedLevel: context.observedLevel,
+          observedExp: nonNegativeNumber(context.currentExp),
+          requiredExp: nonNegativeNumber(context.requiredExp),
+          ceilingLevel: next.ceilingLevel,
+          observedAt: context.observedAt,
+          evidence: context.evidence ? clone(context.evidence) : null,
+          autoFollowAnomaly: true,
+          autoFollowAnomalyReason: anomalyReason,
+          jumpLevels,
+          expGain,
+        };
+        next.autoFollowBlockedCount =
+          Math.max(0, Number(previous.autoFollowBlockedCount) || 0) + 1;
+        next.lastAutoFollowBlockedAt = context.observedAt;
+        return;
+      }
+      const fromLevel = ceilingLevel;
+      next.armedLevel = context.observedLevel;
+      next.ceilingLevel = context.observedLevel;
+      next.breached = false;
+      next.breachEvidence = null;
+      next.autoFollowCount = Math.max(0, Number(previous.autoFollowCount) || 0) + 1;
+      next.lastAutoFollowAt = context.observedAt;
+      next.lastAutoFollow = {
+        fromLevel,
+        toLevel: context.observedLevel,
+        source: String(context.source || "authority-sync"),
+        observedAt: context.observedAt,
+      };
+      emitGuardEvent({
+        step: "experienceGuardAutoFollow",
+        profileId,
+        fromLevel,
+        toLevel: context.observedLevel,
+        source: String(context.source || "authority-sync"),
+        observedAt: context.observedAt,
+      });
+      return;
+    }
+    if (next.breached === true) {
+      // 从 protect 切到 follow 时，ceiling 已经追上（或持平）观察等级的**历史熔断**
+      // 按「自动重新布防」接管：follow 模式只把异常跳跃写成熔断，
+      // 非异常的历史熔断（protect 时代的 ceiling 落后）不该继续卡收益。
+      next.armedLevel = context.observedLevel;
+      next.breached = false;
+      next.breachEvidence = null;
+      next.autoFollowAdoptedBreachCount =
+        Math.max(0, Number(previous.autoFollowAdoptedBreachCount) || 0) + 1;
+      next.lastAutoFollowAt = context.observedAt;
+      next.lastAutoFollow = {
+        fromLevel: ceilingLevel,
+        toLevel: context.observedLevel,
+        source: String(context.source || "authority-sync"),
+        observedAt: context.observedAt,
+        adoption: true,
+      };
+      emitGuardEvent({
+        step: "experienceGuardAutoFollowAdopt",
+        profileId,
+        fromLevel: ceilingLevel,
+        toLevel: context.observedLevel,
+        source: String(context.source || "authority-sync"),
+        observedAt: context.observedAt,
+      });
+    }
+  };
+
+
   const observeAuthoritative = ({
     level,
     currentExp = null,
@@ -604,8 +819,11 @@ export function createPersistentExperienceLevelGuard({
     source = "authority-sync",
     evidence = null,
     eligibleRearmRequestId = null,
+    // 每次观察可覆盖模式（账号设置每轮可能变化）；缺省用工厂默认（默认 protect）。
+    mode = null,
   } = {}) => {
     readDisk();
+    const guardMode = normalizeExperienceGuardMode(mode ?? defaultGuardMode);
     const observedLevel = positiveLevel(level);
     if (observedLevel == null) return clone(state);
     const normalizedAccountUid = accountUid == null || accountUid === ""
@@ -835,10 +1053,20 @@ export function createPersistentExperienceLevelGuard({
       next.armedAt = observedAt;
       next.armedBy = "initial-authoritative";
     }
-    if (
+    if (guardMode === EXPERIENCE_GUARD_MODES.FOLLOW) {
+      applyFollowModeProgress(next, previous, {
+        observedLevel,
+        currentExp,
+        requiredExp,
+        source,
+        evidence,
+        observedAt,
+      });
+    } else if (
       next.ceilingLevel != null
       && observedLevel > Number(next.ceilingLevel)
     ) {
+      // protect 模式：与旧版本逐字节一致，等级越过 ceilingLevel 立即熔断。
       next.breached = true;
       next.breachEvidence ||= {
         source: String(source || "authority-sync"),
@@ -881,13 +1109,23 @@ export function createPersistentExperienceLevelGuard({
     return clone(state);
   };
 
-  const getDecision = ({ enabled = true } = {}) => {
+  const getDecision = ({ enabled = true, mode = null } = {}) => {
     readDisk();
+    const guardMode = normalizeExperienceGuardMode(mode ?? defaultGuardMode);
+    // follow 模式额外信息：阈值被忽略、熔断是否由安全阀（异常跳跃）触发。
+    // protect 模式的返回对象保持与旧版本完全一致（不新增字段）。
+    const followExtra = guardMode === EXPERIENCE_GUARD_MODES.FOLLOW
+      ? {
+          mode: guardMode,
+          thresholdIgnored: true,
+        }
+      : {};
     if (!enabled) {
       return {
         blocked: false,
         reason: "experience-level-guard-disabled",
         state: clone(state),
+        ...followExtra,
       };
     }
     if (state?.invalid) {
@@ -895,6 +1133,7 @@ export function createPersistentExperienceLevelGuard({
         blocked: true,
         reason: state.invalidReason || "experience-guard-state-invalid",
         state: clone(state),
+        ...followExtra,
       };
     }
     if (state?.breached) {
@@ -902,6 +1141,10 @@ export function createPersistentExperienceLevelGuard({
         blocked: true,
         reason: "experience-level-ceiling-breached",
         state: clone(state),
+        ...(guardMode === EXPERIENCE_GUARD_MODES.FOLLOW
+          ? { autoFollowAnomaly: state.breachEvidence?.autoFollowAnomaly === true }
+          : {}),
+        ...followExtra,
       };
     }
     return {
@@ -910,6 +1153,7 @@ export function createPersistentExperienceLevelGuard({
         ? "experience-level-ceiling-unarmed"
         : "experience-level-ceiling-ok",
       state: clone(state),
+      ...followExtra,
     };
   };
 
