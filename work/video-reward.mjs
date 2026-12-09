@@ -9,6 +9,7 @@
  *
  * 因此本模块按「广告卡用户」的方式发请求：{ shareId, ext: { opType: 1 } }。
  */
+import { parseTimeMs } from "./share-quota.mjs";
 
 export const SHARE_IFACE = "gs.usr.share";
 
@@ -404,16 +405,6 @@ function pickLimitRule(row) {
   return { recordField: null, limit: null };
 }
 
-function parseTimeMs(value) {
-  if (value == null || value === "") return null;
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) return null;
-    return value < 1_000_000_000_000 ? value * 1000 : value;
-  }
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms : null;
-}
-
 /** rTime 是否与「现在」同一天；无法判定时返回 null（未知） */
 function isSameDay(value, nowMs) {
   const ms = parseTimeMs(value);
@@ -567,3 +558,12 @@ export async function claimFreeGiftbag(options) {
     return { ok: false, shareId: sid, shopId: gid, error };
   }
 }
+
+// ── 每日额度门控（当日上限 + 已领次数）已拆到 work/share-quota.mjs，本次为纯搬迁 ──
+// 重导出保留对外接口不变：work/video-reward.test.mjs、work/inspect-garden-dryrun.mjs 仍从本文件 import。
+export {
+  parseShareTot,
+  readShareDailyLimit,
+  isShareQuotaExhausted,
+  buildShareQuotaPlan,
+} from "./share-quota.mjs";
