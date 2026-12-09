@@ -289,3 +289,48 @@ E2E PASS
 > - 单独过 / 整组红 ⇒ 状态泄漏（ESM 单例）
 > - 整组全红 ⇒ 模块加载/顶层引用错（漏 import、语法错、循环依赖）
 > - 部分红 ⇒ 逻辑或状态问题
+
+### 第 5 批：水滴权威 + 水车状态（半步完成，收水桶函数按纪律留后）
+
+| 模块 | 行数 | 声明 | 内容 |
+| --- | ---: | ---: | --- |
+| `work/garden-waterdrop-authority.mjs` | **319** | 19 | 水滴权威判定：哪种来源的水滴数能信、合并残留怎么降级 |
+| `work/garden-waterwheel-state.mjs` | **298** | 12 | 水车状态刷新 + 保守入账 + 收桶等待 |
+
+- dryrun：14848 → **14294**（删 574 行、加 20 行 import）
+- 逐字校验 **31/31**（19 + 12）
+- 类型门禁：**致命 0 / 基线 0，通过**（本批新增 2 处 `requestSync` 漏 import，门禁直接点出，运行前就修掉了）
+
+**测试数字**：
+
+| 测试 | 读数 |
+| --- | --- |
+| `runGardenCycle` | **138 / 120 pass / 18 fail**（基线未变） |
+| `runtime-artifact-baseline` | 4/4 |
+| `automation-game-contract` | 6/6 |
+| `waterwheel-state` | 17/17 |
+| `waterwheel-bucket-state` | 9/9 |
+| `water-drop-status` / `free-water-state` / `plant-fill-plan` | 3/3、3/3、5/5 |
+
+#### 为什么「收水桶」那两个大函数**这批没搬**（如实说明）
+
+`autoReceiveWaterwheelBuckets`（**602 行**）与 `autoReceiveFreeWaterDrops`（**275 行**）依赖 7 个仍在 dryrun 的辅助函数，其中两个**踩了「模块级可变状态」纪律**：
+
+| 依赖 | 为什么搬不走 |
+| --- | --- |
+| `claimVideoShareWithThrottle`（22 行） | 依赖模块级状态 `VIDEO_SHARE_CLAIM_CACHE`（第 12 批「领取线」才会处理） |
+| `readStatusDocumentContext`（13 行） | 依赖 `statusDocumentContextCache` + `STATUS_DOCUMENT_CONTEXT_CACHE_TTL_MS`（第 13 批「状态文档」才会处理） |
+| `refreshLandForPotentialWaterAuthority`（11 行） | 依赖 `shouldRefreshLandForPotentialWaterAuthority`（第 9 批「土地种植线」） |
+| `refreshLand` / `isPlantWaterEnoughForRefill` / `logWaterRefillSkip` / `logWaterEnoughNoReceive`（81 行） | 属土地种植线，本可一起搬，但被上面三条卡住 |
+
+**结论**：这两个函数若现在搬，新模块就得反过来 `import` dryrun 内部状态 → **循环依赖**。
+按「不产生环」的硬约束，**留到第 12、13 批之后再搬**（届时它们的依赖都已在独立模块里）。
+
+### 临时超标待拆清单（累积记录，等全部拆完统一收尾）
+
+| 模块/函数 | 当前行数 | 为什么超标 | 下一步 |
+| --- | ---: | --- | --- |
+| `work/level-up-share-reward.mjs` | 533 | 幂等加固加了两阶段逻辑后涨上来（非本次搬迁造成） | 收尾清理时按职责切 |
+| `autoReceiveWaterwheelBuckets`（仍在 dryrun） | 602 | 单函数，纯搬迁不能拆函数体 | 搬迁完成后单独一次「结构性拆函数」任务 + 对拍脚本 |
+| `autoReceiveFreeWaterDrops`（仍在 dryrun） | 275 | 同上 | 同上 |
+| `work/inspect-garden-dryrun.mjs` | 14294 | 拆分进行中 | 继续按批次推进 |
