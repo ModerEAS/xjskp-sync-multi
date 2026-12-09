@@ -9,6 +9,37 @@ import {
 import {
   createGateway,
 } from "./account-command-gateway-test-support.mjs";
+import {
+  getDryrunSourceFiles,
+  readDryrunSourceBundle,
+} from "./fixtures/dryrun-source-bundle.mjs";
+
+// 从一段源码里截「顶层函数的函数体」：结束边界取下一个顶格声明。
+// 与 work/cyclic-note-flow.test.mjs 同名同义，刻意不数花括号（字符串/注释/正则里的花括号会让计数错位）。
+function extractFunctionSource(source, signature) {
+  const match = signature.exec(source);
+  assert.ok(match, `源码里应存在 ${signature}`);
+  const start = match.index;
+  const declarationEnd = source.indexOf("\n", start);
+  assert.ok(declarationEnd > start, `${signature} 应是独占一行的顶层函数声明`);
+  const rest = source.slice(declarationEnd + 1);
+  const nextDeclaration = /\n(?=(?:export\s+)?(?:async\s+)?(?:function|const|let|var|class)\b)/.exec(rest);
+  const bodyEnd = nextDeclaration ? nextDeclaration.index : rest.length;
+  const extracted = source.slice(start, declarationEnd + 1 + bodyEnd);
+  assert.match(extracted, /\}\s*$/);
+  return extracted;
+}
+
+// 按「声明片段」在 dryrun 的 import 闭包里定位函数所在的**单个模块**。
+// 为什么不直接对整个拼接源截函数体：拼接源是多文件首尾相接，函数若是某模块的最后一个顶层声明，
+// 「下一个顶层声明」会越界到下一个模块（把别人的代码算进来），doesNotMatch 会假红。
+function readDeclaringModule(fragment) {
+  for (const file of getDryrunSourceFiles()) {
+    const content = fs.readFileSync(path.join("work", file), "utf8");
+    if (content.includes(fragment)) return content;
+  }
+  assert.fail(`dryrun 的 import 闭包里找不到包含「${fragment}」的模块`);
+}
 
 test("AccountCommandGateway serializes every account request and releases the queue after failure", async () => {
   let releaseFirst;
@@ -182,23 +213,29 @@ test("AccountCommandGateway creates its experience client once and shares its st
 });
 
 test("automation session shares one AccountCommandGateway across cycle, wait, team binding, and reconnect", () => {
-  const source = fs.readFileSync(
-    path.join("work", "inspect-garden-dryrun.mjs"),
-    "utf8",
+  // 断言口径不变，只修两处「会悄悄失效的取界」：
+  //   1) 「整段源码」改读 dryrun 的 import 闭包拼接源（主循环正在拆成多个模块）；
+  //   2) 「cycle/wait 的函数体」改成「定位函数所在模块 + 单文件截函数体」。
+  // 原来 waitSource 的结束边界写死成 function getCustomerOrderGenerationDuringWaitRetryIntervalMs(，
+  // 而那个函数早已搬进 work/automation-settings-readers.mjs ⇒ indexOf 返回 -1
+  // ⇒ waitSource 实际变成「从 waitWithOnlineHeartTick 到文件末尾」。今天落在它上面的
+  // 断言恰好是否定断言（范围变大反而更严）才没红，换个方向就是假绿。
+  const source = readDryrunSourceBundle();
+  const cycleSource = extractFunctionSource(
+    readDeclaringModule("async function runGardenCycle("),
+    /async function runGardenCycle\([^)]*\)\s*\{/,
   );
-  const cycleSource = source.slice(
-    source.indexOf("async function runGardenCycle("),
-    source.indexOf("async function openGameWsSession("),
+  const waitSource = extractFunctionSource(
+    readDeclaringModule("async function waitWithOnlineHeartTick("),
+    /async function waitWithOnlineHeartTick\([^)]*\)\s*\{/,
   );
-  const waitSource = source.slice(
-    source.indexOf("async function waitWithOnlineHeartTick("),
-    source.indexOf("function getCustomerOrderGenerationDuringWaitRetryIntervalMs("),
-  );
-  const cycleCallStart = source.indexOf("syncValue = await runGardenCycle(");
-  const cycleCallEnd = source.indexOf("        } catch (err) {", cycleCallStart);
+  // 调用点切片：边界只在「声明这个调用点的那个模块」里找，不再依赖别的函数刚好没搬走。
+  const callModule = readDeclaringModule("syncValue = await runGardenCycle(");
+  const cycleCallStart = callModule.indexOf("syncValue = await runGardenCycle(");
+  const cycleCallEnd = callModule.indexOf("        } catch (err) {", cycleCallStart);
   assert.ok(cycleCallStart >= 0);
   assert.ok(cycleCallEnd > cycleCallStart);
-  const cycleCallSource = source.slice(cycleCallStart, cycleCallEnd);
+  const cycleCallSource = callModule.slice(cycleCallStart, cycleCallEnd);
 
   assert.match(
     source,
@@ -206,7 +243,11 @@ test("automation session shares one AccountCommandGateway across cycle, wait, te
   );
   assert.match(source, /startupExperienceLevelGuard = createAutomationExperienceLevelGuard\(options\)/);
   assert.match(source, /startupPendingRearmRequestId = startupExperienceLevelGuard/);
-  assert.match(source, /initialAuthorityEligibleRearmRequestId/);
+  // 注意：这里不能只断言「标识符出现过」。`account-command-gateway.mjs` 里就有
+  // `options.initialAuthorityEligibleRearmRequestId ?? null`，改读拼接源后，
+  // 裸标识符断言会被那个模块满足 ⇒ 即使自动会话不再传这个值也照样绿（等于没测）。
+  // 所以按「真的作为选项传进网关构造」的位置断言。
+  assert.match(source, /initialAuthorityEligibleRearmRequestId,\s*\n\s*\}\);/);
   assert.match(source, /\{ returnEvidence: true \}/);
   assert.match(
     cycleCallSource,
