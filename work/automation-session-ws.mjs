@@ -2,7 +2,7 @@
 //
 // 来源：从 work/inspect-garden-dryrun.mjs 逐字搬出（第三步第 3 批），逻辑零改动。
 // ⚠️ 这里**故意不留** `runHistory` / `lastOnlineHeartTickAttemptAtMs` / `refreshOnlineState`：
-//   它们是模块级可变状态。测试用 `import("...dryrun.mjs?cache-bust")` 换取「全新状态」，
+//   它们是模块级可变状态。测试用「给 dryrun 加 ?cache-bust 查询串再动态 import」换取「全新状态」，
 //   而 ESM 依赖是单例 —— 状态搬进来就会在用例之间泄漏（实测 11 个用例因此变红）。
 //   状态必须留在 dryrun 本体，等以后 DI 化再搬。
 

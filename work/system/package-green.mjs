@@ -21,6 +21,8 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "garden-land-plant-line.mjs",
+  "garden-land-refresh-line.mjs",
   "automation-sync-refresh.mjs",
   "garden-flower-rack-line.mjs",
   "garden-material-shop-line.mjs",

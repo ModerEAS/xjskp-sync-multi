@@ -568,11 +568,59 @@ bin\node\node.exe --test --test-name-pattern=runGardenCycle work/inspect-garden-
 | --- | ---: | ---: | ---: |
 | `--test-name-pattern=runGardenCycle`（含 16 条文件级条目） | 154 | 136 | 18 |
 | 同上，扣掉文件级条目 = **真用例** | **138** | **120** | **18** |
-| **全量（59 文件全部用例）** | **220** | **193** | **27** |
+| **全量（59 个文件的全部用例，2026-12-09 第 9 批后实测）** | **225** | **198** | **27** |
 
-> 全量口径的 27 条红 = 验收集的 18 条红 + 未覆盖集里仍未修的 9 条红。
-> （未覆盖集原有 9 红，其中 `heartbeat-and-water` 那 1 条已随零延迟修复转绿，被计入下面的变化；
-> 另有 5 条原红中 4 条仍在、1 条已绿，故总数以实测为准，不以加法推算。）
+> 全量口径 27 条红 = 验收集 18 条红 + 未覆盖集 9 条红，**两者互不重叠**，可以相加对上。
+> 静态 `test()` 声明数是 **222**；Node 报 225 是因为个别用例内部还有子测试/动态断言路径。
+> 数字会随「新增回归用例」变化，所以**跨批次只比较红名，不比较总数**。
+
+### 第 9 批：土地种植线（土地/资产刷新 + 播种/浇水/催熟/收获）
+
+| 模块 | 行数 | 顶层声明 | 内容 |
+| --- | ---: | ---: | --- |
+| `work/garden-land-refresh-line.mjs` | **271** | 10 | 土地刷新、种植前背包刷新、状态快照、资产同步、FML 土地状态、水滴数保底 |
+| `work/garden-land-plant-line.mjs` | **904** | 25 | 播种（含立即补种）、浇水（分组/单块）、催熟加速、成熟收获、种植受阻说明、鲜花升级指纹 |
+
+- dryrun：**13398 → 12300 行**（删 1128 行、加 30 行 import），之后补 `getNearMatureLandRows` 再导出 **12303 行**
+- 逐字校验：**43/43 段**（按顶层声明切片，两侧去掉行首 `export ` 后比对）
+- 类型门禁：**致命 0 / 基线 0**（本批第一次跑抓到 `mergeLandSync` 漏 import 两处，15 秒定位，已补）
+
+**测试数字（前后完全一致）**：
+
+| 检查 | 搬前 | 搬后 |
+| --- | --- | --- |
+| `runGardenCycle` 59 文件 | 154 / 136 / 18 | **154 / 136 / 18**（红名**新增 0、消失 0**） |
+| 全量 225 条 | — | 225 / 198 / 27（27 = 验收集 18 + 未覆盖集 9） |
+| `plant-fill-plan` / `time-authority-resource-actions` / `runtime-artifact-baseline` | — | 5/5、5/5、4/4 |
+
+**这一批踩到的两个坑（都已修）**：
+
+1. **spec 的 header/imports 必须传字符串**，传数组会被 `Array.prototype.toString()` 用逗号拼成一行（第一次生成的两个模块 `node --check` 直接失败，未写盘）。
+2. **`mergeLandSync` 是 dryrun 里的局部别名**（`import { mergeGameSync as mergeLandSync }`），新模块必须自己起同样的别名，否则运行期 `ReferenceError`。类型门禁 15 秒抓到 11 处，比跑 138 个慢用例快一个数量级。
+3. **`getNearMatureLandRows` 原本是 dryrun 的直接 `export function`**，搬走后 dryrun 的导出数从 50 掉到 49；
+   `work/time-authority-resource-actions.test.mjs` 直接从 dryrun import 它 ⇒ 必须在 dryrun 里**补 import + 补再导出**。
+   **教训：搬「直接 export 的函数」（不在 export 块里的）时要单独核对对外导出清单。**
+
+### 9 条未覆盖红的定性（挑 3 条做对照实验，2026-12-09 第 9 批期间）
+
+**方法**（可复核）：`git show <rev>:work/inspect-garden-dryrun.mjs` 取单文件副本到 `runtime/tmp/probe9/`，
+把相对 import 重写成 `../../../work/*`，测试文件也同步改写后跑同一批断言。**只用只读手段，不建工作树、不建分支。**
+
+| 用例 | HEAD（686caa7，13398 行） | 拆分提交 9dd71d5（14848 行） | 拆分前 372b5503（14849 行） | 结论 |
+| --- | --- | --- | --- | --- |
+| `per-order team checkpoints rethrow fatal errors before later resident-order actions` | 红（1/3） | 红（同名） | 红（同名） | **本来就红** |
+| `experience regression lets an active team order settle atomically before blocking ordinary rewards` | 红（1/3） | 红（同名） | 红（同名） | **本来就红** |
+| `waitWithOnlineHeartTick generates customer orders during wait when next generation time expires`（同文件 2 条） | 红（2/2） | 红（同名 2 条） | 红（同名 2 条） | **本来就红** |
+
+**三个版本的失败信息完全一致**（逐字相同）：
+
+- teamfatal：`Missing expected rejection: special session-expired`
+  （和 2026-12-09 修掉的 team-runtime-session 那条**同一个签名** —— 夹具缺 `cTime`/`cdTime` 导致订单状态不完整、永远走不到 submitOrder）
+- egatomic：`Expected values to be strictly deep-equal`，实际比预期多一条 `gs.usr.lazySync`（请求序列多了一次）
+- hbcust：`Expected values to be strictly deep-equal`，请求序列从 `gs.usr.heartTick @ 0` 开始就不一致
+
+**结论：这 3 条（共 4 个用例）在拆分开始之前就已经是红的，不是拆分引入，也不是搬迁引入。**
+按规矩**只记录、不修改**。
 
 ### 临时超标待拆清单（累积记录，等全部拆完统一收尾）
 
@@ -583,4 +631,4 @@ bin\node\node.exe --test --test-name-pattern=runGardenCycle work/inspect-garden-
 | `work/level-up-share-reward.mjs` | 533 | **1 个**（升级分享奖励） | 按 §18.13 **不再拆** |
 | `autoReceiveWaterwheelBuckets`（仍在 dryrun） | 603 | **1 个**（收水车桶） | 等第 12、13 批解锁依赖后**整体搬进自己的文件即达标**，不做结构性拆函数 |
 | `autoReceiveFreeWaterDrops`（仍在 dryrun） | 276 | **1 个**（收水滴） | 同上 |
-| `work/inspect-garden-dryrun.mjs` | **13389** | **仍有多个域**（编排 + 状态宿主 + 状态文档 + 尚未搬的 6 个域） | 继续按第 9–14 批推进，见「终局路线」 |
+| `work/inspect-garden-dryrun.mjs` | **12303** | **仍有多个域**（编排 + 状态宿主 + 状态文档 + 尚未搬的 5 个域） | 继续按第 10–14 批推进，见「终局路线」 |
