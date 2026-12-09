@@ -209,8 +209,11 @@ test("邮件：失败后同一封邮件在冷却期内不再被选中", () => {
 test("邮件：真实配置能读出 c_mail 存活小时数与退款模板", () => {
   const config = loadMailConfig();
   assert.equal(config.available, true);
-  // c_mail 表 298 行含 id=-1 的元数据行（$reward 模板奖励），真实邮件模板 297 个。
-  assert.equal(config.templateCount, 297);
+  // c_mail 表含 id=-1 的元数据行（$reward 模板奖励），真实邮件模板数量由游戏数据决定。
+  // 注意：**不要写死精确值**——官方数据包会在不改版本号的情况下增删邮件模板
+  // （2026-12-09 数据包更新后从 297 涨到 360，写死会让本用例每次更新都红）。
+  // 这里只守住下界：解码器一旦失效会读成 0 或极少，下界断言即可捕获。
+  assert.equal(config.templateCount >= 297, true, `templateCount 异常偏小：${config.templateCount}`);
   assert.equal(config.hoursByTemplate.size > 200, true);
   assert.equal(config.hoursByTemplate.get(3) >= 168, true);
   assert.equal(config.hoursByTemplate.get(54), 720);
