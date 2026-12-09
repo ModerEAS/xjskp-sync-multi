@@ -4,6 +4,7 @@ import test from "node:test";
 
 import { AUTOMATION_GAME_CONTRACT } from "./automation-game-contract.mjs";
 import { classifyExperienceInterface } from "./experience-settlement.mjs";
+import { readDryrunSourceBundle } from "./fixtures/dryrun-source-bundle.mjs";
 import {
   DEFAULT_MAX_CLAIMS_PER_ROUND,
   LEVEL_REWARD_FAILURE_COOLDOWN_MS,
@@ -444,23 +445,43 @@ test("level reward interfaces are classified as no-experience settlement points"
 });
 
 test("dryrun wiring keeps the module imported, defaults off (pending verification) and the guard bypass explicit", async () => {
-  const dryrun = await readFile("work/inspect-garden-dryrun.mjs", "utf8");
-  assert.match(dryrun, /import \{\n  DEFAULT_MAX_CLAIMS_PER_ROUND,\n  LEVEL_REWARD_IFACES,\n  createLevelRewardClaimTracker,\n  runLevelRewardClaimRound,\n\} from "\.\/level-reward-state\.mjs";/);
-  // 三个层面都必须默认关闭（fail-closed）：
-  //   1) dryrun DEFAULT_PROFILE_SETTINGS  false
-  //   2) dryrun normalizeProfileSettings  `=== true`
-  //   3) 证书设置层 profile-store / level-reward-state 同样是 `=== true`
-  // 只断言其中一层不够：上次视频奖励就栽在「设置层关了、dryrun 规范化又翻回 true」。
-  assert.match(dryrun, /claimLevelSysReward: false,\n  claimRoadGrowReward: false,/);
-  assert.match(dryrun, /claimLevelSysReward: settings\?\.claimLevelSysReward === true,/);
-  assert.match(dryrun, /claimRoadGrowReward: settings\?\.claimRoadGrowReward === true,/);
-  assert.match(dryrun, /source: "level-reward-no-experience",/);
-  // 3) 账号设置层（profile-store 拆分后的 defaults / merge 模块）也必须默认关闭。
+  // 这条用例必须同时证明两件事，缺一条就白测：
+  //   A. 等级奖励的两个开关默认关闭（fail-closed，只有显式 true 才开）；
+  //   B. 主循环真的接线了等级奖励轮次，且两个接口被显式判为「无经验」。
+  // 2026-12 拆分把这些内容分散到了多个模块，而 dryrun 还在继续拆，所以：
+  //   「接线」用 dryrun 源码拼接夹具（自动追 import 闭包）断言 —— 代码搬家不再打碎测试；
+  //   「各层默认值」仍按具体模块精确读取 —— 不退化成「整包里出现过某字符串就算过」。
+  const dryrunSource = readDryrunSourceBundle();
+  const [settingsDefaults, settingsNormalize, guardLine, guardWs] = await Promise.all([
+    readFile("work/automation-settings-defaults.mjs", "utf8"),
+    readFile("work/automation-settings-normalize.mjs", "utf8"),
+    readFile("work/automation-experience-guard-line.mjs", "utf8"),
+    readFile("work/automation-experience-guard-ws.mjs", "utf8"),
+  ]);
+  // 1) 接线：建了 tracker、每轮调等级奖励轮次、结果并入 sync，并且请求确实走经验保护包装。
+  assert.match(dryrunSource, /import \{\n  DEFAULT_MAX_CLAIMS_PER_ROUND,\n  LEVEL_REWARD_IFACES,\n  createLevelRewardClaimTracker,\n  runLevelRewardClaimRound,\n\} from "\.\/level-reward-state\.mjs";/);
+  assert.match(dryrunSource, /const LEVEL_REWARD_CLAIM_TRACKER = createLevelRewardClaimTracker\(\);/);
+  assert.match(dryrunSource, /return await runLevelRewardClaimRound\(\{/);
+  assert.match(dryrunSource, /const levelRewardResult = await claimLevelRewardsOnce\(ws, gsToken, syncValue, cycle\);/);
+  assert.match(dryrunSource, /createExperienceGuardedWs,/);
+  assert.match(dryrunSource, /\} from "\.\/automation-settings-defaults\.mjs";/);
+  assert.match(dryrunSource, /\} from "\.\/automation-settings-normalize\.mjs";/);
+  // 2) 默认值层：dryrun 用的默认值对象必须是「默认关闭」。
+  assert.match(settingsDefaults, /claimLevelSysReward: false,\n  claimRoadGrowReward: false,/);
+  // 3) 规范化层：只有显式 true 才开（fail-closed），默认与任何非 true 值都落到 false。
+  //    只断言默认值是 false 不够：上一次视频奖励就栽在「设置层关了、规范化又翻回 true」。
+  assert.match(settingsNormalize, /claimLevelSysReward: settings\?\.claimLevelSysReward === true,\n    claimRoadGrowReward: settings\?\.claimRoadGrowReward === true,/);
+  // 4) 经验布防绕过：两个接口显式归类为「无经验」，否则会被经验保护判 unknown 而永久跳过。
+  //    判定在 guard-line，由 guard-ws 注入到请求网关；两处同时成立，绕过才真的生效
+  //    （只写注释不接线等于没做）。
+  assert.match(guardLine, /iface === LEVEL_REWARD_IFACES\.taskSysLevel\s*\|\|\s*iface === LEVEL_REWARD_IFACES\.roadGrowRecv\s*\)\s*\{\s*return \{\s*kind: "none",\s*source: "level-reward-no-experience",/);
+  assert.match(guardWs, /classifyAutomationExperienceInterface,/);
+  // 5) 账号设置层（profile-store 拆分后的 defaults / merge 模块）也必须默认关闭。
   const profileSettingsDefaults = await readFile("work/system/profile-settings-defaults.mjs", "utf8");
   assert.match(profileSettingsDefaults, /claimLevelSysReward: false,\n  claimRoadGrowReward: false,/);
   const profileSettingsMerge = await readFile("work/system/profile-settings-merge.mjs", "utf8");
-  assert.match(profileSettingsMerge, /claimLevelSysReward: settings\?\.claimLevelSysReward === true,/);
-  // 4) 模块层默认关闭。
+  assert.match(profileSettingsMerge, /claimLevelSysReward: settings\?\.claimLevelSysReward === true,\n    claimRoadGrowReward: settings\?\.claimRoadGrowReward === true,/);
+  // 6) 模块层默认关闭。
   assert.deepEqual(resolveLevelRewardSettings({}), {
     claimLevelSysReward: false,
     claimRoadGrowReward: false,
