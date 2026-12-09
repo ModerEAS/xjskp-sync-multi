@@ -1,0 +1,2 @@
+# Windows 批处理启动脚本必须使用 CRLF，否则 cmd.exe 的 goto / 标签解析可能出错
+*.cmd text eol=crlf
