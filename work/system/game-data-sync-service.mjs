@@ -40,6 +40,8 @@ const SAFE_MESSAGES = new Map([
   ["GAME_DATA_ROLLBACK_FAILED", "数据启用与回滚均失败，请立即检查活跃数据状态"],
   ["GAME_DATA_SYNC_STATUS_WRITE_FAILED", "数据同步状态保存失败"],
   ["GAME_DATA_SYNC_INTERRUPTED", "上次数据同步因服务中断而未完成"],
+  // 本地缺"当前游戏包引用的那份 g-data"时报这个，而不是拿陈旧数据顶替基线。
+  ["GAME_DATA_BASELINE_MISSING", "本地缺少当前游戏包引用的数据基线，请先补齐该 g-data 文件"],
 ]);
 
 export function createGameDataSyncService(options = {}) {
@@ -288,9 +290,12 @@ export function createGameDataSyncService(options = {}) {
     const active = readActive({ rootDir });
     if (active) return active;
     try {
+      // 严格模式：包引用的那份缺失时返回 null（本函数已被 try/catch 包裹），
+      // 不再拿"token 最大"的陈旧数据冒充当前基线。
       const configPath = findLatestStaticConfigPath({
         rootDir,
         dir: path.join(rootDir, "work"),
+        strictPackageReference: true,
       });
       const dataVersion = path.basename(configPath).match(/^g-data\.([0-9a-f]+)\.text$/i)?.[1] || null;
       return dataVersion ? { dataVersion, sourceCodeVersion: null } : null;
@@ -301,10 +306,24 @@ export function createGameDataSyncService(options = {}) {
 
   async function resolveLegacyBaseline() {
     if (readActiveRelease({ rootDir })?.data || readActive({ rootDir })) return {};
-    const currentStaticConfigPath = findLatestStaticConfigPath({
-      rootDir,
-      dir: path.join(rootDir, "work"),
-    });
+    let currentStaticConfigPath;
+    try {
+      currentStaticConfigPath = findLatestStaticConfigPath({
+        rootDir,
+        dir: path.join(rootDir, "work"),
+        strictPackageReference: true,
+      });
+    } catch (error) {
+      // 宁可同步失败并说清楚缺什么，也不要注册一份陈旧基线、
+      // 再用它去审计候选数据（那会变成"数据不兼容"的假失败）。
+      if (error?.code === "STATIC_CONFIG_PACKAGE_REFERENCE_MISSING") {
+        throw serviceError(422, "GAME_DATA_BASELINE_MISSING", SAFE_MESSAGES.get("GAME_DATA_BASELINE_MISSING"), {
+          phase: "preflight",
+          missingBaseline: error.fileName || null,
+        });
+      }
+      throw error;
+    }
     const flowerNamePaths = getDefaultFlowerNamePaths({ rootDir });
     let currentFlowerNamesPath = flowerNamePaths[0] || null;
     for (const candidatePath of flowerNamePaths) {

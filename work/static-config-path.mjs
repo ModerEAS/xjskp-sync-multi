@@ -19,6 +19,55 @@ export function parseStaticConfigVersion(filePath) {
   return Number.isFinite(version) ? version : null;
 }
 
+// 解析"当前游戏包引用的那份 g-data"，把"文件存在/缺失/无法推导"三种状态分开。
+// 之前只有"存在"和"null"两态，缺失时调用方会静默退回按 token 取最大，把陈旧数据当成基线
+// （2026-12-09 巡检的 fe15e 假失败即此因，见 docs/specs/2026-12-09-static-config-baseline-strict）。
+export function describePackageReferencedStaticConfig(dir = STATIC_CONFIG_DIR, fsModule = fs) {
+  const resourcesHash = findCurrentResourcesHash(dir, fsModule);
+  if (!resourcesHash) return { status: "unknown" };
+
+  let resourcesConfig;
+  try {
+    resourcesConfig = readJsonFile(path.join(dir, `resources-config-${resourcesHash}.json`), fsModule);
+  } catch {
+    return { status: "unknown" };
+  }
+
+  const resourceId = findResourcePathId(resourcesConfig, STATIC_CONFIG_RESOURCE_PATH);
+  const version = findNativeResourceVersion(resourcesConfig, resourceId);
+  if (!version) return { status: "unknown" };
+
+  const fileName = `g-data.${version}.text`;
+  let exists = false;
+  try {
+    exists = fsModule.existsSync(path.join(dir, fileName));
+  } catch {
+    exists = false;
+  }
+  return exists ? { status: "resolved", fileName } : { status: "missing", fileName };
+}
+
+// 严格解析：包引用可解析但文件缺失时必须失败并说明缺哪份，禁止用其它 g-data 顶替。
+// 无法从包推导引用时（无 modules.json / 无 resources-config）仍走既有 token 兜底。
+export function requirePackageReferencedStaticConfigFile(dir = STATIC_CONFIG_DIR, fsModule = fs) {
+  const described = describePackageReferencedStaticConfig(dir, fsModule);
+  if (described.status === "resolved") return described.fileName;
+  if (described.status === "missing") {
+    throw Object.assign(
+      new Error(
+        `包引用的数据基线缺失：${described.fileName}（目录 ${path.resolve(dir)}）。`
+        + "请补齐该文件；不要用其它 g-data 顶替基线，否则兼容性审计会拿陈旧数据比对。",
+      ),
+      {
+        code: "STATIC_CONFIG_PACKAGE_REFERENCE_MISSING",
+        fileName: described.fileName,
+        dir: path.resolve(dir),
+      },
+    );
+  }
+  return findLatestStaticConfigFile(dir, fsModule);
+}
+
 export function findLatestStaticConfigFile(dir = STATIC_CONFIG_DIR, fsModule = fs) {
   const packageReferenced = findPackageReferencedStaticConfigFile(dir, fsModule);
   if (packageReferenced) return packageReferenced;
@@ -92,26 +141,8 @@ function findNativeResourceVersion(resourcesConfig, resourceId) {
 }
 
 function findPackageReferencedStaticConfigFile(dir, fsModule) {
-  const resourcesHash = findCurrentResourcesHash(dir, fsModule);
-  if (!resourcesHash) return null;
-
-  let resourcesConfig;
-  try {
-    resourcesConfig = readJsonFile(path.join(dir, `resources-config-${resourcesHash}.json`), fsModule);
-  } catch {
-    return null;
-  }
-
-  const resourceId = findResourcePathId(resourcesConfig, STATIC_CONFIG_RESOURCE_PATH);
-  const version = findNativeResourceVersion(resourcesConfig, resourceId);
-  if (!version) return null;
-
-  const fileName = `g-data.${version}.text`;
-  try {
-    return fsModule.existsSync(path.join(dir, fileName)) ? fileName : null;
-  } catch {
-    return null;
-  }
+  const described = describePackageReferencedStaticConfig(dir, fsModule);
+  return described.status === "resolved" ? described.fileName : null;
 }
 
 export function findLatestStaticConfigPath(options = {}) {
@@ -123,7 +154,14 @@ export function findLatestStaticConfigPath(options = {}) {
   if (release) return release.data.staticConfigPath;
   const active = shouldReadActive ? readActiveGameDataBundle({ rootDir, fsModule }) : null;
   if (active) return active.staticConfigPath;
-  return path.join(dir, findLatestStaticConfigFile(dir, fsModule));
+  // strictPackageReference：数据基线/审计链路用。包引用的那份缺失时直接失败，
+  // 不再退回"按 token 取最大"把陈旧数据冒充基线；无法从包推导引用时仍走兜底。
+  return path.join(
+    dir,
+    options.strictPackageReference
+      ? requirePackageReferencedStaticConfigFile(dir, fsModule)
+      : findLatestStaticConfigFile(dir, fsModule),
+  );
 }
 
 export function getDefaultStaticConfigPath() {
