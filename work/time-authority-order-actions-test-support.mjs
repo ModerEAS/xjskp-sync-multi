@@ -71,7 +71,18 @@ export function customerGenerationSync({ nowMs = SERVER_NOW, unverifiedGuestNpcI
       orderCustomer.guestNpcIdList = unverifiedGuestNpcIds;
     }
   return {
-    $usrTot: { cntMap: { 107: { type: 107, tdyCnt: dailyCount } } },
+    // rTime = 官方「当日计数」面板里带的刷新时间。缺了它，getUsrCountInfo（work/order-shared.mjs）
+    // 判不出「这个 tdyCnt 是不是今天的」⇒ countKnown=false ⇒ 顾客订单每日上限闸门直接拦下
+    // （daily-generation-state-unknown），下面所有「应该发请求」的用例都会卡在闸门前面。
+    $usrTot: {
+      cntMap: {
+        107: {
+          type: 107,
+          tdyCnt: dailyCount,
+          rTime: new Date(nowMs - 60_000).toISOString(),
+        },
+      },
+    },
     orderCustomerTot: { orderCustomer },
   };
 }

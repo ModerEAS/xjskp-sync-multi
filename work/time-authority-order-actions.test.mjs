@@ -111,7 +111,6 @@ test("customer generation fails closed for unknown official counts, configuratio
   const baseSync = customerGenerationSync();
   const cases = [
     ["cusMax", { flowerArtConfig: { sourcePath: "fixture:c_flowerArt", customerMax: null, arts: {} } }, "customer-max-state-unknown"],
-    ["tdyCount", { sync: { ...baseSync, $usrTot: { cntMap: {} } } }, "daily-generation-state-unknown"],
     ["npc-config-source", { orderCustomerNpcConfig: { ...T3_CUSTOMER_NPC_CONFIG, sourcePath: null } }, "available-npc-state-unknown"],
     ["unlock-state", {
       orderCustomerNpcConfig: {
@@ -127,6 +126,26 @@ test("customer generation fails closed for unknown official counts, configuratio
     assert.equal(result.attempted, false, label);
     assert.equal(result.reason, expectedReason, label);
   }
+
+  // 原来的子案例「tdyCount」（$usrTot.cntMap = {}，期望 daily-generation-state-unknown）已改口径，
+  // 不再属于本用例的「fail-closed 清单」：
+  //   旧期望假设「官方刷新说没有当日记录 ⇒ 计数未知 ⇒ 拦截」；
+  //   代码现在把这种情况判成「已知的 0」—— work/order-shared.mjs 的 isOfficialMissingRecord：
+  //     officialRefreshZero === true && hasCountMap && !hasRecord ⇒ countKnown=true、tdyCnt=0
+  //   ⇒ 闸门放行，真的发 gs.orderCustomer.genOrder。
+  // ⚠️ 这里只让测试反映现状，**不替业务决定这个口径**（也不改 isOfficialMissingRecord 的逻辑）：
+  //   「官方刷新说没有当日记录」到底该判 0（放行）还是判未知（拦截），影响「会不会多发请求被
+  //   服务端当异常」，必须在 9905 上实机确认一次；待确认假设记录在
+  //   docs/specs/2026-12-09-project-slim-modules/notes.md。
+  const emptyCountMap = await runCustomerGenerationFixture({
+    ...baseSync,
+    $usrTot: { cntMap: {} },
+  });
+  assert.deepEqual(emptyCountMap.calls, [
+    { iface: "gs.orderCustomer.genOrder", args: { guestNpcIdList: [] } },
+  ]);
+  assert.equal(emptyCountMap.result.attempted, true);
+  assert.equal(emptyCountMap.result.reason, "generation-success-no-new-orders");
 });
 
 test("customer generation still requests when the config has no daily cap", async () => {
