@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import { readAppSource, readQueueDashboardSource, readStylesSource } from "./fixtures/public-source-bundle.mjs";
 
 const viewModule = await import("./system/public/keyed-collections-view.js").catch(() => ({}));
 const { createKeyedCollectionsRenderer } = viewModule;
@@ -11,7 +12,7 @@ test("T3 exposes fixed profile hosts and removes collection innerHTML rebuilds",
   assert.equal(typeof createKeyedCollectionsRenderer, "function");
   const [html, app, view] = await Promise.all([
     readFile(path.join(publicDir, "index.html"), "utf8"),
-    readFile(path.join(publicDir, "app.js"), "utf8"),
+    readAppSource(),
     readFile(path.join(publicDir, "keyed-collections-view.js"), "utf8"),
   ]);
 

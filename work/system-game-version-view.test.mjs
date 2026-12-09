@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { readAppSource, readQueueDashboardSource, readStylesSource } from "./fixtures/public-source-bundle.mjs";
 
 const viewModule = await import("./system/public/game-version-view.js").catch(() => ({}));
 const {
@@ -145,8 +146,8 @@ test("Task4 blocks sync without a ready profile or while any runtime is active o
 test("Task4 DOM keeps two version pills and the sync button immediately after version check", async () => {
   const [html, app, styles] = await Promise.all([
     readFile("work/system/public/index.html", "utf8"),
-    readFile("work/system/public/app.js", "utf8"),
-    readFile("work/system/public/styles.css", "utf8"),
+    readAppSource(),
+    readStylesSource(),
   ]);
   const codeIndex = html.indexOf('id="gameVersionMeta"');
   const dataIndex = html.indexOf('id="gameDataVersionMeta"');

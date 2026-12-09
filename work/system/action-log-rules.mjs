@@ -11,6 +11,7 @@ import {
   scrubMachineText,
   translateErrorCode,
 } from "./action-log-text.mjs";
+import { CHECK_STEP_LABELS, SILENT_STEPS } from "./action-log-rule-tables.mjs";
 
 export const KIND_TEXT = {
   harvest: "收获",
@@ -33,78 +34,6 @@ export const KIND_TEXT = {
   system: "系统",
   check: "检查",
   other: "其他",
-};
-
-/** 纯噪声 step：不进列表（连“包含检查/跳过”也不显示）。 */
-const SILENT_STEPS = new Set([
-  "schemas", "pcAuth", "packInit", "yxtLogin", "gameLogin", "gwLogin", "gsInfo", "wsConnect",
-  "gsLogin", "lazySync", "usrLandRefresh", "orderFlowerEnter", "waterDropBaselineEstablished",
-  "orderStatusParsed", "orderStatusDocumentUpdated", "statusDocumentUpdated", "cycleSummary",
-  "cycleRefreshStart", "cycleRefreshAfterSpeedUp", "cycleRefreshAfterHarvest",
-  "postWaterRefreshAfterSpeedUp", "postWaterRefreshAfterHarvest",
-  "waterSeededAfterFillEmptyRefresh", "waterSeededAfterFillEmptyPostWaterRefreshAfterHarvest",
-  "waterSeededAfterFillEmptyAuthoritativeWaterDropBeforeWater",
-  "waterSeededBeforePlantAuthoritativeWaterDropBeforeWater", "waterSeededBeforePlantRefresh",
-  "waterSeededBeforePlantPostWaterRefreshAfterHarvest",
-  "plantFillSelection", "plantFillPlan", "plantEmptyPlan", "plantSelectionParsed",
-  "cycleInventoryRefreshBeforePlant", "cycleRefreshAfterFillEmpty",
-  "fmlLandStatusRefresh", "fmlLandScan", "fmlLandScanIntervalBypass",
-  "experienceSettlementAudit",
-  "waterwheelStatusRefresh", "waterwheelEnterBeforeReceive",
-  "waterwheelAuthoritativeWaterDropBeforeReceive", "waterwheelAuthoritativeWaterDropAfterReceive",
-  "waterwheelAuthoritativeLandRefreshAfterReceive",
-  "cyclicStoryStatusRefresh",
-  "benefitBoxActionPlan", "benefitBoxStatus", "benefitBoxLazySyncAfterDraw",
-  "materialShopActionPlan", "materialShopRefreshPlan",
-  "specialOrderSubmitPlan", "specialOrderStockRefreshAfterRejected", "specialOrderStockLazySyncAfterRejected",
-  "ordinaryResidentOrderSubmitPlan", "ordinaryResidentOrderLazySyncAfterSubmit",
-  "palaceOrderSubmitPlan", "palaceOrderRefreshBeforeSubmit",
-  "customerOrderActionPlan", "customerOrderCheckRecorded", "customerOrderGenBeforeAction",
-  "customerOrderGenDuringWait", "customerOrderDueEvent", "customerOrderDueEventHandled",
-  "customerOrderGenerationRequestStart", "customerOrderGenerationResponse",
-  "customerOrderGenerationReadyForAction", "customerOrderGenerationToAction",
-  "customerOrderGenerationReassessment", "customerOrderGenerationAfterFinalization",
-  "customerOrderGenerationWaitReturnedEarly", "customerOrderGenAfterFinish",
-  "customerOrderHistoryRecorded", "customerOrderFlowerCurrencyHistoryUpdated",
-  "customerOrderLocalCleared", "customerOrderLocalKept", "customerOrderLazySyncAfterAction",
-  "customerOrderAuthoritativeSyncAfterMake", "customerOrderActionRequestStart",
-  "flowerOrderResponseMergeTrace", "flowerRackArtSyncPending",
-  "dailyTaskActionPlan", "dailyTaskLazySyncAfterAction", "pearlDailyFreeInventoryRefresh",
-  "loopSleep", "loopHeartTick", "loopIntervalConfig", "automationReady",
-  "customerFlowerArtActivationRefreshBeforeAction", "cycleHeartTickStart",
-  "freeWaterAuthoritativeWaterDropBeforeReceive", "mainTaskLazySyncAfterSubmit",
-  "customerOrderActionStepDone",
-]);
-
-/** 检查类 step：默认折叠，打开“包含检查/跳过”后才显示。 */
-const CHECK_STEP_LABELS = {
-  harvestMatureSkip: "本轮没有可收获的成熟花朵",
-  plantEmptySkip: "本轮没有空地需要种植",
-  waterwheelReceiveSkip: "本轮没有领取水桶",
-  waterwheelVideoBucketSkip: "跳过一个视频水桶",
-  waterwheelMidnightFlush: "临近每日重置，处理剩余水桶",
-  freeWaterReceiveSkip: "本轮没有领取免费水滴",
-  waterEnoughNoReceive: "水量已够，本轮不领取",
-  speedUpFreeSkip: "本轮没有临近成熟的地可以催熟",
-  pearlHireSkip: "珍珠位没有空位，本轮不雇佣",
-  flowerRackActionStepSkipped: "花架本轮跳过一步",
-  flowerRackActionPlan: "花架计划刷新",
-  materialShopRefreshStopped: "材料商店刷新已停止",
-  mainTaskActionPlan: "主线任务进度刷新",
-  dailyTaskStatus: "每日任务进度刷新",
-  orderMilestoneStatus: "订单里程碑进度刷新",
-  cyclicStoryActionPlan: "莳花纪闻计划刷新",
-  cyclicNoteSkip: "花笺集芳本轮跳过",
-  fmlLandHarvestSkip: "花圃本轮没有成熟作物",
-  customerOrderSubmitError: "顾客订单本轮未提交",
-  customerOrderFinishExperienceBlocked: "顾客订单本轮未提交（经验保护）",
-  experienceGuardActionSkip: "经验保护：跳过收益动作",
-  experienceGuardRefreshBeforeAction: "经验保护：执行前校准",
-  experienceGuardVerifyAfterAction: "经验保护：执行后确认",
-  loopAuthoritativeSnapshotLazySyncError: "权威快照同步失败",
-  loopTimeCriticalGrowth: "地块临近成熟，进入关键等待",
-  cyclicStorySkip: "莳花纪闻本轮跳过",
-  experienceUnexpectedSettlement: "出现意外经验结算，已记录",
 };
 
 const ACTION_RULES = {

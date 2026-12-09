@@ -1,0 +1,284 @@
+/* 响应式断点：宽屏增益与 1500/1180/900/720px 降级规则。 */
+
+@media (min-width: 1920px) {
+  .shell {
+    width: min(1880px, calc(100vw - 48px));
+    padding-bottom: 18px;
+  }
+
+  .dashboard-grid {
+    grid-template-columns:
+      minmax(320px, clamp(340px, 19vw, 420px))
+      minmax(0, 1fr)
+      minmax(360px, clamp(380px, 25vw, 520px));
+    gap: 16px;
+    min-height: calc(100vh - 104px);
+  }
+
+  .console-column {
+    gap: 16px;
+  }
+
+  .monitor-panel {
+    grid-template-rows: auto auto;
+    align-self: start;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .team-order-card-metrics {
+    grid-template-columns: repeat(3, minmax(0, 0.8fr)) repeat(2, minmax(0, 1.3fr));
+    gap: 6px;
+  }
+
+  .team-order-card-metric-row {
+    display: contents;
+  }
+
+  .queue-matrix {
+    overflow-y: visible;
+    padding-right: 0;
+  }
+
+  .queue-card em {
+    max-height: 5.45em;
+    -webkit-line-clamp: 4;
+  }
+}
+
+@media (min-width: 2100px) {
+  .shell {
+    width: min(2240px, calc(100vw - 64px));
+  }
+
+  .dashboard-grid {
+    grid-template-columns:
+      minmax(340px, 420px)
+      minmax(0, 1fr)
+      minmax(400px, 540px);
+    gap: 18px;
+  }
+
+  .console-column {
+    gap: 18px;
+  }
+
+  .queue-matrix {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 12px;
+  }
+}
+
+@media (max-width: 1500px) {
+  .monitor-panel {
+    max-height: min(620px, calc(100vh - 300px));
+  }
+
+  .queue-matrix .queue-card {
+    grid-column: span 6;
+  }
+}
+
+@media (max-width: 1180px) {
+  .dashboard-grid {
+    min-height: auto;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .account-panel {
+    max-height: none;
+  }
+
+  .monitor-panel {
+    max-height: none;
+  }
+
+  .profile-list {
+    max-height: 260px;
+  }
+
+  .queue-matrix {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+
+  .queue-matrix .queue-card {
+    grid-column: span 6;
+  }
+}
+
+@media (max-width: 900px) {
+  .cyclic-story-order-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .cyclic-note-card-header {
+    grid-template-columns: 1fr;
+    gap: 7px;
+  }
+
+  .cyclic-note-card-header > .queue-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .cyclic-note-task-list.cyclic-note-task-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .team-order-day-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .experience-guard-panel {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .shell {
+    width: min(100vw - 18px, 680px);
+    padding-top: 12px;
+  }
+
+  .team-order-heading {
+    display: grid;
+  }
+
+  .team-order-protection-control {
+    grid-template-columns: 1fr;
+  }
+
+  .team-order-day-group {
+    grid-template-columns: 1fr;
+  }
+
+  .team-order-day-group > header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+
+  .team-order-day-grid {
+    grid-template-columns: 1fr;
+  }
+
+  h1 {
+    font-size: 22px;
+  }
+
+  .panel,
+  .monitor-panel {
+    padding: 12px;
+  }
+
+  .topbar,
+  .legacy-banner {
+    grid-template-columns: 1fr;
+  }
+
+  .topbar {
+    display: grid;
+  }
+
+  .panel-header {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .panel-header > .profile-chip {
+    flex: 1 1 100%;
+  }
+
+  .topbar-actions,
+  .toolbar,
+  .wizard-actions {
+    justify-content: stretch;
+  }
+
+  .topbar-actions > *,
+  .toolbar > *,
+  .wizard-actions > *,
+  .account-actions > * {
+    flex: 1 1 140px;
+  }
+
+  .game-version-meta {
+    flex: 1 1 100%;
+    width: 100%;
+    white-space: normal;
+  }
+
+  .meta-pill,
+  .status-dot,
+  .status-badge {
+    justify-content: center;
+  }
+
+  .task-grid,
+  .detail-cards,
+  .field-grid,
+  .queue-matrix {
+    grid-template-columns: 1fr;
+  }
+
+  .experience-guard-panel {
+    grid-template-columns: 1fr;
+  }
+
+  .profile-list {
+    max-height: 220px;
+  }
+
+  .summary-section,
+  .summary-section.resource-section,
+  .summary-section.risk-section {
+    grid-template-columns: 1fr;
+  }
+
+  .summary-panel .metric-grid,
+  .resource-grid,
+  .risk-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .queue-stats {
+    grid-template-columns: 1fr;
+  }
+
+  .queue-stats.satin-material-metrics {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .queue-matrix .queue-card {
+    grid-column: 1 / -1;
+  }
+
+  .customer-order-reward-switches {
+    grid-template-columns: minmax(0, 1.2fr) repeat(3, minmax(0, 1fr));
+    gap: 3px;
+  }
+
+  .customer-order-reward-switches > strong,
+  .customer-order-reward-switches > .queue-switch span {
+    font-size: 10px;
+  }
+
+  .customer-order-reward-switches > .queue-switch {
+    gap: 2px;
+    padding: 2px 3px;
+  }
+
+  .customer-order-reward-switches > .queue-switch input[type="checkbox"] {
+    flex-basis: 12px;
+    width: 12px;
+    height: 12px;
+  }
+
+  .wizard-heading {
+    grid-template-columns: 1fr;
+  }
+
+  .legacy-list div {
+    grid-template-columns: 1fr;
+  }
+}

@@ -3,16 +3,10 @@ import * as defaultFs from "node:fs/promises";
 import path from "node:path";
 
 import { inventoryAccountRuntimeTargets } from "./account-runtime-artifacts.mjs";
-
-const OPERATION_VERSION = 1;
-const STEP_ORDER = Object.freeze([
-  "desired-stopped",
-  "control-cleared",
-  "status-archived",
-  "logs-archived",
-  "credentials-cleared",
-  "verified",
-]);
+import {
+  OPERATION_VERSION, STEP_ORDER, assertPlan, canonicalizeRequestedId, cloneTarget,
+  normalizeOperationId, profileInvariantDigest, resetError, summarizeOperation,
+} from "./account-reset-helpers.mjs";
 
 export function createAccountResetService(options = {}) {
   const runtimeDir = path.resolve(options.runtimeDir || path.join(process.cwd(), "runtime"));
@@ -493,73 +487,4 @@ export function createAccountResetService(options = {}) {
     operationsDir,
     archiveRoot,
   };
-}
-
-function profileInvariantDigest(record) {
-  const invariant = {
-    id: record.id,
-    label: record.label,
-    createdAt: record.createdAt,
-    settings: record.settings,
-    settingsEpoch: propertyState(record, "settingsEpoch"),
-    settingsRevision: propertyState(record, "settingsRevision"),
-    settingsKeyRevisions: propertyState(record, "settingsKeyRevisions"),
-  };
-  return crypto.createHash("sha256").update(JSON.stringify(invariant), "utf8").digest("hex");
-}
-
-function propertyState(value, key) {
-  return Object.hasOwn(value, key) ? { present: true, value: value[key] } : { present: false };
-}
-
-function summarizeOperation(operation) {
-  return {
-    operationId: operation.operationId,
-    state: operation.state,
-    targets: operation.targets.map((target) => ({
-      profileId: target.profileId,
-      profilePresent: target.profilePresent,
-      completedSteps: [...target.completedSteps],
-    })),
-    completedAt: operation.completedAt || null,
-  };
-}
-
-function cloneTarget(target) {
-  return {
-    profileId: target.profileId,
-    profilePresent: target.profilePresent,
-    rawIds: [...target.rawIds],
-    collision: target.collision,
-    artifacts: target.artifacts.map((artifact) => ({ ...artifact })),
-  };
-}
-
-function canonicalizeRequestedId(value) {
-  const id = String(value || "").trim();
-  if (!id || !/^[a-z0-9_-]+$/.test(id)) {
-    throw resetError("INVALID_PROFILE_ID", `Invalid canonical profileId: ${id || "<empty>"}`);
-  }
-  return id;
-}
-
-function normalizeOperationId(value) {
-  const operationId = String(value || "").trim();
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(operationId)) {
-    throw resetError("INVALID_ACCOUNT_RESET_OPERATION_ID", "Invalid account reset operationId");
-  }
-  return operationId;
-}
-
-function assertPlan(plan, runtimeDir) {
-  if (!plan || plan.version !== 1 || path.resolve(plan.runtimeDir) !== runtimeDir || !Array.isArray(plan.targets)) {
-    throw resetError("ACCOUNT_RESET_PLAN_INVALID", "Invalid account reset plan");
-  }
-}
-
-function resetError(code, message, details = {}) {
-  const error = new Error(message);
-  error.code = code;
-  Object.assign(error, details);
-  return error;
 }

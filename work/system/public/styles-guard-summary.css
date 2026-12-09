@@ -1,0 +1,301 @@
+/* 监控区：经验保护面板、状态摘要、监控头与队列标签页。 */
+
+/* 等级布防模式单选（protect / follow）：两个选项各带一行说明，follow 时高亮。 */
+.experience-guard-mode-control {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(250, 204, 21, 0.32);
+  border-radius: 6px;
+  min-width: 0;
+}
+
+.experience-guard-mode-control legend {
+  padding: 0 6px;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.experience-guard-mode-control.follow {
+  border-color: rgba(125, 211, 252, 0.55);
+  background: rgba(14, 116, 144, 0.16);
+}
+
+.experience-guard-mode-option {
+  display: flex;
+  gap: 8px;
+  align-items: start;
+  cursor: pointer;
+  line-height: 1.45;
+}
+
+.experience-guard-mode-option input {
+  margin: 3px 0 0;
+  accent-color: #facc15;
+  flex: 0 0 auto;
+}
+
+.experience-guard-mode-option span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.experience-guard-mode-option small {
+  color: inherit;
+  font-weight: 500;
+  opacity: 0.86;
+}
+
+.experience-guard-mode-option input:disabled,
+.experience-guard-mode-option input:disabled + span {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.experience-guard-percent-control {
+  justify-content: flex-start;
+  white-space: nowrap;
+}
+
+.profile-run-detail {
+  flex: 1 1 auto;
+  text-align: right;
+}
+
+.experience-guard-field {
+  justify-content: flex-start;
+}
+
+.experience-guard-input-wrap {
+  flex: 0 0 auto;
+}
+
+.experience-guard-percent-control input {
+  width: 82px;
+  min-width: 0;
+  height: 28px;
+  padding: 3px 7px;
+  border-color: rgba(250, 204, 21, 0.5);
+  background: rgba(2, 18, 22, 0.72);
+  color: #fef3c7;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.experience-guard-percent-control input:focus-visible {
+  outline: 2px solid rgba(250, 204, 21, 0.72);
+  outline-offset: 1px;
+}
+
+.experience-guard-field strong {
+  color: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
+.experience-guard-rearm {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+
+.experience-guard-rearm small {
+  color: inherit;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.experience-guard-queue-card .experience-guard-panel {
+  grid-template-columns: 1fr;
+  flex: none;
+  width: 100%;
+}
+
+.summary-panel {
+  display: grid;
+  align-self: start;
+  gap: 8px;
+  padding: 14px;
+}
+
+.summary-columns {
+  display: grid;
+  gap: 8px;
+}
+
+.summary-section {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 6px 10px;
+  align-items: start;
+  border-top: 1px solid rgba(121, 230, 214, 0.1);
+  padding-top: 8px;
+}
+
+.summary-section h3 {
+  color: #d9efeb;
+  margin: 0;
+  line-height: 1.2;
+}
+
+.metric-grid,
+.resource-grid,
+.risk-grid,
+.detail-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.summary-panel .metric-grid {
+  grid-template-columns: repeat(auto-fit, minmax(86px, 1fr));
+  gap: 6px;
+}
+
+.summary-section.resource-section,
+.summary-section.risk-section {
+  grid-template-columns: 64px minmax(0, 1fr);
+}
+
+.resource-grid,
+.risk-grid {
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: 6px;
+}
+
+.metric {
+  display: grid;
+  gap: 3px;
+  min-height: 32px;
+  padding: 7px 9px;
+}
+
+.summary-panel .metric {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 7px;
+}
+
+.summary-panel .metric span {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: normal;
+}
+
+.metric strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1.1;
+}
+
+.summary-panel .metric strong {
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  text-align: right;
+}
+
+.metric.ok strong {
+  color: var(--ok);
+}
+
+.metric.warn strong {
+  color: var(--warn);
+}
+
+.metric.danger strong {
+  color: var(--danger);
+}
+
+.countdown,
+.water-line {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.land-section .countdown {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: normal;
+}
+
+.water-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+}
+
+.water-line strong {
+  color: var(--text);
+  font-size: 18px;
+}
+
+.water-line em {
+  color: #bfe7e2;
+  font-style: normal;
+}
+
+.monitor-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  align-self: stretch;
+  gap: 12px;
+  min-height: 0;
+  max-height: min(680px, calc(100vh - 360px));
+  margin-top: 0;
+  padding: 16px;
+}
+
+.monitor-header {
+  align-items: flex-start;
+}
+
+.queue-tabs {
+  display: inline-flex;
+  gap: 6px;
+  margin-top: 8px;
+  border: 1px solid rgba(121, 230, 214, 0.14);
+  border-radius: 6px;
+  padding: 3px;
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.queue-tabs button {
+  min-height: 28px;
+  border-color: transparent;
+  padding: 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.queue-tabs button.active {
+  border-color: rgba(32, 191, 166, 0.68);
+  background: rgba(22, 184, 158, 0.16);
+  color: var(--text);
+}
+
+.queue-matrix {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-rows: max-content;
+  align-content: start;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}

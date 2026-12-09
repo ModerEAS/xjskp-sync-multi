@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { readAppSource, readQueueDashboardSource, readStylesSource } from "./fixtures/public-source-bundle.mjs";
 
 const archiveModule = await import("./system/public/team-order-archive-view.js").catch(() => ({}));
 const { createTeamOrderArchiveRenderer } = archiveModule;
@@ -8,7 +9,7 @@ const { createTeamOrderArchiveRenderer } = archiveModule;
 test("T5 exposes a keyed team-order archive renderer without innerHTML rebuilds", async () => {
   assert.equal(typeof createTeamOrderArchiveRenderer, "function");
   const [app, view] = await Promise.all([
-    readFile("work/system/public/app.js", "utf8"),
+    readAppSource(),
     readFile("work/system/public/team-order-archive-view.js", "utf8").catch(() => ""),
   ]);
 

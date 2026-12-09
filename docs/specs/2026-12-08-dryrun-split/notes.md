@@ -9,7 +9,15 @@
 - **现象**：`raw === undefined || raw === ""` → 90；`Number.isFinite(value) && value >= 0` → 用 value；**其它一律 90**。
   也就是把配置设成 `-5` 或 `abc` 会**静默变成 90**，而不是 `0` 或不生效。
 - **为什么没改**：这个窗口决定「水车什么时候 flush，水滴会不会白白浪费」，改语义要先证原意。
-- **待办**：查 `work/inspect-garden-dryrun.test.mjs` 里有没有对非法值的既有断言；有就说明是刻意设计。
+- **待办已查（2026-12-09 11:57，只读）**：结论是**没有任何断言覆盖非法值**。
+  - 全仓 grep `WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES` 只有 3 处引用：实现本身（`work/garden-action-time.mjs` 105–112）
+    和 `work/inspect-garden-cycle.test.mjs` 的 2 处 `"0"`（3335 / 5640 行，注释写明「只为与真实时钟解耦」）。
+  - **不存在** `work/inspect-garden-dryrun.test.mjs` 这个文件（大测试文件叫 `inspect-garden-cycle.test.mjs`），所以也不会有隐藏断言。
+  - 实测边界值（`node -e` 直接调 `getWaterwheelFlushBeforeResetMinutes()`）：
+    `undefined→90`、`""→90`、`"0"→0`、`"-5"→90`、`"abc"→90`、`"45"→45`、`" 30 "→30`、`"1e2"→100`、`"Infinity"→90`、`"NaN"→90`。
+  - 也就是说**负数/非数字会被静默改成 90（窗口照常开）**，而不是关闭窗口。风险方向是「关不掉」而不是「误领」，收益上无损失。
+  - **结论**：既有断言为零 ⇒ 无法用测试证明这是刻意设计；但因为风险方向无害（只会多领、不会漏领），
+    **保持原行为，不补测试也不改语义**，此条转「已取证、无需动作」。
 
 ## 2. `getMinutesUntilDailyReset` 用本地时区算 0 点
 
@@ -69,4 +77,50 @@
 | garden-action-time.mjs | 9 | 131 | ✅ 已搬并回归 |
 | garden-plant-context.mjs | 1 | 206 | ⏳ |
 
-第二批（等新功能接线全部完成后才动）：`automation-errors.mjs`(16/240) / `game-protocol-codec.mjs`(15/198) / `game-protocol-gateway.mjs`
+第二批（已完成，见 §7）：`automation-errors.mjs` / `game-protocol-codec.mjs` / `game-protocol-gateway.mjs`
+
+## 6. 「逐字搬对了」不等于「import 补齐了」——formatDateTime 事故（2026-12-09）
+
+**现象**：automation-errors.mjs 搬完、node --check 通过、逐字校验 18/18 全绿，但一跑测试就 ReferenceError: formatDateTime is not defined。
+
+**原因**：buildAutomationStoppedSummary 里用了 formatDateTime，它在 dryrun 里是顶层 import（来自 ./status-format.mjs），不在这 18 个声明的文本块里 —— 逐字比对只覆盖「被搬的那段」，**覆盖不到「那段代码依赖了谁」**。
+
+**为什么 node --check 抓不到**：语法检查不解析自由变量。
+
+**怎么修的**：lead 在 automation-errors.mjs 顶部补了 import { formatDateTime } from "./status-format.mjs";
+
+**从这次起追加的强制步骤（第 6 步）**：
+6. **自由标识符扫描**：搬完对 dryrun 跑 runtime/tmp/_missing2.mjs（扫描脚本，比对 HEAD 顶层名字集合），凡是「用了但没在本文件声明/import」的名字必须为 0。注意它会**误报注释里提到的名字**（例如本模块注释写了 summarizeExperienceGuard），**每一条都要人工回读确认是注释还是真代码**，不能直接当 bug 修。
+
+## 7. 第二批搬迁结果 + 一个被契约门禁挡下来的教训（2026-12-09）
+
+| 模块 | 行数 | 声明 | 逐字校验 | 备注 |
+| --- | ---: | ---: | --- | --- |
+| automation-errors.mjs | 271 | 18 | 18/18 | 需要补 formatDateTime import（见 §6） |
+| game-protocol-codec.mjs | 211 | 22 | 22/22 | 纯编解码零 IO，可脱离 ws 单测 |
+| game-protocol-gateway.mjs | 92 | 2 | 2/2 | requestSync + mergeAccountGatewaySync |
+
+dryrun：17117 → 16879（automation-errors）→ 16710（codec）→ **16636**（gateway）。
+
+**教训（值得单独记）**：gateway 第一次搬完时 work/runtime-artifact-baseline.test.mjs 第 38 个用例变红。它断言的是 dryrun 源码里**必须出现 requestSync 的函数签名和 ws.request( 调用原文** —— 这是防「有人悄悄绕过请求节流 / 剥离 system-log tee」的门禁。
+
+处理方式（lead 定的 option B）：**不放宽正则、不删断言**，改成**双文件断言**：
+- 签名与 ws.request( 那两条正则，改为对 work/game-protocol-gateway.mjs 断言（定义在哪就去哪查）；
+- 再加一条「dryrun 里必须仍然出现 requestSync(」（证明接缝没被绕过）。
+
+**并且必须证明门禁真的还会咬人**：把 game-protocol-gateway.mjs 临时移出 work/ 再跑 —— 结果 `not ok 2 - production request cadence and system-log tee seams remain guarded`（3 通过 1 失败）；移回来立刻 4/4 全绿。这条「负向对照」以后每个门禁类改动都要做。
+
+**网关没搬完的部分**：createExperienceGuardedWs / createAutomationAccountCommandGateway 留在 dryrun。原因：它们依赖 13 个经验保护摘要层函数（summarizeExperienceGuard / summarizeAccountLevel / resolveProtectedActionSettlement …）。现在搬会让「网关层」反向依赖「经验保护层」，成环 + 层次倒置。⇒ 归入第 2 步「经验保护线」一起搬。
+
+## 8. 派生的排查纪律：换文件做对照实验时，绝不能同时跑测试
+
+**事故**：为定位「138 个 cycle 用例里 105 个突然变红」，我一边把 HEAD 版 dryrun 单文件副本换进工作区，一边还有后台测试任务在跑。结果拿到了「33 通过 / 105 失败」这种**物理上不成立的读数**，白白花了半小时怀疑 share-quota.mjs。
+
+**实测澄清**：
+
+- 用「单文件副本换入 → 跑 → 换回」的方式逐层比对，runGardenCycle 全部 138 个用例在 **HEAD 版**、**automation-errors 版**、**codec 版**、**当前 gateway 版** 上读数完全一致：138 tests / 120 pass / 18 fail；
+- 单独跑那一个「水车非视频桶低于阈值」用例，四个版本都是 1 pass / 0 fail；
+- 5 个 time-authority-order-actions 的顾客订单失败用例，在 HEAD 版上同样失败（即搬迁前就有）。
+
+**结论**：105 个失败是**并发读写同一文件造成的假象**，不是回归。
+**纪律**：① 换文件期间不许跑测试；② 报「回归」之前必须做同版本的对照实验；③ 与其它 Agent 并发改动的模块比较时，只能做「同一时刻的相对比较」，不能拿几十分钟前的旧基线说事。

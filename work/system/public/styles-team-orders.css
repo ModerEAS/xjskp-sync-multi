@@ -1,0 +1,251 @@
+/* 团队订单：控制台、归档列表、详情与续开徽标。 */
+
+.team-order-console {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid rgba(121, 230, 214, 0.1);
+  padding-top: 12px;
+}
+
+.team-order-console[hidden] {
+  display: none;
+}
+
+.team-order-heading,
+.team-order-heading > div,
+.team-order-archive-list,
+.team-order-day-group,
+.team-order-day-grid,
+.team-order-archive-item {
+  min-width: 0;
+}
+
+.team-order-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.team-order-heading h3,
+.team-order-heading p {
+  margin: 0;
+}
+
+.team-order-heading p,
+.team-order-heading > span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.team-order-protection-control {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.team-order-protection-switch {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 9px;
+  border: 1px solid rgba(225, 170, 69, 0.38);
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: rgba(225, 170, 69, 0.055);
+}
+
+.team-order-protection-switch > span {
+  display: grid;
+  gap: 3px;
+}
+
+.team-order-protection-switch small {
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.team-order-paid-renew-switch.unprotected {
+  border-color: rgba(240, 108, 108, 0.52);
+  background: rgba(240, 108, 108, 0.075);
+}
+
+.team-order-paid-renew-switch.unprotected strong {
+  color: var(--danger);
+}
+
+.team-order-archive-list {
+  display: grid;
+  gap: 10px;
+}
+
+.team-order-groups {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
+.team-order-day-group {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  border-top: 1px solid rgba(121, 230, 214, 0.12);
+  padding-top: 10px;
+}
+
+.team-order-day-group > header {
+  display: grid;
+  gap: 3px;
+  padding: 5px 0;
+}
+
+.team-order-day-group > header strong {
+  color: #c9f2ec;
+  font-size: 13px;
+}
+
+.team-order-day-group > header span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.team-order-day-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: start;
+  gap: 8px;
+}
+
+.team-order-archive-item {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 7px 8px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.team-order-card-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  border-bottom: 1px solid rgba(121, 230, 214, 0.1);
+  padding-bottom: 4px;
+}
+
+.team-order-card-heading-main {
+  display: inline-flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.team-order-renew-badge {
+  border: 1px solid rgba(121, 230, 214, 0.2);
+  border-radius: 999px;
+  padding: 1px 6px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.team-order-renew-badge.paid {
+  border-color: rgba(248, 191, 73, 0.38);
+  background: rgba(248, 191, 73, 0.08);
+  color: #f4cc72;
+}
+
+.team-order-card-metrics small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.team-order-card-heading time {
+  color: #dff8f3;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.team-order-card-metrics {
+  display: grid;
+  gap: 4px;
+}
+
+.team-order-card-metric-row {
+  display: grid;
+  width: 100%;
+  gap: 8px;
+}
+
+.team-order-card-metric-row.actions {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.team-order-card-metric-row.rewards {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.team-order-card-metric-row > span {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.team-order-card-metrics b {
+  min-width: 0;
+  color: #dff8f3;
+  font-size: 11px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.team-order-detail-link {
+  color: #7de3d3;
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.team-order-detail-link:hover {
+  text-decoration: underline;
+}
+
+.team-order-detail-link.disabled {
+  color: var(--muted);
+}
+
+.empty-state {
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  padding: 14px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.025);
+  line-height: 1.55;
+}
+
+.import-dialog {
+  width: min(820px, calc(100vw - 28px));
+  padding: 16px;
+  color: var(--text);
+}
+
+.import-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.58);
+}
+
+.import-dialog form {
+  margin: 0;
+}
+
+.import-body {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+}
