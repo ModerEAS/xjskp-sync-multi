@@ -111,3 +111,58 @@ test("experience guard view preserves a matching fail-close status", () => {
   assert.equal(view.statusText, "有经验动作暂停，无经验动作继续");
   assert.equal(view.remainingToProtectionExp, 8_750);
 });
+
+// ---------------------------------------------------------------------------
+// 选项 C：follow 模式（阈值忽略 + 只显示持久化熔断）
+// ---------------------------------------------------------------------------
+test("experience guard view ignores the configured percentage in follow mode", () => {
+  const view = buildExperienceGuardView({
+    accountLevel: { currentExp: 99_500, requiredExp: 100_000 },
+    thresholdPercent: 1.25,
+    mode: "follow",
+  });
+  assert.equal(view.mode, "follow");
+  assert.equal(view.thresholdIgnored, true);
+  assert.equal(view.effectiveThresholdPercent, 0);
+  // 配置的百分比仍然返回（切回 protect 时输入框立刻显示生效值）。
+  assert.equal(view.thresholdPercent, 1.25);
+  assert.equal(view.thresholdPercentText, "1.25");
+  assert.equal(view.thresholdRemainingExp, null);
+  assert.equal(view.remainingToProtectionExp, null);
+  assert.equal(view.blocked, false);
+  assert.match(view.statusText, /阈值已忽略/);
+});
+
+test("follow mode never blocks on the threshold boundary", () => {
+  for (const thresholdPercent of [0.5, 1.25, 50, 100]) {
+    const view = buildExperienceGuardView({
+      accountLevel: { currentExp: 99_999, requiredExp: 100_000 },
+      thresholdPercent,
+      mode: "follow",
+    });
+    assert.equal(view.blocked, false, String(thresholdPercent));
+  }
+});
+
+test("experience guard view still surfaces a persistent follow-mode breach (safety valve)", () => {
+  const view = buildExperienceGuardView({
+    accountLevel: { currentExp: 90_000, requiredExp: 100_000 },
+    thresholdPercent: 0.5,
+    mode: "follow",
+    experienceGuard: { blocked: true, experienceProtectionBlocked: true },
+  });
+  assert.equal(view.blocked, true);
+  assert.match(view.statusText, /熔断/);
+});
+
+test("protect mode keeps the legacy threshold view even when mode is explicitly passed", () => {
+  const view = buildExperienceGuardView({
+    accountLevel: { currentExp: 98_750, requiredExp: 100_000 },
+    thresholdPercent: 1.25,
+    mode: "protect",
+  });
+  assert.equal(view.blocked, true);
+  assert.equal(view.statusText, "有经验动作暂停，无经验动作继续");
+  assert.equal(view.effectiveThresholdPercent, undefined);
+  assert.equal(view.thresholdIgnored, undefined);
+});

@@ -382,7 +382,19 @@ export function createExperienceCommandClient(
       teamOrderActionSleep(teamOrderActionLockMs)
     ));
   };
+  // 等级布防模式（账号设置 experienceGuardMode）：由运行方通过 options.getExperienceGuardMode
+  // 每轮读取（缺省/非法 = protect，保持现状）。网关在等价的 experience-settlement.mjs 里也有
+  // resolveExperienceGuardThresholdPercent / isExperienceGuardActive，这里保持同样的口径：
+  //   - follow：阈值强制 0（不卡升级），但等级布防这层安全阀继续生效；
+  //   - protect：阈值取账号设置，行为与旧版本逐字节一致。
+  const readGuardMode = () => {
+    const configured = typeof options.getExperienceGuardMode === "function"
+      ? options.getExperienceGuardMode()
+      : null;
+    return configured === "follow" ? "follow" : "protect";
+  };
   const readThresholdPercent = () => {
+    if (readGuardMode() === "follow") return 0;
     const configured = typeof options.getExperienceGuardThresholdPercent === "function"
       ? options.getExperienceGuardThresholdPercent()
       : getExperienceGuardThresholdPercent();
@@ -390,6 +402,9 @@ export function createExperienceCommandClient(
       ? configured
       : DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT;
   };
+  // 等级布防是否启用：follow 模式阈值恒为 0，但熔断/自动跟进必须继续跑，
+  // 所以不能再用「thresholdPercent > 0」判断（protect 模式下两者等价）。
+  const isGuardActive = () => readGuardMode() === "follow" || readThresholdPercent() > 0;
   const authoritySyncIfaces = new Set([
     "gs.index.login",
     "gs.usr.lazySync",
@@ -468,7 +483,8 @@ export function createExperienceCommandClient(
       requiredExp: accountLevel.requiredExp,
       accountUid: accountData.id ?? accountData.uid ?? accountData.usrId ?? null,
       serverIdx: accountLevel.serverIdx,
-      enabled: readThresholdPercent() > 0,
+      enabled: isGuardActive(),
+      mode: readGuardMode(),
       source,
       evidence: evidence ? { ...evidence, requestId } : { requestId },
       eligibleRearmRequestId,
@@ -487,14 +503,16 @@ export function createExperienceCommandClient(
     requireArmed = false,
   ) => {
     if (!experienceLevelGuard || classification.kind === "none") return;
+    const guardActive = isGuardActive();
     const decision = experienceLevelGuard.getDecision({
-      enabled: thresholdPercent > 0,
+      enabled: guardActive,
+      mode: readGuardMode(),
     });
     syncRef.current = {
       ...syncRef.current,
       $experienceGuardState: decision.state,
     };
-    const mustWaitForBaseline = thresholdPercent > 0
+    const mustWaitForBaseline = guardActive
       && decision.reason === "experience-level-ceiling-unarmed"
       && (
         requireArmed
@@ -547,7 +565,7 @@ export function createExperienceCommandClient(
     pending,
     thresholdPercent = readThresholdPercent(),
   ) => {
-    if (!pending?.invalid || classification.kind === "none" || thresholdPercent <= 0) return;
+    if (!pending?.invalid || classification.kind === "none" || !isGuardActive()) return;
     const experienceGuard = {
       ...summarizeExperienceGuard(syncRef.current, {
         stopped: true,
@@ -803,7 +821,9 @@ export function createExperienceCommandClient(
     const persistentIntentRequired = Boolean(
       experienceLevelGuard
       && classification.kind !== "none"
-      && readThresholdPercent() > 0
+      // 用「布防是否启用」而不是阈值：follow 模式阈值 0 时仍保留结算不确定性保护
+      // （未知结算和等级熔断是两件事，放宽等级布防不等于放弃网络异常的 fail-closed）。
+      && isGuardActive()
       && !UNINTERRUPTIBLE_TEAM_ORDER_IFACES.has(iface),
     );
     let persistentIntentStarted = false;
@@ -1063,9 +1083,11 @@ export function createExperienceCommandClient(
       return runExperienceExclusive(async () => {
         const thresholdPercent = readThresholdPercent();
         const thresholdPercentText = formatExperienceGuardThresholdPercent(thresholdPercent);
-        const thresholdLabel = thresholdPercent > 0
-          ? `${thresholdPercentText}%门槛`
-          : "不设门槛";
+        const thresholdLabel = readGuardMode() === "follow"
+          ? "等级自动跟进，不设门槛"
+          : thresholdPercent > 0
+            ? `${thresholdPercentText}%门槛`
+            : "不设门槛";
         if (!activeTeamOrderReward) {
           throwUnexpectedSettlement(iface, arg, thresholdPercent);
         }
