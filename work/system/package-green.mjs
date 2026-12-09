@@ -21,6 +21,8 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "game-ws-session-line.mjs",
+  "status-document-format.mjs",
   "garden-free-water-receive-line.mjs",
   "garden-share-reward-line.mjs",
   "garden-cyclic-story-line.mjs",
