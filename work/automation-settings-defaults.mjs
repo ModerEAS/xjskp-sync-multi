@@ -33,7 +33,11 @@ export const DEFAULT_PROFILE_SETTINGS = {
   materialShopMidnightRefreshEnabled: false,
   materialShopRefreshWindowStart: DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_START,
   materialShopRefreshMaxCostYuanbao: DEFAULT_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO,
-  pearlHireItemReserveCount: 100,
+  // 珍珠雇佣书保留数：默认 5 张（2026-12-09 由 100 降为 5）。
+  // 依据见 docs/specs/2026-12-09-pearl-reserve/notes.md：100 在游戏配置里无任何依据，
+  // 等于把 100 张书永久锁仓库（≈2 万珍珠）并卡住低库存账号的起步；
+  // 留 5 张只作极小缓冲（护身符顶掉等边缘情况），判定逻辑不变。
+  pearlHireItemReserveCount: 5,
   teamOrderTriggerProtectionEnabled: true,
   teamOrderPaidRenewProtectionEnabled: true,
   teamOrderGuardMultiplier: DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,

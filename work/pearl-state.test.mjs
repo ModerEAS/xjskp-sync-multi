@@ -237,6 +237,8 @@ test("getAutoPearlActions keeps six hire items reserved", () => {
     freePlaceIds: [1],
     recommendList: [7001],
     unavailableRecommendUids: new Set(),
+  }, {
+    hireItemReserveCount: 6,
   });
 
   assert.deepEqual(actions, []);
@@ -280,10 +282,10 @@ function makeHireablePearlStatus({ hireItemCount }) {
   };
 }
 
-test("getAutoPearlActions keeps one hundred hire items by default", () => {
-  const actions = getAutoPearlActions(makeHireablePearlStatus({ hireItemCount: 101 }));
+test("getAutoPearlActions keeps five hire items by default", () => {
+  const actions = getAutoPearlActions(makeHireablePearlStatus({ hireItemCount: 6 }));
   assert.equal(actions.filter((action) => action.type === "hire").length, 1);
-  const blocked = getAutoPearlActions(makeHireablePearlStatus({ hireItemCount: 100 }));
+  const blocked = getAutoPearlActions(makeHireablePearlStatus({ hireItemCount: 5 }));
   assert.equal(blocked.filter((action) => action.type === "hire").length, 0);
 });
 

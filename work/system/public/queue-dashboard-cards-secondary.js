@@ -168,7 +168,7 @@ function createPearlCard(document, layoutClass) {
   control.append(
     createTextLeaf(document, "span", "珍珠雇佣卡保留量"),
     input,
-    createTextLeaf(document, "b", "默认保留 100 张，按账号独立保存"),
+    createTextLeaf(document, "b", "默认保留 5 张，按账号独立保存"),
   );
   const rule = createElement(document, "p", ["queue-note"]);
   const serverRule = createTextLeaf(document, "span", "", "pearl-server-rule");

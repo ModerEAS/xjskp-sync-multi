@@ -620,7 +620,7 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
       materialShopMidnightRefreshEnabled: false,
       materialShopRefreshWindowStart: "23:50",
       materialShopRefreshMaxCostYuanbao: 4,
-      pearlHireItemReserveCount: 100,
+      pearlHireItemReserveCount: 5,
       teamOrderTriggerProtectionEnabled: true,
       teamOrderPaidRenewProtectionEnabled: true,
       teamOrderGuardMultiplier: 2,

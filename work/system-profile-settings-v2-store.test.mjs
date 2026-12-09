@@ -307,7 +307,7 @@ test("conditional rollback restores settings state and preserves newer metadata"
   });
   assert.equal(rolledBack.rolledBack, true);
   assert.equal(rolledBack.snapshot.settingsRevision, 0);
-  assert.equal(rolledBack.snapshot.settings.pearlHireItemReserveCount, 100);
+  assert.equal(rolledBack.snapshot.settings.pearlHireItemReserveCount, 5);
   const persisted = await readRecord(accountsDir, "p1");
   assert.equal(persisted.lastValidatedAt, "2026-08-10T00:00:00.000Z");
   assert.equal(persisted.label, "new label");

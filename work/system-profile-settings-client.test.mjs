@@ -22,7 +22,7 @@ function defaultValue(key) {
   if (key === "flowerRackTargetArtId") return null;
   if (key === "materialShopRefreshWindowStart") return "23:50";
   if (key === "materialShopRefreshMaxCostYuanbao") return 4;
-  if (key === "pearlHireItemReserveCount") return 100;
+  if (key === "pearlHireItemReserveCount") return 5;
   if (key === "residentOrderDailyTarget") return 200;
   if (key === "teamOrderGuardMultiplier") return 2;
   if (key === "customerOrderFlowerCurrencyRewardReleaseMask") return 4;
