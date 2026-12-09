@@ -326,11 +326,229 @@ E2E PASS
 **结论**：这两个函数若现在搬，新模块就得反过来 `import` dryrun 内部状态 → **循环依赖**。
 按「不产生环」的硬约束，**留到第 12、13 批之后再搬**（届时它们的依赖都已在独立模块里）。
 
+### 第 6–8 批：花架线 / 材料商店线 / 珍珠线（一次做完、一次汇报）
+
+lead 授权「6–8 批可以连着做、最后报一次」。
+
+| 批次 | 模块 | 行数 | 顶层声明 | 内容 |
+| --- | --- | ---: | ---: | --- |
+| 6 | `work/garden-flower-rack-line.mjs` | **244** | 2 | 花架线：`autoHandleFlowerRack` + 本地增量 `flowerRackActionLocalDeltas` |
+| 7 | `work/garden-material-shop-line.mjs` | **329** | 2 | 材料商店线：`autoHandleMaterialShop` + 午夜刷新选项 |
+| 8 | `work/garden-pearl-line.mjs` | **343** | 3 | 珍珠线：`autoHandlePearl` + 珍珠状态序列化 + 珍珠雇佣道具刷新 |
+| 附带 | `work/automation-sync-refresh.mjs` | **58** | 1 | 同步包增量刷新 `refreshLazySync`（被上面三条共用，单独成文件避免环） |
+| 附带 | `work/garden-item-utils.mjs` | 132 → **157** | +2 | 本地道具增量兜底（`applyLocalItemDeltasForUnchanged` 等），属道具域不另开文件 |
+
+- dryrun：**14294 → 13388 →（补漏 import 后）13389 行**；本批删 928 行、加 23 行 import
+- 逐字校验：**8/8 顶层声明**在搬迁前文件里逐字命中（含 `export ` 前缀归一化）
+- 参数与接线：`work/system/package-green.mjs` + `package.json` 由 `runtime/tmp/merge-pkg.mjs` 自动补 4 个文件
+
+**测试数字**：
+
+| 测试 | 读数 |
+| --- | --- |
+| `runGardenCycle`（拆成 59 个文件后） | 真用例 **138 条 / 120 通过 / 18 失败**（与已知红基线同名同数） |
+| `runtime-artifact-baseline` | 4/4 |
+| `flower-rack-state` / `-auto-select` / `-non-double-gold` / `-target-art` | 17/17、7/7、8/8、11/11 |
+| `material-shop-state` / `pearl-state` / `waterwheel-state` / `plant-fill-plan` | 11/11、10/10、17/17、5/5 |
+| 类型门禁 | **致命 0 / 基线 0，通过**（约 14 秒） |
+
+> 注：59 个文件一起跑时 TAP 会多出 **16 条「文件级条目」**（那 16 个文件里没有名字含 `runGardenCycle` 的用例，Node 把文件本身也计一条）。
+> 所以原始读数是 `154 tests / 136 pass / 18 fail`，减掉 16 条文件级条目 = **138 / 120 / 18**，与 lead 的验收基准一致。
+
+#### 本批真实事故：漏了一个 import，被类型门禁 15 秒抓到
+
+`serializePearlStatus` 搬进 `garden-pearl-line.mjs:26` 后，dryrun 顶部 import 块只写了 `autoHandlePearl`，
+第 10065 行 `...serializePearlStatus(pearlStatus)` 仍在调用 → 运行期 `ReferenceError`，138 个用例整组红。
+
+- 门禁输出直接点名：`inspect-garden-dryrun.mjs:10065 找不到名字 serializePearlStatus`。
+- 修法：备份 → 精确字面量锚点命中 1 次 → 行数 13389 → 13390（**差 +1 与硬编码预期一致**）→ `node --check` → 原子替换 → 门禁复跑绿。
+
+**为什么我自己的土扫描器没抓到（值得记）**：`runtime/tmp/_dryrun-missing.mjs` 的正则把 `.` 当成「属性访问」跳过，
+而这里的调用点是**展开运算符 `...serializePearlStatus(`**，前面正好是点号 → 被误判成 `x.serializePearlStatus` 而跳过。
+**结论：土扫描器不可靠，以 `node tools/typecheck.mjs` 为唯一准绳。**（同日另一个代理也被 `...` 坑过，修法是扫描前先把 `...` 换成空格。）
+
+**流程教训（已写进 `AGENTS.md §18.11`）**：批次收尾必须以「交付时门禁绿」为准，不能以「我改的时候跑过一次绿」为准。
+收尾顺序固定为：**类型门禁 → `node --check` → 目标测试 → 汇报**。
+
+#### 两处「源文本正则断言」永久失效的修复（不是搬迁造成，早已红）
+
+搬完花架线后 `work/cyclic-note-flow.test.mjs` 变红。顺带查出同一类问题共 3 条：
+
+| 用例 | 位置 | 判定 |
+| --- | --- | --- |
+| cyclic-note routes preserve full flower-rack batches… | `work/cyclic-note-flow.test.mjs` | 真·搬迁导致（断言读 dryrun 源文本找 `autoHandleFlowerRack`，函数已搬走）→ 改「读哪个文件」，断言不动 |
+| runAutomationSession creates one team runtime… | `work/inspect-garden-cycle.team-runtime-session.test.mjs` | **早已红**：正则要求 `{ teamOrderRuntime, accountScheduler })` 且必须同行/紧随闭合，但调用点从 `b4e2d75`（2026-12-04）起就是 **4 个选项、跨 5 行** → 该正则**从未命中过任何历史版本** |
+| automation loop wires one account scheduler… | `work/account-scheduler.test.mjs` | 同上，同一个失效正则 |
+
+**取证方法（可复核）**：把旧正则依次套在 `git rev-list --all -- work/inspect-garden-dryrun.mjs` 的 6 个历史版本上 —— **6/6 全部不命中**；
+再用 `git show HEAD:work/inspect-garden-dryrun.mjs` 做单文件副本、把两个测试文件的 import 指过去跑 —— **同样的红**。
+所以这两条是「写下就红」的历史遗留，与本次拆分无关（lead 最初判断是搬迁导致，这条结论在此更正）。
+
+**修法（不放宽断言，只去掉永久失效的尾部条件）**：
+
+- 原正则（A）：`/runGardenCycle\(ws,\s*gsToken,\s*syncValue,\s*cycle,\s*\{\s*teamOrderRuntime,\s*accountScheduler\s*\}\)/`
+- 原正则（B）：`/runGardenCycle\([^\n]+\{ teamOrderRuntime, accountScheduler \}\)/`
+- 新正则：`/runGardenCycle\(ws,\s*gsToken,\s*syncValue,\s*cycle,\s*\{\s*teamOrderRuntime,\s*accountScheduler,/`
+
+**意图为什么没变**：「自动化会话创建**一个**团队运行时并在多次周期调用间**复用**」= ① `const teamOrderRuntime = createTeamOrderSessionRuntime(syncValue`
+（此断言原样保留）② 每个周期把**同一个** `teamOrderRuntime` 与 `accountScheduler` 一起传给 `runGardenCycle`。
+新正则仍然要求这两个名字**相邻、按此顺序**出现在选项对象开头，只是不再要求「对象到此闭合」。
+
+**负对照（5 条，全部证明还会咬）**：
+
+| 人为破坏 | 新正则 |
+| --- | --- |
+| 删掉 `teamOrderRuntime,` 行 | false ✅ |
+| 删掉 `accountScheduler,` 行 | false ✅ |
+| 两行都删 | false ✅ |
+| 改成 `teamOrderRuntime: undefined,`（不再是同一对象的简写传参） | false ✅ |
+| 两行调换顺序 | false ✅ |
+
+结果：`account-scheduler.test.mjs` 5/5 绿；`team-runtime-session.test.mjs` 该条转绿。
+
+**同文件里还剩一条红，如实说明：不是我的、也不在 18 条基线里。**
+`real team runtime stops per-order fatal checkpoints before resync or later actions`（`Missing expected rejection: special session-expired…`）
+在 **HEAD 版 dryrun + 第 2 批备份（16636 行）** 上都复现同样的红，且它所在文件没有名字含 `runGardenCycle` 的用例，
+所以从未进入 138 条验收集。**本次未修**（属行为问题，不是搬迁问题，需要单独定位）。
+
+#### `cyclic-note-flow.test.mjs` 的两处适配（只改「读哪个文件」）
+
+1. `autoHandleFlowerRack` 的源文本改从 `work/garden-flower-rack-line.mjs` 读；**四条断言逐字未动**。
+   负对照：把该模块里被断言的 `const plannedActions = status.actions;` 改名 → 测试变红；字节还原 → 恢复绿。
+2. `extractFunctionSource` 的边界规则补一条：目标函数可能是**所在文件的最后一个顶层声明**（搬进独立模块后很常见），
+   此时以**文件结尾**为边界；原有的「必须以右花括号收尾」守卫保留，截短照样报错。
+
+### 终局路线（第 9 批往后怎么收尾）
+
+按 `§18.13`：判据是「一个文件住着几个功能域」，不是行数。所以终点不是把 dryrun 压到某个行数，而是**把不同功能域分开**。
+
+#### 第 9–14 批的搬迁顺序（与 dryrun 里的实际排列一致，避免来回改同一片）
+
+| 批次 | 域 | 主要声明（当前行数） | 目标文件 |
+| ---: | --- | --- | --- |
+| 9 | 土地种植 | `plantEmptyLands` 50、`plantEmptyLandsImmediateFill` 133、`waterSeededLands` 90、`waterSeededLandGroup` 179、`waterOneSeededLand` 59、`harvestMatureLands` 65、`speedUpNearMature` 16、`handleTimeCriticalGrowth` 47、`refreshLand` 29 | `garden-plant-land-line.mjs` 等 |
+| 10 | 顾客订单 | `autoSubmitCustomerOrders` 807、`refreshCustomerOrders` 336、`getCustomerOrder*` 约 20 个纯函数 | `customer-order-line.mjs` |
+| 11 | 订单线（特殊/居民/宫廷/主线/花艺订单） | `autoSubmitSpecialOrders` 342、`autoSubmitOrdinaryResidentOrders` 225、`autoSubmitPalaceOrders` 123、`autoSubmitMainTasks` 76、`autoSubmitCyclicStoryOrders` 170 | `order-submit-*.mjs` |
+| 12 | 领取线（签到/宝箱/邮件/里程碑/视频分享/福利袋） | `autoHandleDailyTasks` 162、`autoClaimMails` 128、`autoReceiveOrderMilestones` 133、`autoReceiveBenefitBox` 96、`claimFreeGiftbagsOnce` 136、`claimConfiguredVideoShares` 85 | `claim-*.mjs`（**带状态的那几个留在主文件**，见下） |
+| 13 | 状态文档（纯格式化部分） | `landStatusText`、`format*` 系列、`getNextMatureTime`、`decorateDoubleGoldStatus`、`projectStatusDocumentContext` 等 | `status-document-format.mjs` |
+| 14 | 团队订单运行时 | `createTeamOrderSessionRuntime` 798、`handleTeamOrderCheckpoint` 78 | `team-order-runtime.mjs` |
+
+#### 搬完之后 dryrun 里还剩什么（预估 4000–5000 行，属**一个**功能域：周期编排 + 状态宿主）
+
+1. **编排骨架**：`runGardenCycle`（1509）、`mainInternal`（645）、`main`、`openGameWsSession`、`reopenGameWsSessionWithRetry` ≈ 2400 行
+   —— 这是「一轮周期怎么走」的唯一入口，**不该再拆**。
+2. **状态文档写出**：`writeStatusDocuments`（1637）、`printSummary`（139）及状态文档上下文缓存 ≈ 1900 行
+   —— 卡在 `statusDocumentContextCache` 这个模块级可变状态上（见下），**只能整体留**。
+3. **状态宿主**（`§18.12` 硬规矩：模块级可变状态一律留主文件）：
+   `runHistory`、`lastOnlineHeartTickAttemptAtMs`、`statusDocumentContextCache`、`VIDEO_SHARE_CLAIM_CACHE`、`FREE_GIFTBAG_CACHE`、
+   `dailyTaskEnterAttemptAtMs`/`dailyTaskFailureUntil`、`SIGN_CLAIM_TRACKER`、`benefitBoxFailureUntil`、`mailFailureCooldown`、
+   `orderMilestoneFailureUntil`、`videoOrderFailureUntil`、`LEVEL_REWARD_CLAIM_TRACKER`、`TASK_EXTRA_CLAIM_TRACKER`、`COLLECTION_CLAIM_TRACKER`、
+   `activeAutomationModuleHealth`、`lastGardenArtifactCompletion` 以及**持有它们的函数**（约 800 行）。
+   → 想把这些搬走，必须先改成**显式传参（依赖注入）**，那是行为改造，要另立任务 + 实机验证，**不算搬迁**。
+4. **收水桶两个大函数**：`autoReceiveWaterwheelBuckets`（603）+ `autoReceiveFreeWaterDrops`（276）
+   —— 被上面 3 里的 `claimVideoShareWithThrottle`、`readStatusDocumentContext` 与第 9 批的土地刷新卡住，**排在第 12、13 批之后搬**。
+
+#### 验收方法（每一批都照此执行）
+
+1. **写盘前**跑 `bin\node\node.exe tools/typecheck.mjs`（约 15 秒）；
+2. 精确字面量锚点 + **硬编码行数差**断言，`node --check` 后才原子替换；
+3. **收尾再跑一次** typecheck（这次才算数）；
+4. `--test-name-pattern=runGardenCycle` 跑 59 个文件：真用例必须仍是 **138 / 120 / 18**，18 条红名逐条相同；
+5. 该批涉及的领域测试 + `runtime-artifact-baseline`（4/4）；
+6. 源文本断言条（两种）：**只改「读哪个文件」，不改断言**；确属永久失效的，必须拿出「历史版本全部不命中」的证据再改，并附负对照。
+
+#### 什么情况算「拆完了」
+
+- dryrun 里只剩「周期编排 + 状态宿主 + 状态文档写出」三件事，且三者互不干扰编辑；
+- 新增/修改任一业务功能，**不需要打开 dryrun**（改花架只开花架文件，改珍珠只开珍珠文件）；
+- 类型门禁 0 致命、138/120/18 基线不变、无循环依赖、单分支无工作树。
+
+## 2026-12-09 16:00 事故修复：`waitWithOnlineHeartTick` 零延迟空转
+
+> 这条**不是搬迁**，是搬迁过程中摸清「验收集盲区」时挖出来的真实缺陷。详见 `notes.md` §9。
+
+### 发现路径
+
+对 59 个文件**逐个单跑（不带 filter）**时，`inspect-garden-cycle.heartbeat-and-water.test.mjs` 每次跑满 45 秒后被取消。
+在循环里每轮打印「四个调度器的到期时间」后立刻定位：`nowMs=0 waitMs=0 heart=60000 auth=30000 asset=10000 cust=0`，每轮完全一样 ⇒ 空转死循环。
+
+### 修复（两版，第一版被自己的回归打回）
+
+| 版本 | 做法 | 结果 |
+| --- | --- | --- |
+| v1 | 无条件每轮至少等 1ms | ❌ 打回：`heartbeat-mature-harvest` 断言「心跳在 0ms、快照在 5000ms」的精确时间线被我多加的 1ms 破坏 |
+| **v2（现行）** | 只在「上一轮结束后时钟没有前进」时补 1ms；第一轮不等待 | ✅ 空转消失，既有时间线不变 |
+
+- 原等待守卫 `if (waitMs > 0 || remainingMs <= 0) await 等待(waitMs)` **一字未动**；
+- 调度语义（`dueInMs` / `isDue` / `beginGeneration`）**一行未动**；
+- 主文件 13393 → **13398 行**。
+
+### 回归测试
+
+`work/inspect-garden-cycle.heartbeat-and-water.test.mjs` 新增
+`waitWithOnlineHeartTick never busy-spins when a due-now scheduler does nothing`：
+断言 ① 等待次数 ≤ 总毫秒数+5；② **每次等待 ≥1ms**；③ 注入时钟必须被推进到周期结束。
+**修复前**：`test timed out after 15000ms`；**修复后**：整文件 **6/6 全绿**。
+
+### 验证
+
+| 检查 | 结果 |
+| --- | --- |
+| 类型门禁 | 致命 0 / 基线 0 ✅ |
+| 59 文件 `runGardenCycle` | 154 / 136 / 18（= 138/120/18），红名 **新增 0、消失 0** |
+| `heartbeat-and-water` | 6/6 |
+| `heartbeat-mature-harvest` 第 1 条（时间线断言） | 恢复绿 |
+
+### ⚠️ 否决一条我自己的推测（留档防误导）
+
+我曾推测「7 条 heartbeat 相关红是同一条死循环的连带受害，修完会一起绿」。
+**实测：没有。** 只有 `heartbeat-and-water` 那一条是真死循环；其余
+（`heartbeat-customer-orders` 2、`heartbeat-status-refresh` 2、`heartbeat-mature-harvest` 1、`water-and-wait-errors` 1）
+是各自独立的断言不匹配，与空转无关。**之前那个推测是错的。**
+
+## 验收集盲区清理：59 个文件里 220 条用例，验收集只覆盖 135 条
+
+`--test-name-pattern=runGardenCycle` 只挑名字含该串的用例。实测 59 个文件共 **220 条**真用例，
+其中 **135 条**进入验收集，**85 条从未跑过**。
+
+### 85 条未覆盖用例的现状（2026-12-09 16:05 实测）
+
+| 状态 | 条数 |
+| --- | ---: |
+| 通过 | **76** |
+| 失败 | **9** |
+| 卡住不返回 | **0** |
+
+**9 条红逐一列名**：
+
+| 文件 | 用例 |
+| --- | --- |
+| `cyclic-note-experience` | experience action blocking is visible in cycle errors and module health |
+| `experience-guard-atomicity` | experience regression lets an active team order settle atomically before blocking ordinary rewards |
+| `heartbeat-customer-orders` | waitWithOnlineHeartTick generates customer orders during wait when next generation time expires |
+| `heartbeat-customer-orders` | waitWithOnlineHeartTick returns immediately after generated customer orders are processed |
+| `heartbeat-mature-harvest` | waitWithOnlineHeartTick stops a partial mature harvest at the experience boundary |
+| `heartbeat-status-refresh` | waitWithOnlineHeartTick syncs fresh status documents every five seconds without running cycle actions |
+| `heartbeat-status-refresh` | waitWithOnlineHeartTick writes loop refresh snapshots without overwriting last action flow |
+| `team-checkpoint-fatal` | per-order team checkpoints rethrow fatal errors before later resident-order actions |
+| `water-and-wait-errors` | waitWithOnlineHeartTick records status refresh errors without aborting loop |
+
+**并发偶发（不是缺陷）**：3 路并发单跑时 `resident-order-daily-target` / `special-orders` / `team-runtime-session`
+各有 1 次 `cancelled=1`；逐个单跑分别为 3/3、4 条中 1 绿 3 红、4/4，均正常。
+
+### 建议（待 lead 定）
+
+1. 这 9 条红**都不是搬迁造成的**（搬迁只改位置），但需要逐条定性「本来是否就红」；
+   方法已验证可靠：`git show HEAD:work/inspect-garden-dryrun.mjs` 做单文件副本 + 把测试文件 import 指过去跑。
+2. **验收集口径建议改为 220 条全量**，而不是 `runGardenCycle` filter 的 138 条。
+
 ### 临时超标待拆清单（累积记录，等全部拆完统一收尾）
 
-| 模块/函数 | 当前行数 | 为什么超标 | 下一步 |
+> `§18.13` 已把判据改为「一个文件住着几个功能域」，**行数不再是待办理由**。下表只保留「是否还有多个域混住」这一个判据。
+
+| 模块/函数 | 当前行数 | 有几个功能域 | 下一步 |
 | --- | ---: | --- | --- |
-| `work/level-up-share-reward.mjs` | 533 | 幂等加固加了两阶段逻辑后涨上来（非本次搬迁造成） | 收尾清理时按职责切 |
-| `autoReceiveWaterwheelBuckets`（仍在 dryrun） | 602 | 单函数，纯搬迁不能拆函数体 | 搬迁完成后单独一次「结构性拆函数」任务 + 对拍脚本 |
-| `autoReceiveFreeWaterDrops`（仍在 dryrun） | 275 | 同上 | 同上 |
-| `work/inspect-garden-dryrun.mjs` | 14294 | 拆分进行中 | 继续按批次推进 |
+| `work/level-up-share-reward.mjs` | 533 | **1 个**（升级分享奖励） | 按 §18.13 **不再拆** |
+| `autoReceiveWaterwheelBuckets`（仍在 dryrun） | 603 | **1 个**（收水车桶） | 等第 12、13 批解锁依赖后**整体搬进自己的文件即达标**，不做结构性拆函数 |
+| `autoReceiveFreeWaterDrops`（仍在 dryrun） | 276 | **1 个**（收水滴） | 同上 |
+| `work/inspect-garden-dryrun.mjs` | **13389** | **仍有多个域**（编排 + 状态宿主 + 状态文档 + 尚未搬的 6 个域） | 继续按第 9–14 批推进，见「终局路线」 |
