@@ -104,3 +104,35 @@
 - `VIDEO_ORDER_PATH_B_WARNED` 的口径已用两条用例守住：「同一个状态连调三次只打一行日志」
   （全局只打一次的语义没变）、「两份状态各打一行」（与改前 `?cache-bust` 出多份 dryrun 时的行为一致）。
 - 多账号共用同一份 `automationState` 的口径仍未覆盖（与 DI-1 相同）。
+
+## DI-4a（运行历史 + 订单状态解析 + 普通居民订单线）
+
+### 自动验收（全部实测）
+
+| 验收项 | 命令 | 结果 |
+| --- | --- | --- |
+| 全量红名零变化 | `node --test work/inspect-garden-cycle.*.test.mjs` | ✅ 225 / 198 / 27，新增 0 / 消失 0 / 顺序一致 |
+| **订单线红名零变化** | `node --test`（35 个订单线测试文件） | ✅ **224 / 209 / 15**，15 条红名逐条一致、顺序一致 |
+| 验收集 | `node --test --test-name-pattern=runGardenCycle …` | ⚠️ 154 / 135 / 19 —— 多出的 1 条**已用改动前代码复现，非本批引入**（水车时钟敏感用例） |
+| 调用点源码断言 | `node --test work/dryrun-callsite-arity.test.mjs` | ✅ 4 / 4（改前跑是 3 红 1 绿，证明它真的在检查） |
+| 运行历史状态 | `node --test work/run-history-state.test.mjs` | ✅ 6 / 6 |
+| DI 全部专项 | 10 个 DI 测试文件 | ✅ 53 / 53 |
+| 打包闭包 | `system-package-plan.test.mjs` | ✅ 7 / 7（合计 17 / 17） |
+| 类型门禁 | `node tools/typecheck.mjs` | ✅ 致命 0 / 基线 0 |
+| 语法检查 | `node --check` 6 文件 | ✅ 6 / 6 |
+| 反向对照 | 逐个移出 3 个模块 | ✅ 全红 → 移回全绿 |
+| 对外导出 | `import("work/inspect-garden-dryrun.mjs")` | ✅ 仍 50 个 |
+| 打包清单同步 | `merge-pkg.mjs` | ✅ closure +2 / package.json +2；收尾复跑 0 新增 |
+
+### 人工验收（未做）
+
+- ❌ 实机验证未做（与前三批同性质：不发新请求、不改默认值、不改冷却毫秒数）。
+  但本批**把「本次启动记录」的存储位置从主文件变量换成了状态对象字段**，若要做实机，
+  需在 9905 上跑一次 once，确认 `outputs/order-status.json` 里 `runHistory` 段与改前一致（字段、条数、启动时间文案）。
+
+### 未验证 / 已知缺口
+
+- **验收集的 19 红里 1 条是时钟敏感的既有失败**（水车收桶），尚未进 `known-red-baseline.md`。
+  这意味着「验收集 18 红」这个数字**在一天中的某些时段会变成 19** —— 以后拿它当基线要先确认这条。
+- 订单线基线口径已修正：之前口头报的 **219 / 205 / 14** 复现不出来（当时没记文件清单）；
+  现在把 **35 个文件钉死在 `runtime/tmp/_di4a-order-files.txt`**，实测 **224 / 209 / 15**，以这个为准。

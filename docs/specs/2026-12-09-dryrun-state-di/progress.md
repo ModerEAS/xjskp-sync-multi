@@ -334,3 +334,76 @@ lead 预判得对：这批不能硬套 DI-2 的第 4 条规矩。六只状态实
   所以红名单不能当回归信号，真正的安全网是这 205 条绿的。
 - 关键发现：`runHistory` 没有落盘读回（只写进状态文档）；真正麻烦的是它的两个读者分属 DI-4 与 DI-6 两批。
 - 本轮未写 dryrun、未改任何业务代码；临时取证脚本已清理。
+
+### DI-4a（DI-4 第一批）：运行历史 + 订单状态解析 + 普通居民订单线
+
+日期：2026-12-09　状态：**已实现、已验证、未提交**（等 lead）
+
+lead 批了**方案 A**（`runHistory` 进 state + 主文件留一行过渡别名）与**拆三批**（4a → 4b → 4c，按依赖顺序）。
+本批是 4a，先出共享底座 `logOrderStatusParsed`，否则 4b/4c 搬不动。
+
+| 项 | 内容 |
+| --- | --- |
+| 新模块 | `work/order-status-log.mjs`（**178 行**）：`compactFlowerOrderStatus`(25) + `logOrderStatusParsed`(121，+`state`) |
+| 新模块 | `work/ordinary-resident-order-line.mjs`（**300 行**）：`getOrdinaryResidentPreflightActions`(28) + `getOrdinaryResidentOrderGateReason`(8) + `autoSubmitOrdinaryResidentOrders`(224，+`state`) |
+| 状态宿主 | `work/automation-state.mjs` **55 → 58 行**：加 `runHistory`（`createRunHistory()`） |
+| 过渡别名 | 主文件第 708 行 `// 🔴 DI-4 过渡别名，DI-6 搬 writeStatusDocuments 时必须删` + 第 709 行 `const runHistory = automationState.runHistory;` |
+| 新测试 | `work/dryrun-callsite-arity.test.mjs`（**140 行 / 4 条**）源码断言：调用点实参个数 |
+| 新测试 | `work/run-history-state.test.mjs`（**127 行 / 6 条**）运行历史状态行为 |
+| 主文件 | **8231 → 7820 行**（净减 **411**） |
+
+主文件动了 5 类位置：① 12 个调用点补实参（10 个 `logOrderStatusParsed` + 2 个 `autoSubmitOrdinaryResidentOrders`）；
+② 删普通居民订单整块（264 行）；③ 删 `logOrderStatusParsed`（122 行）；④ 删 `compactFlowerOrderStatus`（26 行）；
+⑤ `runHistory` 创建行换成 2 行过渡别名；另删本轮新产生的 7 个死导入、加 6 行新模块 import。
+
+#### 三条护栏（lead 要求，缺一不可）
+
+1. 过渡别名上方写死注释，能被「DI-4 过渡」搜到 —— 已按指定原文写；
+2. 用例断言**状态文档里那只是同一引用**：`assert.strictEqual(document.payload.runHistory, state.runHistory)` —— 已有；
+3. 源码断言全文件 `runHistory` 只剩那一处绑定且必须是 `automationState.runHistory` —— 已有，且顺带断言闭包里 `createRunHistory` 只调用 1 次。
+
+#### 逐字差异
+
+| 函数 | 差异行数 | 内容 |
+| --- | ---: | --- |
+| `compactFlowerOrderStatus` | **0** | 整段原样搬，只加 `export ` |
+| `getOrdinaryResidentPreflightActions` | **0** | 同上 |
+| `getOrdinaryResidentOrderGateReason` | **0** | 同上 |
+| `logOrderStatusParsed` | **2** | 签名加 `state` + 首行 `const { runHistory } = state;` |
+| `autoSubmitOrdinaryResidentOrders` | **3** | 签名加 `state` 形参 + 体内两处 `logOrderStatusParsed` 补 `, state` |
+
+#### 验收读数（两组都报，lead 要求）
+
+| 检查 | 结果 |
+| --- | --- |
+| 验收集 59 文件（`--test-name-pattern=runGardenCycle`） | **154 / 135 / 19** —— 比基线多 1 红，见下方说明 |
+| 全量 59 文件 | **225 / 198 / 27**，红名新增 0、消失 0、**顺序完全一致** |
+| **订单线 35 文件**（本批真正的安全网） | **224 / 209 / 15**，15 条红名**逐条完全一致、顺序一致** |
+| 新增专项用例 | 调用点源码断言 **4 / 4**；运行历史 **6 / 6** |
+| DI 全部专项合并 | **53 / 53** |
+| 打包/基线/契约 | **17 / 17** |
+| 类型门禁 | 致命 **0** / 基线 **0** |
+| `node --check` | 6 / 6 |
+| 对外导出 | 仍 **50 个** |
+
+**多出来那 1 条红不是本批引入的**，已用改动前的 HEAD 版 dryrun（8231 行，单文件换回）复现同一条失败：
+`runGardenCycle consumes exactly one local bucket when the receive advances the daily claim count`（水车收桶，依赖 30 秒水桶生成窗口的时钟敏感用例）。
+在改动前代码上连跑也是红的，判定为**既有红集未收录的时间敏感用例**，建议进 `known-red-baseline.md` 单独归类。
+
+#### 反向对照
+
+| 步骤 | 命令 | 读数 |
+| --- | --- | --- |
+| 移出 `work/order-status-log.mjs` | `node --test work/inspect-garden-cycle.special-orders.test.mjs` | **4 / 0 / 4**（全红，装载失败）→ 移回 **4 / 1 / 3**（该文件本来就有 3 条既有红） |
+| 移出 `work/ordinary-resident-order-line.mjs` | `node --test work/inspect-garden-cycle.resident-order-submit.test.mjs` | **3 / 0 / 3** → 移回 **3 / 3 / 0** |
+| 移出 `work/automation-state.mjs` | `node --test work/benefit-box-line.test.mjs` | **1 / 0 / 1** → 移回 **6 / 6 / 0** |
+
+#### 本批踩的坑（都已纠正，写进 notes）
+
+1. **补实参把「尾随逗号」风格的多行调用改坏了**：`option,\n    );` 这种写法下，直接往 `)` 前插 `, automationState` 得到 `    , automationState);` → 语法错。
+   已改成：若 `)` 前是「逗号 + 换行 + 缩进」，则新增一行 `      automationState,`。
+2. **新模块漏写 `export`，类型门禁没报**：`autoSubmitOrdinaryResidentOrders` 搬出去时忘了加 `export `，
+   类型门禁当时只报了另一个模块的 `fs` 漏导入，**完全没提这个**；是跑测试才炸出来的（154/16/138）。
+   已用探针复现：同一个门禁对「导入一个根本不存在的名字」会报 TS2305，对「模块里有声明但没 export 的名字」**不报**。详见 notes §11。
+3. **测试里 `logOrderStatusParsed` 会真写状态文档**：必须用 `STATUS_DOC_DIR`/`ORDER_STATUS_JSON_PATH` 指到 `runtime/tmp`，
+   否则会覆盖 `outputs/` 里用户真实的文档。已在用例里加 `withStatusDocDirInTemp` 包一层。

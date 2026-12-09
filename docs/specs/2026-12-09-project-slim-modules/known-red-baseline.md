@@ -49,6 +49,32 @@ keeps a completed decorate response and does not revive the old task next cycle
 refreshes a missing special-order time once per Shanghai calendar day
 ```
 
+## 附：第 19 条 runGardenCycle 红（DI-4a 期间出现，未定位）
+
+```
+runGardenCycle consumes exactly one local bucket when the receive advances the daily claim count
+```
+
+**状态：未定性，单独跟踪。** 2026-12-09 22:30 前后开始出现；当天上午 DI-1/2/3 三次跑都是 18 条、
+不含它，DI-4a 收尾跑变成 19 条。
+
+已取证的 4 条（都不支持「依赖注入改坏了」这个说法）：
+
+1. 拿 DI 开始前的版本（提交 `ac89963`，主文件 8980 行）单文件回跑 → **同样红**；
+2. 单独跑这一条（`--test-name-pattern`）→ **同样红**，排除「跨用例状态串」；
+3. 在测试进程内直接探 `readVideoRewardAutomationSettings()` → `{enabled:false, source:"profile-setting"}`，
+   **设置读取链路正常**（日志里那些 `settingSource:"default"` 不是「设置没关」造成的）；
+4. 失败的断言是 `statusJson.waterwheel.storedBucketCount`（期望 1），
+   **不是收桶请求发了两次**（`gs.waterwheel.recv` 计数那条断言是通过的）。
+
+补充：也不是当天新加的两个默认开开关引起的 —— 在隔离副本里补上
+`claimLevelUpShareReward: false` / `claimFlowerArtFirstShareReward: false` 重跑，照样红。
+
+⇒ **验收集基线按 18~19 条记**。查清之前不要拿验收集的 fail 数量当回归信号，
+要么逐条比红名，要么用订单线 35 文件（224 / 209 / 15）当安全网。
+
+---
+
 ## 附：9 条未覆盖集的既有红
 
 ```

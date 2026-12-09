@@ -19,6 +19,7 @@ import { createSignClaimTracker } from "./sign-claim.mjs";
 import { createLevelRewardClaimTracker } from "./level-reward-state.mjs";
 import { createTaskExtraClaimTracker } from "./task-extra-state.mjs";
 import { createCollectionClaimTracker } from "./collection-state.mjs";
+import { createRunHistory } from "./run-history.mjs";
 
 /**
  * 自动化运行时状态（逐批扩充）。
@@ -33,6 +34,7 @@ import { createCollectionClaimTracker } from "./collection-state.mjs";
  * @property {ReturnType<typeof createLevelRewardClaimTracker>} levelRewardClaimTracker 等级奖励记账本：{ claimed:Set, cooldownUntil:Map }，整体透传给 runLevelRewardClaimRound
  * @property {ReturnType<typeof createTaskExtraClaimTracker>} taskExtraClaimTracker 周活跃/成长宝箱记账本：{ claimed:Set, cooldownUntil:Map }，整体透传给 runTaskExtraClaimRound
  * @property {ReturnType<typeof createCollectionClaimTracker>} collectionClaimTracker 花艺三线达档记账本：{ cooldownUntil:Map }，整体透传给 runCollectionClaimRound
+ * @property {ReturnType<typeof createRunHistory>} runHistory 本次进程启动后的顾客订单检查/处理历史：{ startedAt, startedAtText, customerOrderCheckSeq, customerOrderChecks[], customerOrderSubmissions[] }。不落盘读回，重启即空
  */
 
 /**
@@ -51,5 +53,6 @@ export function createAutomationState() {
     levelRewardClaimTracker: createLevelRewardClaimTracker(),
     taskExtraClaimTracker: createTaskExtraClaimTracker(),
     collectionClaimTracker: createCollectionClaimTracker(),
+    runHistory: createRunHistory(),
   };
 }
