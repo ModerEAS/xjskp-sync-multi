@@ -71,7 +71,6 @@ import {
   getAuthoritativeWaterDropCount,
   getDoubleGoldStatus,
   getState,
-  getWaterDropAuthority,
   getWaterDropStatus,
   isActionablePlantWaterRefill,
   isActionableWaterDropAuthority,
@@ -134,7 +133,6 @@ import {
   getResourceActionNowMs,
   getTrustedGardenNowMs,
   getTrustedResourceActionNowMs,
-  getWaterwheelMidnightFlushState,
   resolveGardenNowMs,
   resolveResourceActionTime,
 } from "./garden-action-time.mjs";
@@ -202,23 +200,13 @@ import {
   summarizeFreeWaterStatus,
 } from "./free-water-state.mjs";
 import {
-  WATERWHEEL_IFACES,
   getAutoWaterwheelActions,
-  getWaterwheelReceiveSyncState,
-  isWaterwheelDeltaOutOfExpectedRange,
   summarizeWaterwheelStatus,
 } from "./waterwheel-state.mjs";
 // 视频/分享奖励（gs.usr.share / gs.shopGiftbag.enter）—— 纯函数 + 注入式 request，
 // 证据与风险说明见 work/video-reward.mjs 头部。所有开关默认关闭。
 import {
-  SHOP_GIFTBAG_IFACES,
-  VIDEO_REWARD_SETTING_ENTRIES,
-  VIDEO_SHARE_IDS,
   buildShareExt,
-  buildShareExtVariants,
-  claimFreeGiftbag,
-  claimShareReward,
-  collectFreeGiftbags,
   isVideoOrderRewardEnabled,
   isVideoShareEnabled,
   parseShareIdList,
@@ -226,7 +214,6 @@ import {
 } from "./video-reward.mjs";
 // 每日额度门控：c_share.limit + 同步包 shareTot.recvCnt（见 work/video-reward.mjs 该段头注释）。
 import {
-  buildShareQuotaPlan,
   isShareQuotaExhausted,
   parseShareTot,
   readShareDailyLimit,
@@ -263,8 +250,6 @@ import {
   resolveLevelUpShareRewardStatePath,
 } from "./level-up-share-reward.mjs";
 import {
-  consumeWaterwheelBucket,
-  readAndAdvanceWaterwheelBucketState,
 } from "./waterwheel-bucket-state.mjs";
 import {
   getFlowerAcquisitionInfo,
@@ -333,7 +318,6 @@ import {
   PLANT_SELECTION_RULE_TEXT,
   DEFAULT_PROFILE_SETTINGS,
   ACCOUNT_MODULE_INTERVAL_MS,
-  DOUBLE_GOLD_RENEW_LEAD_MS,
   MAX_MATERIAL_SHOP_REFRESH_ATTEMPTS_PER_CYCLE,
 } from "./automation-settings-defaults.mjs";
 import {
@@ -358,11 +342,8 @@ import {
   getTeamOrderPaidRenewProtectionEnabled,
   getTeamOrderGuardMultiplier,
   getFlowerArtFirstShareDailyLimit,
-  getVideoShareMinIntervalMs,
-  shouldClaimDoubleGoldVideo,
   getMailMaxActionsPerCycle,
   getOrderMilestoneMaxActionsPerCycle,
-  getWaterwheelMaxReceivesPerCycle,
   getPearlMaxHiresPerCycle,
   getImmediateFillPlantBudget,
   getFreeSpeedUpThresholdMs,
@@ -371,9 +352,6 @@ import {
 } from "./automation-settings-readers.mjs";
 // 静态配置表读取（c_shop_giftbag / c_share / c_lvl），逐字搬自本文件。
 import {
-  loadShopGiftbagConfigRows,
-  loadShareConfigRows,
-  checkVideoShareQuota,
   summarizeAccountLevel,
   roundPercent,
 } from "./automation-config-cache.mjs";
@@ -428,21 +406,12 @@ import {
 } from "./automation-order-authority.mjs";
 // 水车状态刷新，逐字搬自本文件。
 import {
-  summarizeCurrentWaterwheel,
-  refreshWaterwheelState,
-  isUsableWaterwheelReceiveSyncState,
-  isAppliedWaterwheelReceiveSyncState,
   refreshWaterwheelStatusSnapshot,
-  waitForWaterwheelReceiveSync,
   getFreeWaterReceiveSyncState,
 } from "./garden-waterwheel-state.mjs";
 // 水滴权威判定，逐字搬自本文件。
 import {
-  setWaterDropAuthority,
-  invalidateWaterDropAuthorityAfterWaterSourceDelta,
-  isUsablePostRefillWaterDropAuthority,
   mergeAuthoritativeWaterDropSync,
-  refreshAuthoritativeWaterDrop,
   hasOwnItemValue,
   readOwnItemValue,
 } from "./garden-waterdrop-authority.mjs";
@@ -565,7 +534,6 @@ import {
   handleTimeCriticalGrowth,
   isPlantWaterEnoughForRefill,
   logWaterRefillSkip,
-  logWaterEnoughNoReceive,
   getNearMatureLandRows,
 } from "./garden-land-plant-line.mjs";
 // 顾客订单刷新，逐字搬自本文件。
@@ -616,7 +584,6 @@ import {
   refreshSpecialOrders,
 } from "./garden-special-order-refresh.mjs";
 import {
-  getLegacyShareIdTargets,
   maybeFlowerArtFirstShareRewardAction,
   maybeLevelUpShareRewardAction,
 } from "./garden-share-reward-line.mjs";
@@ -659,6 +626,9 @@ import { claimCollectionTiersOnce } from "./collection-line.mjs";
 import { logOrderStatusParsed } from "./order-status-log.mjs";
 import { autoSubmitSpecialOrders } from "./special-order-submit-line.mjs";
 import { autoSubmitCustomerOrders } from "./customer-order-line.mjs";
+import { autoReceiveWaterwheelBuckets } from "./waterwheel-bucket-line.mjs";
+import { claimConfiguredVideoShares } from "./video-share-line.mjs";
+import { claimFreeGiftbagsOnce } from "./free-giftbag-line.mjs";
 import {
   autoSubmitOrdinaryResidentOrders,
   getOrdinaryResidentOrderGateReason,
@@ -860,609 +830,6 @@ async function refreshOnlineState(ws, gsToken, syncValue, label = "heartTick", o
     }));
     return failedSync;
   }
-}
-
-async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle, options = {}) {
-  // 临期清零状态要在构造 actionTimeOptions 之前算出，好把 forceReceive 透传给状态机
-  const flushState = getWaterwheelMidnightFlushState();
-  const effectiveOptions = flushState.active ? { ...options, forceReceive: true } : options;
-  const actionTimeOptions = {
-    ...effectiveOptions,
-    actionTime: resolveResourceActionTime(syncValue, effectiveOptions),
-  };
-  let automationSetting = getWaterwheelAutomationSetting();
-  if (!automationSetting.effectiveAutoReceiveEnabled) {
-    console.log(JSON.stringify({
-      step: "waterwheelReceiveSkip",
-      cycle,
-      configuredAutoReceiveEnabled: automationSetting.configuredAutoReceiveEnabled,
-      effectiveAutoReceiveEnabled: automationSetting.effectiveAutoReceiveEnabled,
-      configuredSkipVideoBucketsEnabled: automationSetting.configuredSkipVideoBucketsEnabled,
-      effectiveSkipVideoBucketsEnabled: automationSetting.effectiveSkipVideoBucketsEnabled,
-      source: automationSetting.source,
-      reason: automationSetting.reason,
-      reasonText: automationSetting.reasonText,
-    }));
-    return {
-      syncValue,
-      actionCount: 0,
-      receivedCount: 0,
-      normalReceivedCount: 0,
-      videoBaseReceivedCount: 0,
-      actions: [],
-      status: summarizeCurrentWaterwheel(syncValue, undefined, automationSetting, actionTimeOptions),
-      automationSetting,
-      waterDecision: buildWaterDecision(getPlantWaterRefillContext(syncValue)),
-    };
-  }
-
-  let next = syncValue;
-  let plantWaterRefill = getPlantWaterRefillContext(next);
-  if (!plantWaterRefill.needsPlanting && !flushState.active) {
-    const status = summarizeCurrentWaterwheel(next, plantWaterRefill, automationSetting, actionTimeOptions);
-    logWaterEnoughNoReceive("waterwheel", cycle, status, plantWaterRefill);
-    console.log(JSON.stringify({
-      step: "waterwheelReceiveSkip",
-      cycle,
-      reason: status.reason,
-      reasonText: status.reasonText,
-      waterDropText: status.waterDropText,
-      threshold: status.threshold,
-      plantWaterRefill,
-      remainingBucketCount: status.remainingBucketCount,
-      remainingDailyBucketCount: status.remainingDailyBucketCount,
-      storedBucketCount: status.storedBucketCount,
-      storedBucketMax: status.storedBucketMax,
-      nextBucketGenerationAt: status.nextBucketGenerationAt,
-      nextBucketGenerationInSeconds: status.nextBucketGenerationInSeconds,
-      maxBucketCount: status.maxBucketCount,
-      nextBucketNo: status.nextBucketNo,
-      nextBucketIsVideo: status.nextBucketIsVideo,
-    }));
-    return {
-      syncValue: next,
-      actionCount: 0,
-      receivedCount: 0,
-      normalReceivedCount: 0,
-      videoBaseReceivedCount: 0,
-      actions: [],
-      status,
-      waterDecision: buildWaterDecision(plantWaterRefill),
-    };
-  }
-
-  next = await refreshAuthoritativeWaterDrop(ws, gsToken, next, "waterwheelAuthoritativeWaterDropBeforeReceive");
-  plantWaterRefill = getPlantWaterRefillContext(next);
-  if (plantWaterRefill.waterDropTrust !== "authoritative") {
-    const refreshed = await refreshLandForPotentialWaterAuthority(
-      ws,
-      gsToken,
-      next,
-      plantWaterRefill,
-      "waterwheelAuthoritativeLandRefreshBeforeRefill",
-    );
-    next = refreshed.syncValue;
-    plantWaterRefill = refreshed.plantWaterRefill;
-  }
-  if (plantWaterRefill.waterDropTrust !== "authoritative") {
-    const status = summarizeCurrentWaterwheel(next, plantWaterRefill, automationSetting, actionTimeOptions);
-    const reason = "waiting-authoritative-water-drop-before-refill";
-    const reasonText = "waiting authoritative water drop before waterwheel refill";
-    logWaterRefillSkip("waterwheel", cycle, reason, reasonText, plantWaterRefill, status);
-    return {
-      syncValue: next,
-      actionCount: 0,
-      receivedCount: 0,
-      normalReceivedCount: 0,
-      videoBaseReceivedCount: 0,
-      actions: [],
-      status,
-      blockedReason: reason,
-      blockedReasonText: reasonText,
-      waterDecision: buildWaterDecision(plantWaterRefill, { blockedReason: reason, blockedReasonText: reasonText }),
-    };
-  }
-
-  if (isPlantWaterEnoughForRefill(plantWaterRefill)) {
-    const status = summarizeCurrentWaterwheel(next, plantWaterRefill, automationSetting, actionTimeOptions);
-    logWaterEnoughNoReceive("waterwheel", cycle, status, plantWaterRefill);
-    console.log(JSON.stringify({
-      step: "waterwheelReceiveSkip",
-      cycle,
-      reason: status.reason,
-      reasonText: status.reasonText,
-      waterDropText: status.waterDropText,
-      threshold: status.threshold,
-      plantWaterRefill,
-      remainingBucketCount: status.remainingBucketCount,
-      remainingDailyBucketCount: status.remainingDailyBucketCount,
-      storedBucketCount: status.storedBucketCount,
-      storedBucketMax: status.storedBucketMax,
-      nextBucketGenerationAt: status.nextBucketGenerationAt,
-      nextBucketGenerationInSeconds: status.nextBucketGenerationInSeconds,
-      maxBucketCount: status.maxBucketCount,
-      nextBucketNo: status.nextBucketNo,
-      nextBucketIsVideo: status.nextBucketIsVideo,
-    }));
-    return {
-      syncValue: next,
-      actionCount: 0,
-      receivedCount: 0,
-      normalReceivedCount: 0,
-      videoBaseReceivedCount: 0,
-      actions: [],
-      status,
-      waterDecision: buildWaterDecision(plantWaterRefill),
-    };
-  }
-
-  // 临期清零时不再按每轮上限慢慢领，直接放到日上限，避免跨轮拖到重置
-  const maxReceives = flushState.active
-    ? Math.max(getWaterwheelMaxReceivesPerCycle(), 60)
-    : getWaterwheelMaxReceivesPerCycle();
-  next = await refreshWaterwheelState(
-    ws,
-    gsToken,
-    next,
-    "waterwheelEnterBeforeReceive",
-    { plantWaterRefill, ...actionTimeOptions },
-  );
-  plantWaterRefill = getPlantWaterRefillContext(next);
-  let status = summarizeCurrentWaterwheel(next, plantWaterRefill, automationSetting, actionTimeOptions);
-  const actions = [];
-  const localItemDeltaPatches = [];
-  if (flushState.active) {
-    console.log(JSON.stringify({
-      step: "waterwheelMidnightFlush",
-      cycle,
-      reason: "before-daily-reset",
-      reasonText: "临近每日重置，无条件领取水桶以免浪费",
-      windowMinutes: flushState.windowMinutes,
-      minutesUntilReset: flushState.minutesUntilReset,
-      remainingBucketCount: status.remainingBucketCount,
-      storedBucketCount: status.storedBucketCount,
-      waterDropText: status.waterDropText,
-      needsPlanting: plantWaterRefill.needsPlanting,
-    }));
-  }
-  if (isPlantWaterEnoughForRefill(plantWaterRefill) && !flushState.active) {
-    logWaterEnoughNoReceive("waterwheel", cycle, status, plantWaterRefill);
-    console.log(JSON.stringify({
-      step: "waterInvariantStop",
-      source: "waterwheel",
-      cycle,
-      reason: "plant-water-enough",
-      reasonText: plantWaterRefill.reasonText,
-      waterDropCount: plantWaterRefill.waterDropCount,
-      threshold: plantWaterRefill.threshold,
-    }));
-    return {
-      syncValue: next,
-      actionCount: 0,
-      receivedCount: 0,
-      normalReceivedCount: 0,
-      videoBaseReceivedCount: 0,
-      actions,
-      status,
-      waterDecision: buildWaterDecision(plantWaterRefill),
-    };
-  }
-
-  while (actions.filter((action) => !action.failed).length < maxReceives) {
-    automationSetting = getWaterwheelAutomationSetting();
-    plantWaterRefill = getPlantWaterRefillContext(next);
-    status = summarizeCurrentWaterwheel(next, plantWaterRefill, automationSetting, actionTimeOptions);
-    if (isPlantWaterEnoughForRefill(plantWaterRefill) && !flushState.active) {
-      logWaterEnoughNoReceive("waterwheel", cycle, status, plantWaterRefill);
-      console.log(JSON.stringify({
-        step: "waterInvariantStop",
-        source: "waterwheel",
-        cycle,
-        reason: "plant-water-enough",
-        reasonText: plantWaterRefill.reasonText,
-        waterDropCount: plantWaterRefill.waterDropCount,
-        threshold: plantWaterRefill.threshold,
-      }));
-      break;
-    }
-    const planned = getAutoWaterwheelActions(status)[0];
-    if (!planned) break;
-    const preReceiveBucketState = readAndAdvanceWaterwheelBucketState(next, {
-      ...actionTimeOptions,
-      config: {
-        bucketCreateCd: status.bucketCreateCd,
-        bucketExistMax: status.bucketExistMax,
-        bucketGetMax: status.maxBucketCount,
-      },
-      claimedBucketCount: status.claimedBucketCount,
-      nowMs: actionTimeOptions.actionTime.nowMs,
-    });
-    const preReceiveStatusOptions = {
-      ...actionTimeOptions,
-      bucketState: preReceiveBucketState.state,
-    };
-    const action = {
-      type: planned.type,
-      nextBucketNo: planned.nextBucketNo,
-      beforeWaterDropCount: status.waterDropCount,
-      beforeRemainingBucketCount: status.remainingBucketCount,
-      nextBucketWasVideo: status.nextBucketIsVideo,
-    };
-    let failureStage = planned.type === "receiveWaterwheelVideoBucketBase"
-      ? "skip-video-requirement"
-      : "receive-bucket";
-
-    try {
-      let beforeStatus = status;
-      if (planned.type === "receiveWaterwheelVideoBucketBase") {
-        // A+：跳视频前先走 gs.usr.share(shareId=水车) 领视频奖励（默认关闭）。
-        // 风险：绕过广告违反平台规则，账号可能被风控或封禁；仅限自有账号、低频、显式开启。
-        // 说明：这里只“尝试领取”，无论成败都继续原有 skip → recv 链路（不改动原逻辑一行）。
-        // 开关：账号设置 claimWaterwheelVideoReward 优先，缺省时回退旧 env AUTO_CLAIM_VIDEO_SHARE。
-        if (isWaterwheelVideoRewardEnabledForCycle()) {
-          const shareId = Number(status.bucketShareId) || VIDEO_SHARE_IDS.waterwheel;
-          // 与 A 路径共用最小间隔缓存，避免同一 shareId 一轮内重复扣额度。
-          // 每日额度门控：水车视频奖励每天只有 c_share[9].limit = 6 次（实解值），
-          // 用完后不再发请求 —— 旧实现每轮都发，服务端持续回业务错误。
-          const quotaNowMs = actionTimeOptions.actionTime.nowMs;
-          const quota = checkVideoShareQuota(shareId, next, quotaNowMs);
-          if (quota.exhausted) {
-            console.log(JSON.stringify({
-              step: "videoShareQuotaExhausted",
-              cycle,
-              shareId,
-              source: "waterwheel-video-bucket",
-              reason: quota.reason,
-              limit: quota.limit,
-              usedCount: quota.usedCount,
-              usedSource: quota.usedSource,
-              remaining: quota.remaining,
-              crossDayReset: quota.crossDayReset,
-              nowMs: quotaNowMs,
-            }));
-            action.videoShareQuota = {
-              exhausted: true,
-              reason: quota.reason,
-              usedCount: quota.usedCount,
-              limit: quota.limit,
-            };
-          } else {
-            const claim = await claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, {
-              bucketNo: planned.nextBucketNo,
-            });
-            action.videoShareClaim = {
-              ok: claim.ok,
-              skipped: claim.skipped === true,
-              shareId,
-            };
-          }
-        }
-        const skip = await requestSync(
-          ws,
-          gsToken,
-          WATERWHEEL_IFACES.skip,
-          {},
-          "Waterwheel video bucket skip failed",
-        );
-        next = skip.value ? mergeLandSync(next, skip.value) : next;
-        plantWaterRefill = getPlantWaterRefillContext(next);
-        automationSetting = getWaterwheelAutomationSetting();
-        beforeStatus = summarizeCurrentWaterwheel(
-          next,
-          plantWaterRefill,
-          automationSetting,
-          preReceiveStatusOptions,
-        );
-        action.skipApplied = true;
-        action.skipDsName = skip.dsName;
-        console.log(JSON.stringify({
-          step: "waterwheelVideoBucketSkip",
-          cycle,
-          bucketNo: planned.nextBucketNo,
-          iface: WATERWHEEL_IFACES.skip,
-          dsName: skip.dsName,
-          err: null,
-        }));
-        failureStage = "receive-base-reward";
-        if (!automationSetting.effectiveAutoReceiveEnabled) {
-          action.stoppedReason = automationSetting.reason;
-          action.stoppedReasonText = automationSetting.reasonText;
-          action.stoppedStage = "receive-base-reward";
-          actions.push(action);
-          status = beforeStatus;
-          console.log(JSON.stringify({
-            step: "waterwheelReceiveStop",
-            cycle,
-            bucketNo: planned.nextBucketNo,
-            reason: action.stoppedReason,
-            reasonText: action.stoppedReasonText,
-            stoppedStage: action.stoppedStage,
-            skipApplied: true,
-          }));
-          break;
-        }
-      }
-      const recv = await requestSync(ws, gsToken, WATERWHEEL_IFACES.recv, {}, "Waterwheel receive failed");
-      next = recv.value ? mergeLandSync(next, recv.value) : next;
-      next = invalidateWaterDropAuthorityAfterWaterSourceDelta(
-        next,
-        recv.value,
-        "waterwheelReceive",
-      );
-      plantWaterRefill = getPlantWaterRefillContext(next);
-      let afterStatus = summarizeCurrentWaterwheel(
-        next,
-        plantWaterRefill,
-        automationSetting,
-        preReceiveStatusOptions,
-      );
-      let syncState = getWaterwheelReceiveSyncState(beforeStatus, afterStatus);
-      if (syncState === "pending-water-sync") {
-        const waited = await waitForWaterwheelReceiveSync(
-          ws,
-          gsToken,
-          next,
-          beforeStatus,
-          cycle,
-          planned.nextBucketNo,
-          preReceiveStatusOptions,
-        );
-        next = waited.syncValue;
-        afterStatus = waited.status;
-        syncState = waited.syncState;
-        plantWaterRefill = getPlantWaterRefillContext(next);
-      }
-      next = await refreshAuthoritativeWaterDrop(ws, gsToken, next, "waterwheelAuthoritativeWaterDropAfterReceive", {
-        allowMergedAuthoritativeSnapshotFromPrevious: true,
-      });
-      plantWaterRefill = getPlantWaterRefillContext(next);
-      let postReceiveAuthority = getWaterDropAuthority(next);
-      if (!isUsablePostRefillWaterDropAuthority(postReceiveAuthority)) {
-        try {
-          next = await refreshLand(
-            ws,
-            gsToken,
-            next,
-            "waterwheelAuthoritativeLandRefreshAfterReceive",
-          );
-          plantWaterRefill = getPlantWaterRefillContext(next);
-          postReceiveAuthority = getWaterDropAuthority(next);
-        } catch (err) {
-          if (isSessionExpiredError(err) || isWsRequestTimeoutError(err)) throw err;
-          console.log(JSON.stringify({
-            step: "waterwheelAuthoritativeLandRefreshAfterReceiveError",
-            cycle,
-            bucketNo: planned.nextBucketNo,
-            message: err.message,
-          }));
-        }
-      }
-      if (!isUsablePostRefillWaterDropAuthority(postReceiveAuthority)) {
-        next = setWaterDropAuthority(next, {
-          trust: "unknown",
-          serverWaterDropReason: "missing-post-refill-server-water-drop-snapshot",
-          label: "waterwheelAuthoritativeWaterDropAfterReceive",
-        });
-        plantWaterRefill = getPlantWaterRefillContext(next);
-        postReceiveAuthority = getWaterDropAuthority(next);
-      }
-      afterStatus = summarizeCurrentWaterwheel(
-        next,
-        plantWaterRefill,
-        automationSetting,
-        preReceiveStatusOptions,
-      );
-      syncState = getWaterwheelReceiveSyncState(beforeStatus, afterStatus);
-      if (!isUsablePostRefillWaterDropAuthority(postReceiveAuthority)) {
-        const reason = "waiting-authoritative-water-drop-after-refill";
-        const reasonText = "waiting authoritative water drop after waterwheel refill";
-        action.stoppedReason = reason;
-        action.stoppedReasonText = reasonText;
-        logWaterRefillSkip("waterwheel", cycle, reason, reasonText, plantWaterRefill, afterStatus);
-      }
-
-      if (isWaterwheelDeltaOutOfExpectedRange(beforeStatus, afterStatus)) {
-        console.log(JSON.stringify({
-          step: "waterwheelWaterDeltaOutOfExpectedRange",
-          cycle,
-          bucketNo: planned.nextBucketNo,
-          beforeWaterDropCount: beforeStatus.waterDropCount,
-          afterWaterDropCount: afterStatus.waterDropCount,
-          receivedWaterDropCount: Math.max(0, afterStatus.waterDropCount - beforeStatus.waterDropCount),
-          bucketWaterMin: beforeStatus.bucketWaterMin ?? afterStatus.bucketWaterMin ?? null,
-          bucketWaterMax: beforeStatus.bucketWaterMax ?? afterStatus.bucketWaterMax ?? null,
-          snapshotTrustedForPlanting: isUsablePostRefillWaterDropAuthority(postReceiveAuthority),
-          waterDropTrust: plantWaterRefill.waterDropTrust,
-          serverWaterDropCount: plantWaterRefill.serverWaterDropCount,
-          serverWaterDropReason: plantWaterRefill.serverWaterDropReason,
-          serverWaterDropSourcePath: plantWaterRefill.serverWaterDropSourcePath,
-        }));
-      }
-      const serverAfterStatus = afterStatus;
-      if (isAppliedWaterwheelReceiveSyncState(syncState)) {
-        const bucketConsumption = consumeWaterwheelBucket(next, {
-          ...actionTimeOptions,
-          config: {
-            bucketCreateCd: serverAfterStatus.bucketCreateCd,
-            bucketExistMax: serverAfterStatus.bucketExistMax,
-            bucketGetMax: serverAfterStatus.maxBucketCount,
-          },
-          // The server-after claim is used by the next projection. Consumption
-          // must only remove the one local bucket that existed before recv.
-          claimedBucketCount: beforeStatus.claimedBucketCount,
-          nowMs: actionTimeOptions.actionTime.nowMs,
-        });
-        action.storedBucketConsumed = bucketConsumption.consumed;
-        action.storedBucketPersisted = bucketConsumption.persisted;
-        action.storedBucketStatePersistenceStatus = bucketConsumption.persistenceStatus;
-        action.storedBucketStatePath = bucketConsumption.statePath || null;
-        action.storedBucketStateInvalidReason = bucketConsumption.invalidReason || null;
-        if (!bucketConsumption.consumed) {
-          action.storedBucketConsumeFailed = true;
-          if (!action.stoppedReason) {
-            action.stoppedReason = "waterwheel-local-bucket-missing-after-receive";
-            action.stoppedReasonText = "水车领取已得到服务端变化，但本地已生成水桶库存无法消费，停止本轮领取";
-          }
-        } else {
-          afterStatus = summarizeCurrentWaterwheel(
-            next,
-            plantWaterRefill,
-            automationSetting,
-            bucketConsumption.persisted
-              ? actionTimeOptions
-              : { ...actionTimeOptions, bucketState: bucketConsumption.state },
-          );
-          if (!bucketConsumption.persisted) {
-            action.storedBucketStatePersistenceError = true;
-            if (!action.stoppedReason) {
-              action.stoppedReason = "waterwheel-local-bucket-state-write-failed";
-              action.stoppedReasonText = "水车领取已成功，但本地水桶库存未能持久化，停止本轮领取";
-            }
-          }
-        }
-      }
-      action.afterWaterDropCount = afterStatus.waterDropCount;
-      action.afterRemainingBucketCount = afterStatus.remainingBucketCount;
-      action.afterRemainingDailyBucketCount = afterStatus.remainingDailyBucketCount;
-      action.afterStoredBucketCount = afterStatus.storedBucketCount;
-      action.receivedWaterDropCount = Math.max(0, serverAfterStatus.waterDropCount - beforeStatus.waterDropCount);
-      action.afterNextBucketNo = afterStatus.nextBucketNo;
-      action.afterNextBucketIsVideo = afterStatus.nextBucketIsVideo;
-      action.syncState = syncState;
-      if (!action.stoppedReason && !isUsableWaterwheelReceiveSyncState(syncState)) {
-        action.stoppedReason = syncState === "pending-water-sync"
-          ? "water-drop-sync-pending"
-          : "waterwheel-recv-not-applied";
-        action.stoppedReasonText = syncState === "pending-water-sync"
-          ? "水车领取后桶数已变化但水滴暂未同步，停止本轮水车领取，等待下一轮刷新"
-          : "水车领取后桶数和水滴都没有有效变化，停止本轮水车领取";
-      }
-      if (action.stoppedReason === "water-drop-sync-pending") {
-        console.log(JSON.stringify({
-          step: "waterDropSyncPending",
-          source: "waterwheel",
-          cycle,
-          bucketNo: planned.nextBucketNo,
-          beforeWaterDropCount: beforeStatus.waterDropCount,
-          afterWaterDropCount: afterStatus.waterDropCount,
-          beforeRemainingBucketCount: beforeStatus.remainingBucketCount,
-          afterRemainingBucketCount: afterStatus.remainingBucketCount,
-        }));
-      }
-      actions.push(action);
-      console.log(JSON.stringify({
-        step: "waterwheelReceive",
-        cycle,
-        bucketNo: planned.nextBucketNo,
-        dsName: recv.dsName,
-        syncState,
-        beforeWaterDropCount: beforeStatus.waterDropCount,
-        afterWaterDropCount: afterStatus.waterDropCount,
-        receivedWaterDropCount: action.receivedWaterDropCount,
-        beforeRemainingBucketCount: beforeStatus.remainingBucketCount,
-        afterRemainingBucketCount: afterStatus.remainingBucketCount,
-        beforeStoredBucketCount: beforeStatus.storedBucketCount,
-        afterStoredBucketCount: afterStatus.storedBucketCount,
-        afterNextBucketNo: afterStatus.nextBucketNo,
-        afterNextBucketIsVideo: afterStatus.nextBucketIsVideo,
-        threshold: beforeStatus.threshold,
-        creditSource: action.creditSource || null,
-        creditedWaterDropCount: action.creditedWaterDropCount || 0,
-        storedBucketConsumed: action.storedBucketConsumed ?? null,
-        storedBucketPersisted: action.storedBucketPersisted ?? null,
-        storedBucketStatePersistenceStatus: action.storedBucketStatePersistenceStatus || null,
-        storedBucketStatePath: action.storedBucketStatePath,
-        storedBucketStateInvalidReason: action.storedBucketStateInvalidReason,
-      }));
-      status = afterStatus;
-      if (action.stoppedReason) {
-        console.log(JSON.stringify({
-          step: "waterwheelReceiveStop",
-          cycle,
-          bucketNo: planned.nextBucketNo,
-          reason: action.stoppedReason,
-          reasonText: action.stoppedReasonText,
-          beforeWaterDropCount: action.beforeWaterDropCount,
-          afterWaterDropCount: action.afterWaterDropCount,
-          threshold: status.threshold,
-        }));
-        break;
-      }
-      if (action.stopReceivingReason) {
-        console.log(JSON.stringify({
-          step: "waterwheelReceiveLimit",
-          cycle,
-          bucketNo: planned.nextBucketNo,
-          reason: action.stopReceivingReason,
-          reasonText: action.stopReceivingReasonText,
-          afterWaterDropCount: action.afterWaterDropCount,
-          threshold: status.threshold,
-        }));
-        break;
-      }
-    } catch (err) {
-      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err)) throw err;
-      action.failed = true;
-      action.failureStage = failureStage;
-      action.message = err.message;
-      actions.push(action);
-      console.log(JSON.stringify({
-        step: "waterwheelReceiveError",
-        cycle,
-        bucketNo: planned.nextBucketNo,
-        failureStage,
-        message: err.message,
-      }));
-      break;
-    }
-  }
-
-  if (!actions.length || !getAutoWaterwheelActions(status).length) {
-    console.log(JSON.stringify({
-      step: "waterwheelReceiveSkip",
-      cycle,
-      reason: status.reason,
-      reasonText: status.reasonText,
-      waterDropText: status.waterDropText,
-      threshold: status.threshold,
-      remainingBucketCount: status.remainingBucketCount,
-      remainingDailyBucketCount: status.remainingDailyBucketCount,
-      storedBucketCount: status.storedBucketCount,
-      storedBucketMax: status.storedBucketMax,
-      nextBucketGenerationAt: status.nextBucketGenerationAt,
-      nextBucketGenerationInSeconds: status.nextBucketGenerationInSeconds,
-      maxBucketCount: status.maxBucketCount,
-      nextBucketNo: status.nextBucketNo,
-      nextBucketIsVideo: status.nextBucketIsVideo,
-    }));
-  }
-
-  const blockedAction = actions.find((action) => action.stoppedReason);
-  const receivedActions = actions.filter((action) => (
-    !action.failed
-    && !action.stoppedReason
-    && isUsableWaterwheelReceiveSyncState(action.syncState)
-  ));
-  return {
-    syncValue: next,
-    actionCount: actions.length,
-    receivedCount: receivedActions.length,
-    normalReceivedCount: receivedActions.filter(
-      (action) => action.type === "recvWaterwheelBucket",
-    ).length,
-    videoBaseReceivedCount: receivedActions.filter(
-      (action) => action.type === "receiveWaterwheelVideoBucketBase",
-    ).length,
-    actions,
-    localItemDeltaPatches,
-    status,
-    blockedReason: blockedAction?.stoppedReason || null,
-    blockedReasonText: blockedAction?.stoppedReasonText || null,
-    waterDecision: buildWaterDecision(getPlantWaterRefillContext(next), {
-      blockedReason: blockedAction?.stoppedReason || null,
-      blockedReasonText: blockedAction?.stoppedReasonText || null,
-    }),
-  };
 }
 
 async function autoHarvestFmlLand(ws, gsToken, syncValue, cycle, options = {}) {
@@ -4171,301 +3538,6 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
   };
 }
 
-// ───────────────────── 视频/分享奖励接线（默认全部关闭） ─────────────────────
-// 来源：外部补丁 0002-video-share-rewards.patch + docs/specs/2026-12-08-video-share-rewards。
-// 风险（必须保留）：本方案绕过广告，等于让广告主白付曝光费，违反平台规则与用户游戏协议，
-//   账号可能被风控或封禁。默认关闭、低频、仅自有账号；不要批量/多账号使用。
-// 失败只记日志、不阻塞主循环：claimShareReward / claimFreeGiftbag 内部已吞掉请求失败，
-//   这里再兜一层，保证任何意外异常都不会中断 runGardenCycle 的后续链路。
-
-const VIDEO_SHARE_CLAIM_CACHE = new Map();
-
-/**
- * 水车视频桶「领桶前先领视频奖励」(A+)的开关。
- * 账号设置 claimWaterwheelVideoReward 优先；缺省时回退旧 env AUTO_CLAIM_VIDEO_SHARE。
- * 读取失败一律按关闭处理（fail-closed）。
- */
-function isWaterwheelVideoRewardEnabledForCycle() {
-  try {
-    const { enabled } = readVideoRewardAutomationSettings();
-    if (enabled.claimWaterwheelVideoReward === true) return true;
-    // 账号设置没表达意图时才回退 env（原始 JSON 里没有该键才会走到 env 分支）。
-    return isVideoShareEnabled();
-  } catch {
-    return false;
-  }
-}
-
-/**
- * 受同一 shareId 最小间隔约束的领奖入口。
- * A（按账号设置逐入口领）与 A+（水车视频桶领桶前领）共用缓存，
- * 因此同一 shareId 在间隔内只会真正发一次请求，不会因两条路径同时开启而重复扣额度。
- * @returns {Promise<{ok:boolean, skipped:boolean, args?:object}>}
- */
-async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, extra = {}, { id } = {}) {
-  const nowMs = Date.now();
-  const lastClaimedAt = VIDEO_SHARE_CLAIM_CACHE.get(shareId) || 0;
-  if (nowMs - lastClaimedAt < getVideoShareMinIntervalMs()) {
-    return { ok: false, skipped: true };
-  }
-  VIDEO_SHARE_CLAIM_CACHE.set(shareId, nowMs);
-  // 领奖响应里可能带 videoDouble（shareId=11 双倍金币 buff 生效时间）。旧实现直接丢弃，
-  // 导致同一轮后面的花架读到的是「本轮开始时的旧快照」——金币金额由服务端结算不受影响，
-  // 但状态页/日志会把倍率显示成 1 倍。这里把响应体带出去，由调用方决定合并哪些字段。
-  const values = [];
-  for (const { ext, idSource } of buildShareExtVariants(shareId, { id })) {
-    const claim = await claimShareReward({
-      shareId,
-      ext,
-      request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
-      log: (entry) => console.log(JSON.stringify({ ...entry, idSource, cycle, ...extra })),
-    });
-    if (claim?.ok && claim.result?.value) values.push(claim.result.value);
-  }
-  return { ok: true, skipped: false, values };
-}
-
-/**
- * A：通用分享/视频奖励（gs.usr.share）。
- *
- * 每次调用只发「本轮开启」的入口，逐个领取：
- *   - 账号设置 7 项任一为 true 就发对应 shareId（9/10/11/13/14）；
- *   - 商城礼包（8/15）走 claimFreeGiftbags 的礼包逻辑，不在本函数里发；
- *   - 旧 env 兜底：AUTO_CLAIM_VIDEO_SHARE=1 时按 AUTO_CLAIM_SHARE_IDS 追加（向后兼容）。
- * 同一 shareId 的最小间隔由 AUTO_CLAIM_SHARE_INTERVAL_MS 控制（默认 60s），失败只记日志。
- */
-async function claimConfiguredVideoShares(ws, gsToken, cycle, options = {}) {
-  try {
-    const { resolved, enabled } = options.videoRewardSettings
-      || readVideoRewardAutomationSettings();
-    const syncForGate = options.syncValue || null;
-    // 账号设置驱动的 shareId 列表（13/14 的 ext.id 由 buildShareExtVariants 补齐）。
-    const targets = [];
-    for (const [settingKey, entry] of Object.entries(VIDEO_REWARD_SETTING_ENTRIES)) {
-      if (entry.kind !== "share") continue;
-      if (!enabled[settingKey]) continue;
-      // 双倍金币（share 11）是 buff，不是一次性道具：只在「未开启」或「剩余不足续期提前量」时补，
-      // 否则每 60s 无脑重发会烧穿 c_share[11].limit=999（约 16.6 小时就耗尽 → 当天剩余时段断档）。
-      if (entry.shareId === VIDEO_SHARE_IDS.doubleCoin && !shouldClaimDoubleGoldVideo(syncForGate)) {
-        const remaining = getDoubleGoldStatus(syncForGate, Date.now()).remainingMs;
-        console.log(JSON.stringify({
-          step: "videoShareDoubleGoldSkipped",
-          cycle,
-          remainingMs: remaining,
-          renewLeadMs: DOUBLE_GOLD_RENEW_LEAD_MS,
-          reason: "buff-remaining-above-renew-lead",
-        }));
-        continue;
-      }
-      targets.push({
-        shareId: entry.shareId,
-        settingKey,
-        source: resolved[settingKey]?.source || "default",
-      });
-    }
-    // 旧 env 兜底：仅当总开关打开时追加（且去掉 order-state 已覆盖的 5/19/34）。
-    if (isVideoShareEnabled()) {
-      const { targets: legacyTargets, filtered } = getLegacyShareIdTargets();
-      if (filtered.length) {
-        console.log(JSON.stringify({
-          step: "videoShareOrderStateOwnedFiltered",
-          cycle,
-          filtered,
-          reason: "5/19/34 已由 order-state 每日领取覆盖，避免重复扣额度",
-        }));
-      }
-      for (const shareId of legacyTargets) {
-        if (targets.some((target) => target.shareId === shareId)) continue;
-        targets.push({ shareId, settingKey: null, source: "env" });
-      }
-    }
-    // AUTO_CLAIM_SHARE_EXT_ID：给需要 id 的 shareId（13 的 receiveIdx 等）显式指定 id。
-    const rawExtraId = Number(process.env.AUTO_CLAIM_SHARE_EXT_ID);
-    const extraShareId = Number.isInteger(rawExtraId) ? rawExtraId : undefined;
-    // 只把「双倍金币 buff 生效时间」带回去给同轮后续模块（花架）用，不合并整个响应体：
-    // 具体金额/道具已经由服务端结算，这里只需要让状态展示跟上，避免误合并 itemAddChg。
-    let videoDouble = null;
-    // 每日额度门控（用户原话：「发过了就不要再发一次，不然就要被服务器当做异常处理了」）：
-    // 水车 6 次/天、珍珠 2 次/天用完后，旧实现仍每 60 秒重发一次（一天几百个无效请求，
-    // 服务端持续回业务错误）。这里在发请求前先读同步包 shareTot.recvCnt + c_share.limit，
-    // 用尽即跳过；商城礼包（8/15）不在本函数，见下面的礼包门控。
-    const quotaPlan = buildShareQuotaPlan(targets, {
-      syncValue: syncForGate,
-      configRows: loadShareConfigRows(),
-      nowMs: Date.now(),
-    });
-    for (const entry of quotaPlan.logs) console.log(JSON.stringify({ ...entry, cycle }));
-    for (const { shareId, settingKey, source } of quotaPlan.allowed) {
-      // 最小间隔由 claimVideoShareWithThrottle 统一保证（与 A+ 共享缓存）；
-      // 13/14 的 ext.id 也由它通过 buildShareExtVariants 补齐：
-      //   13 => id = receiveIdx，0/1 两个档位都试；14 => id = 1（客户端写死）。
-      const claim = await claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, {
-        settingKey,
-        settingSource: source,
-      }, { id: extraShareId });
-      for (const value of claim?.values || []) {
-        if (value?.videoDouble && typeof value.videoDouble === "object") {
-          videoDouble = { ...(videoDouble || {}), ...value.videoDouble };
-        }
-      }
-    }
-    return videoDouble ? { videoDouble } : null;
-  } catch (error) {
-    console.warn(JSON.stringify({
-      step: "videoShareCycleFailed",
-      cycle,
-      message: String(error?.message || error),
-    }));
-  }
-}
-
-const FREE_GIFTBAG_CACHE = new Map();
-const FREE_GIFTBAG_ENTER_KEYS_LOGGED = { value: false };
-
-/**
- * C：免费元宝/水滴礼包。
- *
- * 修正（2026-12-08）：清单来源是静态表 c_shop_giftbag，**不是** gs.shopGiftbag.enter 的返回体。
- * 客户端 getContentList 用 mo.D.each("c_shop_giftbag", ...) 现算列表；
- * enter 只返回 G.IShopGiftbag = { uid, dRecord, wRecord, mRecord, tRecord,
- *   buyTimeRecord, rTime, uTime, cTime }，没有 contentList/shopTmp（旧实现读它必然拿到空列表）。
- * 领取入口：UT.share(row.shareId, {opType:1, id:row.id})，即
- * gs.usr.share { shareId, ext:{opType:1, id: shopId} }（不走付费分支 gs.shopGiftbag.buy）。
- *
- * 限次/冷却：dRecord[shopId] 记今日已领次数（rTime 非今天按 0 计），
- *   buyTimeRecord[shopId] + c_shop_giftbag.cd 秒判冷却；解析不了按「未知」保守跳过。
- * 开关 AUTO_CLAIM_FREE_GIFTBAG=1，默认关闭。
- */
-async function claimFreeGiftbagsOnce(ws, gsToken, cycle, options = {}) {
-  try {
-    const { resolved, enabled } = options.videoRewardSettings
-      || readVideoRewardAutomationSettings();
-    // 商城礼包按 shareId 分流：8=元宝（claimShopGiftbagYuanbaoVideo）、15=水滴（claimShopGiftbagWaterVideo）。
-    // 两者都没开且没有 env 兜底时直接跳过，连 enter 请求都不发（默认关闭 => 零请求）。
-    const enabledGiftbagShareIds = new Set();
-    if (enabled.claimShopGiftbagYuanbaoVideo) enabledGiftbagShareIds.add(8);
-    if (enabled.claimShopGiftbagWaterVideo) enabledGiftbagShareIds.add(15);
-    const legacyFreeGiftbagMode = String(process.env.AUTO_CLAIM_FREE_GIFTBAG || "") === "1";
-    if (!enabledGiftbagShareIds.size && !legacyFreeGiftbagMode) {
-      return;
-    }
-    // 每日额度门控（c_share[8].limit=20 / c_share[15].limit=10，实解值）：用尽的 shareId 直接不领；
-    // 两个都用尽时连 gs.shopGiftbag.enter 都不发（enter 本身也是一次请求）。
-    const giftbagQuotaPlan = buildShareQuotaPlan(
-      [...enabledGiftbagShareIds].map((shareId) => ({ shareId })),
-      { syncValue: options.syncValue || null, configRows: loadShareConfigRows(), nowMs: Date.now() },
-    );
-    for (const entry of giftbagQuotaPlan.logs) {
-      console.log(JSON.stringify({ ...entry, cycle, source: "shop-giftbag-share" }));
-    }
-    for (const blocked of giftbagQuotaPlan.blocked) enabledGiftbagShareIds.delete(blocked.shareId);
-    if (!enabledGiftbagShareIds.size && !legacyFreeGiftbagMode) return;
-    let state;
-    try {
-      const enter = await requestSync(ws, gsToken, SHOP_GIFTBAG_IFACES.enter, {}, "shop giftbag enter failed");
-      state = enter.value || {};
-    } catch (error) {
-      console.warn(JSON.stringify({
-        step: "freeGiftbagEnterFailed",
-        cycle,
-        message: String(error?.message || error),
-      }));
-      return;
-    }
-    // 受控调试日志：只打一次真实 key 列表，便于以后排查 enter 结构变化。
-    if (!FREE_GIFTBAG_ENTER_KEYS_LOGGED.value && state && typeof state === "object") {
-      FREE_GIFTBAG_ENTER_KEYS_LOGGED.value = true;
-      console.log(JSON.stringify({
-        step: "freeGiftbagEnterKeys",
-        cycle,
-        keys: Object.keys(state),
-        dRecord: state.dRecord ?? null,
-        buyTimeRecord: state.buyTimeRecord ?? null,
-        rTime: state.rTime ?? null,
-      }));
-    }
-    const configRows = loadShopGiftbagConfigRows();
-    if (!configRows.length) {
-      console.warn(JSON.stringify({
-        step: "freeGiftbagConfigMissing",
-        cycle,
-        reason: "c_shop_giftbag 静态配置缺失或解码为空",
-      }));
-      return;
-    }
-    const nowMs = Date.now();
-    const bags = collectFreeGiftbags(state, { configRows, nowMs });
-    // 只有本轮开启的分支才领：8 元宝走 claimShopGiftbagYuanbaoVideo、15 水滴走 claimShopGiftbagWaterVideo。
-    // env 兜底（AUTO_CLAIM_FREE_GIFTBAG=1）保持旧行为：不限 shareId，全部可领礼包都试。
-    const legacyGiftbagEnabled = String(process.env.AUTO_CLAIM_FREE_GIFTBAG || "") === "1";
-    const freeBags = bags.filter((bag) => (
-      bag.claimable
-      && (legacyGiftbagEnabled || enabledGiftbagShareIds.has(Number(bag.shareId)))
-    ));
-    console.log(JSON.stringify({
-      step: "freeGiftbagPlan",
-      cycle,
-      candidateCount: bags.length,
-      claimableCount: freeBags.length,
-      candidates: bags.map((bag) => ({
-        shopId: bag.shopId,
-        shareId: bag.shareId,
-        yuanbao: bag.yuanbao,
-        dailyLimit: bag.dailyLimit,
-        claimedToday: bag.claimedToday,
-        remaining: bag.remaining,
-        recordUnknown: bag.recordUnknown,
-        cdRemainingSeconds: bag.cdRemainingSeconds,
-        claimable: bag.claimable,
-      })),
-    }));
-    if (!freeBags.length) return;
-    for (const bag of freeBags) {
-      // 每日额度门控：c_share[bag.shareId].limit 用完后不再发 share 请求（对 env 兜底模式同样生效）。
-      const bagQuota = checkVideoShareQuota(bag.shareId, options.syncValue, nowMs);
-      if (bagQuota.exhausted) {
-        console.log(JSON.stringify({
-          step: "videoShareQuotaExhausted",
-          cycle,
-          shareId: bag.shareId,
-          shopId: bag.shopId,
-          source: "shop-giftbag-share",
-          reason: bagQuota.reason,
-          limit: bagQuota.limit,
-          usedCount: bagQuota.usedCount,
-          remaining: bagQuota.remaining,
-          crossDayReset: bagQuota.crossDayReset,
-          nowMs,
-        }));
-        continue;
-      }
-      // 进程内兜底：同一进程内不重复领取同一个礼包，直到 cd 过去。
-      const rec = FREE_GIFTBAG_CACHE.get(bag.shopId) || { lastAt: 0 };
-      const cdMs = (bag.cdSeconds || 7200) * 1000;
-      if (nowMs - rec.lastAt < cdMs) continue;
-      FREE_GIFTBAG_CACHE.set(bag.shopId, { lastAt: nowMs });
-      await claimFreeGiftbag({
-        shopId: bag.shopId,
-        shareId: bag.shareId,
-        request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
-        log: (entry) => console.log(JSON.stringify({
-          ...entry,
-          yuanbao: bag.yuanbao,
-          dailyLimit: bag.dailyLimit,
-          claimedToday: bag.claimedToday,
-          cycle,
-        })),
-      });
-    }
-  } catch (error) {
-    console.warn(JSON.stringify({
-      step: "freeGiftbagCycleFailed",
-      cycle,
-      message: String(error?.message || error),
-    }));
-  }
-}
-
 async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   options = {
     ...options,
@@ -4499,7 +3571,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     const shareRefresh = await claimConfiguredVideoShares(ws, gsToken, cycle, {
       videoRewardSettings,
       syncValue,
-    });
+    }, automationState);
     // 同轮刷新双倍金币 buff 快照：花架在下面才执行，用它可以显示正确的收取倍率。
     // 只合并 videoDouble（buff 生效时间），不合并道具增量，避免重复记账。
     if (shareRefresh?.videoDouble) {
@@ -4516,7 +3588,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     || String(process.env.AUTO_CLAIM_FREE_GIFTBAG || "") === "1"
   ) {
     // 传 syncValue：礼包侧也要读 shareTot 做 c_share 当日额度门控（不额外发请求）。
-    await claimFreeGiftbagsOnce(ws, gsToken, cycle, { videoRewardSettings, syncValue });
+    await claimFreeGiftbagsOnce(ws, gsToken, cycle, { videoRewardSettings, syncValue }, automationState);
   }
   const accountScheduler = options.accountScheduler || null;
   const customerOrderScheduler = options.customerOrderScheduler || createCustomerOrderScheduler({
@@ -5015,7 +4087,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   syncValue = materialShop.syncValue || syncValue;
 
   waterwheel = await runCycleStep("waterwheelHandleError", waterwheel, async () => {
-    waterwheel = await autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle, options);
+    waterwheel = await autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle, options, automationState);
     syncValue = waterwheel.syncValue;
     return waterwheel;
   });

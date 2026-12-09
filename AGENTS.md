@@ -1175,3 +1175,69 @@ DI-4a（23:04）、DI-4b（23:28）都在 22:30 后。**和依赖注入一点关
 
 完整取证（含假时钟对照表 F1–F6）见
 `docs/specs/2026-12-09-project-slim-modules/waterwheel-red-root-cause.md`。
+
+## 18.20 DI-5：状态依赖注入化第五批（2026-12-10）
+
+本批是 DI 系列第一块「跨轮存活、用来限流去重」的缓存 —— 搬错的后果是**去重失效 ⇒ 重复领奖 ⇒ 请求风暴**，
+比前几批严重。同时搬走全项目单函数第二大的 `autoReceiveWaterwheelBuckets`（602 行）。
+
+### 做了什么
+
+| 内容 | 类型 | 行数 | 落在哪 | 逐字差异 |
+| --- | --- | ---: | --- | ---: |
+| `videoShareClaimCache` | `Map<number, number>` | — | `work/automation-state.mjs`（60 → **66** 行） | 新增字段 |
+| `freeGiftbagCache` | `Map<number, {lastAt}>` | — | 同上 | 新增字段 |
+| `freeGiftbagEnterKeysLogged` | `{ value: boolean }` 盒子 | — | 同上 | 新增字段 |
+| `isWaterwheelVideoRewardEnabledForCycle` | 薄壳 | 10 | `work/video-share-line.mjs`（172） | **1** |
+| `claimVideoShareWithThrottle` | 业务函数 | 22 | 同上 | **3** |
+| `claimConfiguredVideoShares` | 业务函数 | 84 | 同上 | **2** |
+| `claimFreeGiftbagsOnce` | 业务函数 | 129 | `work/free-giftbag-line.mjs`（168） | **12** |
+| `autoReceiveWaterwheelBuckets` | 业务函数（第二大） | 602 | `work/waterwheel-bucket-line.mjs`（655） | **2** |
+
+主文件 **6641 → 5713 行**（净减 **928**）。`automation-state.mjs` 60 → 66 行（14 个字段）。
+状态清单进度：DI-1(1) + DI-2(3) + DI-3(6) + DI-4a(1) + DI-4b(1) + DI-5(3) = **15 / 20**；
+被搬出的函数累计 **21 个、约 3034 行**。
+
+### 第 13 条硬规矩：多行调用末尾是右大括号而不是逗号时，实参补在**对象闭合之后**
+
+`claimConfiguredVideoShares` 的调用是多行选项对象写法（对象里三行、最后一行是右大括号加右圆括号加逗号）。
+我第一版把 `automationState,` 插在 `syncValue,` 之后、右大括号之前 —— 结果它变成了**选项对象的属性**，
+函数根本没收到第 5 个实参。**arity 断言当场报**「expected 5 actual 4」。正确写法是「右大括号 + 逗号 + automationState + 右圆括号」。
+
+**判据**：往多行调用补实参前，先看它的右圆括号前面是逗号还是右大括号。
+前者按「尾随逗号」新增一行；后者必须在 **对象闭合之后** 补。
+
+### 第 14 条硬规矩：`state` 形参名必须**字面**叫 `state`，否则自维护口径静默漏检
+
+自维护 arity 口径的判据是「最后一个形参的字面文本正好是 `state`」。
+我一度把 `claimFreeGiftbagsOnce` 的形参写成 `enterState`（想跟函数体内的同名局部变量区分）——
+那个函数就**悄悄不在检查范围内**了，而且测试是绿的。
+**规矩**：搬迁后必须复核一次「本批搬的每个主函数是否都出现在自维护口径的覆盖清单里」，不能用「测试绿了」代替。
+（本次是复核发现的，已改回 `state` 形参；局部变量保留 `enterState`，两者在不同作用域层级，不冲突。）
+
+### 第 15 条硬规矩：两条路径共用一份缓存 —— 调用链要画出来，还必须有反证用例
+
+`videoShareClaimCache` 是「一条数据、两条路径共用」：
+- A 路径 = `claimConfiguredVideoShares`（按账号设置逐入口领）
+- A+ 路径 = `autoReceiveWaterwheelBuckets`（水车领桶之前先领）
+
+两条都把同一份 `state` 透传给 `claimVideoShareWithThrottle`（它是唯一真发 `gs.usr.share` 的入口）。
+**只证明「第一条领过之后第二条被挡」还不够** —— 那也可能是巧合。
+必须**再写一条反证**：「两条路径若各拿一份 state，就会真的发两次请求」。
+本批实测：换掉一个 `state` 后，第一条用例立刻变红 ⇒ 证明它不是空断言。
+
+### 读数
+
+- DI-5 相关 9 文件：搬前 **94 / 94 / 0**（00:04）→ 搬后 **94 / 94 / 0**（00:28）⇒ 请求次数不变的核心证据
+- 订单线 35 文件：**224 / 209 / 15**（两次复跑都干净；首次多 1 条既有偶发，已取证并记 notes §22.2）
+- 验收集：**154 / 136 / 18**（水车红修好后，fail 数恢复可用）
+- 全量 59 文件：**225 / 198 / 27**，逐条一致
+- 新增专项 **5 / 5**；调用点断言 **5 / 5**（本批 3 个主函数全部自动纳入）+ 三个负向探针；DI 专项 **64 / 64**；打包/基线/契约 **17 / 17**
+- 类型门禁 致命 **0**；`node --check` 6/6；对外导出仍 **50 个**
+- 反向对照：三个新模块逐个移出 → 全红 → 移回全绿
+
+### 本批踩坑
+
+1. **`read` 的行数与 `split` 差 1**：按 `read` 返回的数组拼回文件会把末尾换行丢掉，行数少 1。**规矩：行数断言一律用 node 的 split。**
+2. **把 `automationState` 当成选项属性**（见第 13 条）。
+3. **`state` 形参改名导致静默漏检**（见第 14 条）。

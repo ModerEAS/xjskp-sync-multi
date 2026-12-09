@@ -202,3 +202,42 @@
 - 新模块 875 行属「单一功能域」（顾客订单一条线），按 §18.13 不做结构性拆分。
 - `runHistory` 的读者仍有一半留在主文件（状态文档渲染，DI-6 才搬），过渡别名照旧保留；**DI-6 搬 `writeStatusDocuments` 时必须删掉别名并让渲染改用 `automationState.runHistory`**（搜索「DI-4 过渡」可定位）。
 - 「全量 27 红」基线仍会在 27/28 之间漂移（水车收桶那条），口径见 DI-4b 一节。
+
+
+## DI-5（三个跨轮缓存 + 水车收桶线）
+
+### 自动验收（全部实测，2026-12-10 00:24–00:36 Asia/Shanghai，单人无并发）
+
+| 验收项 | 命令 | 结果 |
+| --- | --- | --- |
+| 全量红名零变化 | `node --test work/inspect-garden-cycle.*.test.mjs`（59 文件） | ✅ 225 / 198 / 27，27 条红名逐条一致、顺序一致 |
+| **订单线红名零变化** | `node --test`（35 文件，清单钉死在 runtime/tmp/_di4a-order-files.txt） | ✅ **224 / 209 / 15**，两次复跑都干净（首次读数多 1 条偶发，已在 progress 取证） |
+| 验收集红名零变化 | `node --test --test-name-pattern=runGardenCycle`（59 文件） | ✅ 154 / 136 / 18（水车红已由 §18.19b 修好，fail 数重新可用） |
+| 视频分享最小间隔缓存 | `node --test work/video-share-claim-cache.test.mjs` | ✅ 5 / 5（含「A/A+ 共用同一份」与反证） |
+| 调用点实参断言 | `node --test work/dryrun-callsite-arity.test.mjs` | ✅ 5 / 5；本批 3 个主函数**全部自动纳入自维护口径** |
+| 三个负向探针 | 分别删掉三个函数的 state 实参 | ✅ 各自变红并报 `expected 6/5/5 actual 5/4/4`；还原 5 / 5 |
+| DI 全部专项 + 新专项 | 13 个测试文件 | ✅ 64 / 64 |
+| 打包 / 基线 / 契约 | 3 个测试文件 | ✅ 17 / 17 |
+| 类型门禁 | `node tools/typecheck.mjs` | ✅ 致命 0 / 基线 0 |
+| 语法检查 | `node --check` 6 文件 | ✅ 6 / 6 |
+| 反向对照 | 三个新模块逐个移出 | ✅ video-share 5/5→1/0/1→5/5；waterwheel-bucket 4/4→4/0/4→4/4；free-giftbag import ✅→ERR_MODULE_NOT_FOUND→✅ |
+| **请求次数不变** | 9 个相关测试文件搬前/搬后各跑一遍 | ✅ 搬前 94/94/0（00:04）、搬后 94/94/0（00:28）；逐字差异表无一行触碰判定/阈值/顺序 |
+| 对外导出 | `import("work/inspect-garden-dryrun.mjs")` | ✅ 仍 50 个 |
+| 打包清单同步 | `merge-pkg.mjs` | ✅ closure +3 / package.json +3，复跑 0 新增 |
+| 循环依赖 | waterwheel-bucket-line → video-share-line 单向 | ✅ 无 |
+
+
+### 人工验收（未做）
+
+- ❌ **实机验证未做，这是本批最大的缺口**。spec §5 对本批写的是「涉及分享额度，**必须实机验证**（§18.5）」。
+  本批只做到了「搬运零语义变化 + 请求次数不变」，没有在 9905 上真跑 once。
+  建议 lead 排在 DI-6 之后统一做实机（那时主文件已只剩编排壳，一次 once 能覆盖全部搬迁面）。
+
+### 未验证 / 已知缺口
+
+- **`autoReceiveWaterwheelBuckets` 里 `Math.max(getWaterwheelMaxReceivesPerCycle(), 60)` 那段临期窗口没有固定**：
+  本批原样搬走没动它。与 §18.19b 修掉的那条红同源 —— 另有 9 个测试文件理论上 22:30–24:00 会变红，
+  已并入阶段二欠账第 1 项。
+- `claimFreeGiftbagsOnce` 的**写端只有既有用例兜底**：本批专项用例覆盖了「A/A+ 共用缓存、失败也写冷却、漏传即抛」，
+  但没有直接断言「免费礼包失败后 `freeGiftbagCache` 里确实多了这条」（要造 `gs.shopGiftbag.enter` 的完整夹具）。
+- 跨进程/多账号共用同一份 `automationState` 的口径仍未覆盖（与 DI-1 起各批相同）。

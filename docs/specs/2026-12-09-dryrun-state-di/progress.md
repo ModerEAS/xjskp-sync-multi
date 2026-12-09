@@ -593,3 +593,118 @@ DI-4b 那个 helper 因为尾参有默认值、两个调用点都在被搬函数
    它把注释里那个左括号当成真调用去配对括号 ⇒ 直接抛「括号没配对」，第 5 条断言红。
    改法：注释里不写「标识符紧跟左括号」这种形状（改成「`customerOrderProcessor 的调用处`」）。
    **教训：源码断言扫描的是字符串，不是 AST；注释也在它的射程内。**
+
+---
+
+## 第五批（DI-5）：三个跨轮缓存 + 水车收桶线搬出（2026-12-10）
+
+> lead 授权范围：§B§VIDEO_SHARE_CLAIM_CACHE§B§、§B§FREE_GIFTBAG_CACHE§B§、§B§FREE_GIFTBAG_ENTER_KEYS_LOGGED§B§
+> 三个模块级可变缓存 + §B§autoReceiveWaterwheelBuckets§B§(602) + §B§claimConfiguredVideoShares§B§(84) + §B§claimFreeGiftbagsOnce§B§(129)，
+> 约 824 行，目标主文件约 5800 行。
+> **实际 6641 → 5713 行**（净减 **928**，比目标还低 87 行）。
+
+侦察报告见 notes §21（22 条：依赖清单、调用点清单、风险表、请求次数不变的证据计划）。
+
+### 搬了什么
+
+| 内容 | 类型 | 行数 | 落在哪 | 逐字差异 |
+| --- | --- | ---: | --- | ---: |
+| §B§videoShareClaimCache§B§ | §B§Map<number, number>§B§ | — | §B§work/automation-state.mjs§B§（60 → **66** 行） | 新增字段 |
+| §B§freeGiftbagCache§B§ | §B§Map<number, {lastAt}>§B§ | — | 同上 | 新增字段 |
+| §B§freeGiftbagEnterKeysLogged§B§ | §B§{ value: boolean }§B§ 盒子 | — | 同上 | 新增字段 |
+| §B§isWaterwheelVideoRewardEnabledForCycle§B§ | 薄壳 | 10 | §B§work/video-share-line.mjs§B§（**172 行**） | **1**（只加 §B§export §B§） |
+| §B§claimVideoShareWithThrottle§B§ | 业务函数（A/A+ 共用入口） | 22 | 同上 | **3**（签名加 §B§state§B§ + 解构 + get/set 两行改用注入的表） |
+| §B§claimConfiguredVideoShares§B§ | 业务函数（A 路径） | 84 | 同上 | **2**（签名 + 内部调用点补 §B§state§B§） |
+| §B§claimFreeGiftbagsOnce§B§ | 业务函数 | 129 | §B§work/free-giftbag-line.mjs§B§（**168 行**） | **12**（签名 + 解构 + 8 处局部变量改名 + 2 处表名） |
+| §B§autoReceiveWaterwheelBuckets§B§ | 业务函数（全项目单函数第二大） | 602 | §B§work/waterwheel-bucket-line.mjs§B§（**655 行**） | **2**（签名 + A+ 调用点补 §B§state§B§） |
+
+主文件账：删 898 行（两区段连同前导空行）＋ 1 行调用点（尾随逗号那处）− **33 个**本轮新产生的死导入 ＋ 3 行新模块 import = **−928**。
+
+### 三个缓存全部进 automation-state，新模块一个 §B§new Map()§B§ 都没有
+
+这是 DI 系列第一次搬「跨轮存活、用来限流去重」的缓存，搬错的后果是**去重失效 ⇒ 重复领奖 ⇒ 请求风暴**。
+做法与前面几批一致：三个字段进 §B§createAutomationState()§B§ 工厂，新模块只从形参 §B§state§B§ 解构，**不给默认值**。
+反向验证：§B§work/video-share-claim-cache.test.mjs§B§ 第 2 条「两条路径若各拿一份 state 就会真发两次请求」——
+它不是空断言，探针把 A+ 换成另一份 state 后第 1 条立刻变红。
+
+### lead 第二个关心点：A 与 A+ 共用同一份缓存的证据
+
+**调用链**（两条最终都进 §B§claimVideoShareWithThrottle§B§，它内部才发 §B§gs.usr.share§B§）：
+- A 路径：§B§runGardenCycle§B§ → §B§claimConfiguredVideoShares(…, state)§B§ → §B§claimVideoShareWithThrottle(…, state, …)§B§
+- A+ 路径：§B§runGardenCycle§B§ → §B§autoReceiveWaterwheelBuckets(…, state)§B§ → §B§claimVideoShareWithThrottle(…, state, …)§B§
+
+两条路径的 §B§state§B§ 都来自主文件模块求值期那唯一一次 §B§createAutomationState()§B§，中间没有任何一处重新造状态。
+**用例证据**（第 9 条硬规矩）：
+
+| 用例 | 断言 |
+| --- | --- |
+| 同一份 state 下 A 先领、A+ 再领 | 第二次 §B§skipped: true§B§，且桩记录**仍是 1 次请求**（被挡掉不发请求） |
+| 两条路径各拿不同 state | 第二次 §B§skipped: false§B§，桩记录 **2 次请求** ⇒ 反证第 1 条不是空断言 |
+| 窗口过期 | 恢复发送且时间戳被刷新 |
+| 服务端拒绝 | **失败也写冷却表**，窗口内不重试（请求纪律核心） |
+| 漏传 state | §B§TypeError§B§，且桩记录 **0 次请求**（拿不到状态时绝不发请求） |
+
+**负向取证**：把探针里 A+ 那次的 §B§state§B§ 换成 §B§createAutomationState()§B§ → 第 1 条立刻变红 → 还原 5 / 5。
+
+### lead 第三个关心点：请求次数不变的证据
+
+| 证据 | 内容 |
+| --- | --- |
+| ① 同组测试搬前/搬后各跑一遍 | 9 个相关文件（水车 4 个 + 水车状态 2 个 + 分享奖励 3 个）：搬前 **94 / 94 / 0**（00:04:18），搬后 **94 / 94 / 0**（00:28:50）。这些文件的断言全是「某 iface 在 requestLog 里出现几次、顺序如何」 |
+| ② 逐字差异表 | 五个函数差异行数分别是 1 / 3 / 2 / 12 / 2，**全部是「加 §B§export §B§ / 加 §B§state§B§ 形参 / 取 state / 表名与局部变量改名 / 内部调用点补实参」**，没有一行是判定、阈值、顺序或请求次数 |
+| ③ 三组标准读数 | 订单线 35、验收集、全量 59，红名相对 DI 开始前的基线**新增 0、消失 0** |
+
+### 唯一一处「被迫多改」：claimFreeGiftbagsOnce 的局部变量改名
+
+函数体内本来就有一个局部变量存 §B§gs.shopGiftbag.enter§B§ 的返回体（原名叫 §B§state§B§），
+与新加的 §B§state§B§ 形参同名会**直接语法错**（§B§Identifier 'state' has already been declared§B§）。
+已改名为 §B§enterState§B§（语义更准），**8 处代码行**，全在同一个函数内、纯改名零语义变化。
+这是本批 12 行差异里的 10 行（另 2 行是签名与解构）。已在模块头注释里写明改名原因。
+
+### 验收读数
+
+| 检查 | 时间 | 结果 |
+| --- | --- | --- |
+| DI-5 相关 9 文件 | 00:28:50–00:29:10 | **94 / 94 / 0**（与搬前完全一致） |
+| 订单线 35 文件 | 00:29:10–00:29:52 | **224 / 208 / 16** —— 多 1 条，见下方「一条偶发红」 |
+| 订单线 35 文件（复跑两次） | 00:35:58 / 00:36:45 | **224 / 209 / 15**，两次都干净 |
+| 验收集 59 文件 | 00:29:52–00:31:38 | **154 / 136 / 18**，18 条红名与基线逐条一致、顺序一致 |
+| 全量 59 文件 | 00:31:38–00:33:36 | **225 / 198 / 27**，27 条红名逐条一致、顺序一致 |
+| DI 全部专项 + 新专项 | 00:33:36–00:33:41 | **64 / 64** |
+| 打包 / 基线 / 契约 | 00:33:41–00:33:42 | **17 / 17** |
+| 调用点实参断言 | — | **5 / 5**，且本批 3 个主函数**全部自动纳入自维护口径**（形参 6/5/5，实参全对） |
+| 三个负向探针 | — | 分别删掉三个函数的 §B§state§B§ 实参 → 各自变红并报 §B§expected 6/5/5, actual 5/4/4§B§；还原后 5 / 5 |
+| 反向对照（三个新模块逐个移出） | 00:24:04–00:25:14 | §B§video-share-line§B§ 5/5 → **1/0/1** → 5/5；§B§waterwheel-bucket-line§B§ 4/4 → **4/0/4** → 4/4；§B§free-giftbag-line§B§ import ✅ → **ERR_MODULE_NOT_FOUND** → ✅ |
+| 类型门禁 | 收尾 | 致命 **0** / 基线 **0** |
+| §B§node --check§B§ | 收尾 | 6 / 6 |
+| 对外导出 | 收尾 | 仍 **50 个** |
+| 打包清单 | 收尾 | §B§merge-pkg§B§ closure +3 / package.json +3，复跑 0 新增 |
+| 循环依赖 | — | 无（§B§waterwheel-bucket-line§B§ → §B§video-share-line§B§ 单向） |
+
+### 一条偶发红（不是本批引入，已取证）
+
+00:29 那次订单线跑出 16 红，多出来的是一条**不在基线里**的
+§B§concurrent account updates preserve one atomic history snapshot§B§（§B§work/customer-order-flower-currency-history.test.mjs:104§B§）。
+取证如下：
+
+1. 该用例**在 DI-4a 的 35 文件基线里是绿的**（原文 §B§ok 14§B§）；
+2. 该模块与测试文件**最后一次提交是 §B§b4e2d75§B§（2026-12-04）**，本批 §B§git diff§B§ 里完全没有它们；
+3. **单条隔离连跑 20 次，0 次失败**；
+4. **35 文件整组复跑 2 次，都是 224 / 209 / 15、都不含它**。
+
+⇒ 判定为**既有偶发**（它起 8 个并发 §B§Promise.all§B§ 抢写同一个 JSON 文件，属并发写竞争），
+与本批搬迁无关。已记入 notes §22。**不修**（属阶段二欠账第 1 项）。
+
+### 本批踩的坑
+
+1. **§B§read§B§ 工具给的 §B§totalLines§B§ 与「§B§split("\n").length - 1§B§」正好差 1**（前者含末行、后者因为末尾有空串会少算）。
+   我第一次拿 §B§read§B§ 的 §B§lines§B§ 数组去拼文件，把 60 行的 §B§automation-state.mjs§B§ 拆成了 59 行，断言当场拦住。
+   **规矩：所有行数断言一律用 node 的 §B§split("\n").length - 1§B§，不要用编辑器视图的行号。**
+2. **多行调用末尾若是 §B§}§B§ 而不是 §B§,§B§，别把实参塞进大括号里**：
+   §B§claimConfiguredVideoShares§B§ 的调用是 §B§{ videoRewardSettings, syncValue }§B§ 多行写法，
+   我第一版把 §B§automationState,§B§ 插在 §B§syncValue,§B§ 之后、§B§}§B§ 之前 —— 结果 §B§automationState§B§ 变成了**选项对象的属性**而不是第 5 个实参，
+   arity 断言立刻报 §B§claimConfiguredVideoShares expected 5 actual 4§B§。正确写法是 §B§}, automationState);§B§（在对象闭合之后）。
+   **这次是 arity 断言兜住的，不是我看出来的。**
+3. **§B§state§B§ 形参名必须真叫 §B§state§B§**：我一度把 §B§claimFreeGiftbagsOnce§B§ 的形参写成 §B§enterState§B§（想跟局部变量区分），
+   自维护口径只认「尾参字面是 §B§state§B§」⇒ 那个函数就**悄悄不在检查范围内**了。
+   已改回 §B§state§B§ 形参 + 局部变量保留 §B§enterState§B§（两者不冲突，因为在不同作用域层级）。

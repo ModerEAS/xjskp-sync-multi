@@ -244,3 +244,108 @@ lead 在 DI-3 开工前提醒「五个工厂单例不是 Map 也不是数字，�
    `options.customerOrderProcessor || autoSubmitCustomerOrders` 取引用、之后调 `customerOrderProcessor(...)`。
    扫描器看到的名字不是被搬函数名 ⇒ 自维护口径只在 3 个直调点上生效。
    已给 `work/dryrun-callsite-arity.test.mjs` 加第 5 条断言专门守它，并做了「删掉实参必须变红」的负向取证。
+
+## 21. DI-5 侦察报告（2026-12-09 23:5x，HEAD = 5ac259a，主文件 6641 行）
+
+### 21.1 它依赖谁（用「排除属性访问」的精确扫描，已避开单引号坑）
+
+扫描口径：先把注释与字符串整段抹成空格，再按 `(?<![\w$.])名字(?![\w$])` 匹配，**单引号/双引号 import 都解析**。
+
+| 区段 | 行数 | 主文件顶层函数依赖 | 其它模块导出依赖 |
+| --- | ---: | --- | --- |
+| 视频/分享 + 免费礼包（4174–4467） | **294** | **0 个**（只依赖区内的 4 个函数与 3 个状态） | **8 个模块 / 20 个名字** |
+| 水车收桶（865–1466） | **602** | **0 个**（只依赖区外的 2 个函数，见下） | **15 个模块 / 33 个名字** |
+
+**关键结论**：两块都**没有依赖任何留在主文件里的函数**。唯一的跨区依赖是：
+区 A 的 `claimVideoShareWithThrottle` 与 `isWaterwheelVideoRewardEnabledForCycle` 被区 B 的 `autoReceiveWaterwheelBuckets` 调用。
+⇒ 只要把这两个 helper 放进区 A 的新模块、让区 B 的新模块 import 它，就是**单向依赖**，不会循环。
+（反过来不行：区 A 不依赖区 B 任何东西。）
+
+区 A 的 20 个名字 / 8 模块：`automation-config-cache`(3)、`automation-session-ws`(1: remainingMs)、`automation-settings-defaults`(1)、`automation-settings-readers`(3)、`game-protocol-gateway`(requestSync)、`garden-resource-status`(getDoubleGoldStatus)、`garden-share-reward-line`(getLegacyShareIdTargets)、`video-reward`(9)。
+
+区 B 的 33 个名字 / 15 模块：`automation-config-cache`、`automation-errors`(2)、`automation-settings-readers`(2)、`game-protocol-gateway`、`garden-action-time`(2)、`garden-land-plant-line`(3)、`garden-land-refresh-line`(2)、`garden-plant-context`(1，用了 12 次)、`garden-resource-status`(2)、`garden-state`(mergeGameSync as mergeLandSync)、`garden-waterdrop-authority`(4)、`garden-waterwheel-state`(5)、`video-reward`(VIDEO_SHARE_IDS)、`waterwheel-bucket-state`(2)、`waterwheel-state`(4)。
+
+### 21.2 调用点清单（含「先取引用再调用」排查）
+
+| 被搬函数 | 调用点 | 形态 | 是否间接 |
+| --- | --- | --- | --- |
+| `autoReceiveWaterwheelBuckets` | 5018（runGardenCycle 里 `runCycleStep("waterwheelHandleError", …)` 内） | 单行 | 否 |
+| `claimConfiguredVideoShares` | 4499（runGardenCycle 里 `if (anyVideoRewardEnabled …)` 内） | 多行 + 尾随逗号 | 否 |
+| `claimFreeGiftbagsOnce` | 4519 | 单行 | 否 |
+| `claimVideoShareWithThrottle` | 1130（区 B 内，A+ 路径）、4302（区 A 内，A 路径） | 多行 | 否（两处都在被搬区内） |
+| `isWaterwheelVideoRewardEnabledForCycle` | 1102（区 B 内） | 单行 | 否 |
+
+**「先取引用再调用」排查结果：0 处。** 已用 `(\|\|\|\?\?)\s*<函数名>`、`=\s*<函数名>\s*[;,)]` 两种正则扫全文件，无命中。
+⇒ 三个主调用点都能被自维护 arity 口径自动覆盖（只要 `state` 放末尾）。
+
+### 21.3 `state` 放末尾还是中间（第 11 条硬规矩）
+
+| 函数 | 尾参现状 | 放哪 | 理由 |
+| --- | --- | --- | --- |
+| `autoReceiveWaterwheelBuckets` | `options = {}` | **末尾** | 1 个调用点、尾参是 options ⇒ 自维护口径自动覆盖 |
+| `claimConfiguredVideoShares` | `options = {}` | **末尾** | 同上 |
+| `claimFreeGiftbagsOnce` | `options = {}` | **末尾** | 同上 |
+| `claimVideoShareWithThrottle` | `extra = {}, { id } = {}` | **中间**（插在 `cycle` 之后） | 尾参是解构默认值，若放末尾调用点必须显式写 `undefined` 占位，既难看又容易写错；插在 `cycle` 后两个调用点都只加一个实参。**代价：自维护口径盖不住 ⇒ 单独写用例**（与 DI-4b 的 helper 同处理） |
+
+### 21.4 预计行数与逐字差异
+
+| 项 | 数值 |
+| --- | ---: |
+| 区 A 删除（含前导空行） | **295** |
+| 区 B 删除（含前导空行） | **603** |
+| 本轮新产生死导入 | **33** 个 |
+| 新增 3 行 import + 1 行调用点（尾随逗号那处） | +4 |
+| **主文件 6641 → 5714 行**（净减 927，比目标 5800 还低 86） | |
+
+三个新模块预计：`video-share-line.mjs` ≈ 130、`free-giftbag-line.mjs` ≈ 145、`waterwheel-bucket-line.mjs` ≈ 625。
+`automation-state.mjs` 60 → 65 行（+3 字段，含 3 行 JSDoc）。
+
+### 21.5 风险清单（这批会真发请求，一条都不许变）
+
+| # | 风险 | 具体是什么 | 兜底手段 |
+| ---: | --- | --- | --- |
+| R1 | **`claimFreeGiftbagsOnce` 里有个同名局部变量 `let state;`**（第 4363 行，存 `gs.shopGiftbag.enter` 的返回体） | 加 `state` 形参后会**语法错**（`Identifier 'state' has already been declared`）。必须把局部变量改名 | 改名为 `enterState`（语义更准），**8 处**：4363/4366/4376/4381/4382/4383/4384/4397。这是本批唯一「被迫多改」的地方，纯改名、零语义变化 |
+| R2 | 三个缓存搬出后**变成模块单例** | 去重失效 ⇒ 重复领奖 ⇒ 请求风暴 | 全部进 `automation-state.mjs` 工厂，**新模块不 new 任何 Map**；专项用例断言「两份 state 互不共享」 |
+| R3 | **A 与 A+ 拿到不同的 `videoShareClaimCache`** | 同一 shareId 在最小间隔内会真发两次请求 | 单独写一条用例：同一份 state 依次喂给两条路径，断言第二次被 `skipped: true` 挡掉、且 `requestSync` 只被调用 N 次（用桩计数） |
+| R4 | `claimVideoShareWithThrottle` 的「先写缓存再发请求」顺序 | 若把 `set` 挪到 `await` 之后就变成「失败不冷却」⇒ 失败重试风暴 | 逐字搬，**不动语句顺序**；用例断言「失败时也写进了缓存」 |
+| R5 | `FREE_GIFTBAG_CACHE` 的 `set` 在 `await claimFreeGiftbag` **之前** | 同上：失败也得冷却 | 同上，逐字搬 |
+| R6 | 免费礼包 `FREE_GIFTBAG_ENTER_KEYS_LOGGED` 是「全局只打一次」 | 搬错会每轮刷同一条日志 | 用例断言「连调三次只打一行」+「两份 state 各打一行」 |
+| R7 | 区 B 的 `Math.max(getWaterwheelMaxReceivesPerCycle(), 60)` 临期窗口 | 它读的是真实时钟，与刚修的 §18.19b 同源 | 本批**不动**这行；那 9 个测试文件已有 `WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES` 缺口记在阶段二欠账 |
+| R8 | `autoReceiveWaterwheelBuckets` 602 行整块搬，漏 import | 602 行里 33 个外部名字 | 交给 §18.11 类型门禁；搬完立刻跑一个真正 import 主文件的测试 |
+
+### 21.6 请求次数不变的证据计划（lead 第三个关心点）
+
+1. **搬前/搬后跑同一组 9 个相关测试文件**：`waterwheel-bucket / waterwheel-switches / waterwheel-video / waterwheel-water-authority / waterwheel-bucket-state / waterwheel-state / level-up-share-reward / level-up-share-reward-pending / flower-art-first-share-reward`。
+   这 9 个文件的断言全是「`requestLog` 里某 iface 出现过几次 / 顺序如何」，**搬前读数 94 / 94 / 0 已记在 `runtime/tmp/di5-related-before.txt`**。
+2. **逐字差异表**：只要差异行数严格等于「签名 + 取 state + 改名」，就不可能有请求次数变化。
+3. **三组标准读数**（订单线 35 / 验收集 / 全量 59）红名逐条比对。
+
+## 22. DI-5 落地后的三条补充（2026-12-10）
+
+### 22.1 §B§read§B§ 工具的行号 ≠ §B§split§B§ 的行数（差 1）
+
+- 用 §B§read§B§ 取整份文件时，§B§totalLines§B§ 与「§B§lines.length§B§」都等于**真实行数**，
+  但真实行数的定义是「§B§split("\n").length - 1§B§」—— 因为文件末尾有换行符，§B§split§B§ 会多出一个空串元素。
+- 我按 §B§read§B§ 的 §B§lines§B§ 数组直接 §B§join§B§ 回文件，把 60 行的 §B§automation-state.mjs§B§ 写成了 59 行（少了末尾换行）。
+  行数断言当场拦住，没落进 §B§work/§B§。
+- **规矩：所有行数断言一律用 node 的 §B§split("\n").length - 1§B§；编辑器行号、§B§Get-Content.Count§B§、§B§read§B§ 的 §B§totalLines§B§ 都不是这个口径。**
+
+### 22.2 一条既有偶发红：customer-order-flower-currency-history 的并发用例
+
+- 用例：§B§concurrent account updates preserve one atomic history snapshot§B§
+  （§B§work/customer-order-flower-currency-history.test.mjs:104§B§），起 8 个 §B§Promise.all§B§ 抢写同一个 JSON 文件。
+- 现象：DI-5 收尾那次订单线 35 文件跑出 **16 红**（基线 15），多出来的就是它；随后的两次复跑都是 **15 红、不含它**。
+- 取证：① DI-4a 基线里它是绿的（TAP 原文 §B§ok 14§B§）；② 该模块与测试文件最后一次提交是 §B§b4e2d75§B§（2026-12-04），
+  本批 §B§git diff§B§ 完全没碰它们；③ **单条隔离连跑 20 次 0 失败**；④ 整组复跑 2 次都不含它。
+- 判定：**既有并发偶发**，与本批搬迁无关。**不修**，归入阶段二欠账第 1 项（既有红逐条定性）。
+- 教训：订单线那么大一坨用例，偶尔多 1 条先别当回归 —— 先单条隔离跑、再整组复跑。
+
+### 22.3 本批三处「差点悄悄失效」的检查，以及它们是怎么被兜住的
+
+| 差点失效的 | 兜住它的 |
+| --- | --- |
+| 把 §B§automationState§B§ 当成选项对象属性塞进 §B§{ … }§B§ 里（而不是第 5 个实参） | **arity 断言**：§B§claimConfiguredVideoShares expected 5 actual 4§B§ |
+| §B§claimFreeGiftbagsOnce§B§ 的形参一度写成 §B§enterState§B§，自维护口径就不认它了 | 落地后复核「本批 3 个主函数是否都在覆盖清单里」，发现它不在 ⇒ 改回 §B§state§B§ |
+| §B§claimFreeGiftbagsOnce§B§ 局部变量与形参同名会语法错 | §B§node --check§B§（§B§Identifier 'state' has already been declared§B§），写盘前就拦住了 |
+
+⇒ 与前几批一样：**判定一律交给 tsc / node --check / 源码断言 / 真跑测试**，肉眼复核只用来发现「检查本身没生效」。
