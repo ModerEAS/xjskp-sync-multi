@@ -77,7 +77,7 @@ function createFlowerRackCard(document, layoutClass) {
     metric("当前选择", "flower-rack-selected-label"),
     // 「本批待收金币 / 已挂多久」：纯展示，数据来自后端已落盘的花架行；0 时整格隐藏。
     metric("本批待收", "flower-rack-pending-gold"),
-    metric("本批进度", "flower-rack-elapsed"),
+    metric("挂售时长", "flower-rack-elapsed"),
   ]);
   record.root.append(control, autoControl, record.pending, metrics.root, record.status, record.rule);
   return { ...record, select, description, autoControl, autoToggle, autoDescription, metrics };
