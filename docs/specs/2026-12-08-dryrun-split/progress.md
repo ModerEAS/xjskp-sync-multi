@@ -923,3 +923,28 @@ A 类明细：
 
 **上一节那三类清单（A 9 个 / B 11 个 / C 25 个）中，`applyOrderMilestoneLocalClaims` 已随 DI-2 搬出**；
 C 类里被状态绑住的函数会按 spec 的 DI-3 到 DI-6 逐批解锁，每批都要重跑本节那套读数。
+
+### 第 17–19 批（DI 化续）：六个小状态一次搬完
+
+承接第 15–16 批。本批分三次写盘，每批各自跑完验收再动下一批。细则见
+`docs/specs/2026-12-09-dryrun-state-di/progress.md` 的 DI-3 一节，这里只记与 dryrun 行数/导出数相关的读数。
+
+| 批次 | 内容 | dryrun 行数 | 新增模块（行数） |
+| --- | --- | --- | --- |
+| 第 17 批（DI-3a） | 邮件附件领取线：`mailFailureCooldown` + `autoClaimMails`(125) | 8569 → **8430**（−139） | `mail-line.mjs` 161 |
+| 第 18 批（DI-3b） | 签到线 + 视频订单 path B：2 个状态 + 2 个薄壳(37 + 9) | 8430 → **8351**（−79） | `sign-line.mjs` 69 / `video-order-line.mjs` 34 |
+| 第 19 批（DI-3c） | 等级奖励 + 周活跃/成长宝箱 + 花艺达档：3 个状态 + 3 个薄壳(21 + 25 + 21) | 8351 → **8231**（−120） | `level-reward-line.mjs` 44 / `task-extra-line.mjs` 50 / `collection-line.mjs` 44 |
+
+累计：dryrun **11245 → 8231**（净减 **3014** 行，−26.8%）；`automation-state.mjs` 30 → 55 行（10 个状态字段）；
+对外导出仍 **50 个**；无循环依赖。
+
+#### 本批顺带清掉的死代码
+
+搬迁后有 5 个 `mail-state` 导入名、3 个 `*-state.mjs` 导入块（连 9 行说明注释）、3 个 reader 名字
+在主文件里再无使用处，一并删除。**仍留着两处改动前就存在的无用导入**
+（`DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND`、`resolveSignEntryGate`），已记入 `notes.md` §7，归到阶段二清理欠账。
+
+#### 剩下什么
+
+dryrun 剩余 **10 个状态、约 5500 行**仍是「周期编排 + 状态宿主」之外的硬骨头
+（`mainInternal` 一条线就 649 行）。DI-4 起进入大块头批次，建议单独一批、单独验收。

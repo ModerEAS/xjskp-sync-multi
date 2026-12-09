@@ -45,3 +45,50 @@
   没有 10 分钟冷却。看起来像漏写，但改它等于改请求频率 ⇒ 属于行为改造，不是搬迁。**本批只记录，不改。**
 - **里程碑失败冷却只在「领取」失败时写**，进面板失败不写（同上道理，同一次调用里进面板失败会直接走 `entered=false` 分支）。
 - 两处都建议在后续「请求纪律」专项任务里单独评估，别塞进 DI 批。
+
+## 5. 第 5 条硬规矩：状态按「在函数里怎么被用」分五类，取用方式不同（DI-3）
+
+lead 在 DI-3 开工前提醒「五个工厂单例不是 Map 也不是数字，先搞清形状再决定解构还是全路径」。
+实测下来，光看「工厂返回什么」还不够，**关键是看这只东西在函数体里怎么被用**：
+
+| 在函数里的用法 | 例子 | 取用方式 | 差异行数 |
+| --- | --- | --- | ---: |
+| 只调它的方法（`get/set/delete`、`isBlocked/markFailure/clear`） | `benefitBoxFailureUntil`、`orderMilestoneFailureUntil`、`dailyTaskFailureUntil` | `const { x } = state;` 解构 | 1 |
+| 同上，但工厂返回的是**带方法的普通对象**（方法用闭包里的 Map，不依赖 this） | `mailFailureCooldown` | 解构也可，方法一起搬走 | 2（多一行签名） |
+| **整只透传给下游**（`tracker: XXX`） | 三个 `createXxxClaimTracker()` | 解构成局部量再传，或直接 `state.x`，两者等价 | 4 |
+| **整体赋值**（`x = now;`） | `dailyTaskEnterAttemptAtMs` | 必须全路径 `state.x`，解构会变成给常量赋值 ⇒ TypeError | 4 |
+| **`.value` 盒子**（`{ value: false }`） | `VIDEO_ORDER_PATH_B_WARNED` | 保留盒子，写 `state.x.value` | 3 |
+
+**特别提醒**：`createMailFailureCooldown()` 返回的对象带 `get size()` 与三个方法，看起来像「不能用解构的类实例」。
+实际上可以解构 —— 它是个普通对象字面量，方法用闭包变量 `until`，不依赖 `this`。
+**判断标准是「方法体里有没有 `this`」，不是「有没有方法」。** 本项目的五个工厂全是闭包式，都没有 `this`。
+
+## 6. 取状态必须放在 try 外面（DI-3 签到线发现的坑）
+
+- `claimDailySignOnce` / `claimLevelRewardsOnce` / `claimTaskExtraRewardsOnce` / `claimCollectionTiersOnce`
+  这四个薄壳函数**整个函数体包在 `try/catch` 里**，catch 里只打日志并 `return null`。
+- 如果把取状态写成 `tracker: state.xxx` 放在 `runXxxRound({...})` 的实参里，那么
+  **漏传 state 的 TypeError 会被自己的 catch 吞掉**，表现为「每周期记一条失败日志、返回 null」，
+  静默空转 —— 正是 DI 第 2 条硬规矩（漏传必须当场炸）要防的情况。
+- **正确做法**：把 `const ... = state.xxx;` 挪到 `try {` 之前。求值顺序不变（都发生在第一次请求之前），
+  只是把「读状态」从 catch 的保护范围里挪出来。
+- 本批四个薄壳都这么改，签到线因此差异 4 行（比邮件线的 2 行多两行），这是**必要的**，不是没必要的啰嗦。
+
+## 7. DI-3 里发现但没改的两处（§18.4 记录）
+
+- **`LEVEL_REWARD_CLAIM_TRACKER` 的注释块与它的函数错位**：注释块在 `claimTaskExtraRewardsOnce` 之前，
+  而 `claimLevelRewardsOnce` 排在 `claimTaskExtraRewardsOnce` 之后。属早前多次插入留下的顺序错乱。
+  搬迁时按「注释跟状态走、函数跟函数走」各自归位，**没有调整 dryrun 里的原顺序**（避免顺手改无关结构）。
+- **`DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND` 与 `resolveSignEntryGate` 在 dryrun 里只剩导入行、没有使用处**：
+  这两个名字是改动前就存在（不是本批搬出来的），判定入口门槛的逻辑在 `sign-claim.mjs` 内部。
+  对着无用导入动手不属于本次搬迁范围，**保留原样并记录在此**，建议归到阶段二的「清理欠账」。
+
+## 8. 批量生成测试文件时踩到的错，被类型门禁当场抓住（DI-3 第 3 次写盘）
+
+- 三个薄壳的测试文件是用同一个模板生成的，模板里有个变量名错误：
+  「两份状态互不共享」那条用例的断言写成了 `state.xxx`，但那个用例作用域里只有 `first` / `second`。
+- 结果 `node --check` **全过**（语法没问题），三个文件同时报 `TS2304 Cannot find name 'state'`，
+  类型门禁 5 处致命直接红，三处一次性全暴露。
+- **教训**：模板批量生成的文件，`node --check` 只保证语法，抓不到名字错；必须等类型门禁。
+  按 §18.11 的顺序「类型门禁 → node --check → 目标测试」，这类错在第二步之前就暴露了。
+- 反过来说：如果先跑测试，会看到三条用例各自 ReferenceError，要跑三轮才能逐个改完。

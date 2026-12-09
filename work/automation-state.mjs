@@ -13,6 +13,13 @@
 //      绝不允许静默新建一份（那会让冷却/去重/限次全部失效 → 请求风暴）。
 //   3. 每批 DI 只把当批真正搬走的字段加进来，不做提前抽象。
 
+import { createMailFailureCooldown } from "./mail-state.mjs";
+import { MAIL_FAILURE_COOLDOWN_MS } from "./automation-settings-defaults.mjs";
+import { createSignClaimTracker } from "./sign-claim.mjs";
+import { createLevelRewardClaimTracker } from "./level-reward-state.mjs";
+import { createTaskExtraClaimTracker } from "./task-extra-state.mjs";
+import { createCollectionClaimTracker } from "./collection-state.mjs";
+
 /**
  * 自动化运行时状态（逐批扩充）。
  * @typedef {object} AutomationState
@@ -20,6 +27,12 @@
  * @property {Map<number, number>} orderMilestoneFailureUntil 居民订单里程碑档位冷却表：target → 解禁时间戳(ms)
  * @property {number} dailyTaskEnterAttemptAtMs 每日任务面板进入重试时间戳(ms)：0 表示本轮还没试过
  * @property {Map<string, number>} dailyTaskFailureUntil 每日任务失败冷却表：动作 key → 解禁时间戳(ms)
+ * @property {ReturnType<typeof createMailFailureCooldown>} mailFailureCooldown 邮件领取失败冷却表：mailKey → 解禁时间戳(ms)，带 isBlocked/markFailure/clear 三个方法
+ * @property {ReturnType<typeof createSignClaimTracker>} signClaimTracker 每日签到领取记账本：{ claimed:Set, cooldownUntil:Map }，整体透传给 runSignClaimRound
+ * @property {{ value: boolean }} videoOrderPathBWarned 「订单侧视频奖励 path B 未接线」这次说明已经打过日志没有；只用于避免重复刷屏
+ * @property {ReturnType<typeof createLevelRewardClaimTracker>} levelRewardClaimTracker 等级奖励记账本：{ claimed:Set, cooldownUntil:Map }，整体透传给 runLevelRewardClaimRound
+ * @property {ReturnType<typeof createTaskExtraClaimTracker>} taskExtraClaimTracker 周活跃/成长宝箱记账本：{ claimed:Set, cooldownUntil:Map }，整体透传给 runTaskExtraClaimRound
+ * @property {ReturnType<typeof createCollectionClaimTracker>} collectionClaimTracker 花艺三线达档记账本：{ cooldownUntil:Map }，整体透传给 runCollectionClaimRound
  */
 
 /**
@@ -32,5 +45,11 @@ export function createAutomationState() {
     orderMilestoneFailureUntil: new Map(),
     dailyTaskEnterAttemptAtMs: 0,
     dailyTaskFailureUntil: new Map(),
+    mailFailureCooldown: createMailFailureCooldown({ cooldownMs: MAIL_FAILURE_COOLDOWN_MS }),
+    signClaimTracker: createSignClaimTracker(),
+    videoOrderPathBWarned: { value: false },
+    levelRewardClaimTracker: createLevelRewardClaimTracker(),
+    taskExtraClaimTracker: createTaskExtraClaimTracker(),
+    collectionClaimTracker: createCollectionClaimTracker(),
   };
 }

@@ -249,40 +249,13 @@ import {
   parseShareTot,
   readShareDailyLimit,
 } from "./video-reward.mjs";
-// 到达型等级奖励补领（任务系统等级档位 + 成长之路节点）：纯函数 + 注入式 request，
-// 证据/风险/无经验依据见 work/level-reward-state.mjs 头部与
-// docs/specs/2026-12-08-level-paid-reward §10.2。两项账号设置默认开启（补领的是已获得奖励）。
-import {
-  DEFAULT_MAX_CLAIMS_PER_ROUND,
-  LEVEL_REWARD_IFACES,
-  createLevelRewardClaimTracker,
-  runLevelRewardClaimRound,
-} from "./level-reward-state.mjs";
-// 周活跃任务档位（c_task_week）+ 成长之路宝箱（c_task_roadGrow.$grade/$gradeReward）：
-// 纯函数 + 注入式 request，判定见 work/task-extra-state.mjs 头部。
-// 两项账号设置默认关闭（待实机验证）；两个开关都关时**零请求**。
-// 顺序：必须排在等级奖励轮次之后 —— 宝箱看的是成长积分，节点/任务领奖会抬高它。
-import {
-  DEFAULT_MAX_CLAIMS_PER_ROUND as DEFAULT_TASK_EXTRA_MAX_PER_ROUND,
-  createTaskExtraClaimTracker,
-  runTaskExtraClaimRound,
-} from "./task-extra-state.mjs";
 // 每日签到 + 累计签到档（c_open.sys_sign，账本 $usrTot.sign）。
 // 判定在 sign-state.mjs，编排在 sign-claim.mjs（开关 / 主线门槛 / 白名单 / 上限 / 冷却）。
 // 取证与收益依据：runtime/tmp/shared-patch/sign-impl.md §2。
 import {
   DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND,
-  createSignClaimTracker,
   resolveSignEntryGate,
-  runSignClaimRound,
 } from "./sign-claim.mjs";
-// 花艺三线达档奖励（c_flowerCollect type=11/12/13 共 52 档）：纯函数 + 注入式 request。
-// 账号设置 claimCollectionTierReward **默认关闭**（gs.collectRwd.recv 未实机验证）。
-import {
-  DEFAULT_COLLECTION_MAX_CLAIMS_PER_ROUND,
-  createCollectionClaimTracker,
-  runCollectionClaimRound,
-} from "./collection-state.mjs";
 // 首次制作花艺品「分享/看视频」奖励（c_share[6]）：按 artId 一次性发放。
 // 证据/风控/四道闸见 work/flower-art-first-share-reward.mjs 头部注释。
 import {
@@ -296,12 +269,7 @@ import {
 // 只发 gs.mail.pick（列表来自 lazySync 的 mailTot），永不发 del / delOneKey。
 import {
   DEFAULT_MAX_ACTIONS_PER_CYCLE as DEFAULT_MAIL_ACTIONS_PER_CYCLE,
-  MAIL_IFACES,
-  createMailFailureCooldown,
   extractMailList,
-  getMailClaimActions,
-  loadMailConfig,
-  planMailClaims,
 } from "./mail-state.mjs";
 // 升级弹窗分享奖励（c_share[4]）：事件驱动，只在观察到等级真的上涨时发 1 次。
 // 证据/铁律见 work/level-up-share-reward.mjs 头部；**默认开启**（用户要求升级时一并领取
@@ -385,7 +353,6 @@ import {
   ACCOUNT_MODULE_INTERVAL_MS,
   DOUBLE_GOLD_RENEW_LEAD_MS,
   MAX_MATERIAL_SHOP_REFRESH_ATTEMPTS_PER_CYCLE,
-  MAIL_FAILURE_COOLDOWN_MS,
 } from "./automation-settings-defaults.mjs";
 import {
   normalizeProfileSettings,
@@ -411,10 +378,6 @@ import {
   getFlowerArtFirstShareDailyLimit,
   getVideoShareMinIntervalMs,
   shouldClaimDoubleGoldVideo,
-  getSignClaimMaxPerRound,
-  getLevelRewardClaimMaxPerRound,
-  getTaskExtraClaimMaxPerRound,
-  getCollectionClaimMaxPerRound,
   getMailMaxActionsPerCycle,
   getOrderMilestoneMaxActionsPerCycle,
   getVideoOrderMaxPerCycle,
@@ -716,6 +679,12 @@ import {
   autoReceiveOrderMilestones,
 } from "./order-milestone-line.mjs";
 import { autoHandleDailyTasks } from "./daily-task-line.mjs";
+import { autoClaimMails } from "./mail-line.mjs";
+import { claimDailySignOnce } from "./sign-line.mjs";
+import { claimVideoOrderRewards } from "./video-order-line.mjs";
+import { claimLevelRewardsOnce } from "./level-reward-line.mjs";
+import { claimTaskExtraRewardsOnce } from "./task-extra-line.mjs";
+import { claimCollectionTiersOnce } from "./collection-line.mjs";
 import {
   debugLandRaw,
   openGameWsSession,
@@ -2791,188 +2760,6 @@ async function autoSubmitOrdinaryResidentOrders(
     orderStatus,
     mainTaskStatusBefore,
     mainTaskStatusAfter: mainTaskStatus,
-  };
-}
-
-// ───────────────────── 每日签到 + 累计签到档（默认关闭，待实机验证） ─────────────────────
-// 数据来自登录同步包 $usrTot.sign（G.ISign），不需要额外查询：
-//   lTime                     -> 判「今天签过没」（本地自然日，口径同客户端 PSignDailyDlg）
-//   doneCount + patches.length -> 累计天数，对比 c_sign.$grade=[7,14,21,28]
-//   gradeRecord               -> 已领的累计档下标
-// 入口门槛：c_open.sys_sign.cnd=[["$mainTask","320001"]]（主线第 32 步：累计培育 6 种花）。
-// 同步包里没有签到账本时不判「未解锁」以外的任何事，**只读不发**（不拿 enterSign 试探）。
-// 红线：付费补签（patchDay>0 扣元宝）在 sign-claim.mjs 里参数形状被钉死为 { patchDay: null }。
-const SIGN_CLAIM_TRACKER = createSignClaimTracker();
-
-async function claimDailySignOnce(ws, gsToken, syncValue, cycle) {
-  try {
-    const result = await runSignClaimRound({
-      sync: syncValue,
-      cycle,
-      settings: readProfileAutomationSettings(),
-      tracker: SIGN_CLAIM_TRACKER,
-      maxPerRound: getSignClaimMaxPerRound(),
-      request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
-      mergeSync: mergeLandSync,
-      // 会话过期 / 请求超时 / 经验保护停止必须上抛，不能吞（与其它模块一致）。
-      shouldRethrow: (error) => isSessionExpiredError(error)
-        || isWsRequestTimeoutError(error)
-        || isExperienceGuardError(error),
-      log: (entry) => console.log(JSON.stringify(entry)),
-    });
-    if (result.claimedCount) {
-      // 领到东西后补一次 lazySync，让后续模块看到最新账本（与 level-reward 一致）。
-      result.syncValue = await refreshLazySync(
-        ws, gsToken, result.syncValue, "signClaimLazySyncAfterClaim",
-      );
-    }
-    return result;
-  } catch (error) {
-    if (isSessionExpiredError(error)
-      || isWsRequestTimeoutError(error)
-      || isExperienceGuardError(error)) {
-      throw error;
-    }
-    console.warn(JSON.stringify({
-      step: "dailySignCycleFailed",
-      cycle,
-      message: String(error?.message || error),
-    }));
-    return null;
-  }
-}
-
-// ─────────────── 邮件附件自动领取（默认开启） ───────────────
-// 列表来源：登录/心跳同步包里的 mailTot（IMailTot = {red, list:IMail[], tmpMap, mailAll}），
-//   不需要额外发 gs.mail.getList。取不到列表时 fail-closed：一封都不领。
-// 领取接口：只发 gs.mail.pick {msId, allId}（二选一非 0，见 impl-mail.md §1.1）。
-// 永不发送：gs.mail.del / gs.mail.delOneKey（删除是破坏性操作）、gs.mail.read / oper（不影响领取）。
-// 每轮上限默认 8 封，按过期时间升序（临期优先）；失败按 mailKey 记 10 分钟冷却。
-const mailFailureCooldown = createMailFailureCooldown({ cooldownMs: MAIL_FAILURE_COOLDOWN_MS });
-
-async function autoClaimMails(ws, gsToken, syncValue, cycle = null, options = {}) {
-  const settings = options.settings || readProfileAutomationSettings();
-  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
-  const config = loadMailConfig(options.configPath);
-  const plan = planMailClaims(syncValue, {
-    config,
-    nowMs,
-    maxActionsPerCycle: getMailMaxActionsPerCycle(),
-    respectExperienceGuard: settings.mailClaimRespectExperienceGuard !== false,
-    // 经验布防快照：与其它模块同源（summarizeExperienceGuard 的 remainingToProtectionExp）。
-    experienceGuard: options.experienceGuard ?? summarizeExperienceGuard(syncValue, { nowMs }),
-  });
-  const empty = {
-    syncValue,
-    claimedCount: 0,
-    claimedActions: [],
-    failedActions: [],
-    deferredActions: [],
-    mailStatus: plan,
-  };
-  if (settings.claimMailRewards === false) {
-    console.log(JSON.stringify({ step: "mailSkip", cycle, reason: "setting-disabled" }));
-    return empty;
-  }
-  if (!plan.ok) {
-    console.log(JSON.stringify({
-      step: "mailPlan",
-      cycle,
-      ok: false,
-      reason: plan.reason,
-      reasonText: plan.reasonText,
-      claimableCount: 0,
-    }));
-    return empty;
-  }
-  console.log(JSON.stringify({
-    step: "mailPlan",
-    cycle,
-    ok: true,
-    status: plan.status,
-    statusText: plan.statusText,
-    reasonText: plan.reasonText,
-    claimableCount: plan.totals.claimable,
-    expiringSoonCount: plan.totals.expiringSoonCount,
-    claimableYuanbao: plan.totals.claimableYuanbao,
-    claimableExperience: plan.totals.claimableExperience,
-    deferredCount: plan.deferred.length,
-    skippedCount: plan.skipped.length,
-    skippedReasons: plan.skipped.reduce((acc, entry) => {
-      acc[entry.reason] = (acc[entry.reason] || 0) + 1;
-      return acc;
-    }, {}),
-    maxActionsPerCycle: plan.maxActionsPerCycle,
-    respectExperienceGuard: settings.mailClaimRespectExperienceGuard !== false,
-  }));
-  const actions = getMailClaimActions(plan)
-    .filter((action) => !mailFailureCooldown.isBlocked(action.mailKey, nowMs));
-  if (!actions.length) {
-    return { ...empty, deferredActions: plan.deferred };
-  }
-  let next = syncValue;
-  const claimedActions = [];
-  const failedActions = [];
-  for (const action of actions) {
-    try {
-      const rsp = await requestSync(ws, gsToken, MAIL_IFACES.pick, action.args, "Mail pick failed");
-      next = rsp.value ? mergeLandSync(next, rsp.value) : next;
-      mailFailureCooldown.clear(action.mailKey);
-      claimedActions.push(action);
-      console.log(JSON.stringify({
-        step: "mailClaim",
-        cycle,
-        mailKey: action.mailKey,
-        tmpId: action.tmpId,
-        args: action.args,
-        reason: action.reason,
-        estimatedExperience: action.estimatedExperience,
-        estimatedYuanbao: action.estimatedYuanbao,
-        estimatedPearl: action.estimatedPearl,
-        expiringSoon: action.expiringSoon,
-        dsName: rsp.dsName,
-        err: null,
-      }));
-    } catch (err) {
-      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
-      if (isExperienceActionBlockedError(err)) {
-        // 经验保护在请求前拦下：同一封延后到下一轮，不记失败冷却。
-        failedActions.push({ ...action, message: err.message, blocked: true });
-        break;
-      }
-      mailFailureCooldown.markFailure(action.mailKey, Date.now());
-      failedActions.push({ ...action, message: err.message });
-      console.log(JSON.stringify({
-        step: "mailClaimFailed",
-        cycle,
-        mailKey: action.mailKey,
-        tmpId: action.tmpId,
-        args: action.args,
-        cooldownMs: MAIL_FAILURE_COOLDOWN_MS,
-        message: err.message,
-      }));
-    }
-  }
-  // 领取后重新同步，让状态文档显示最新的可领封数（与 benefitBox 的 lazySyncAfterDraw 一致）。
-  if (claimedActions.length) {
-    next = await refreshLazySync(ws, gsToken, next, "mailLazySyncAfterPick");
-  }
-  const refreshedPlan = claimedActions.length
-    ? planMailClaims(next, {
-      config,
-      nowMs: Date.now(),
-      maxActionsPerCycle: getMailMaxActionsPerCycle(),
-      respectExperienceGuard: settings.mailClaimRespectExperienceGuard !== false,
-      experienceGuard: options.experienceGuard ?? summarizeExperienceGuard(next),
-    })
-    : plan;
-  return {
-    syncValue: next,
-    claimedCount: claimedActions.length,
-    claimedActions,
-    failedActions,
-    deferredActions: refreshedPlan.deferred || [],
-    mailStatus: refreshedPlan,
   };
 }
 
@@ -6273,131 +6060,6 @@ async function claimFreeGiftbagsOnce(ws, gsToken, cycle, options = {}) {
   }
 }
 
-// ───────────────────── 到达型等级奖励补领（默认开启） ─────────────────────
-// 数据来自登录同步包，不需要额外查询：
-//   taskTot.sysMap[1].lvlRwds  -> 任务系统等级档位已领记录（缺失=未知=不领）
-//   roadGrow.recvMap           -> 成长之路节点已领记录（当前等级取 roadGrow.progress[2]）
-// 漏领判定见 work/level-reward-state.mjs；这里只做接线：账号设置（默认 true）+ 单轮上限 +
-// 失败 10 分钟冷却。任何异常都只记日志，不阻塞主循环。
-const LEVEL_REWARD_CLAIM_TRACKER = createLevelRewardClaimTracker();
-
-// ───────────── 周活跃任务档位 + 成长之路宝箱（默认关闭，待实机验证） ─────────────
-// 账本来自登录同步包，不需要额外查询：
-//   taskTot.week.progress[3026] / recvMap / uTime  -> 周活跃度、已领档位、跨周重置
-//   roadGrow.score / gradeRecord                   -> 成长积分、已领宝箱下标
-// 顺序（同一轮内）：先领周活跃（gs.taskWeek.recv {id}），重新读账本后再领宝箱
-// （gs.roadGrow.recvBox {idx}）—— 因为任务/节点领奖会抬高成长积分。
-// 成长之路**节点**领取已由等级奖励轮次负责，这里不重复。
-const TASK_EXTRA_CLAIM_TRACKER = createTaskExtraClaimTracker();
-
-async function claimTaskExtraRewardsOnce(ws, gsToken, syncValue, cycle) {
-  try {
-    return await runTaskExtraClaimRound({
-      sync: syncValue,
-      cycle,
-      settings: readProfileAutomationSettings(),
-      tracker: TASK_EXTRA_CLAIM_TRACKER,
-      maxPerRound: getTaskExtraClaimMaxPerRound(),
-      request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
-      mergeSync: mergeLandSync,
-      // 会话过期 / 请求超时不能被当成普通失败吞掉（否则主循环不会重连）。
-      shouldThrow: (error) => isSessionExpiredError(error) || isWsRequestTimeoutError(error),
-      log: (entry) => console.log(JSON.stringify(entry)),
-    });
-  } catch (error) {
-    // 致命错误必须上抛，与邮件/其它模块一致。
-    if (isSessionExpiredError(error) || isWsRequestTimeoutError(error)) throw error;
-    console.warn(JSON.stringify({
-      step: "taskExtraCycleFailed",
-      cycle,
-      message: String(error?.message || error),
-    }));
-    return null;
-  }
-}
-
-async function claimLevelRewardsOnce(ws, gsToken, syncValue, cycle) {
-  try {
-    return await runLevelRewardClaimRound({
-      sync: syncValue,
-      cycle,
-      settings: readProfileAutomationSettings(),
-      tracker: LEVEL_REWARD_CLAIM_TRACKER,
-      maxPerRound: getLevelRewardClaimMaxPerRound(),
-      request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
-      mergeSync: mergeLandSync,
-      log: (entry) => console.log(JSON.stringify(entry)),
-    });
-  } catch (error) {
-    console.warn(JSON.stringify({
-      step: "levelRewardCycleFailed",
-      cycle,
-      message: String(error?.message || error),
-    }));
-    return null;
-  }
-}
-
-// ───────────────── 花艺三线达档奖励领取（默认关闭，待实机验证） ─────────────────
-// 数据来自登录同步包 collectRwdTot.rwdMap[type]（缺该键 => 账本未知 => 一个请求都不发）：
-//   { uid, type, lvl, exp, recvIds, uTime, cTime, artCreateRwdList }
-// 可领判定复刻客户端红点：exp >= 档位门槛 && 档位门槛 > 0 && 档位 id 不在 recvIds。
-// 单轮上限按 type 各自截断（默认 5/型），失败 10 分钟冷却；领取后立刻用返回同步包核对账本，
-// 核对不出结果就停发该 type（宁可漏一轮也不重发）。
-const COLLECTION_CLAIM_TRACKER = createCollectionClaimTracker();
-
-async function claimCollectionTiersOnce(ws, gsToken, syncValue, cycle) {
-  try {
-    return await runCollectionClaimRound({
-      sync: syncValue,
-      cycle,
-      settings: readProfileAutomationSettings(),
-      tracker: COLLECTION_CLAIM_TRACKER,
-      maxPerRound: getCollectionClaimMaxPerRound(),
-      request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
-      mergeSync: mergeLandSync,
-      log: (entry) => console.log(JSON.stringify(entry)),
-    });
-  } catch (error) {
-    console.warn(JSON.stringify({
-      step: "collectionCycleFailed",
-      cycle,
-      message: String(error?.message || error),
-    }));
-    return null;
-  }
-}
-
-const VIDEO_ORDER_PATH_B_WARNED = { value: false };
-
-/**
- * B：订单侧视频奖励（gs.orderFlower.recvOrderRwd { target }）—— **本工程不接线**。
- *
- * 外部补丁假定 collectVideoOrderCandidates(summarizeOrderFlowerStatus()) 能返回
- * [{ target: boxId }]，但本工程真实结构不满足这一前提：
- *   1. satin / decorate 是「单个订单对象」而不是 orders 数组；summarizeSpecialOrder 只返回
- *      isVideo / videoClaimable / videoShareId / videoRwd / npcId / finishCnt / cdTime 等字段，
- *      **不含 boxId**，因此这两类拿不到 path B 需要的 target。
- *   2. 只有 ordinary.orders 带 boxId，但普通居民视频单奖励已由既有链路
- *      （order-state.mjs getAutoSubmitVideoOrderActions → gs.usr.share shareId 5/19/34）领取，
- *      属于已实机验证链路，本任务禁止改动；再接 path B 会重复领取。
- *   3. 更关键的是 target 语义冲突：本工程 gs.orderFlower.recvOrderRwd 的 target 已被
- *      「居民订单里程碑」占用（15/30/45/60 档位，见 autoReceiveOrderMilestones 与契约注释
- *      {target:1..4}）；外部文档主张 target = boxId，二者是同一 RPC 的两种解释，未实机确证，
- *      误用会给已领档位打冷却或直接报错。
- * 结论：AUTO_CLAIM_VIDEO_ORDER 默认关闭，且即便显式开启也不发送任何请求，只打印一次说明。
- *       work/video-reward.mjs 里的 claimOrderVideoReward / collectVideoOrderCandidates 保留但未调用。
- */
-async function claimVideoOrderRewards(_ws, _gsToken, _syncValue, cycle) {
-  if (VIDEO_ORDER_PATH_B_WARNED.value) return;
-  VIDEO_ORDER_PATH_B_WARNED.value = true;
-  console.log(JSON.stringify({
-    step: "videoOrderPathBNotWired",
-    cycle,
-    reason: "special-order summary has no boxId; recvOrderRwd.target is reserved by resident-order milestone",
-  }));
-}
-
 async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   options = {
     ...options,
@@ -6440,7 +6102,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   }
   if (isVideoOrderRewardEnabled()) {
     // path B 不接线（原因见 claimVideoOrderRewards 注释），开启也只会打印一次说明。
-    await claimVideoOrderRewards(ws, gsToken, syncValue, cycle);
+    await claimVideoOrderRewards(ws, gsToken, syncValue, cycle, automationState);
   }
   if (
     videoRewardSettings.enabled.claimShopGiftbagYuanbaoVideo
@@ -7618,7 +7280,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     "dailySignClaimError",
     dailySign,
     async () => {
-      const result = await claimDailySignOnce(ws, gsToken, syncValue, cycle);
+      const result = await claimDailySignOnce(ws, gsToken, syncValue, cycle, automationState);
       dailySign = {
         syncValue: result?.syncValue ?? syncValue,
         claimedCount: result?.claimedCount ?? 0,
@@ -7634,7 +7296,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   // 到达型等级奖励补领：任务系统等级档位（c_task_sys_lvl.rwdO）+ 成长之路等级节点
   // （c_task_roadGrow type=2）。两项账号设置默认开启；没有可领档位时零请求。
   // 这两个接口已归类为「无经验」（level-reward-no-experience），不受经验布防拦截。
-  const levelRewardResult = await claimLevelRewardsOnce(ws, gsToken, syncValue, cycle);
+  const levelRewardResult = await claimLevelRewardsOnce(ws, gsToken, syncValue, cycle, automationState);
   const levelReward = {
     syncValue: levelRewardResult?.syncValue ?? syncValue,
     claimedCount: levelRewardResult?.claimedCount ?? 0,
@@ -7646,7 +7308,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   syncValue = levelReward.syncValue;
   // 花艺三线达档奖励（c_flowerCollect type=11/12/13）：账号设置默认关闭；
   // 没有可领档位 / 账本未知时零请求。已归类为「无经验」，不受经验布防拦截。
-  const collectionResult = await claimCollectionTiersOnce(ws, gsToken, syncValue, cycle);
+  const collectionResult = await claimCollectionTiersOnce(ws, gsToken, syncValue, cycle, automationState);
   const collection = {
     syncValue: collectionResult?.syncValue ?? syncValue,
     claimedCount: collectionResult?.claimedCount ?? 0,
@@ -7658,7 +7320,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   // 周活跃任务档位 + 成长之路宝箱：两项账号设置默认关闭；没有可领项时零请求。
   // 顺序要求：必须排在等级奖励（节点领取会加成长积分）之后；本模块内部也是先领任务后领宝箱。
   // 两个接口已归类为「无经验」，不受经验布防拦截。
-  const taskExtraResult = await claimTaskExtraRewardsOnce(ws, gsToken, syncValue, cycle);
+  const taskExtraResult = await claimTaskExtraRewardsOnce(ws, gsToken, syncValue, cycle, automationState);
   const taskExtra = {
     syncValue: taskExtraResult?.syncValue ?? syncValue,
     claimedCount: taskExtraResult?.claimedCount ?? 0,
@@ -7681,7 +7343,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     mailStatus: null,
   };
   try {
-    mailClaim = await autoClaimMails(ws, gsToken, syncValue, cycle);
+    mailClaim = await autoClaimMails(ws, gsToken, syncValue, cycle, {}, automationState);
     syncValue = mailClaim.syncValue;
   } catch (error) {
     // 会话过期 / 超时 / 经验保护停止 必须上抛，不能吞（与其它模块一致）。

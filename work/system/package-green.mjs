@@ -21,6 +21,12 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "collection-line.mjs",
+  "level-reward-line.mjs",
+  "task-extra-line.mjs",
+  "sign-line.mjs",
+  "video-order-line.mjs",
+  "mail-line.mjs",
   "daily-task-line.mjs",
   "order-milestone-line.mjs",
   "benefit-box-line.mjs",
