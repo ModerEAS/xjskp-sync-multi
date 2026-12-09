@@ -1,6 +1,7 @@
 /bin/
 /runtime/
 /outputs/
+/node_modules/
 /work/game-secrets.json
 *.log
 *.tmp
