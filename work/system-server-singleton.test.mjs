@@ -250,10 +250,13 @@ test("healthy v1 discovery blocks v2 startup before guard acquisition", async ()
 test("different runtimeDirs may start independently and the owner keeps HTTP port fallback", async () => {
   const rootA = await mkdtemp(path.join(tmpdir(), "xjskp-server-runtime-a-"));
   const rootB = await mkdtemp(path.join(tmpdir(), "xjskp-server-runtime-b-"));
+  // 占位地址必须与 server 实际监听的地址一致（默认 "::" 双栈）。
+  // Windows 允许 0.0.0.0:PORT 与 ::PORT 同时绑定，只有同地址重绑才会真的抛 EADDRINUSE；
+  // 用 0.0.0.0 占位时两个 server 都能拿到 preferredPort，断言在 Windows 上永远不成立。
   const occupied = net.createServer();
   await new Promise((resolve, reject) => {
     occupied.once("error", reject);
-    occupied.listen(0, "0.0.0.0", resolve);
+    occupied.listen(0, "::", resolve);
   });
   const preferredPort = occupied.address().port;
   const first = createIsolatedServer({
