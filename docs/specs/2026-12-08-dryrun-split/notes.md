@@ -191,7 +191,7 @@ dryrun：17117 → 16879（automation-errors）→ 16710（codec）→ **16636**
 
 **今后每次写文件之前先跑 `npm run typecheck`**：15 秒，比跑 138 个慢用例（几分钟）快一个数量级，而且**不需要运行任何业务代码**。
 
-## 9. `waitWithOnlineHeartTick` 的「零延迟空转」（2026-12-09 已修，属真实缺陷）
+## 13. `waitWithOnlineHeartTick` 的「零延迟空转」（2026-12-09 已修，属真实缺陷）
 
 - **位置**：`work/inspect-garden-dryrun.mjs` 的 `waitWithOnlineHeartTick`（循环体 `waitMs` 计算与等待）
 - **现象**：`waitMs = min(剩余时间, 心跳到期, 权威快照到期, 资产同步到期, 顾客单到期)` 恰好为 0 时，
@@ -211,14 +211,14 @@ dryrun：17117 → 16879（automation-errors）→ 16710（codec）→ **16636**
   「waitWithOnlineHeartTick never busy-spins when a due-now scheduler does nothing」，断言：等待次数 ≤ 总毫秒数+5、
   每次等待 ≥1ms、注入时钟必须被推进到周期结束。**修复前该用例 `test timed out after 15000ms`，修复后通过；整文件 6/6。**
 
-## 10. 拆分产出的「验收集」只覆盖 62% —— 82/85 条用例从没跑过（2026-12-09 补测）
+## 14. 拆分产出的「验收集」只覆盖 62% —— 82/85 条用例从没跑过（2026-12-09 补测）
 
 - `--test-name-pattern=runGardenCycle` 只覆盖名字含该串的用例（135–138 条）；59 个文件里其实有 **220 条**真用例。
 - 本次对 59 个文件**逐个单跑（不带过滤）**摸清了剩下 85 条的状态（详见 progress.md 的表）。
 - **教训**：把「验收基线」直接等同于「某个 filter 能跑到的用例」会留下盲区 —— 上面第 9 条的死循环就藏在这 85 条里。
   以后任何"基线"都必须写明**过滤条件**，并定期跑一次不过滤的全量对账。
 
-## 11. 跨用例共享状态：经验保护状态文件（2026-12-09 发现，测试侧已隔离，业务侧未动）
+## 15. 跨用例共享状态：经验保护状态文件（2026-12-09 发现，测试侧已隔离，业务侧未动）
 
 - **现象**：`work/inspect-garden-cycle.team-runtime-session.test.mjs` 里"该抛的致命错误没抛"，逐层剥出根因之一是
   `experience-guard-account-identity-mismatch`。
@@ -229,3 +229,29 @@ dryrun：17117 → 16879（automation-errors）→ 16710（codec）→ **16636**
   之后的"无身份同步包"用例就一律被判 invalid。
 - **处理**：只在该用例里显式设 `EXPERIENCE_GUARD_STATE_PATH` 指到自己的临时目录（**测试隔离，不改业务逻辑**）。
 - **风险**：凡是「settings 直接放 mkdtemp 根」+「会触发经验保护」的用例都可能互相污染。**未全仓排查，留给后续任务。**
+
+## 16. `system-package-plan` 的打包闭包扫描器会把**注释里的 import()** 当成真 import（2026-12-09 已绕过，工具侧未改）
+
+- **位置**：`work/system-package-plan.test.mjs` 的 `getRelativeRuntimeSpecifiers`（约 L11-22），三条正则直接扫源码原文，**不剥离注释与字符串**。
+- **现象**：`work/automation-session-ws.mjs` 顶部注释里写了 `import("...dryrun.mjs?cache-bust")`（说明「为什么状态不能搬」），
+  扫描器把它当成真的相对 import，解析出 `work/...dryrun.mjs` 不在打包清单里 ⇒ 该用例红（6/7）。
+- **已做的绕过（只动注释，不动扫描器与断言）**：把那句注释改成「给 dryrun 加 ?cache-bust 查询串再动态 import」。
+- **建议的工具侧根治方案（本次**未实施**，等 lead 决定）**：
+  扫描前先做一次「去注释 + 去字符串字面量」的预处理（或至少把 `//` 到行尾、`/* */` 块剥掉），再跑三条正则。
+  风险：扫描器要处理的正是 import 里的字符串，粗暴去字符串会把真 import 的 specifier 也删掉；
+  更稳的做法是**只在剥掉注释后再扫**（字符串里的 import 文字本来就是误报源，但真 import 的 specifier 是字符串，必须保留）。
+  折中方案：剥注释 + 要求 match 前面是行首或空白（排除被字符串包围的情形），并补一条负向用例（注释里放 import 不应被扫到）。
+- **教训**：凡是「用正则扫源码」的检查，都必须有一条「注释里写同样的文本不应触发」的负向用例。
+
+## 17. `per-order team checkpoints rethrow fatal errors…` 与 team-runtime-session 那条红**同根因**（2026-12-09 发现，未修）
+
+- **位置**：`work/inspect-garden-cycle.team-checkpoint-fatal.test.mjs` 第 3 条用例。
+- **现象**：`Missing expected rejection: special session-expired` —— 与 2026-12-09 修掉的
+  `inspect-garden-cycle.team-runtime-session.test.mjs` 那条**逐字相同的错误签名**。
+- **已定位的根因（只读推断 + 对拍验证）**：该用例的 satin/decorate 夹具缺 `cTime`/`cdTime`；
+  `validateResidentOrderAuthority` 自 b4e2d75（2026-12-04）起把这两个字段判为必填 ⇒ 订单状态「不完整」⇒
+  永远走不到 `gs.orderTeam.submitOrder` ⇒ 该抛的致命错误根本没机会抛出来。
+  另外经验保护状态在测试间共享（见 §15）也可能叠加影响。
+- **对拍证据**：在 HEAD 686caa7、拆分提交 9dd71d5、拆分前 372b5503 三个版本的 dryrun 副本上跑，
+  **红名与错误信息完全一致** ⇒ 与拆分/搬迁无关，是历史遗留。
+- **状态**：**按规矩只记录、不修改。** 若要修，与 team-runtime-session 那条一起处理（同一套夹具改法）。

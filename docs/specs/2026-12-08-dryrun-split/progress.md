@@ -622,6 +622,49 @@ bin\node\node.exe --test --test-name-pattern=runGardenCycle work/inspect-garden-
 **结论：这 3 条（共 4 个用例）在拆分开始之前就已经是红的，不是拆分引入，也不是搬迁引入。**
 按规矩**只记录、不修改**。
 
+### 第 10 批：顾客订单线（状态/纯函数层 + 刷新）
+
+| 模块 | 行数 | 顶层声明 | 内容 |
+| --- | ---: | ---: | --- |
+| `work/customer-order-state.mjs` | **776** | 33 | 时间上下文、发布板队列快照、NPC 方案与校验、艺术权威/条目更新、生成状态、错误分类、本地增量步骤 |
+| `work/customer-order-refresh.mjs` | **365** | 1 | `refreshCustomerOrders`（生成请求 → 调度器记账 → 本地道具增量合并） |
+
+- dryrun：**12303 → 11245 行**（删 1083 行、加 23 行 import，另补 2 行再导出）
+- 逐字校验：**34/34 段**
+- 类型门禁：**致命 0 / 基线 0**；`system-package-plan` **7/7**
+
+**测试数字（前后完全一致）**：
+
+| 检查 | 搬前 | 搬后 |
+| --- | --- | --- |
+| `runGardenCycle` 59 文件 | 154 / 136 / 18 | **154 / 136 / 18**（红名**新增 0、消失 0**） |
+| `customer-order-flower-currency-runtime` | — | 11/11 |
+| `customer-order-t4` | — | 8/8 |
+| `runtime-setting-resolvers`（直接从 dryrun import 再导出函数） | — | 7/7 |
+| `runtime-artifact-baseline` | — | 4/4 |
+| `customer-order-generation` | 2/4（2 条属 18 条已知红） | 2/4（同两条） |
+
+#### 为什么 `autoSubmitCustomerOrders`（807 行）这批没搬（如实说明）
+
+它引用 **4 处 `runHistory`**（`recordCustomerOrderCheck` / `recordCustomerOrderSubmission`），
+而 `runHistory` 是 `const runHistory = createRunHistory(...)`（**模块级可变状态**，§18.12 硬规矩：一律留主文件）。
+连带它还引用 `logOrderStatusParsed`（122 行，同样吃 `runHistory`）与 `refreshFlowerArtActivation`（花艺域）。
+
+**结论**：`autoSubmitCustomerOrders` 要搬，必须先让 `runHistory` 改成显式传参（DI）—— 那属于行为改造，
+另立任务 + 实机验证，本阶段不做。它连同 `logOrderStatusParsed` 留在主文件，记入「临时待拆清单」。
+
+#### 本批踩到的两个坑（都已修）
+
+1. **跨模块依赖要靠门禁抓**：`refreshCustomerOrders` 从同批的 `customer-order-state.mjs` 里用了 13 个名字
+   （含 `getExistingCustomerNpcIdSet`），我的静态分析只算了「批次内 vs dryrun」，**没算「批内两个模块之间」** ⇒ 门禁报 3 处。
+2. **`fs` / `mergeLandSync` 又各漏一次**：`readPath` 用 `fs.readFileSync`（新模块要自己 `import fs from "node:fs"`）；
+   `refreshCustomerOrders` 用 `mergeLandSync`（dryrun 的局部别名 `import { mergeGameSync as mergeLandSync }`）。
+   **门禁 3 处、15 秒定位，未进任何测试。**
+3. **`getCustomerOrderFlowerCurrencyRewardReleaseSetting` 是 dryrun 的直接 export**，
+   `inspect-garden-cycle.runtime-setting-resolvers.test.mjs` 直接从 dryrun import 它 ⇒ 必须补再导出（导出数保持 50）。
+   **这是第 2 次踩「直接 export 函数」这个坑（第 9 批是 `getNearMatureLandRows`）**，
+   已固化成检查项：**搬完后对 `export function X` 形式的名字逐个核对测试是否从 dryrun import**。
+
 ### 临时超标待拆清单（累积记录，等全部拆完统一收尾）
 
 > `§18.13` 已把判据改为「一个文件住着几个功能域」，**行数不再是待办理由**。下表只保留「是否还有多个域混住」这一个判据。
@@ -631,4 +674,6 @@ bin\node\node.exe --test --test-name-pattern=runGardenCycle work/inspect-garden-
 | `work/level-up-share-reward.mjs` | 533 | **1 个**（升级分享奖励） | 按 §18.13 **不再拆** |
 | `autoReceiveWaterwheelBuckets`（仍在 dryrun） | 603 | **1 个**（收水车桶） | 等第 12、13 批解锁依赖后**整体搬进自己的文件即达标**，不做结构性拆函数 |
 | `autoReceiveFreeWaterDrops`（仍在 dryrun） | 276 | **1 个**（收水滴） | 同上 |
-| `work/inspect-garden-dryrun.mjs` | **12303** | **仍有多个域**（编排 + 状态宿主 + 状态文档 + 尚未搬的 5 个域） | 继续按第 10–14 批推进，见「终局路线」 |
+| `autoSubmitCustomerOrders`（仍在 dryrun） | 807 | **1 个**（顾客订单提交） | 被 `runHistory` 模块级状态挡住，需先 DI 化，本阶段不搬 |
+| `logOrderStatusParsed`（仍在 dryrun） | 122 | **1 个**（订单状态解析日志） | 同样吃 `runHistory`，跟随上一条 |
+| `work/inspect-garden-dryrun.mjs` | **11245** | **仍有多个域**（编排 + 状态宿主 + 状态文档 + 尚未搬的 4 个域） | 继续按第 11–14 批推进，见「终局路线」 |
