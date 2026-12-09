@@ -243,7 +243,10 @@ pre {
   overflow-wrap: anywhere;
 }
 
-.game-data-sync-feedback {
+/* 行内提示条：游戏数据同步反馈、停止收尾提示、上次中断归档提示共用同一套外观。 */
+.game-data-sync-feedback,
+.task-stop-hint,
+.task-inflight-hint {
   margin: 0;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -252,24 +255,38 @@ pre {
   overflow-wrap: anywhere;
 }
 
-.game-data-sync-feedback[data-state="progress"] {
+.game-data-sync-feedback[data-state="progress"],
+.task-stop-hint[data-state="progress"],
+.task-inflight-hint[data-state="progress"] {
   border-color: rgba(45, 212, 191, 0.45);
   color: #99f6e4;
 }
 
-.game-data-sync-feedback[data-state="success"] {
+.game-data-sync-feedback[data-state="success"],
+.task-stop-hint[data-state="success"],
+.task-inflight-hint[data-state="success"] {
   border-color: rgba(74, 222, 128, 0.5);
   color: #bbf7d0;
 }
 
-.game-data-sync-feedback[data-state="warning"] {
+.game-data-sync-feedback[data-state="warning"],
+.task-stop-hint[data-state="warning"],
+.task-inflight-hint[data-state="warning"] {
   border-color: rgba(250, 204, 21, 0.5);
   color: #fde68a;
 }
 
-.game-data-sync-feedback[data-state="error"] {
+.game-data-sync-feedback[data-state="error"],
+.task-stop-hint[data-state="error"],
+.task-inflight-hint[data-state="error"] {
   border-color: rgba(248, 113, 113, 0.55);
   color: #fecaca;
+}
+
+/* 两条提示在任务面板里和工具栏之间留一点呼吸，避免贴着按钮。 */
+.task-stop-hint,
+.task-inflight-hint {
+  margin-top: 8px;
 }
 
 .profile-chip {

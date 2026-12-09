@@ -2,8 +2,9 @@
 import { buildGameVersionView } from "./game-version-view.js";
 // 依赖由 app.js 统一注入（拆分前这些名字都是 app.js 的模块级绑定）。
 let QUEUE_TAB_KEYS, QUEUE_VALUE_CONTROL_IDS, applyProfileSettingsControlStates,
-  beginRefreshGeneration, buildCyclicNoteQueueView, buildOrdinaryResidentSlotsView,
-  buildQueueDashboardView, clearSelectedProfileView, currentProfile, currentProfileRun,
+  beginRefreshGeneration, buildCyclicNoteQueueView, buildInflightRecoveryHint,
+  buildOrdinaryResidentSlotsView, buildQueueDashboardView, buildStopPendingHint,
+  clearSelectedProfileView, currentProfile, currentProfileRun,
   findQueueRow, formatCompactDateTime, formatDateTime, formatFullReadTrigger,
   formatWanNumber, getCurrentStatusStaleInfo, getLoginStopInfo, getProfileRunBadge, guarded,
   keyedCollections, loadCurrentProfileTeamOrders, loadProfileStatus, modeText,
@@ -16,7 +17,8 @@ let lastQueueProfileId = null;
 export function setDeps(next) {
   ({
     QUEUE_TAB_KEYS, QUEUE_VALUE_CONTROL_IDS, applyProfileSettingsControlStates, beginRefreshGeneration,
-    buildCyclicNoteQueueView, buildOrdinaryResidentSlotsView, buildQueueDashboardView, clearSelectedProfileView,
+    buildCyclicNoteQueueView, buildInflightRecoveryHint, buildOrdinaryResidentSlotsView,
+    buildQueueDashboardView, buildStopPendingHint, clearSelectedProfileView,
     currentProfile, currentProfileRun, findQueueRow, formatCompactDateTime,
     formatDateTime, formatFullReadTrigger, formatWanNumber, getCurrentStatusStaleInfo,
     getLoginStopInfo, getProfileRunBadge, guarded, keyedCollections,
@@ -209,6 +211,11 @@ function renderTask() {
     stopDisabled: actionPending || !currentRun,
     resetDisabled: !profile,
     deleteDisabled: !profile || Boolean(state.pendingAction),
+    // 停止收尾提示：点停止到停止返回之间说明「正在收尾，最多约 30 秒」，
+    // 超过 30 秒改成「收尾超时，正在强制停止」；停止返回后 pendingAction 清空即消失。
+    stopHint: buildStopPendingHint(state.pendingAction, Date.now()),
+    // 上次崩溃/强杀遗留的在途请求（/api/runtime 已有数据）：只做显示，不重发。
+    inflightHint: buildInflightRecoveryHint(state.runtime?.inflightRecovery),
   });
 }
 

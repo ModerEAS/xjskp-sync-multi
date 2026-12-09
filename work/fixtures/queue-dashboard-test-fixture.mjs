@@ -169,6 +169,9 @@ function queueView() {
         rewardControlsDisabled: false,
         rewardReleaseSummary: "放行收益 3",
         settingsStatus: "设置已同步",
+        // 「未知收益跳过 N 单」：默认 0 单 ⇒ 整行隐藏（真实后端字段 unknownRewardOrderCount）。
+        unknownRewardSkipVisible: false,
+        unknownRewardSkipText: "",
         status: "暂无可执行动作",
         rule: "按收益精确放行；库存/花艺保护继续生效",
       },
@@ -188,6 +191,11 @@ function queueView() {
         hasData: true,
         pending: "0",
         selectedLabel: "不自动上架",
+        // 「本批待收金币 / 已挂多久」：默认拿不到 ⇒ 两格整格隐藏。
+        pendingGoldVisible: false,
+        pendingGoldText: "",
+        elapsedVisible: false,
+        elapsedText: "",
         status: "正常",
         rule: "花架服务端规则",
       },

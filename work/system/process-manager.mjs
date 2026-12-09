@@ -79,7 +79,23 @@ export function createAutomationRunner(options = {}) {
     options.recoveryHealthyResetMs ?? process.env.XJSKP_RECOVERY_HEALTHY_RESET_MS,
     10 * 60 * 1000,
   );
+  // 分阶段优雅停止的时长（spec: docs/specs/2026-12-09-graceful-stop/）：
+  //   gracefulStopMs      软停基础期，保持老默认值 2000ms（已经停住的场景不被拖慢）；
+  //   gracefulStopDrainMs 软停排空总上限，默认 30000ms：只有检测到「新鲜的在途请求记录」才延长等待，
+  //                       覆盖一条游戏 WS 请求 20 秒超时 + 结果处理/写盘余量；
+  //   gracefulStopHardMs  硬停期，默认 min(5000, 软停基础值)：给 worker 发中断信号后再等这么久。
   const gracefulStopMs = normalizeNonNegativeInteger(options.gracefulStopMs, 2_000);
+  const gracefulStopDrainMs = normalizeNonNegativeInteger(
+    options.gracefulStopDrainMs ?? process.env.AUTO_GRACEFUL_STOP_MS,
+    30_000,
+  );
+  const gracefulStopHardMs = normalizeNonNegativeInteger(
+    options.gracefulStopHardMs ?? process.env.AUTO_GRACEFUL_STOP_HARD_MS,
+    Math.min(5_000, gracefulStopMs),
+  );
+  const stopPhaseLogger = typeof options.stopPhaseLogger === "function"
+    ? options.stopPhaseLogger
+    : (payload) => console.log(JSON.stringify(payload));
   const watchdogStaleMs = normalizeNonNegativeInteger(
     options.watchdogStaleMs ?? process.env.XJSKP_WATCHDOG_STALE_MS,
     180_000,
@@ -102,6 +118,9 @@ export function createAutomationRunner(options = {}) {
     clearRecoveryTimerFn,
     desiredRunStore,
     gracefulStopMs,
+    gracefulStopDrainMs,
+    gracefulStopHardMs,
+    stopPhaseLogger,
     killProcessFn,
     loadProcessesFresh,
     maxParallelTasks,

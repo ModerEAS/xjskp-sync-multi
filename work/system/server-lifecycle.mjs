@@ -2,6 +2,7 @@
 import fs from "node:fs/promises";
 import http from "node:http";
 import { readGameCodeStatus } from "./game-code-status.mjs";
+import { buildStopReport, readStopReport, writeStopReport } from "./process-manager-helpers.mjs";
 import { backupServerLock, clearServerLock, writeServerLock } from "./runtime-lock.mjs";
 import { DEFAULT_PORT, inspectDiscoveryOwner, listenWithFallback, throwIfLegacyOwner, throwIfVerifiedOwner } from "./server-helpers.mjs";
 
@@ -23,6 +24,12 @@ export function createServerLifecycle(ctx) {
     singletonGuardOptions,
     singletonHealthTimeoutMs,
   } = ctx;
+
+  // 控制台退出时等自动化收尾的总上限（默认 60 秒，可用 AUTO_SHUTDOWN_DRAIN_TIMEOUT_MS 调整）。
+  const shutdownDrainTimeoutMs = Math.max(
+    0,
+    Number(options.shutdownDrainTimeoutMs ?? process.env.AUTO_SHUTDOWN_DRAIN_TIMEOUT_MS ?? 60_000) || 0,
+  );
 
   async function getGameVersionStatus() {
     const [version, data] = await Promise.all([
@@ -129,8 +136,14 @@ export function createServerLifecycle(ctx) {
       await cleanup(async () => alipayLoginService.dispose?.());
       if (options.stopRunner !== false && !ctx.shutdownRunnerStopped && runner?.stop) {
         await cleanup(async () => {
-          if (runner.shutdown) await runner.shutdown();
-          else await runner.stop(null);
+          // 关闭控制台先给自动化收尾（动作级停止边界 + 分阶段强杀在 runner 里实现），
+          // 但控制台退出不能被单个卡死账号无限拖住：超过总上限就继续关 HTTP 服务，
+          // 并把「上次退出时有任务没收完」写进 runtime/system/last-stop.json。
+          await drainRunnerWithTimeout({
+            timeoutMs: shutdownDrainTimeoutMs,
+            runtimeDir,
+            runner,
+          });
           ctx.shutdownRunnerStopped = true;
         });
       }
@@ -187,6 +200,69 @@ export function createServerLifecycle(ctx) {
       } catch {}
     }
     resetServerLifecycleState();
+  }
+
+  // 退出前收尾：等 runner 把在跑的自动化停干净，最长等 timeoutMs。
+  // 超时不抛错（否则关服务会被一个卡死账号绑架），只记录 timedOut + 仍未停的账号。
+  async function drainRunnerWithTimeout({ timeoutMs, runtimeDir: dir, runner: automationRunner }) {
+    const drain = (async () => {
+      if (automationRunner.shutdown) await automationRunner.shutdown();
+      else await automationRunner.stop(null);
+    })();
+    const guarded = drain.then(
+      () => ({ kind: "done" }),
+      (error) => ({ kind: "error", error }),
+    );
+    let timedOut = false;
+    if (timeoutMs > 0) {
+      let timer = null;
+      const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ kind: "timeout" }), timeoutMs);
+        timer.unref?.();
+      });
+      const outcome = await Promise.race([guarded, timeout]);
+      clearTimeout(timer);
+      timedOut = outcome.kind === "timeout";
+      if (outcome.kind === "error") throw outcome.error;
+      if (outcome.kind === "timeout") {
+        const pendingProfiles = await listRunningProfiles(automationRunner);
+        await writeStopReportSafely(dir, buildStopReport({
+          scope: "all",
+          trigger: "shutdown",
+          results: [],
+          timedOut: true,
+          pendingProfiles,
+        }));
+        return { timedOut: true, pendingProfiles };
+      }
+      return { timedOut: false, pendingProfiles: [] };
+    }
+    const outcome = await guarded;
+    if (outcome.kind === "error") throw outcome.error;
+    return { timedOut: false, pendingProfiles: [] };
+  }
+
+  async function listRunningProfiles(automationRunner) {
+    try {
+      const snapshot = automationRunner.snapshot
+        ? await automationRunner.snapshot()
+        : await automationRunner.runtime?.();
+      const activeByProfile = snapshot?.activeByProfile || {};
+      return Object.keys(activeByProfile);
+    } catch {
+      return [];
+    }
+  }
+
+  async function writeStopReportSafely(dir, report) {
+    try {
+      await writeStopReport(dir, report);
+    } catch (error) {
+      console.warn(JSON.stringify({
+        step: "stopReportWriteFailed",
+        message: error?.message || String(error),
+      }));
+    }
   }
 
   async function closeHttpServer() {

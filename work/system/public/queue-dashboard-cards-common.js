@@ -316,8 +316,25 @@ function createCustomerOrderCard(document, layoutClass) {
   }
   const releaseSummary = createTextLeaf(document, "small", "", "customer-order-release-summary");
   const settingsStatus = createTextLeaf(document, "small", "", "customer-order-settings-status");
-  record.root.append(metrics.root, releasePanel, releaseSummary, settingsStatus, record.status, record.rule);
-  return { ...record, metrics, releasePanel, controls, releaseSummary, settingsStatus };
+  // 「未知收益跳过 N 单」：数据来自后端已算好的 flowerCurrencySelection.unknownRewardOrderCount，
+  // 只做展示（0 时隐藏），不参与任何提交/拒绝判定。
+  const unknownRewardSkip = createTextLeaf(
+    document,
+    "small",
+    "",
+    "customer-order-unknown-reward-skip",
+  );
+  unknownRewardSkip.hidden = true;
+  record.root.append(
+    metrics.root,
+    releasePanel,
+    releaseSummary,
+    settingsStatus,
+    unknownRewardSkip,
+    record.status,
+    record.rule,
+  );
+  return { ...record, metrics, releasePanel, controls, releaseSummary, settingsStatus, unknownRewardSkip };
 }
 
 function patchCustomerOrderCard(record, view) {
@@ -339,6 +356,12 @@ function patchCustomerOrderCard(record, view) {
   }
   setTextIfChanged(record.releaseSummary, view.releaseSummary || view.rewardReleaseSummary || "");
   setTextIfChanged(record.settingsStatus, view.settingsStatus || "");
+  setTextIfChanged(record.unknownRewardSkip, view.unknownRewardSkipText || "");
+  setBooleanPropertyIfChanged(
+    record.unknownRewardSkip,
+    "hidden",
+    !view.unknownRewardSkipVisible,
+  );
   setTextIfChanged(record.status, view.status || "-");
   setTextIfChanged(record.rule, view.rule || "");
   setBooleanPropertyIfChanged(record.rule, "hidden", !view.rule);

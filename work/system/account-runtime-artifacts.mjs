@@ -27,14 +27,14 @@ export const ACCOUNT_RUNTIME_ARTIFACT_REGISTRY = Object.freeze([
     kind: "experience-guard",
     stores: Object.freeze([{ type: "record-json-dir", relativePath: "system/experience-guards" }]),
     evidence: Object.freeze([
-      Object.freeze({ file: "./experience-guard-state.mjs", pattern: '"system",\\s*"experience-guards"' }),
+      Object.freeze({ file: "./experience-guard-paths.mjs", pattern: '"system",\\s*"experience-guards"' }),
     ]),
   }),
   Object.freeze({
     kind: "waterwheel-bucket",
     stores: Object.freeze([{ type: "record-json-dir", relativePath: "system/waterwheel-buckets" }]),
     evidence: Object.freeze([
-      Object.freeze({ file: "./waterwheel-bucket-state.mjs", pattern: '"system",\\s*"waterwheel-buckets"' }),
+      Object.freeze({ file: "./waterwheel-bucket-state-model.mjs", pattern: '"system",\\s*"waterwheel-buckets"' }),
     ]),
   }),
   Object.freeze({

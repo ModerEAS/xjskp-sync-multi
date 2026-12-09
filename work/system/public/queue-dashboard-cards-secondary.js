@@ -75,6 +75,9 @@ function createFlowerRackCard(document, layoutClass) {
   const metrics = createMetrics(document, [
     metric("待处理", "flower-rack-metric-pending"),
     metric("当前选择", "flower-rack-selected-label"),
+    // 「本批待收金币 / 已挂多久」：纯展示，数据来自后端已落盘的花架行；0 时整格隐藏。
+    metric("本批待收", "flower-rack-pending-gold"),
+    metric("本批进度", "flower-rack-elapsed"),
   ]);
   record.root.append(control, autoControl, record.pending, metrics.root, record.status, record.rule);
   return { ...record, select, description, autoControl, autoToggle, autoDescription, metrics };
@@ -101,6 +104,27 @@ function patchFlowerRackCard(record, view, document, options) {
   patchPending(record, view.hasData, view.pending);
   patchMetric(record.metrics, "flower-rack-metric-pending", view.pending);
   patchMetric(record.metrics, "flower-rack-selected-label", view.selectedLabel);
+  // 本批待收金币 / 这批已挂多久：拿不到就整格隐藏（不显示「-」占位）。
+  patchMetric(
+    record.metrics,
+    "flower-rack-pending-gold",
+    view.pendingGoldVisible ? view.pendingGoldText : "",
+  );
+  patchMetric(
+    record.metrics,
+    "flower-rack-elapsed",
+    view.elapsedVisible ? view.elapsedText : "",
+  );
+  setBooleanPropertyIfChanged(
+    record.metrics.getRoot("flower-rack-pending-gold"),
+    "hidden",
+    !view.pendingGoldVisible,
+  );
+  setBooleanPropertyIfChanged(
+    record.metrics.getRoot("flower-rack-elapsed"),
+    "hidden",
+    !view.elapsedVisible,
+  );
   setTextIfChanged(record.status, view.status || "-");
   setTextIfChanged(record.rule, view.rule || "");
   setBooleanPropertyIfChanged(record.rule, "hidden", !view.rule);

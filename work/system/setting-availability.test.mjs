@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
 
 import {
@@ -14,6 +15,7 @@ import {
   mergeProfileSettings,
   normalizeProfileSettings,
 } from "./profile-store.mjs";
+import { readAppSource, readQueueDashboardSource } from "../fixtures/public-source-bundle.mjs";
 
 // 护栏测试：控制台「没接线的开关灰显不可选、接完线才让选」的机器保证。
 // 判定依据只有一个：probe 字符串在自动化主循环 work/inspect-garden-dryrun.mjs 源码里出现的次数。
@@ -22,7 +24,20 @@ import {
 // probe 就会出现 ⇒ 本测试立刻变红 ⇒ 逼着人把 availability 里的 wired 改成 true，
 // 用户才能真正点到那个开关。**不要**为了过测试去改 probe 或删断言。
 const DRYRUN_PATH = "work/inspect-garden-dryrun.mjs";
-const dryrunSource = await readFile(DRYRUN_PATH, "utf8");
+// 判定口径不变：wired === false ⇔ probe 在「自动化主循环的源码」里出现 0 次。
+// 但主循环已按业务域拆成多个模块（第一个模块 automation-settings-defaults.mjs 起），
+// 设置读取/默认值/阈值这些「接线证据」不再全在 dryrun 单文件里。
+// 所以「自动化主循环的源码」现在取「dryrun 本体 + 它直接 import 的本地模块」，
+// 由 import 语句自动发现（不再手写模块清单，后续继续拆分也不会漏）。
+// probe、计数函数、wired 判定规则一个字都没动。
+const DRYRUN_PARTS = [await readFile(DRYRUN_PATH, "utf8")];
+for (const match of DRYRUN_PARTS[0].matchAll(/from "(\.[^"]+)"/g)) {
+  const specifier = match[1].split("?")[0];
+  const localPath = path.posix.normalize(path.posix.join("work", specifier));
+  if (!localPath.startsWith("work/") || !localPath.endsWith(".mjs")) continue;
+  DRYRUN_PARTS.push(await readFile(localPath, "utf8"));
+}
+const dryrunSource = DRYRUN_PARTS.join("\n");
 
 function countOccurrences(source, token) {
   if (typeof token !== "string" || token.length === 0) return 0;
@@ -148,8 +163,10 @@ test("未接线的键在 profile-store 的读/写两条路径里都被强制成 
 test("接线事实贯通服务端与前端：前端消费服务端 settingAvailability，不自己猜", async () => {
   const [serverSource, appSource, queueViewSource] = await Promise.all([
     readFile("work/system/server.mjs", "utf8"),
-    readFile("work/system/public/app.js", "utf8"),
-    readFile("work/system/public/queue-dashboard-view.js", "utf8"),
+    // app.js / queue-dashboard-view.js 已按功能拆成 app-*.js / queue-dashboard-*.js，
+    // 单个文件不再包含全部源码；这里按原文件顺序拼接后断言，断言内容保持不变。
+    readAppSource(),
+    readQueueDashboardSource(),
   ]);
   // 服务端：/api/profiles 响应附带 settingAvailability（只加不减，保持向后兼容）。
   assert.match(serverSource, /import \{ getSettingAvailability \} from "\.\/setting-availability\.mjs"/);

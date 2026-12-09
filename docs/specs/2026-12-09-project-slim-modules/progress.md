@@ -52,6 +52,9 @@
 | system-entrypoint-scripts 1 条 | reset-auto-plant-secrets.cmd 本身就是 LF（git show HEAD 可证） |
 | system-queue-dashboard-view 1 条 | 仓库缺 docs/specs/2026-08-03-.../tasks.md |
 | inspect-garden-cycle 18 条 | 拆分前基线就是 138/120/18 |
+| customer-order-t4 第 1 例 `T4 generation with a new authoritative order opens the first action in the same serial event` | 既有红（拆分前就红）：fixture 的 `$usrTot.cntMap[107]` 缺 `rTime` 字段 → `dailyCountKnown=false` → 前置判定返回 `daily-generation-state-unknown`，genOrder 根本不会发出（断言期望 `['genOrder','finishOrder']`，实际 `[]`）。取证：①用拆分前基线 commit 318e9da 的 HEAD 版 dryrun 跑同一测试文件，结果同为 5 过 3 挂、失败用例与断言数字完全一致；②用 318e9da 的 HEAD 版 `order-state.mjs` + `customer-order-scheduler.mjs` 对同一 fixture 直接算出 `dailyCountKnown=false`、`decision.due=false`、`reason="daily-generation-state-unknown"` |
+| customer-order-t4 第 4 例 `T4 treats a successful no-new generation as non-generated and continues the wait` | 既有红（拆分前就红）：同上 fixture 缺 `rTime` → 每日计数未知 → 等待期间同样不发 genOrder（断言 `0 !== 1`）。取证同上（HEAD 版 dryrun 同文件同 3 挂；HEAD 版 order-state+scheduler 直算 reason 相同） |
+| customer-order-t4 第 6 例 `T4 releaseMask 6 preserves reject-then-finish order and does not repeat a successful no-new generation` | 既有红（拆分前就红）：同上 fixture 缺 `rTime` → 不发 genOrder（断言 `0 !== 1`），后续 reject/finish 自然也不会发生。取证同上 |
 
 ### 下一步
 

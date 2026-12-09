@@ -28,6 +28,10 @@ import path from "node:path";
  *    **绝不遍历历史等级**、绝不批量补发。
  * B. 每升 1 级最多 1 次；同一等级重复同步不再发；每天最多 3 次（本地持久化去重，重启不重发）。
  * C. 即使探测证明「服务端不校验是否刚升级」，也**不允许**把它做成按天刷额度。
+ * D. 两阶段落盘（用户硬要求「发过了就不要再发一次」）：发请求前先把「打算领哪一级」
+ *    写进状态文件的 pending，请求结束后才转成 claims 记录并清空 pending。
+ *    请求中崩溃或 pending 落盘失败 → 下次启动只把该等级记成「已尝试、结果未知」，
+ *    **绝不重发**（宁可漏一次）。
  */
 
 export const LEVEL_UP_SHARE_IFACE = "gs.usr.share";
@@ -83,6 +87,8 @@ export function createEmptyLevelUpShareRewardState(profileId = null) {
     lastObservedLevel: null,
     lastObservedAt: null,
     lastLevelUp: null,
+    // 两阶段落盘：发请求前写入，请求结束后清空。非 null 表示「这一次请求结果未知」。
+    pending: null,
     claims: [],
     updatedAt: null,
   };
@@ -98,6 +104,17 @@ function normalizeClaimEntry(entry) {
     at,
     awarded: entry.awarded === true,
     error: typeof entry.error === "string" && entry.error ? entry.error : null,
+  };
+}
+
+function normalizePending(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const level = finitePositiveLevel(entry.level);
+  if (level == null) return null;
+  return {
+    level,
+    fromLevel: finitePositiveLevel(entry.fromLevel),
+    at: typeof entry.at === "string" && entry.at ? entry.at : null,
   };
 }
 
@@ -119,6 +136,7 @@ export function normalizeLevelUpShareRewardState(raw, { profileId = null } = {})
       };
     }
   }
+  state.pending = normalizePending(raw.pending);
   if (Array.isArray(raw.claims)) {
     state.claims = raw.claims.map(normalizeClaimEntry).filter(Boolean).slice(-MAX_KEPT_CLAIMS);
   }
@@ -237,7 +255,9 @@ export function planLevelUpShareReward({
   const claim = { action: "claim", level, fromLevel: previousLevel, nextState };
 
   if (enabled !== true) return { ...claim, action: "skip", reason: "disabled" };
-  if (current.claims.some((entry) => entry.level === level)) {
+  // 防御：即使调用方没先做崩溃恢复，残留 pending 的等级也一律视为已尝试（绝不重发）。
+  const pendingLevel = finitePositiveLevel(current.pending?.level);
+  if (current.claims.some((entry) => entry.level === level) || pendingLevel === level) {
     return { ...claim, action: "skip", reason: "already-claimed-level" };
   }
   const claimsToday = countClaimsForDay(current, nowMs);
@@ -271,10 +291,72 @@ export function applyLevelUpShareClaimResult(state, {
     : current.lastLevelUp;
   return {
     ...current,
+    pending: null,
     claims,
     lastLevelUp,
     updatedAt: String(at),
   };
+}
+
+/** 阶段一（发请求前落盘）：登记 pending。只写「打算领哪一级」，不记 claims、不占当日次数。 */
+export function beginLevelUpShareAttempt(state, {
+  level,
+  fromLevel = null,
+  at = new Date().toISOString(),
+} = {}) {
+  const current = normalizeLevelUpShareRewardState(state, {
+    profileId: state?.profileId ?? null,
+  });
+  const normalizedLevel = finitePositiveLevel(level);
+  if (normalizedLevel == null) return current;
+  return {
+    ...current,
+    pending: {
+      level: normalizedLevel,
+      fromLevel: finitePositiveLevel(fromLevel),
+      at: String(at),
+    },
+    updatedAt: String(at),
+  };
+}
+
+/**
+ * 崩溃恢复：pending 非 null 表示「发请求前已经落盘、但结果没来得及记录」。
+ * 按用户硬要求（发过了就不要再发），一律当作已尝试：不重发、不计成功。
+ * 若该等级已经记过 claims（重复恢复）只清 pending，不重复占当日次数。
+ */
+export function recoverLevelUpSharePending(state, { at = new Date().toISOString() } = {}) {
+  const current = normalizeLevelUpShareRewardState(state, {
+    profileId: state?.profileId ?? null,
+  });
+  if (!current.pending) return { state: current, recovered: null };
+  const recovered = { ...current.pending };
+  const alreadyRecorded = current.claims.some((entry) => entry.level === recovered.level);
+  const next = alreadyRecorded
+    ? { ...current, pending: null, updatedAt: String(at) }
+    : applyLevelUpShareClaimResult(current, {
+      level: recovered.level,
+      at,
+      awarded: false,
+      error: "pending-unresolved",
+    });
+  return { state: next, recovered };
+}
+
+/** 落盘 + 失败只告警（不抛）：调用方需要自己判断「是否允许继续发请求」。 */
+function trySaveState({ fileSystem, statePath, state, warn = () => {} }) {
+  if (!statePath) return true;
+  try {
+    saveLevelUpShareRewardState({ fileSystem, statePath, state });
+    return true;
+  } catch (error) {
+    warn({
+      step: "levelUpShareRewardStateWriteFailed",
+      statePath,
+      message: String(error?.message || error),
+    });
+    return false;
+  }
 }
 
 export function summarizeLevelUpShareRewardState(state, {
@@ -293,13 +375,14 @@ export function summarizeLevelUpShareRewardState(state, {
     remainingToday: Math.max(0, dailyLimit - claimsToday),
     dailyLimit,
     lastClaim: current.claims[current.claims.length - 1] || null,
+    pending: current.pending,
   };
 }
 
 /**
  * 事件驱动入口（dryrun 每轮同步后调用一次）：
- *   1) 读取持久化状态；2) 纯函数判定；3) 需要时**最多发 1 个** gs.usr.share；
- *   4) 记录结果并落盘（重启后不重复发）。
+ *   1) 读取持久化状态；2) 先做崩溃恢复（残留 pending 一律当已尝试）；3) 纯函数判定；
+ *   4) 需要时**最多发 1 个** gs.usr.share；5) 请求前落盘 pending、请求后落盘结果（两阶段）。
  * 任何异常都被吞掉并只记日志，不阻塞自动化主循环（与本仓库 video-reward 接线一致）。
  *
  * @returns {Promise<{action:string, reason:string, level:number|null, awarded:boolean|null,
@@ -320,13 +403,27 @@ export async function maybeClaimLevelUpShareReward({
 } = {}) {
   const enabled = settings?.[LEVEL_UP_SHARE_SETTING_KEY] === true;
   const resolvedStatePath = resolveLevelUpShareRewardStatePath({ statePath, settingsPath, profileId });
-  const { state, corrupted } = loadLevelUpShareRewardState({
+  const { state: loadedState, corrupted } = loadLevelUpShareRewardState({
     fileSystem,
     statePath: resolvedStatePath,
     profileId,
   });
   if (corrupted) {
     warn({ step: "levelUpShareRewardStateInvalid", statePath: resolvedStatePath });
+  }
+  // 崩溃恢复优先于一切判定：pending 存在说明上次请求已经发出去过，绝不重发。
+  const recoveredResult = recoverLevelUpSharePending(loadedState, {
+    at: new Date(Number(nowMs)).toISOString(),
+  });
+  const state = recoveredResult.state;
+  if (recoveredResult.recovered) {
+    warn({
+      step: "levelUpShareRewardPendingRecovered",
+      level: recoveredResult.recovered.level,
+      at: recoveredResult.recovered.at,
+      action: "treated-as-claimed",
+    });
+    trySaveState({ fileSystem, statePath: resolvedStatePath, state, warn });
   }
   const plan = planLevelUpShareReward({ state, observedLevel, enabled, nowMs, dailyLimit });
   const stateChanged = plan.nextState.updatedAt !== state.updatedAt
@@ -340,11 +437,7 @@ export async function maybeClaimLevelUpShareReward({
 
   if (plan.action !== "claim") {
     if (stateChanged && resolvedStatePath) {
-      try {
-        saveLevelUpShareRewardState({ fileSystem, statePath: resolvedStatePath, state: nextState });
-      } catch (error) {
-        warn({ step: "levelUpShareRewardStateWriteFailed", statePath: resolvedStatePath, message: String(error?.message || error) });
-      }
+      trySaveState({ fileSystem, statePath: resolvedStatePath, state: nextState, warn });
     }
     log({ step: "levelUpShareRewardSkip", reason: plan.reason, level: plan.level, observedLevel: plan.nextState.lastObservedLevel, enabled });
     return {
@@ -359,6 +452,26 @@ export async function maybeClaimLevelUpShareReward({
   }
 
   const args = buildLevelUpShareArgs(plan.level);
+  // ── 阶段一：发请求前先把「打算领哪一级」写进 pending。
+  // 请求中崩溃 → 下次启动只会把该等级记成「结果未知」，绝不重发。
+  const attemptedAt = new Date(Number(nowMs)).toISOString();
+  nextState = beginLevelUpShareAttempt(nextState, {
+    level: plan.level,
+    fromLevel: plan.fromLevel,
+    at: attemptedAt,
+  });
+  // 落盘失败必须放弃本次请求：否则崩溃后无法保证不重发（宁可不领）。
+  if (!trySaveState({ fileSystem, statePath: resolvedStatePath, state: nextState, warn })) {
+    return {
+      action: "skip",
+      reason: "state-write-failed",
+      level: plan.level,
+      awarded: null,
+      reminder,
+      responseKeys: null,
+      statePath: resolvedStatePath,
+    };
+  }
   log({
     step: "levelUpShareRewardClaimPlan",
     iface: LEVEL_UP_SHARE_IFACE,
@@ -380,20 +493,15 @@ export async function maybeClaimLevelUpShareReward({
   } catch (requestError) {
     error = String(requestError?.message || requestError);
   }
-  const attemptedAt = new Date(Number(nowMs)).toISOString();
+  // ── 阶段二：记录结果并清空 pending。
+  // 这里写盘失败也安全：磁盘上仍留着 pending，下次启动只会记「结果未知」，不会重发。
   nextState = applyLevelUpShareClaimResult(nextState, {
     level: plan.level,
     at: attemptedAt,
     awarded,
     error,
   });
-  if (resolvedStatePath) {
-    try {
-      saveLevelUpShareRewardState({ fileSystem, statePath: resolvedStatePath, state: nextState });
-    } catch (writeError) {
-      warn({ step: "levelUpShareRewardStateWriteFailed", statePath: resolvedStatePath, message: String(writeError?.message || writeError) });
-    }
-  }
+  trySaveState({ fileSystem, statePath: resolvedStatePath, state: nextState, warn });
   if (error) {
     warn({ step: "levelUpShareRewardClaimFailed", shareId: args.shareId, ext: args.ext, level: plan.level, message: error });
   } else {

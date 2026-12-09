@@ -124,18 +124,34 @@ test("cyclic-note resident orders bypass only the profile switch", () => {
   }
 });
 
+// 截取一个顶层函数的源码片段：结束边界取「下一个顶格声明」。
+// 刻意不数花括号——字符串/注释/正则里的花括号会让计数错位（今天已有数括号砍坏文件的先例）。
+function extractFunctionSource(source, signature) {
+  const match = signature.exec(source);
+  assert.ok(match, `inspect-garden-dryrun.mjs 里应存在 ${signature}`);
+  const start = match.index;
+  const declarationEnd = source.indexOf("\n", start);
+  assert.ok(declarationEnd > start, `${signature} 应是独占一行的顶层函数声明`);
+  const rest = source.slice(declarationEnd + 1);
+  const nextDeclaration = /\n(?=(?:export\s+)?(?:async\s+)?(?:function|const|let|var|class)\b)/.exec(rest);
+  assert.ok(nextDeclaration, `${signature} 后面应还有下一个顶层声明（否则无法确定函数体边界）`);
+  const extracted = source.slice(start, declarationEnd + 1 + nextDeclaration.index);
+  // 守卫：截出来的必须真的以函数体的右花括号收尾，防止边界退化时静默截短。
+  assert.match(extracted, /\}\s*$/);
+  return extracted;
+}
+
 test("cyclic-note routes preserve full flower-rack batches and immediate empty-land planting", () => {
   const source = fs.readFileSync(new URL("./inspect-garden-dryrun.mjs", import.meta.url), "utf8");
+  // PLANT_LAND_GROUP_SIZE 随种植分组逻辑搬进了 garden-plant-land-group.mjs。
+  const landGroupSource = fs.readFileSync(new URL("./garden-plant-land-group.mjs", import.meta.url), "utf8");
   const routeHandler = source.slice(
     source.indexOf("async function runCyclicNoteTaskHandler"),
     source.indexOf("async function autoHandleCyclicNote"),
   );
-  const flowerRackHandler = source.slice(
-    source.indexOf("export async function autoHandleFlowerRack"),
-    source.indexOf("const MAX_MATERIAL_SHOP_REFRESH_ATTEMPTS_PER_CYCLE"),
-  );
+  const flowerRackHandler = extractFunctionSource(source, /export async function autoHandleFlowerRack\([^)]*\)\s*\{/);
 
-  assert.match(source, /const PLANT_LAND_GROUP_SIZE = 16;/);
+  assert.match(landGroupSource, /export const PLANT_LAND_GROUP_SIZE = 16;/);
   assert.match(routeHandler, /planImmediatePlantFill\(syncValue, \{/);
   assert.match(routeHandler, /maxPlantCount: 1/);
   assert.doesNotMatch(routeHandler, /maxActions|maxHarvestCount|maxWaterCount/);

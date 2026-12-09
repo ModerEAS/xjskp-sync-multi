@@ -1,0 +1,425 @@
+// 账号设置的**读取器**：每个开关/阈值/上限一个 getter，供主循环直接调用。
+//
+// 来源：从 work/inspect-garden-dryrun.mjs 逐字搬出（底座第 1 批再拆第 3 刀），逻辑零改动。
+// 依赖：defaults（默认值/常量）+ normalize（规范化读取）。
+
+import {
+  DOUBLE_GOLD_RENEW_LEAD_MS,
+  ORDER_MILESTONE_MAX_ACTIONS_PER_CYCLE_DEFAULT,
+} from "./automation-settings-defaults.mjs";
+import {
+  readProfileAutomationSettings,
+  readRawProfileAutomationSettings,
+} from "./automation-settings-normalize.mjs";
+import { DEFAULT_COLLECTION_MAX_CLAIMS_PER_ROUND } from "./collection-state.mjs";
+import {
+  DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
+  isValidExperienceGuardThresholdPercent,
+  normalizeExperienceGuardMode,
+  resolveExperienceGuardThresholdPercent,
+} from "./experience-settlement.mjs";
+import { FLOWER_ART_FIRST_SHARE_DAILY_LIMIT } from "./flower-art-first-share-reward.mjs";
+import { DEFAULT_FREE_WATER_THRESHOLD } from "./free-water-state.mjs";
+import { toFiniteNumber } from "./garden-item-utils.mjs";
+import { getDoubleGoldStatus } from "./garden-resource-status.mjs";
+import { DEFAULT_MAX_CLAIMS_PER_ROUND } from "./level-reward-state.mjs";
+import { DEFAULT_MAX_ACTIONS_PER_CYCLE as DEFAULT_MAIL_ACTIONS_PER_CYCLE } from "./mail-state.mjs";
+import {
+  ORDER_VIDEO_MAX_PER_CYCLE_DEFAULT,
+  RESIDENT_ORDER_DAILY_TARGET_DEFAULT,
+  RESIDENT_ORDER_DAILY_TARGET_MAX,
+} from "./order-state.mjs";
+import { DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND } from "./sign-claim.mjs";
+import { DEFAULT_MAX_CLAIMS_PER_ROUND as DEFAULT_TASK_EXTRA_MAX_PER_ROUND } from "./task-extra-state.mjs";
+import { resolveVideoRewardSettings } from "./video-reward.mjs";
+
+export function getOrdinaryResidentAutoSubmitSetting() {
+  const singleSampleValidation = resolveOrdinaryResidentSingleSampleValidation();
+  if (singleSampleValidation.enabled) {
+    return {
+      ordinaryAutoSubmitEnabled: true,
+      levelUpEnabled: true,
+      reason: null,
+      source: "single-sample-validation",
+      singleSampleValidationEnabled: true,
+      bypassSpecialOrderDailyLimit: true,
+    };
+  }
+  if (process.env.AUTO_SUBMIT_SPECIAL_ORDERS === "0") {
+    return {
+      ordinaryAutoSubmitEnabled: false,
+      levelUpEnabled: false,
+      reason: "disabled",
+      source: "runtime-disabled",
+      singleSampleValidationEnabled: false,
+      bypassSpecialOrderDailyLimit: false,
+    };
+  }
+  if (process.env.AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS === "0") {
+    return {
+      ordinaryAutoSubmitEnabled: false,
+      levelUpEnabled: false,
+      reason: "ordinary-auto-submit-disabled-by-runtime-setting",
+      source: "runtime-disabled",
+      singleSampleValidationEnabled: false,
+      bypassSpecialOrderDailyLimit: false,
+    };
+  }
+  const settings = readProfileAutomationSettings();
+  return settings.autoSubmitOrdinaryResidentOrdersForLevelUp === true
+      ? {
+        ordinaryAutoSubmitEnabled: true,
+        levelUpEnabled: true,
+        reason: null,
+        source: "profile-setting",
+        singleSampleValidationEnabled: false,
+        bypassSpecialOrderDailyLimit: false,
+      }
+    : {
+        ordinaryAutoSubmitEnabled: false,
+        levelUpEnabled: false,
+        reason: "ordinary-auto-submit-disabled-by-profile-setting",
+        source: "profile-setting",
+        singleSampleValidationEnabled: false,
+        bypassSpecialOrderDailyLimit: false,
+      };
+}
+
+export function getCyclicStoryAutoSubmitSetting() {
+  const settings = readProfileAutomationSettings();
+  return settings.autoSubmitCyclicStoryOrders === true
+    ? {
+        enabled: true,
+        reason: null,
+        source: "profile-setting",
+      }
+    : {
+        enabled: false,
+        reason: "auto-submit-disabled-by-profile-setting",
+        source: "profile-setting",
+      };
+}
+
+export function getCyclicNoteOrdinaryResidentAutoSubmitSetting() {
+  const setting = getOrdinaryResidentAutoSubmitSetting();
+  if (setting.source === "runtime-disabled") return setting;
+  return {
+    ...setting,
+    ordinaryAutoSubmitEnabled: true,
+    levelUpEnabled: true,
+    reason: null,
+    source: "cyclic-note-natural-target",
+    bypassSpecialOrderDailyLimit: false,
+  };
+}
+
+export function getCyclicNoteNaturalCompletionSetting() {
+  const settings = readProfileAutomationSettings();
+  const configuredEnabled = settings.autoHandleCyclicNote === true;
+  const onlyHighestRewardTask = settings.autoCompleteCyclicNoteHighestRewardTask === true;
+  const runtimeEnabled = process.env.AUTO_HANDLE_CYCLIC_NOTE !== "0";
+  return {
+    configuredEnabled,
+    onlyHighestRewardTask,
+    runtimeEnabled,
+    enabled: configuredEnabled && runtimeEnabled,
+    source: "profile-settings",
+    reason: !configuredEnabled
+      ? "cyclic-note-automation-disabled"
+      : !runtimeEnabled ? "runtime-disabled" : "enabled",
+  };
+}
+
+export function getResidentOrderDailyTarget() {
+  return readProfileAutomationSettings().residentOrderDailyTarget;
+}
+
+export function getPearlHireItemReserveCount() {
+  return readProfileAutomationSettings().pearlHireItemReserveCount;
+}
+
+// 等级布防模式（protect / follow）：每轮读一次设置文件（readProfileAutomationSettings 不缓存），
+// 所以控制台切换后**下一轮自动化循环**生效，不需要重启任务。
+export function getExperienceGuardMode() {
+  return normalizeExperienceGuardMode(
+    readProfileAutomationSettings().experienceGuardMode,
+  );
+}
+
+export function getExperienceGuardThresholdPercent() {
+  const settings = readProfileAutomationSettings();
+  // follow 模式：阈值**强制按 0 处理**（不受 experienceGuardThresholdPercent 影响），
+  // 否则升级前仍会被 0.5% 保护线卡住，等于没放宽；protect 模式行为与旧版本一致。
+  return resolveExperienceGuardThresholdPercent(
+    normalizeExperienceGuardMode(settings.experienceGuardMode),
+    settings.experienceGuardThresholdPercent,
+  );
+}
+
+export function formatExperienceGuardThresholdPercent(value) {
+  const thresholdPercent = isValidExperienceGuardThresholdPercent(value)
+    ? value
+    : DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT;
+  return thresholdPercent.toFixed(2);
+}
+
+export function getCyclicStoryOnlyHighestExperienceSetting() {
+  const settings = readProfileAutomationSettings();
+  return settings.cyclicStoryOnlyHighestExperienceOrder === true
+    ? {
+        enabled: true,
+        reason: null,
+        source: "profile-setting",
+      }
+    : {
+        enabled: false,
+        reason: "highest-experience-only-disabled-by-profile-setting",
+        source: "profile-setting",
+      };
+}
+
+export function getWaterwheelAutomationSetting() {
+  const settings = readProfileAutomationSettings();
+  const configuredAutoReceiveEnabled = settings.autoReceiveWaterwheelBuckets === true;
+  const configuredSkipVideoBucketsEnabled = settings.skipWaterwheelVideoBuckets === true;
+  const runtimeEnabled = process.env.AUTO_HANDLE_WATERWHEEL !== "0";
+  const effectiveAutoReceiveEnabled = runtimeEnabled && configuredAutoReceiveEnabled;
+  const effectiveSkipVideoBucketsEnabled = (
+    effectiveAutoReceiveEnabled && configuredSkipVideoBucketsEnabled
+  );
+  const source = process.env.PROFILE_SETTINGS_PATH ? "profile-setting" : "profile-default";
+  const reason = !runtimeEnabled
+    ? "runtime-disabled"
+    : configuredAutoReceiveEnabled
+      ? null
+      : "profile-setting-disabled";
+  const reasonText = reason === "runtime-disabled"
+    ? "AUTO_HANDLE_WATERWHEEL 已关闭水车自动处理"
+    : reason === "profile-setting-disabled"
+      ? "账号已关闭领取水车水桶"
+      : null;
+
+  return {
+    configuredAutoReceiveEnabled,
+    effectiveAutoReceiveEnabled,
+    configuredSkipVideoBucketsEnabled,
+    effectiveSkipVideoBucketsEnabled,
+    source,
+    reason,
+    reasonText,
+  };
+}
+
+export function resolveOrdinaryResidentSingleSampleValidation(env = process.env) {
+  const requested = env.ORDINARY_RESIDENT_ORDER_SINGLE_SAMPLE === "1";
+  if (!requested) {
+    return {
+      requested: false,
+      enabled: false,
+      reason: null,
+      bypassSpecialOrderDailyLimit: false,
+    };
+  }
+
+  const unsafeReasons = [];
+  if (env.ACTION !== "auto-loop") unsafeReasons.push("ACTION must be auto-loop");
+  if (Number(env.MAX_CYCLES) !== 1) unsafeReasons.push("MAX_CYCLES must be 1");
+  if (Number(env.ORDINARY_RESIDENT_ORDER_MAX_STEPS_PER_CYCLE) !== 1) {
+    unsafeReasons.push("ORDINARY_RESIDENT_ORDER_MAX_STEPS_PER_CYCLE must be 1");
+  }
+  if (env.AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS !== "1") {
+    unsafeReasons.push("AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS must be 1");
+  }
+  for (const key of ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS) {
+    if (env[key] !== "0") unsafeReasons.push(`${key} must be 0`);
+  }
+  if (unsafeReasons.length) {
+    const error = new Error(
+      `Unsafe ordinary resident single-sample runtime: ${unsafeReasons.join("; ")}`,
+    );
+    error.code = "ORDINARY_RESIDENT_SINGLE_SAMPLE_UNSAFE";
+    error.reasons = unsafeReasons;
+    throw error;
+  }
+
+  return {
+    requested: true,
+    enabled: true,
+    reason: "single-sample-validation",
+    bypassSpecialOrderDailyLimit: true,
+  };
+}
+
+export const ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS = [
+  "AUTO_SUBMIT_SPECIAL_ORDERS",
+  "AUTO_SUBMIT_CUSTOMER_ORDERS",
+  "AUTO_SUBMIT_PALACE_ORDERS",
+  "AUTO_SUBMIT_MAIN_TASKS",
+  "AUTO_HANDLE_TEAM_ORDERS",
+  "AUTO_HANDLE_GARDEN_LAND",
+  "AUTO_HANDLE_FLOWER_RACK",
+  "AUTO_HANDLE_PEARL",
+  "AUTO_HANDLE_FML_LAND",
+  "AUTO_HANDLE_FREE_WATER",
+  "AUTO_HANDLE_WATERWHEEL",
+  "AUTO_HANDLE_MATERIAL_SHOP",
+  "AUTO_WATER",
+  "AUTO_SPEEDUP_FREE",
+];
+
+/**
+ * 读取账号设置并解析「看视频奖励」7 个入口的开关。
+ *
+ * 开关来源：**账号设置优先、env 兜底**（见 video-reward.mjs resolveVideoRewardEntryEnabled）。
+ *   - 账号设置（WebUI「看视频奖励」卡片 / 水车卡片）里是布尔值 => 以它为准；
+ *   - 账号设置缺省（undefined）=> 才回退旧 env 变量，保证向后兼容；
+ *   - 都没有 => 关闭（默认全关，行为与未接线前完全一致）。
+ *
+ * 旧 env 总开关 AUTO_CLAIM_VIDEO_SHARE / AUTO_CLAIM_SHARE_IDS / AUTO_CLAIM_FREE_GIFTBAG
+ * 仍然有效，但只在对应账号设置项缺失时生效。
+ */
+export function readVideoRewardAutomationSettings() {
+  const settings = readProfileAutomationSettings();
+  // 注意：readProfileAutomationSettings 会把缺省项规范化成默认 false，
+  // 那样就永远无法区分「用户显式关闭」与「用户没配置过」，env 兜底会失效。
+  // 所以这里额外读一次原始 JSON，用「原始值是否为布尔」判断账号设置是否真的表达过意图。
+  const resolved = resolveVideoRewardSettings({ settings: readRawProfileAutomationSettings() });
+  const enabled = {};
+  for (const [key, value] of Object.entries(resolved)) {
+    enabled[key] = value.enabled === true;
+  }
+  return { settings, resolved, enabled };
+}
+
+export function getTeamOrderTriggerProtectionEnabled() {
+  return readProfileAutomationSettings().teamOrderTriggerProtectionEnabled !== false;
+}
+
+export function getTeamOrderPaidRenewProtectionEnabled() {
+  return readProfileAutomationSettings().teamOrderPaidRenewProtectionEnabled !== false;
+}
+
+export function getTeamOrderGuardMultiplier() {
+  return readProfileAutomationSettings().teamOrderGuardMultiplier;
+}
+
+export function getFlowerArtFirstShareDailyLimit() {
+  const configured = Number(process.env.AUTO_FLOWER_ART_SHARE_DAILY_LIMIT || "");
+  return Number.isFinite(configured) && configured > 0
+    ? Math.floor(configured)
+    : FLOWER_ART_FIRST_SHARE_DAILY_LIMIT;
+}
+
+/** 同一 shareId 的最小领取间隔（A 与 A+ 两条路径共享，避免同一轮重复扣额度） */
+export function getVideoShareMinIntervalMs() {
+  const configured = Number(process.env.AUTO_CLAIM_SHARE_INTERVAL_MS || 60000);
+  return Number.isFinite(configured) && configured > 0 ? configured : 60000;
+}
+
+/** buff 未知（没有 videoDouble 同步数据）时保守补一次，避免永远不续。 */
+export function shouldClaimDoubleGoldVideo(syncValue) {
+  if (!syncValue || typeof syncValue !== "object") return true;
+  const doubleGold = getDoubleGoldStatus(syncValue, Date.now());
+  if (!doubleGold.active) return true;
+  return Number(doubleGold.remainingMs) < DOUBLE_GOLD_RENEW_LEAD_MS;
+}
+
+export function getSignClaimMaxPerRound() {
+  const configured = Number(
+    process.env.AUTO_CLAIM_SIGN_MAX_PER_ROUND || DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND,
+  );
+  return Number.isFinite(configured) && configured >= 0
+    ? Math.floor(configured)
+    : DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND;
+}
+
+export function getLevelRewardClaimMaxPerRound() {
+  const configured = Number(
+    process.env.AUTO_CLAIM_LEVEL_REWARD_MAX_PER_ROUND || DEFAULT_MAX_CLAIMS_PER_ROUND,
+  );
+  return Number.isFinite(configured) && configured > 0
+    ? Math.floor(configured)
+    : DEFAULT_MAX_CLAIMS_PER_ROUND;
+}
+
+export function getTaskExtraClaimMaxPerRound() {
+  const configured = Number(
+    process.env.AUTO_CLAIM_TASK_EXTRA_MAX_PER_ROUND || DEFAULT_TASK_EXTRA_MAX_PER_ROUND,
+  );
+  return Number.isFinite(configured) && configured > 0
+    ? Math.floor(configured)
+    : DEFAULT_TASK_EXTRA_MAX_PER_ROUND;
+}
+
+export function getCollectionClaimMaxPerRound() {
+  const configured = Number(
+    process.env.AUTO_CLAIM_COLLECTION_MAX_PER_ROUND || DEFAULT_COLLECTION_MAX_CLAIMS_PER_ROUND,
+  );
+  return Number.isFinite(configured) && configured > 0
+    ? Math.floor(configured)
+    : DEFAULT_COLLECTION_MAX_CLAIMS_PER_ROUND;
+}
+
+export function getMailMaxActionsPerCycle() {
+  const raw = Number(process.env.AUTO_CLAIM_MAIL_MAX_PER_CYCLE);
+  if (!Number.isSafeInteger(raw) || raw <= 0) return DEFAULT_MAIL_ACTIONS_PER_CYCLE;
+  return Math.min(DEFAULT_MAIL_ACTIONS_PER_CYCLE, raw);
+}
+
+export function getOrderMilestoneMaxActionsPerCycle() {
+  // 非数字环境变量不能让整段领取循环静默失效，回退到默认上限。
+  const raw = Number(process.env.ORDER_MILESTONE_MAX_ACTIONS_PER_CYCLE);
+  if (!Number.isSafeInteger(raw) || raw <= 0) return ORDER_MILESTONE_MAX_ACTIONS_PER_CYCLE_DEFAULT;
+  return Math.min(ORDER_MILESTONE_MAX_ACTIONS_PER_CYCLE_DEFAULT, raw);
+}
+
+export function getVideoOrderMaxPerCycle() {
+  const raw = Number(process.env.VIDEO_ORDER_MAX_PER_CYCLE);
+  if (!Number.isSafeInteger(raw) || raw <= 0) return ORDER_VIDEO_MAX_PER_CYCLE_DEFAULT;
+  return Math.min(5, raw);
+}
+
+export function getWaterwheelMaxReceivesPerCycle() {
+  return Math.max(
+    1,
+    Math.floor(toFiniteNumber(process.env.WATERWHEEL_MAX_RECEIVES_PER_CYCLE, 8)),
+  );
+}
+
+export function getFreeWaterThreshold() {
+  return Math.max(
+    0,
+    toFiniteNumber(
+      process.env.AUTO_FREE_WATER_THRESHOLD,
+      DEFAULT_FREE_WATER_THRESHOLD,
+    ),
+  );
+}
+
+export function getPearlMaxHiresPerCycle() {
+  const n = Number(process.env.PEARL_MAX_HIRES_PER_CYCLE);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 4;
+}
+
+export function getImmediateFillPlantBudget(waterDropCount) {
+  const water = Math.max(0, Math.floor(Number(waterDropCount) || 0));
+  // Sowing consumes one water drop per land; the watering step refuses to run
+  // unless the remaining drops still cover every seeded land, so keep half in reserve.
+  return Math.floor(water / 2);
+}
+
+export function getFreeSpeedUpThresholdMs() {
+  const seconds = Number(process.env.FREE_SPEEDUP_SECONDS || 59);
+  return (Number.isFinite(seconds) && seconds > 0 ? seconds : 59) * 1000;
+}
+
+export function getCustomerOrderGenerationDuringWaitRetryIntervalMs() {
+  const seconds = toFiniteNumber(process.env.CUSTOMER_ORDER_GEN_DURING_WAIT_RETRY_SECONDS, 30);
+  return Math.max(1, seconds ?? 30) * 1000;
+}
+
+export function isCustomerOrderGenerationDuringWaitEnabled() {
+  return process.env.AUTO_SUBMIT_CUSTOMER_ORDERS !== "0"
+    && process.env.CUSTOMER_ORDER_GEN_BEFORE_ACTION !== "0"
+    && process.env.CUSTOMER_ORDER_GEN_DURING_WAIT !== "0";
+}

@@ -105,6 +105,20 @@ export async function throwIfAutomationStopped(options = {}) {
   if (request) throw createUserStoppedError(request.reason);
 }
 
+// 动作级停止边界（2026-12-09 优雅停止，spec: docs/specs/2026-12-09-graceful-stop/）。
+//
+// 一个「动作」= 发一条请求 → 等到回包/失败 → 调用方处理结果（写账本、合并同步包）。
+// 停止只允许在动作**之间**生效，规则：
+//   1. 请求开始前检查停止：命中就不开始新动作，直接抛 user-stopped（下面第 1 行）；
+//   2. 请求进行中**不再轮询停止文件**：请求一旦发出，必须等回包/失败，
+//      否则服务端可能已经执行（发奖、提交订单），而本地永远拿不到结果去记账；
+//   3. 请求返回后也**不抛**：回包必须照常交给调用方记账，
+//      停止由「下一个动作开始前」的检查生效（每个请求入口都会过本函数）；
+//   4. 唯一能打断在途等待的是硬停信号 options.signal（分阶段停止的最后手段），
+//      触发 onStop（通常是关连接）让请求立刻失败，对应「强杀前先把连接断掉」。
+//
+// 历史实现（2026-12-09 之前）在请求进行中每 50ms 轮询停止文件，命中即抛错并关连接，
+// 会在「请求已发出、回包未处理」的中间态打断，造成服务端与本地账本不一致。
 export async function runAtAutomationRequestBoundary(options, request, onStop = null) {
   await throwIfAutomationStopped(options);
   const outcome = Promise.resolve()
@@ -113,7 +127,6 @@ export async function runAtAutomationRequestBoundary(options, request, onStop = 
       (value) => ({ kind: "value", value }),
       (error) => ({ kind: "error", error }),
     );
-  const stopPath = options.stopPath || process.env.TEAM_ORDER_STOP_PATH;
   let onAbort = null;
   const aborted = options.signal
     ? new Promise((resolve) => {
@@ -126,19 +139,11 @@ export async function runAtAutomationRequestBoundary(options, request, onStop = 
     })
     : null;
   try {
-    while (true) {
-      const candidates = [outcome];
-      if (aborted) candidates.push(aborted);
-      if (stopPath) candidates.push(wait(50).then(() => null));
-      const settled = await Promise.race(candidates);
-      if (!settled) {
-        await throwIfAutomationStopped(options);
-        continue;
-      }
-      if (settled.kind !== "value") throw settled.error;
-      await throwIfAutomationStopped(options);
-      return settled.value;
-    }
+    const settled = aborted
+      ? await Promise.race([outcome, aborted])
+      : await outcome;
+    if (settled.kind !== "value") throw settled.error;
+    return settled.value;
   } catch (error) {
     if (isUserStoppedError(error)) {
       try {
