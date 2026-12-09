@@ -1,0 +1,30 @@
+// 自动化运行时状态宿主（依赖注入用）：把主文件里的模块级可变状态收敛成一个显式传递的对象。
+//
+// 背景与方案：docs/specs/2026-12-09-dryrun-state-di/spec.md
+// ⚠️ 命名注意：本文件的状态对象 `automationState` 与主文件里的局部函数 `refreshCycleState`
+//    （它的作用是「刷新同步数据」）**没有任何关系**，只是名字都带 "state" 而已。
+//    当初曾把这个对象叫 cycleState，因为与 refreshCycleState 只差一个词、极易改错，已改名避开 cycle。
+//
+// 三条约定：
+//   1. 本模块**只导出工厂，不创建实例**。实例必须由 work/inspect-garden-dryrun.mjs
+//      在模块求值期创建一次 —— 这样「主文件被 ?cache-bust 成多份 ⇒ 每份各有一份状态」的语义不变。
+//      一旦本模块自己持有单例，多份 dryrun 就会共享同一份状态，立刻复现「单跑绿、整组红」。
+//   2. 使用状态的函数一律接收 state 参数，**不给默认值**：漏传必须当场 TypeError，
+//      绝不允许静默新建一份（那会让冷却/去重/限次全部失效 → 请求风暴）。
+//   3. 每批 DI 只把当批真正搬走的字段加进来，不做提前抽象。
+
+/**
+ * 自动化运行时状态（逐批扩充；当前只有 DI-1 搬走的福利宝箱冷却表）。
+ * @typedef {object} AutomationState
+ * @property {Map<string, number>} benefitBoxFailureUntil 福利宝箱失败冷却表：iface → 解禁时间戳(ms)
+ */
+
+/**
+ * 创建一份运行时状态。纯工厂：不读环境变量、不写文件、不含模块级状态。
+ * @returns {AutomationState}
+ */
+export function createAutomationState() {
+  return {
+    benefitBoxFailureUntil: new Map(),
+  };
+}
