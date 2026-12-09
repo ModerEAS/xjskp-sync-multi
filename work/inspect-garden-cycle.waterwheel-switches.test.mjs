@@ -13,6 +13,7 @@ import {
   makeSync,
   raw,
   withDefaultExperienceLazySync,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：水车开关（档案父/子开关、运行时关闭）。
@@ -21,7 +22,7 @@ import {
 
 test("runGardenCycle sends no waterwheel recv or skip when the profile parent switch is disabled", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-profile-disabled-"));
-  const settingsPath = path.join(outDir, "settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir, "settings.json");
   const oldEnv = { ...process.env };
   const oldLog = console.log;
   const logs = [];
@@ -103,7 +104,7 @@ test("runGardenCycle sends no waterwheel recv or skip when the profile parent sw
 
 test("runGardenCycle exposes configured-on but effective-off waterwheel state when runtime env is disabled", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-runtime-disabled-"));
-  const settingsPath = path.join(outDir, "settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir, "settings.json");
   const oldEnv = { ...process.env };
   fs.writeFileSync(settingsPath, JSON.stringify({
     autoReceiveWaterwheelBuckets: true,
@@ -172,7 +173,7 @@ test("runGardenCycle exposes configured-on but effective-off waterwheel state wh
 
 test("runGardenCycle retains a video waterwheel bucket when the profile child switch is disabled", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-video-profile-retained-"));
-  const settingsPath = path.join(outDir, "settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir, "settings.json");
   const oldEnv = { ...process.env };
   fs.writeFileSync(settingsPath, JSON.stringify({
     autoReceiveWaterwheelBuckets: true,
@@ -244,7 +245,7 @@ test("runGardenCycle retains a video waterwheel bucket when the profile child sw
 
 test("runGardenCycle receives a video bucket base reward in strict skip then recv order", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-video-base-"));
-  const settingsPath = path.join(outDir, "settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir, "settings.json");
   const oldEnv = { ...process.env };
   const oldLog = console.log;
   const logs = [];

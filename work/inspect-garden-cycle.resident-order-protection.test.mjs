@@ -10,6 +10,7 @@ import {
   raw,
   withDefaultExperienceLazySync,
   writeCycleTestSettings,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：居民订单保护开关与触发预留。

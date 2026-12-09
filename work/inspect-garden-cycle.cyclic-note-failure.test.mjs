@@ -13,6 +13,7 @@ import {
   raw,
   withDefaultExperienceLazySync,
   writeCycleTestSettings,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：周期笔记检查点失败与停止领取。
@@ -21,7 +22,7 @@ import {
 
 test("runGardenCycle fails closed when the startup team checkpoint throws", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-team-error-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   fs.writeFileSync(settingsPath, JSON.stringify({
     autoHandleCyclicNote: true,

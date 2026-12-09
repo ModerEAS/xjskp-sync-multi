@@ -11,6 +11,7 @@ import {
   makeSync,
   raw,
   withDefaultExperienceLazySync,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：珍珠雇佣候选人重试。
@@ -19,7 +20,7 @@ import {
 
 test("runGardenCycle hires one world recommended player for an idle pearl place", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-pearl-hire-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:30:00.000Z");
@@ -172,7 +173,7 @@ test("runGardenCycle hires one world recommended player for an idle pearl place"
 
 test("runGardenCycle retries the next pearl candidate in the same place after an amulet block", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-pearl-amulet-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:30:00.000Z");

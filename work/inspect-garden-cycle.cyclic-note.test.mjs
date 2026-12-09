@@ -15,6 +15,7 @@ import {
   raw,
   withDefaultExperienceLazySync,
   writeCycleTestSettings,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：周期笔记领取与自然目标。
@@ -117,7 +118,7 @@ test("runGardenCycle receives one ready cyclic note task from its callback sync"
 
 test("runGardenCycle natural cyclic-note target coexists with normal harvest and special order modules", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-natural-harvest-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   fs.writeFileSync(settingsPath, JSON.stringify({
     autoHandleCyclicNote: true,
@@ -256,7 +257,7 @@ test("runGardenCycle natural cyclic-note target coexists with normal harvest and
 
 test("runGardenCycle keeps its scheduled cyclic-note target after an active team checkpoint", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-team-priority-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   fs.writeFileSync(settingsPath, JSON.stringify({
     autoHandleCyclicNote: true,
@@ -332,7 +333,7 @@ test("runGardenCycle keeps its scheduled cyclic-note target after an active team
 
 test("runGardenCycle processes all supported cyclic-note tasks when the child strategy is disabled", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-natural-disabled-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   fs.writeFileSync(settingsPath, JSON.stringify({
     autoHandleCyclicNote: true,

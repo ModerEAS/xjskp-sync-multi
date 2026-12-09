@@ -10,6 +10,7 @@ import {
   makeSync,
   raw,
   withDefaultExperienceLazySync,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：组队运行时生命周期与自动化会话。
@@ -55,7 +56,7 @@ test("real team runtime stops per-order fatal checkpoints before resync or later
         const outDir = fs.mkdtempSync(
           path.join(os.tmpdir(), `garden-cycle-real-${orderKind}-${fatalCase.name}-`),
         );
-        const settingsPath = path.join(outDir, "profile-settings.json");
+        const settingsPath = cycleTestSettingsPath(outDir);
         fs.writeFileSync(
           settingsPath,
           // 普通单分支把丝绸/建材当日数拉到 121（为了让它们的 120 日上限已满，从而只走普通单），

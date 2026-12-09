@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { cycleTestSettingsPath } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：组队订单经验历史结算（49/99 触发口径）。
 // 只搬位置：测试名、断言与夹具调用逐字未改（改测试名会让验收基准对不上）。
@@ -10,7 +11,7 @@ import test from "node:test";
 
 test("team-order runtime applies persisted account history times two at the 49/99 trigger", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "team-order-experience-runtime-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const historyPath = path.join(outDir, "team-order-experience-history.json");
   const oldEnv = { ...process.env };
   process.env.PROFILE_SETTINGS_PATH = settingsPath;

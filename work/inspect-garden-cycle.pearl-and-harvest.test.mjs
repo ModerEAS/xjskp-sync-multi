@@ -11,6 +11,7 @@ import {
   raw,
   withDefaultExperienceLazySync,
   writeCycleTestSettings,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：珍珠雇佣失败与同轮收获。
@@ -19,7 +20,7 @@ import {
 
 test("runGardenCycle stops pearl hires and refreshes sync when hire item is rejected by server", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-pearl-hire-item-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-22T08:30:00.000Z");

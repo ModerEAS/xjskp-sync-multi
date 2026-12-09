@@ -15,6 +15,7 @@ import {
   makeSync,
   raw,
   withDefaultExperienceLazySync,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：库存不足清理与水滴钳制。
@@ -26,7 +27,7 @@ test("runGardenCycle clears local flower stock when rack make reports item short
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   Date.now = () => nowMs;
   fs.writeFileSync(settingsPath, JSON.stringify({
     flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID,
@@ -110,7 +111,7 @@ test("runGardenCycle clears local rack art stock when sell reports item shortage
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   Date.now = () => nowMs;
   fs.writeFileSync(settingsPath, JSON.stringify({
     flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID,

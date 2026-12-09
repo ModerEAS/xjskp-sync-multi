@@ -17,6 +17,7 @@ import {
   makeSync,
   raw,
   withDefaultExperienceLazySync,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：花架金币收集与双倍金币。
@@ -28,7 +29,7 @@ test("runGardenCycle claims the double gold buff (shareId 11) before rack gold i
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   Date.now = () => nowMs;
   // 只开「看视频双倍金币」一项，其余 6 项视频奖励显式关闭，保证只多发 1 次 gs.usr.share。
   fs.writeFileSync(settingsPath, JSON.stringify({
@@ -112,7 +113,7 @@ test("runGardenCycle collects mature flower rack gold and shelves default Danqin
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   Date.now = () => nowMs;
   fs.writeFileSync(settingsPath, JSON.stringify({
     flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID,
@@ -259,7 +260,7 @@ test("runGardenCycle makes missing rack flower art and waits for inventory sync 
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   Date.now = () => nowMs;
   fs.writeFileSync(settingsPath, JSON.stringify({
     flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID,

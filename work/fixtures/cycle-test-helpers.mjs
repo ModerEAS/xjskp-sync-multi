@@ -46,17 +46,29 @@ export const VIDEO_REWARDS_OFF_FOR_CYCLE_TEST = Object.freeze({
 // 实测集中注入会把失败数从 26 顶到 37，因为部分用例依赖「无 settings 文件」的 env 兜底/source 语义）。
 // 用法：const settingsPath = writeCycleTestSettings(outDir, { flowerRackTargetArtId: X });
 //       assignCycleEnv({ ..., PROFILE_SETTINGS_PATH: settingsPath });
+//
+// settings 文件统一放在 <outDir>/runtime/settings/ 下（见 cycleTestSettingsPath）：
+// 经验保护 / 升级分享奖励 / 花艺首次分享 / 水车桶 这 4 个状态模块都用
+// 「settings 文件的上一级目录的上一级」推算 runtime 根，状态文件写到
+// <runtimeDir>/system/<域>/<profileId>.json。若把 settings 直接放在 mkdtemp 出来的
+// 临时目录根上，上两级就是系统 %TEMP%，所有用例共用同一份状态文件
+// （实测 %TEMP%/system/experience-guards/cycle-test-account.json 被改写 842 次，
+//  其中 accountUid 属于别的用例，于是本轮被判 identity 不匹配，有经验动作整段跳过）。
+// 放进 <outDir>/runtime/settings/ 后祖父目录 = outDir 本身（与生产 runtime/settings 布局一致），
+// 状态文件落进各用例自己的临时目录，跑完随 rmSync(outDir) 消失。
 // ⚠️ 为什么还要关经验保护（experienceGuardThresholdPercent: 0）：
 // 经验保护的状态路径由 PROFILE_SETTINGS_PATH 的「上两级目录」推导（resolveExperienceGuardStatePath）。
-// 用例一旦写了 settings 文件，推导结果就落到 **共享的 os.tmpdir()/system/experience-guards/
-// cycle-test-account.json**：那个文件属于别的用例（accountUid 不同），于是本轮会被判
-// experience-guard-authority-identity-required / account-identity-mismatch，把 harvest 之类的
-// 有经验动作整段跳过，iface 序列就少了动作。
 // 不写 settings 文件时 resolveExperienceGuardStatePath 返回 null（根本没装布防），所以历史用例
-// 一直是「无布防」状态。本 helper 写文件后必须把布防显式关掉才能保持等价。
+// 一直是「无布防」状态。本 helper 写文件后布防就会启用，必须显式关掉才能保持等价。
 // 需要验证布防行为的用例请自己写 settings（不要用本 helper）。
+export function cycleTestSettingsPath(outDir, name = "cycle-test-profile-settings.json") {
+  const dir = path.join(outDir, "runtime", "settings");
+  fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, name);
+}
+
 export function writeCycleTestSettings(outDir, overrides = {}) {
-  const settingsPath = path.join(outDir, "cycle-test-profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   fs.writeFileSync(
     settingsPath,
     JSON.stringify({

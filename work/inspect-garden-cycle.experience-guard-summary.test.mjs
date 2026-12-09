@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
   raw,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：经验保护汇总展示与动态阈值文案。
@@ -92,7 +93,7 @@ test("summarizeExperienceGuard blocks at the actual 0.5 percent protection line"
 
 test("summarizeExperienceGuard uses the configured account percentage for its line and distance", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "experience-guard-summary-settings-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   process.env.PROFILE_SETTINGS_PATH = settingsPath;
   fs.writeFileSync(settingsPath, JSON.stringify({
@@ -153,7 +154,7 @@ test("summarizeExperienceGuard disables the line and shows the no-threshold copy
 
 test("experience action guard hot-loads the configured account percentage without restart", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "experience-action-guard-settings-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   process.env.PROFILE_SETTINGS_PATH = settingsPath;
   fs.writeFileSync(settingsPath, JSON.stringify({

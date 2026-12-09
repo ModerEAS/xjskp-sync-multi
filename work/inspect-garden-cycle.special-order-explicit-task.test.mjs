@@ -11,6 +11,7 @@ import {
   makeSync,
   raw,
   writeCycleTestSettings,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：特殊订单显式当前任务与中央同步字段合并。

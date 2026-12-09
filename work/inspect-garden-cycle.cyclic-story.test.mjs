@@ -13,6 +13,7 @@ import {
   makeCyclicStorySync,
   makeSync,
   withDefaultExperienceLazySync,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：周期故事订单提交。
@@ -21,7 +22,7 @@ import {
 
 test("runGardenCycle submits one ready cyclic story order and re-enters after success", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-story-submit-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   fs.writeFileSync(settingsPath, JSON.stringify({ ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST, autoSubmitCyclicStoryOrders: true }), "utf8");
   assignCycleEnv({
@@ -94,7 +95,7 @@ test("runGardenCycle submits one ready cyclic story order and re-enters after su
 
 test("runGardenCycle highest experience strategy submits only the initial enter winner", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-story-highest-experience-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   fs.writeFileSync(settingsPath, JSON.stringify({ ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST,
     autoSubmitCyclicStoryOrders: true,
@@ -165,7 +166,7 @@ test("runGardenCycle highest experience strategy submits only the initial enter 
 
 test("runGardenCycle skips cyclic story submission when the profile switch is off", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-story-switch-off-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   const oldLog = console.log;
   const logs = [];
@@ -218,7 +219,7 @@ test("runGardenCycle skips cyclic story submission when the profile switch is of
 
 test("runGardenCycle lets experience protection block cyclic story submission", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-story-exp-block-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   fs.writeFileSync(settingsPath, JSON.stringify({ autoSubmitCyclicStoryOrders: true }), "utf8");
   assignCycleEnv({
