@@ -18,7 +18,11 @@ export const PEARL_IFACES = {
   recvOneKey: "gs.pearlPlace.recvOneKey",
 };
 
-export const DEFAULT_PEARL_HIRE_ITEM_RESERVE_COUNT = 100;
+// 珍珠雇佣书保留数（兜底值）：默认 5 张（2026-12-09 由 100 降为 5）。
+// 必须与 work/automation-settings-defaults.mjs / work/system/profile-settings-defaults.mjs
+// 的 pearlHireItemReserveCount 保持一致（AGENTS §18.2）；依据见
+// docs/specs/2026-12-09-pearl-reserve/notes.md。
+export const DEFAULT_PEARL_HIRE_ITEM_RESERVE_COUNT = 5;
 
 const DEFAULT_PEARL_CONFIG_PATH = getDefaultStaticConfigPath();
 const pearlConfigCache = new Map();

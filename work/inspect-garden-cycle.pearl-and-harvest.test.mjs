@@ -93,7 +93,7 @@ test("runGardenCycle stops pearl hires and refreshes sync when hire item is reje
   }
 });
 
-test("runGardenCycle keeps one hundred pearl hire items when legacy settings omit the reserve", async () => {
+test("runGardenCycle keeps five pearl hire items when legacy settings omit the reserve", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-pearl-default-reserve-"));
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
@@ -115,7 +115,7 @@ test("runGardenCycle keeps one hundred pearl hire items when legacy settings omi
   try {
     const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?pearl-default-reserve-test=${Date.now()}`);
     const sync = makeSync({}, 0);
-    sync.$usrTot.data.bag[1003] = 100;
+    sync.$usrTot.data.bag[1003] = 5;
     sync.pearlTot = {
       pearl: { recvDailyDate: new Date(nowMs).toISOString() },
       placeMap: { 1: { placeId: 1 } },
@@ -135,7 +135,7 @@ test("runGardenCycle keeps one hundred pearl hire items when legacy settings omi
 
     assert.equal(requestLog.some((item) => item.iface === "gs.pearlPlace.hire"), false);
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
-    assert.match(statusJson.pearl.autoHandleRule, /greater than 100/);
+    assert.match(statusJson.pearl.autoHandleRule, /greater than 5/);
   } finally {
     Date.now = oldNow;
     process.env = oldEnv;

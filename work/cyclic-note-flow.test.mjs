@@ -134,8 +134,10 @@ function extractFunctionSource(source, signature) {
   assert.ok(declarationEnd > start, `${signature} 应是独占一行的顶层函数声明`);
   const rest = source.slice(declarationEnd + 1);
   const nextDeclaration = /\n(?=(?:export\s+)?(?:async\s+)?(?:function|const|let|var|class)\b)/.exec(rest);
-  assert.ok(nextDeclaration, `${signature} 后面应还有下一个顶层声明（否则无法确定函数体边界）`);
-  const extracted = source.slice(start, declarationEnd + 1 + nextDeclaration.index);
+  // 目标函数可能是所在文件的最后一个顶层声明（搬进独立模块后很常见），
+  // 此时以「文件结尾」为边界；下面的右花括号守卫仍然生效，截短照样会报错。
+  const bodyEnd = nextDeclaration ? nextDeclaration.index : rest.length;
+  const extracted = source.slice(start, declarationEnd + 1 + bodyEnd);
   // 守卫：截出来的必须真的以函数体的右花括号收尾，防止边界退化时静默截短。
   assert.match(extracted, /\}\s*$/);
   return extracted;
@@ -145,11 +147,13 @@ test("cyclic-note routes preserve full flower-rack batches and immediate empty-l
   const source = fs.readFileSync(new URL("./inspect-garden-dryrun.mjs", import.meta.url), "utf8");
   // PLANT_LAND_GROUP_SIZE 随种植分组逻辑搬进了 garden-plant-land-group.mjs。
   const landGroupSource = fs.readFileSync(new URL("./garden-plant-land-group.mjs", import.meta.url), "utf8");
+  // autoHandleFlowerRack 随花架线搬进了 garden-flower-rack-line.mjs；断言不变，只改「读哪个文件」。
+  const flowerRackSource = fs.readFileSync(new URL("./garden-flower-rack-line.mjs", import.meta.url), "utf8");
   const routeHandler = source.slice(
     source.indexOf("async function runCyclicNoteTaskHandler"),
     source.indexOf("async function autoHandleCyclicNote"),
   );
-  const flowerRackHandler = extractFunctionSource(source, /export async function autoHandleFlowerRack\([^)]*\)\s*\{/);
+  const flowerRackHandler = extractFunctionSource(flowerRackSource, /export async function autoHandleFlowerRack\([^)]*\)\s*\{/);
 
   assert.match(landGroupSource, /export const PLANT_LAND_GROUP_SIZE = 16;/);
   assert.match(routeHandler, /planImmediatePlantFill\(syncValue, \{/);
@@ -166,7 +170,7 @@ test("cyclic-note pearl hire fills every executable free slot despite the normal
     fs.writeFileSync(isolation.settingsPath, JSON.stringify({
       autoHandleCyclicNote: true,
       autoCompleteCyclicNoteHighestRewardTask: true,
-      pearlHireItemReserveCount: 100,
+      pearlHireItemReserveCount: 5,
     }), "utf8");
     process.env.PROFILE_SETTINGS_PATH = isolation.settingsPath;
     process.env.AUTO_HANDLE_CYCLIC_NOTE = "1";

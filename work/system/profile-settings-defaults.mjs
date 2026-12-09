@@ -39,7 +39,10 @@ export const DEFAULT_PROFILE_SETTINGS = {
   materialShopMidnightRefreshEnabled: false,
   materialShopRefreshWindowStart: "23:50",
   materialShopRefreshMaxCostYuanbao: 4,
-  pearlHireItemReserveCount: 100,
+  // 珍珠雇佣书保留数：默认 5 张（2026-12-09 由 100 降为 5，与 automation-settings-defaults 同口径）。
+  // 依据见 docs/specs/2026-12-09-pearl-reserve/notes.md；只改默认值，不改判定逻辑，
+  // 也不做数据迁移（已落盘的账号值原样保留）。
+  pearlHireItemReserveCount: 5,
   teamOrderTriggerProtectionEnabled: true,
   teamOrderPaidRenewProtectionEnabled: true,
   teamOrderGuardMultiplier: DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
@@ -197,7 +200,10 @@ export const PROFILE_SETTING_INPUT_KEYS = Object.freeze([
   "claimRoadGrowBoxReward",
 ]);
 
-export function normalizePearlHireItemReserveCount(value, fallback = 100) {
+export function normalizePearlHireItemReserveCount(
+  value,
+  fallback = DEFAULT_PROFILE_SETTINGS.pearlHireItemReserveCount,
+) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
 }
 

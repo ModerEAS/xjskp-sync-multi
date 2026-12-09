@@ -384,7 +384,7 @@ function buildPearlQueueView(row) {
   return {
     state: normalizeQueueState(row),
     hasData: Boolean(row),
-    reserve: String(profile?.settings?.pearlHireItemReserveCount ?? 100),
+    reserve: String(profile?.settings?.pearlHireItemReserveCount ?? 5),
     disabled: !profile,
     pending: valueOrDash(row?.pending ?? 0),
     status: row?.status || "-",

@@ -271,8 +271,8 @@ test("profile settings normalize waterwheel and video reward switches independen
   assert.equal(settings.claimDoubleGoldVideo, true);
 });
 
-test("profile settings default pearl hire item reserve to one hundred", () => {
-  assert.equal(normalizeProfileSettings({}).pearlHireItemReserveCount, 100);
+test("profile settings default pearl hire item reserve to five", () => {
+  assert.equal(normalizeProfileSettings({}).pearlHireItemReserveCount, 5);
 });
 
 test("profile settings validate a configurable experience guard threshold percentage", () => {
@@ -623,7 +623,7 @@ test("profile settings accept non-negative safe pearl hire item reserves", () =>
 
 test("profile settings normalize only numeric non-negative safe pearl hire item reserves", () => {
   for (const value of [undefined, "20", 1.5, -1, Number.MAX_SAFE_INTEGER + 1]) {
-    assert.equal(normalizeProfileSettings({ pearlHireItemReserveCount: value }).pearlHireItemReserveCount, 100);
+    assert.equal(normalizeProfileSettings({ pearlHireItemReserveCount: value }).pearlHireItemReserveCount, 5);
   }
 });
 
@@ -636,7 +636,7 @@ test("profile settings reject invalid pearl hire item reserves", () => {
   }
 });
 
-test("legacy profile files normalize missing and invalid pearl reserves to one hundred", async () => {
+test("legacy profile files normalize missing and invalid pearl reserves to five", async () => {
   const fixture = await createProfileStoreFixture();
   try {
     await fixture.store.importProfile(makeCredentialProfile("legacy"));
@@ -646,7 +646,7 @@ test("legacy profile files normalize missing and invalid pearl reserves to one h
       if (value === undefined) delete record.settings.pearlHireItemReserveCount;
       else record.settings.pearlHireItemReserveCount = value;
       await fsPromises.writeFile(filePath, `${JSON.stringify(record, null, 2)}\n`, "utf8");
-      assert.equal((await fixture.store.getProfileSettings("legacy")).pearlHireItemReserveCount, 100);
+      assert.equal((await fixture.store.getProfileSettings("legacy")).pearlHireItemReserveCount, 5);
     }
   } finally {
     await fixture.close();

@@ -91,7 +91,7 @@ test("A/B/C success preserves later effective intent and serializes one profile"
     "tx-abc-000000000002",
     "tx-abc-000000000003",
   ]);
-  seed(state, "p1", { values: { [CHILD]: false, [PARENT]: true, [RESERVE]: 100 } });
+  seed(state, "p1", { values: { [CHILD]: false, [PARENT]: true, [RESERVE]: 5 } });
 
   const a = state.enqueue("p1", { [CHILD]: true });
   state.takeNextEffect("p1");

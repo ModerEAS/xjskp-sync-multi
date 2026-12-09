@@ -184,7 +184,7 @@ test("no-op repairs a legacy runtime without writing the profile", async (t) => 
   );
   const beforeProfile = await fs.readFile(path.join(fixture.accountsDir, "p1.json"), "utf8");
   const result = await fixture.service.mutate(mutation({
-    body: { pearlHireItemReserveCount: 100 },
+    body: { pearlHireItemReserveCount: 5 },
   }));
   assert.equal(result.statusCode, 200);
   assert.equal(result.body.applied, false);
@@ -335,7 +335,7 @@ test("runtime publish failure rolls back synchronously to the old synced snapsho
   assert.equal(result.body.commitState, "rolled-back");
   assert.equal(result.body.runtimeSyncStatus, "synced");
   assert.equal(result.body.settingsRevision, 0);
-  assert.equal((await readProfile(fixture.accountsDir)).settings.pearlHireItemReserveCount, 100);
+  assert.equal((await readProfile(fixture.accountsDir)).settings.pearlHireItemReserveCount, 5);
   const renameCountAtResponse = runtimeRenames;
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(runtimeRenames, renameCountAtResponse);

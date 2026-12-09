@@ -161,6 +161,9 @@ export function normalizeResidentOrderDailyTarget(
     : fallback;
 }
 
-export function normalizePearlHireItemReserveCount(value, fallback = 100) {
+export function normalizePearlHireItemReserveCount(
+  value,
+  fallback = DEFAULT_PROFILE_SETTINGS.pearlHireItemReserveCount,
+) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
 }

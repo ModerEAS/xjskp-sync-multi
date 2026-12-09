@@ -57,7 +57,7 @@ test("versioned runtime publish writes 13 flat keys plus epoch/revision metadata
     Object.fromEntries(Object.keys(DEFAULT_PROFILE_SETTINGS).map((key) => [key, raw[key]])),
     expected.settings,
   );
-  assert.equal(normalizeProfileSettings(raw).pearlHireItemReserveCount, 100);
+  assert.equal(normalizeProfileSettings(raw).pearlHireItemReserveCount, 5);
 });
 
 test("versioned runtime publish carries the customer order reward release mask as a scalar", async (t) => {

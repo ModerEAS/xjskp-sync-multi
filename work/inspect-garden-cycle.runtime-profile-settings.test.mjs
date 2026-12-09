@@ -11,7 +11,7 @@ import test from "node:test";
 test("runtime pearl reserve settings normalize only numeric non-negative safe integers", async () => {
   const { normalizeProfileAutomationSettings } = await import(`./inspect-garden-dryrun.mjs?profile-settings-normalization=${Date.now()}`);
   for (const value of [undefined, "20", 1.5, -1, Number.MAX_SAFE_INTEGER + 1]) {
-    assert.equal(normalizeProfileAutomationSettings({ pearlHireItemReserveCount: value }).pearlHireItemReserveCount, 100);
+    assert.equal(normalizeProfileAutomationSettings({ pearlHireItemReserveCount: value }).pearlHireItemReserveCount, 5);
   }
   assert.equal(
     normalizeProfileAutomationSettings({ pearlHireItemReserveCount: Number.MAX_SAFE_INTEGER }).pearlHireItemReserveCount,

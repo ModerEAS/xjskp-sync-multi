@@ -62,7 +62,7 @@ test("system start reloads settings updated after its old profile snapshot and b
         const profile = await baseProfileStore.getProfile(profileId);
         if (oldSnapshotPending) {
           oldSnapshotPending = false;
-          assert.equal(profile.settings.pearlHireItemReserveCount, 100);
+          assert.equal(profile.settings.pearlHireItemReserveCount, 5);
           notifyOldSnapshot();
           await oldSnapshotGate;
         }
