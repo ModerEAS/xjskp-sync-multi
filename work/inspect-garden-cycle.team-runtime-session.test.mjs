@@ -58,12 +58,23 @@ test("real team runtime stops per-order fatal checkpoints before resync or later
         const settingsPath = path.join(outDir, "profile-settings.json");
         fs.writeFileSync(
           settingsPath,
-          `${JSON.stringify({ autoSubmitOrdinaryResidentOrdersForLevelUp: true })}\n`,
+          // 普通单分支把丝绸/建材当日数拉到 121（为了让它们的 120 日上限已满，从而只走普通单），
+          // 但「居民订单板总数 = 105 + (109-1) + (116-1)」会因此变成 240，撞上默认 200 单日目标，
+          // 普通单反而永远发不出去。日目标 0 = 关闭该上限（账号设置里的可配置值，0 合法），
+          // 本用例只验致命错误的传播与停手，不验日目标。
+          `${JSON.stringify({ autoSubmitOrdinaryResidentOrdersForLevelUp: true, residentOrderDailyTarget: 0 })}\n`,
           "utf8",
         );
         assignCycleEnv({
           STATUS_DOC_DIR: outDir,
           PROFILE_SETTINGS_PATH: settingsPath,
+          // 经验等级保护的状态文件默认按 PROFILE_SETTINGS_PATH 的「祖父目录」推导，
+          // 而这里 settings 直接放在 mkdtemp 目录下 ⇒ 祖父目录是系统临时目录，
+          // 所有用例共用 %TEMP%/system/experience-guards/<profileId>.json。
+          // 一旦别的用例在里面写过带账号身份的合法状态，本用例的「无身份同步包」就会被判成
+          // experience-guard-account-identity-mismatch，satin/decorate 全部被拦，永远等不到那条致命错误。
+          // 因此把状态文件显式指到本用例自己的临时目录（仅测试隔离，不改业务逻辑）。
+          EXPERIENCE_GUARD_STATE_PATH: path.join(outDir, "experience-guard-state.json"),
           AUTO_HANDLE_TEAM_ORDERS: "1",
           AUTO_SUBMIT_SPECIAL_ORDERS: "1",
           AUTO_SUBMIT_ORDINARY_RESIDENT_ORDERS: orderKind === "ordinary" ? "1" : "0",
@@ -79,8 +90,13 @@ test("real team runtime stops per-order fatal checkpoints before resync or later
         const targetValue = Number(task.value);
         let currentSync = {
           ...makeSync({}, 99),
+          // 经验保护要求同步包能给出账号身份（accountUid + serverIdx），否则状态直接判 invalid。
+          // id / $loginServerIdx 是真实同步包里就有的字段，这里按真实形状补齐。
+          id: "cycle-real-fatal-account",
+          $loginServerIdx: 1,
           $usrTot: {
             data: {
+              id: "cycle-real-fatal-account",
               lvl: 40,
               lvlExp: 1000000,
               nextExp: 10000000,
@@ -90,9 +106,12 @@ test("real team runtime stops per-order fatal checkpoints before resync or later
               },
             },
             cntMap: {
+              // 居民订单板计数口径 = cntMap[105].tdyCnt + max(109-1,0) + max(116-1,0)。
+              // 49/99 停点保护下「本批可提交数 = 下一个停点 - 当前数 - 1」，所以当前数最多只能到 97（离 99 两格），
+              // 才恰好放行 1 个动作；98 会让可提交数变成 0，satin/decorate 永远不会被提交。
               105: {
                 type: 105,
-                tdyCnt: orderKind === "special" ? 98 : 0,
+                tdyCnt: orderKind === "special" ? 97 : 0,
                 rTime: "2026-07-24T01:00:00.000Z",
               },
               109: {
@@ -120,21 +139,36 @@ test("real team runtime stops per-order fatal checkpoints before resync or later
           orderFlowerTot: {
             orderFlower: {
               orderMap: {
+                // 普通居民单同样要求 cTime/finishCnt（validateResidentOrderAuthority 的必填项），
+                // 缺 cTime 会被判订单状态不完整 → readyOrdinaryCount 有值但动作永远建不出来。
                 301: {
                   boxId: 301,
                   flowers: [[23001, 1]],
                   isVideo: 0,
+                  finishCnt: 0,
+                  cTime: "2026-07-24T01:00:00.000Z",
                   cdTime: "2026-07-24T01:00:00.000Z",
                 },
                 302: {
                   boxId: 302,
                   flowers: [[23001, 1]],
                   isVideo: 0,
+                  finishCnt: 0,
+                  cTime: "2026-07-24T01:00:00.000Z",
                   cdTime: "2026-07-24T01:00:00.000Z",
                 },
               },
-              orderSatin: { flowers: [[23001, 1]], finishCnt: 9, isVideo: 0 },
-              orderDecorate: { flowers: [[23001, 1]], finishCnt: 7, isVideo: 0 },
+              // cTime / cdTime 自 b4e2d75（2026-12-04）起被 validateResidentOrderAuthority 判为必填：
+              // 缺了它们订单状态是「不完整」，satin/decorate 永远不会进入提交动作，用例也就永远等不到
+              // 那条本该抛出的致命错误。这里按真实服务端字段补齐（cdTime 已过期 ⇒ 剩余冷却 0）。
+              orderSatin: {
+                flowers: [[23001, 1]], finishCnt: 9, isVideo: 0,
+                cTime: "2026-07-24T01:00:00.000Z", cdTime: "2026-07-24T01:00:00.000Z",
+              },
+              orderDecorate: {
+                flowers: [[23001, 1]], finishCnt: 7, isVideo: 0,
+                cTime: "2026-07-24T01:00:00.000Z", cdTime: "2026-07-24T01:00:00.000Z",
+              },
             },
           },
         };
@@ -364,7 +398,10 @@ test("runAutomationSession creates one team runtime and reuses it across cycle c
   );
   assert.match(
     source,
-    /runGardenCycle\(ws,\s*gsToken,\s*syncValue,\s*cycle,\s*\{\s*teamOrderRuntime,\s*accountScheduler\s*\}\)/,
+    // 断言意图不变：runGardenCycle 的选项对象里必须同时带 teamOrderRuntime 与 accountScheduler（两者必须相邻且按此顺序）。
+    // 原写法额外要求「选项对象在 accountScheduler 后立刻闭合」，那只是当时调用点恰好只有两个选项；
+    // 调用点在 2026-12-04（b4e2d75）增加了 customerOrderScheduler / specialOrderRefreshState，该尾条件永久失效。
+    /runGardenCycle\(ws,\s*gsToken,\s*syncValue,\s*cycle,\s*\{\s*teamOrderRuntime,\s*accountScheduler,/,
   );
 });
 
