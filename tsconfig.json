@@ -1,0 +1,25 @@
+{
+  // 类型检查门禁配置：只检查、不产出。
+  // 详见 docs/specs/2026-12-09-typescript-gate/spec.md
+  //   - allowJs + checkJs：直接检查 work/**/*.mjs，不建 .ts、不生成任何产物
+  //   - noEmit：永远不输出文件（这条是硬约束，别删）
+  //   - strict/noImplicitAny 关闭：本门禁只守「找不到名字 / 找不到模块 / 没有该导出」三族错误码
+  //     （TS2304/2552/2307/2305/2724/2614，共 6 个具体码），
+  //     隐式 any、类型不匹配一律不进门槛（过滤在 tools/typecheck.mjs 里做）
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": false,
+    "noImplicitAny": false,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "types": ["node"]
+  },
+  "include": ["work/**/*.mjs", "types/**/*.d.ts"],
+  "exclude": ["node_modules", "work/system/public/**"]
+}

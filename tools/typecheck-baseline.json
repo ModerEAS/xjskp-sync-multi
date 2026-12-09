@@ -1,0 +1,16 @@
+{
+  "_comment": "类型门禁基线：这些「找不到名字/模块/导出」是**已知且被容忍**的历史问题，只许减少不许增加。新增一条门禁就红。更新本文件必须单独一次提交并说明原因。生成工具：tools/typecheck.mjs --update-baseline",
+  "typescript": "5.9.3",
+  "fatalCodes": [
+    "TS2304",
+    "TS2552",
+    "TS2307",
+    "TS2305",
+    "TS2724",
+    "TS2614"
+  ],
+  "updatedAt": "2026-12-09T05:38:53.581Z",
+  "totalEntries": 0,
+  "totalOccurrences": 0,
+  "entries": []
+}
