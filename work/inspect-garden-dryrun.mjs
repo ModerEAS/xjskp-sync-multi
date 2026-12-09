@@ -385,10 +385,7 @@ import {
   ACCOUNT_MODULE_INTERVAL_MS,
   DOUBLE_GOLD_RENEW_LEAD_MS,
   MAX_MATERIAL_SHOP_REFRESH_ATTEMPTS_PER_CYCLE,
-  DAILY_TASK_ENTER_RETRY_MS,
-  DAILY_TASK_FAILURE_COOLDOWN_MS,
   MAIL_FAILURE_COOLDOWN_MS,
-  ORDER_MILESTONE_FAILURE_COOLDOWN_MS,
 } from "./automation-settings-defaults.mjs";
 import {
   normalizeProfileSettings,
@@ -715,6 +712,10 @@ import {
   sortStatusFlowerInventory,
   sortUncultivatedFlowerInventory,
 } from "./status-document-format.mjs";
+import {
+  autoReceiveOrderMilestones,
+} from "./order-milestone-line.mjs";
+import { autoHandleDailyTasks } from "./daily-task-line.mjs";
 import {
   debugLandRaw,
   openGameWsSession,
@@ -2793,11 +2794,6 @@ async function autoSubmitOrdinaryResidentOrders(
   };
 }
 
-// 每日任务：领取已完成任务奖励 + 顶部分数宝箱。
-// 数据：taskTot.dly（taskMap/progress/recvMap/score/boxes），档位取自 c_task_dly.$boxes。
-let dailyTaskEnterAttemptAtMs = 0;
-const dailyTaskFailureUntil = new Map();
-
 // ───────────────────── 每日签到 + 累计签到档（默认关闭，待实机验证） ─────────────────────
 // 数据来自登录同步包 $usrTot.sign（G.ISign），不需要额外查询：
 //   lTime                     -> 判「今天签过没」（本地自然日，口径同客户端 PSignDailyDlg）
@@ -2844,168 +2840,6 @@ async function claimDailySignOnce(ws, gsToken, syncValue, cycle) {
     }));
     return null;
   }
-}
-
-async function autoHandleDailyTasks(ws, gsToken, syncValue, cycle = null, options = {}) {
-  const empty = {
-    syncValue,
-    entered: false,
-    receivedCount: 0,
-    boxReceivedCount: 0,
-    receivedActions: [],
-    boxActions: [],
-    failedActions: [],
-    dailyTaskStatus: null,
-  };
-  if (process.env.AUTO_DAILY_TASKS === "0") {
-    console.log(JSON.stringify({ step: "dailyTaskSkip", reason: "disabled" }));
-    return empty;
-  }
-
-  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
-  let next = syncValue;
-  let status = summarizeDailyTaskStatus(next, { nowMs });
-  let entered = false;
-
-  const enterAction = getDailyTaskEnterAction(status);
-  if (enterAction) {
-    const now = Date.now();
-    if (now - dailyTaskEnterAttemptAtMs < DAILY_TASK_ENTER_RETRY_MS) {
-      console.log(JSON.stringify({
-        step: "dailyTaskEnterSkip",
-        cycle,
-        reason: "cooldown",
-        refreshReason: enterAction.reason,
-        cooldownMs: DAILY_TASK_ENTER_RETRY_MS,
-      }));
-    } else {
-      dailyTaskEnterAttemptAtMs = now;
-      try {
-        const rsp = await requestSync(
-          ws,
-          gsToken,
-          enterAction.iface,
-          enterAction.args || {},
-          `${enterAction.iface} failed`,
-        );
-        next = mergeLandSync(next, rsp.value);
-        entered = true;
-        console.log(JSON.stringify({
-          step: "dailyTaskEntered",
-          cycle,
-          iface: enterAction.iface,
-          reason: enterAction.reason,
-          dsName: rsp.dsName,
-          err: null,
-        }));
-        next = await refreshLazySync(ws, gsToken, next, "dailyTaskLazySyncAfterEnter");
-        status = summarizeDailyTaskStatus(next, { nowMs });
-      } catch (err) {
-        if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
-        console.log(JSON.stringify({
-          step: "dailyTaskEnterFailed",
-          cycle,
-          iface: enterAction.iface,
-          message: err.message,
-        }));
-      }
-    }
-  }
-
-  const maxSteps = Math.max(1, Number(process.env.DAILY_TASK_MAX_ACTIONS_PER_CYCLE || 12));
-  const receivedActions = [];
-  const boxActions = [];
-  const failedActions = [];
-  const attempted = new Set();
-
-  for (let stepIndex = 1; stepIndex <= maxSteps; stepIndex++) {
-    const nowLimit = Date.now();
-    const pending = getAutoSubmitDailyTaskActions(status)
-      .filter((action) => {
-        const key = `${action.iface}#${JSON.stringify(action.args || {})}`;
-        if (attempted.has(key)) return false;
-        const blockedUntil = dailyTaskFailureUntil.get(key);
-        return !(blockedUntil && blockedUntil > nowLimit);
-      });
-    const action = pending[0];
-    if (!action) break;
-    const actionKey = `${action.iface}#${JSON.stringify(action.args || {})}`;
-    attempted.add(actionKey);
-    console.log(JSON.stringify({
-      step: "dailyTaskActionPlan",
-      cycle,
-      dailyTaskStep: stepIndex,
-      kind: action.kind,
-      iface: action.iface,
-      args: action.args || {},
-      taskId: action.taskId ?? null,
-      desc: action.desc ?? null,
-      progressText: action.progressText ?? null,
-      boxIdx: action.boxIdx ?? null,
-      boxTarget: action.target ?? null,
-      score: status.score,
-      reason: action.reason,
-    }));
-    try {
-      const rsp = await requestSync(ws, gsToken, action.iface, action.args || {}, `${action.iface} failed`);
-      next = mergeLandSync(next, rsp.value);
-      dailyTaskFailureUntil.delete(actionKey);
-      if (action.kind === "dailyTaskBox") boxActions.push(action);
-      else receivedActions.push(action);
-      console.log(JSON.stringify({
-        step: action.kind === "dailyTaskBox" ? "dailyTaskBoxReceived" : "dailyTaskReceived",
-        cycle,
-        dailyTaskStep: stepIndex,
-        iface: action.iface,
-        args: action.args || {},
-        taskId: action.taskId ?? null,
-        boxIdx: action.boxIdx ?? null,
-        dsName: rsp.dsName,
-        err: null,
-      }));
-      next = await refreshLazySync(ws, gsToken, next, "dailyTaskLazySyncAfterAction");
-      status = summarizeDailyTaskStatus(next, { nowMs });
-    } catch (err) {
-      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
-      if (isExperienceActionBlockedError(err)) break;
-      failedActions.push({ ...action, message: err.message });
-      dailyTaskFailureUntil.set(actionKey, Date.now() + DAILY_TASK_FAILURE_COOLDOWN_MS);
-      console.log(JSON.stringify({
-        step: "dailyTaskActionFailed",
-        cycle,
-        dailyTaskStep: stepIndex,
-        iface: action.iface,
-        args: action.args || {},
-        cooldownMs: DAILY_TASK_FAILURE_COOLDOWN_MS,
-        message: err.message,
-      }));
-    }
-  }
-
-  if (!entered && !receivedActions.length && !boxActions.length && !failedActions.length) {
-    console.log(JSON.stringify({
-      step: "dailyTaskStatus",
-      cycle,
-      status: status.status,
-      statusText: status.statusText,
-      score: status.score,
-      boxText: status.boxText,
-      taskCount: status.tasks?.length ?? 0,
-      readyTaskCount: status.readyTaskCount,
-      reasonText: status.reasonText,
-    }));
-  }
-
-  return {
-    syncValue: next,
-    entered,
-    receivedCount: receivedActions.length,
-    boxReceivedCount: boxActions.length,
-    receivedActions,
-    boxActions,
-    failedActions,
-    dailyTaskStatus: status,
-  };
 }
 
 // ─────────────── 邮件附件自动领取（默认开启） ───────────────
@@ -3142,164 +2976,6 @@ async function autoClaimMails(ws, gsToken, syncValue, cycle = null, options = {}
   };
 }
 
-// 居民订单里程碑：客户端 orderFlowerCtrl.recvOrderRwd(target)，
-// 门槛 c_orderRwd.$targetNum=[15,30,45,60]，当日完成数 = cntMap[1]+[7]+[8] 的 tdyCnt。
-const orderMilestoneFailureUntil = new Map();
-
-// 服务端响应可能不带 recvIds：本地先把已成功的档位标记为已领（跨轮次累计），
-// 避免下一轮重复请求同一档位，也避免重复请求的报错给已经成功的档位打上 10 分钟冷却。
-function applyOrderMilestoneLocalClaims(status, claimedTargets) {
-  const claimed = claimedTargets instanceof Set
-    ? claimedTargets
-    : new Set(claimedTargets || []);
-  if (!claimed.size) return status;
-  const tiers = (status?.tiers || []).map((tier) => (
-    claimed.has(tier.target) ? { ...tier, claimed: true, claimable: false } : tier
-  ));
-  const claimableTargets = tiers.filter((tier) => tier.claimable).map((tier) => tier.target);
-  return {
-    ...status,
-    recvIds: Array.from(new Set([...(status?.recvIds || []), ...claimed]))
-      .sort((left, right) => left - right),
-    tiers,
-    claimableCount: claimableTargets.length,
-    claimableTargets,
-  };
-}
-
-async function autoReceiveOrderMilestones(ws, gsToken, syncValue, cycle = null, options = {}) {
-  const empty = {
-    syncValue,
-    receivedCount: 0,
-    receivedActions: [],
-    failedActions: [],
-    orderMilestoneStatus: summarizeOrderMilestoneStatus(syncValue, options),
-  };
-  if (process.env.AUTO_ORDER_MILESTONE === "0") {
-    console.log(JSON.stringify({ step: "orderMilestoneSkip", reason: "disabled" }));
-    return empty;
-  }
-
-  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
-  let next = syncValue;
-  let status = summarizeOrderMilestoneStatus(next, { ...options, nowMs });
-  const maxActions = getOrderMilestoneMaxActionsPerCycle();
-  const receivedActions = [];
-  const failedActions = [];
-  const attemptedTargets = new Set();
-  const locallyClaimedTargets = new Set();
-  let entered = false;
-
-  // 与官方面板一致：领取里程碑前必须先进入居民订单面板。refreshSpecialOrdersWhenRequired
-  // 大多数轮次不会真正发送 gs.orderFlower.enter（只有缺 cTime 或跨天才会），所以这里显式进入；
-  // 另外服务端可能只在进入后才下发 cntMap[1]/[7]/[8] 与 recvIds，计数缺失时也要进入后再判断一次。
-  if (status.claimableCount > 0 || !status.known) {
-    try {
-      next = await refreshSpecialOrders(ws, gsToken, next, "orderMilestoneEnter");
-      entered = true;
-      status = summarizeOrderMilestoneStatus(next, { ...options, nowMs });
-    } catch (err) {
-      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
-      // 进入面板失败时不尝试领取：服务端按"未进入"拒绝的领取失败会给档位打上 10 分钟冷却。
-      console.log(JSON.stringify({
-        step: "orderMilestoneEnterFailed",
-        cycle,
-        message: err.message,
-      }));
-      return {
-        ...empty,
-        syncValue: next,
-        entered: false,
-        orderMilestoneStatus: status,
-      };
-    }
-  }
-
-  if (!status.known || !status.claimableCount) {
-    console.log(JSON.stringify({
-      step: "orderMilestoneStatus",
-      cycle,
-      known: status.known,
-      todayCount: status.todayCount,
-      todayCountKnown: status.todayCountKnown,
-      missingCountTypes: status.missingCountTypes,
-      boardCountForDiagnostics: status.boardCountForDiagnostics,
-      recvIds: status.recvIds,
-      tiers: status.tiers.map((tier) => `${tier.target}:${tier.need}${tier.claimed ? "已领" : tier.claimable ? "可领" : ""}`),
-      reason: status.known
-        ? "no-claimable-milestone"
-        : status.todayCountKnown === false
-          ? "milestone-count-missing"
-          : "milestone-status-unknown",
-      reasonText: status.reasonText,
-    }));
-    return { ...empty, syncValue: next, entered, orderMilestoneStatus: status };
-  }
-
-  for (let stepIndex = 1; stepIndex <= maxActions; stepIndex += 1) {
-    const nowLimit = Date.now();
-    const action = getAutoReceiveOrderMilestoneActions(status).find((candidate) => (
-      !attemptedTargets.has(candidate.target)
-      && !(orderMilestoneFailureUntil.get(candidate.target) > nowLimit)
-    ));
-    if (!action) break;
-    attemptedTargets.add(action.target);
-    console.log(JSON.stringify({
-      step: "orderMilestoneActionPlan",
-      cycle,
-      orderMilestoneStep: stepIndex,
-      iface: action.iface,
-      args: action.args,
-      target: action.target,
-      need: action.need,
-      todayCount: action.todayCount,
-      reason: action.reason,
-    }));
-    try {
-      const rsp = await requestSync(ws, gsToken, action.iface, action.args, `${action.iface} failed`);
-      next = mergeLandSync(next, rsp.value);
-      orderMilestoneFailureUntil.delete(action.target);
-      receivedActions.push(action);
-      console.log(JSON.stringify({
-        step: "orderMilestoneReceived",
-        cycle,
-        orderMilestoneStep: stepIndex,
-        iface: action.iface,
-        args: action.args,
-        target: action.target,
-        dsName: rsp.dsName,
-        err: null,
-      }));
-      const refreshed = summarizeOrderMilestoneStatus(next, { ...options, nowMs });
-      if (!refreshed.recvIds.includes(action.target)) locallyClaimedTargets.add(action.target);
-      status = applyOrderMilestoneLocalClaims(refreshed, locallyClaimedTargets);
-    } catch (err) {
-      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
-      if (isExperienceActionBlockedError(err)) break;
-      failedActions.push({ ...action, message: err.message });
-      orderMilestoneFailureUntil.set(action.target, Date.now() + ORDER_MILESTONE_FAILURE_COOLDOWN_MS);
-      console.log(JSON.stringify({
-        step: "orderMilestoneActionFailed",
-        cycle,
-        orderMilestoneStep: stepIndex,
-        iface: action.iface,
-        args: action.args,
-        target: action.target,
-        cooldownMs: ORDER_MILESTONE_FAILURE_COOLDOWN_MS,
-        message: err.message,
-      }));
-    }
-  }
-
-  return {
-    syncValue: next,
-    entered,
-    receivedCount: receivedActions.length,
-    receivedActions,
-    failedActions,
-    orderMilestoneStatus: status,
-  };
-}
 async function runCyclicNoteTaskHandler(ws, gsToken, syncValue, cycle, target, route, options = {}) {  const selectedRoute = route || target?.route;
   const targetWithRoute = target?.route === selectedRoute ? target : { ...target, route: selectedRoute };
   const customHandler = options.cyclicNoteTaskHandlers?.[selectedRoute]
@@ -7902,7 +7578,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     "dailyTaskReceiveError",
     dailyTasks,
     async () => {
-      dailyTasks = await autoHandleDailyTasks(ws, gsToken, syncValue, cycle);
+      dailyTasks = await autoHandleDailyTasks(ws, gsToken, syncValue, cycle, {}, automationState);
       syncValue = dailyTasks.syncValue;
       return dailyTasks;
     },
@@ -8029,7 +7705,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     "orderMilestoneReceiveError",
     orderMilestones,
     async () => {
-      orderMilestones = await autoReceiveOrderMilestones(ws, gsToken, syncValue, cycle);
+      orderMilestones = await autoReceiveOrderMilestones(ws, gsToken, syncValue, cycle, {}, automationState);
       syncValue = orderMilestones.syncValue;
       return orderMilestones;
     },

@@ -26,3 +26,22 @@
 - **正确写法**：`{ v: sync }`（需要 dsName 时加 `d`，需要错误时加 `m`）。已在用例里加注释说明。
 - 这个坑以前在别处也踩过（`collection-state.test.mjs` 等用的是 `{ value: ... }`，因为它们测的是纯函数、
   自己解析响应；一旦走到 `requestSync` 就必须用协议原始形状）。
+
+## 3. 写回型状态不能解构（DI-2 每日任务）
+
+- `benefitBoxFailureUntil`、`orderMilestoneFailureUntil` 只被 Map 的 `get/set/delete` 方法读写，
+  所以 `const { xxxFailureUntil } = state;` 解构是安全的（拿到的是 Map 引用）。
+- 但 `dailyTaskEnterAttemptAtMs` 是**一个数字**，函数里既有读也有**整体赋值**。
+  写成 `const { dailyTaskEnterAttemptAtMs } = state;` 会让后面的写回变成「给常量赋值」⇒ 运行期 TypeError。
+- **正确写法**：只有需要写回的字段保留完整路径 `state.dailyTaskEnterAttemptAtMs`，其余照常解构。
+- 代价是这一批的差异行数从 1 变成 4（签名 + 1 行解构 + 读改 1 行 + 写改 1 行）。
+- **给后续 DI 批的判据**：搬状态前先问一句「函数里会不会**整体赋值**这个字段」。
+  会 ⇒ 保留 `state.x` 全路径；不会（只调方法）⇒ 可以解构。两种都符合「只改取状态的方式、不改逻辑」。
+
+## 4. DI-2 里发现但不改的原设计（§18.4 记录）
+
+- **每日任务面板进入失败不写冷却**：`catch` 里只 `console.log({ step: "dailyTaskEnterFailed" })`，
+  回写 `state.dailyTaskEnterAttemptAtMs` 早在发请求**之前**就做了，所以下一轮只靠 5 分钟节流挡，
+  没有 10 分钟冷却。看起来像漏写，但改它等于改请求频率 ⇒ 属于行为改造，不是搬迁。**本批只记录，不改。**
+- **里程碑失败冷却只在「领取」失败时写**，进面板失败不写（同上道理，同一次调用里进面板失败会直接走 `entered=false` 分支）。
+- 两处都建议在后续「请求纪律」专项任务里单独评估，别塞进 DI 批。

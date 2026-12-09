@@ -898,3 +898,28 @@ A 类明细：
 | 全量 225 条 | **225 / 198 / 27**（同上） |
 | 循环依赖 | 无 |
 | dryrun 对外导出 | 仍 **50 个** |
+
+### 第 15–16 批（DI 化）：从「纯搬迁」转成「先 DI 再搬」
+
+上一节结论「纯搬迁到此为止」之后，瘦身的唯一出路是**模块级状态依赖注入化**。
+方案与验收单独记在 `docs/specs/2026-12-09-dryrun-state-di/`（spec / progress / acceptance / notes），
+本节只记与 dryrun 行数、导出数相关的读数，保持这本账连续。
+
+| 批次 | 内容 | dryrun 行数 | 新增模块 |
+| --- | --- | --- | --- |
+| 第 15 批（DI-1） | 福利宝箱失败冷却表 + `autoReceiveBenefitBox`(96) | 8979 → **8893**（−86） | `automation-state.mjs` 30 / `benefit-box-line.mjs` 113 |
+| 第 16 批（DI-2 第一次写盘） | 居民订单里程碑档位冷却表 + `autoReceiveOrderMilestones`(134) + 纯函数 `applyOrderMilestoneLocalClaims`(19) | 8893 → **8737**（−156） | `order-milestone-line.mjs` 176 |
+| 第 16 批（DI-2 第二次写盘） | 每日任务进入重试时间戳 + 失败冷却表 + `autoHandleDailyTasks`(161) | 8737 → **8569**（−168） | `daily-task-line.mjs` 188 |
+
+累计：dryrun **11245 → 8569**（净减 **2676** 行，−23.8%）；对外导出仍 **50 个**；无循环依赖。
+
+两批的共同点（也是后续 DI-3 到 DI-6 的做法）：
+
+1. 状态实例仍在 dryrun 模块求值期创建一次（`const automationState = createAutomationState();`），
+   工厂模块**只导出工厂、不建实例** —— 否则「主文件被 `?cache-bust` 成多份」时多份 dryrun 会共享同一份冷却表，复现 §18.12 的「单跑绿、整组红」。
+2. 用到状态的函数多收一个 `state` 参数，**不给默认值** —— 漏传当场 `TypeError`，绝不静默新建一份。
+3. 函数体逐字不变，只改「怎么拿到状态」：只调 Map 方法的可以解构（差异 1 行）；
+   会被**整体赋值**的字段（如 `dailyTaskEnterAttemptAtMs`）保留 `state.x` 全路径（差异 4 行）。
+
+**上一节那三类清单（A 9 个 / B 11 个 / C 25 个）中，`applyOrderMilestoneLocalClaims` 已随 DI-2 搬出**；
+C 类里被状态绑住的函数会按 spec 的 DI-3 到 DI-6 逐批解锁，每批都要重跑本节那套读数。

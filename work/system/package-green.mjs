@@ -21,6 +21,8 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "daily-task-line.mjs",
+  "order-milestone-line.mjs",
   "benefit-box-line.mjs",
   "automation-state.mjs",
   "game-ws-session-line.mjs",

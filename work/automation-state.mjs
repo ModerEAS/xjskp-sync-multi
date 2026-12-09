@@ -14,9 +14,12 @@
 //   3. 每批 DI 只把当批真正搬走的字段加进来，不做提前抽象。
 
 /**
- * 自动化运行时状态（逐批扩充；当前只有 DI-1 搬走的福利宝箱冷却表）。
+ * 自动化运行时状态（逐批扩充）。
  * @typedef {object} AutomationState
  * @property {Map<string, number>} benefitBoxFailureUntil 福利宝箱失败冷却表：iface → 解禁时间戳(ms)
+ * @property {Map<number, number>} orderMilestoneFailureUntil 居民订单里程碑档位冷却表：target → 解禁时间戳(ms)
+ * @property {number} dailyTaskEnterAttemptAtMs 每日任务面板进入重试时间戳(ms)：0 表示本轮还没试过
+ * @property {Map<string, number>} dailyTaskFailureUntil 每日任务失败冷却表：动作 key → 解禁时间戳(ms)
  */
 
 /**
@@ -26,5 +29,8 @@
 export function createAutomationState() {
   return {
     benefitBoxFailureUntil: new Map(),
+    orderMilestoneFailureUntil: new Map(),
+    dailyTaskEnterAttemptAtMs: 0,
+    dailyTaskFailureUntil: new Map(),
   };
 }

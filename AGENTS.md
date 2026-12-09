@@ -760,3 +760,72 @@ DI-1 完成 **1 / 20** 个状态（`benefitBoxFailureUntil`）。
    没走「临时文件 → `node --check` → 断言行数 → rename」。发现后删掉重做，最终全部走五步。
 2. **测试夹具响应形状错**：`requestSync` 内部的 `washResponse` 读的是协议原始形状 `{ v, d, m }`，
    不是 `{ value, dsName }`。写成后者 ⇒ 同步包不更新 ⇒ 同一轮反复领宝箱 ⇒ 3 条用例红。详见 `notes.md` §2。
+
+## 18.15 DI-2：状态依赖注入化第二批（2026-12-09）
+
+本批**分两次写盘**：先把里程碑那条线的状态搬完、跑完验收，再搬每日任务那条线、跑完验收。
+
+### 做了什么
+
+| 状态 | 类型 | 归属函数 | 落在哪 |
+| --- | --- | --- | --- |
+| `orderMilestoneFailureUntil` | `Map<number, number>` | `autoReceiveOrderMilestones`(134) | `work/order-milestone-line.mjs` |
+| `dailyTaskEnterAttemptAtMs` | `number`（**会整体赋值**） | `autoHandleDailyTasks`(161) | `work/daily-task-line.mjs` |
+| `dailyTaskFailureUntil` | `Map<string, number>` | 同上 | 同上 |
+
+| 文件 | 行数 | 作用 |
+| --- | ---: | --- |
+| `work/automation-state.mjs` | 30 → **36** | 工厂里加三个字段，仍是**只造不建** |
+| `work/order-milestone-line.mjs` | **176** | 纯函数 `applyOrderMilestoneLocalClaims` + `autoReceiveOrderMilestones` |
+| `work/daily-task-line.mjs` | **188** | `autoHandleDailyTasks` 整体搬出 |
+| `work/order-milestone-line.test.mjs` | **120** | 5 条专项用例 |
+| `work/daily-task-line.test.mjs` | **176** | 8 条专项用例 |
+
+主文件 **8893 → 8569 行**（净减 324）。DI-2 合计搬走 3 个状态、2 个函数（295 行）。
+
+### 新加的第 4 条硬规矩：写回型状态不能解构
+
+DI-1 里 `benefitBoxFailureUntil` 只被 Map 的方法读写，所以 `const { x } = state;` 安全。
+但 `dailyTaskEnterAttemptAtMs` 是个数字，函数里有 `dailyTaskEnterAttemptAtMs = now;` 这种**整体赋值**。
+一旦解构成 `const`，这行就变成「给常量赋值」⇒ 运行期 TypeError。
+
+**规矩**：搬状态前先问「函数里会不会整体赋值这个字段」。
+
+- 不会（只调 Map/Set 的方法）⇒ 解构，差异行数 = 1；
+- 会 ⇒ 保留 `state.x` 全路径，读和写各改一行，差异行数 = 4。
+
+两种都仍然满足「只改取状态的方式、不改逻辑」。本批 `autoHandleDailyTasks` 实测差异 **4 行**：
+签名 1 行 + 新增 `const { dailyTaskFailureUntil } = state;` 1 行 + 读写各 1 行；其余 157 行逐字节相同。
+
+### 同一次调用里互相配合的状态必须一起搬
+
+`dailyTaskEnterAttemptAtMs`（进面板节流，5 分钟）与 `dailyTaskFailureUntil`（动作失败冷却，10 分钟）
+在同一次调用里配合：进面板 → 面板内动作失败写冷却 → 下一轮冷却挡动作、时间戳挡重复进入。
+只搬一半，另一半就成了主文件里的孤儿全局变量。因此两者一起进同一份 state，
+并单独写了一条用例证明「同一次调用把两个字段都写进同一个状态对象」。
+
+### 读数
+
+- 验收集 59 文件：**154 / 136 / 18**，红名**新增 0、消失 0、顺序完全一致**（两次写盘各测一遍，都是这个数）
+- 全量 59 文件：**225 / 198 / 27**，同上
+- 新增专项用例：里程碑 **5 / 5**、每日任务 **8 / 8**；DI 领域合并跑 **39 / 39**；打包/基线/契约 **17 / 17**；类型门禁 致命 **0**
+- 反向对照：移出 `automation-state.mjs` → 2/0/2（全红）→ 移回 11/11；移出 `daily-task-line.mjs` → 1/0/1 → 移回 8/8
+- 对外导出仍 **50 个**；无循环依赖
+
+### 状态清单进度
+
+本批搬走 **3 个**状态：`orderMilestoneFailureUntil`、`dailyTaskEnterAttemptAtMs`、`dailyTaskFailureUntil`。
+DI-1 搬走 1 个，**合计 4 / 20**。
+
+被搬出的函数累计 **3 个**：`autoReceiveBenefitBox`(96) + `autoReceiveOrderMilestones`(134) + `autoHandleDailyTasks`(161) = 391 行。
+剩 16 个状态，继续按 spec §5 的 DI-3 到 DI-6 推进。
+
+### 踩坑记录
+
+1. **生成 import 块时写了不存在的名字**：误把 `orderMilestoneRefreshLocalClaims` 加进主文件 import，
+   而实际 exports 只有 `autoReceiveOrderMilestones` 与 `applyOrderMilestoneLocalClaims`（后者只被搬出的函数内部使用）。
+   已删该行（行数因此差 1，从 8738 修正为 8737）。
+2. **`spanOf` 不能用来找 import 行**：`ORDER_MILESTONE_FAILURE_COOLDOWN_MS` 是 import 名字、不是顶层声明，
+   `spanOf` 命中 0 次直接抛错。改成按整行字面量做唯一锚点。
+3. **既有测试的调用点需要补 state 实参**：里程碑那条线被 4 个既有用例调用，且其中一对用例（失败→第二轮）
+  必须**共用同一份 state** 才能验证冷却，不能各造一份。已改成先 `const milestoneState = createAutomationState();` 再连续传两次。
