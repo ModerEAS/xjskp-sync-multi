@@ -6,6 +6,7 @@
 // 依赖：仅 ./garden-state.mjs 的 ITEM_IDS 与 parseExperienceSettlementEvidence（同样是纯函数）。
 
 import {
+  getItemCount,
   ITEM_IDS,
   parseExperienceSettlementEvidence,
 } from "./garden-state.mjs";
@@ -129,4 +130,28 @@ export function toFiniteNumber(value, fallback = null) {
   if (value == null || value === "") return fallback;
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
+}
+
+/** 回包里没体现、但本地应该补上的道具增量（例如花架制作/珍珠雇佣的本地影子账本）。 */
+export function applyLocalItemDeltasForUnchanged(beforeSync, afterSync, deltas = []) {
+  let out = afterSync;
+  for (const { itemId, delta } of deltas) {
+    const beforeCount = getItemCount(beforeSync, itemId);
+    const afterCount = getItemCount(out, itemId);
+    if (afterCount === beforeCount) {
+      out = setLocalItemCount(out, itemId, beforeCount + delta);
+    }
+  }
+  return out;
+}
+
+export function applyLocalItemDeltaPatchesForUnchanged(syncValue, patches = []) {
+  let out = syncValue;
+  let appliedPatchCount = 0;
+  for (const patch of patches) {
+    const beforePatch = out;
+    out = applyLocalItemDeltasForUnchanged(patch.beforeSync, out, patch.deltas);
+    if (out !== beforePatch) appliedPatchCount += 1;
+  }
+  return { syncValue: out, appliedPatchCount };
 }
