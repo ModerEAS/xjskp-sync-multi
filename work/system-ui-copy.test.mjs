@@ -571,7 +571,13 @@ test("console moves the editable experience guard fields into the automation car
   assert.match(experienceGuardCard, /type:\s*"number"/);
   assert.match(experienceGuardCard, /min:\s*"0"/);
   assert.match(experienceGuardCard, /step:\s*"0\.01"/);
-  assert.match(queueView, /record\.input, "disabled", view\.inputDisabled/);
+  // 百分比输入框的 disabled 只能由两件事决定：本轮是否允许改设置（view.inputDisabled）、
+  // 以及 follow 模式下阈值已被忽略（view.thresholdIgnored）。拆分后这处调用是跨行写法，
+  // 所以按跨行匹配；但不放宽语义 —— 两个来源都必须在表达式里，常量 true/false 一律不算过。
+  assert.match(
+    queueView,
+    /setBooleanPropertyIfChanged\(\s*record\.input,\s*"disabled",\s*view\.inputDisabled\s*\|\|\s*view\.thresholdIgnored === true,?\s*\)/,
+  );
   assert.doesNotMatch(riskSummary, /经验保护门槛/);
   for (const label of ["错误数", "状态", "登录态", "凭据"]) {
     assert.match(html, new RegExp(label));
