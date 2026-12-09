@@ -376,3 +376,62 @@ test("runGardenCycle keeps authoritative refresh water when lazySync is sparse",
     fs.rmSync(outDir, { recursive: true, force: true });
   }
 });
+
+// 回归：零延迟空转（2026-12-09 挖出的死循环）。
+// 场景：某个调度器每轮都报「现在就该跑」（到期时间 0），但这一轮实际什么也没执行、也没推进自己的状态。
+// 旧行为：waitMs === 0 且 remainingMs > 0 时既不等待也不推进时间 ⇒ 循环空转直到总时长被真实时钟走完，
+//         注入假时钟（nowFn/waitFn）时则是永久卡死。
+// 新行为：每轮至少让出 1ms，保证时间与状态能推进，循环在有限轮次内结束。
+test("waitWithOnlineHeartTick never busy-spins when a due-now scheduler does nothing", async () => {
+  const oldEnv = { ...process.env };
+  assignCycleEnv({
+    STATUS_REFRESH_INTERVAL_SECONDS: "0",
+    ASSET_SYNC_INTERVAL_SECONDS: "0",
+    ONLINE_HEART_TICK_INTERVAL_SECONDS: "3600",
+  });
+
+  try {
+    const { waitWithOnlineHeartTick } = await import(
+      `./inspect-garden-dryrun.mjs?zero-delay-guard=${Date.now()}`
+    );
+    const startMs = Date.parse("2026-07-07T08:00:00.000Z");
+    let nowMs = startMs;
+    const requestLog = [];
+    const waits = [];
+    const sync = makeSync(Object.fromEntries(makeLandEntries(1001, 16, {})), 100);
+    const ws = {
+      async request(iface) {
+        requestLog.push(iface);
+        if (iface === "gs.usr.heartTick") return raw({});
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+    const totalMs = 500;
+
+    await waitWithOnlineHeartTick(ws, "test-token", sync, totalMs, {
+      nowFn: () => nowMs,
+      waitFn: async (ms) => {
+        waits.push(ms);
+        nowMs += ms;
+      },
+      // 关键：这个 refresher 既不发请求、也不标记调度器 —— 复现「报到期但本轮不执行」。
+      customerOrderRefresher: async (_ws, _token, next) => next,
+      customerOrderProcessor: async (_ws, _token, next) => next,
+      growthHandler: async (_ws, _token, next) => ({ syncValue: next }),
+      statusWriter: () => {},
+    });
+
+    assert.ok(
+      waits.length <= totalMs + 5,
+      `不应空转：等待次数 ${waits.length} 超过 ${totalMs + 5}（期望每轮至少让出 1ms）`,
+    );
+    assert.ok(waits.length >= 1, "至少应等待一次");
+    assert.ok(
+      waits.every((ms) => Number(ms) > 0),
+      `每一轮都必须真正等待（>=1ms），实际出现了 ${JSON.stringify(waits.filter((ms) => !(Number(ms) > 0)).slice(0, 5))}`,
+    );
+    assert.ok(nowMs >= startMs + totalMs, "注入时钟必须被推进到周期结束");
+  } finally {
+    process.env = oldEnv;
+  }
+});
