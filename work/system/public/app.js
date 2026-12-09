@@ -13,6 +13,7 @@ import {
 import {
   buildExperienceGuardView,
   formatExperienceGuardThresholdPercent,
+  normalizeExperienceGuardModeInput,
   parseExperienceGuardThresholdPercentInput,
 } from "./experience-guard-view.js";
 import { createKeyedCollectionsRenderer } from "./keyed-collections-view.js";
@@ -57,6 +58,12 @@ const QUEUE_MODULE_GROUPS = {
 };
 
 const QUEUE_TAB_KEYS = new Set(["common", "secondary", "activities", "cyclic-note", "team-orders"]);
+
+// 未接线开关的固定提示文案（用户 2026-12-09：「把图标先做成灰的，实际接完了之后才让我能选」）。
+// 必须放在模块顶部：app.js 在模块求值阶段就会跑 bootstrap → refreshAll → renderQueue，
+// 常量若声明在 bootstrap 之后会被 TDZ 命中（Cannot access before initialization）。
+// 哪些键算「未接线」只由服务端 /api/profiles 的 settingAvailability 决定，前端不猜。
+const UNWIRED_SETTING_NOTICE = "尚未接线，暂不可选";
 
 const MATERIAL_SHOP_REFRESH_MAX_COST_OPTIONS = [0, 1, 2, 4, 8, 12, 16];
 const GAME_VERSION_COPY = {
@@ -196,15 +203,29 @@ const PROFILE_SETTINGS_CONTROL_IDS = Object.freeze({
   claimDoubleGoldVideo: "videoRewardDoubleGoldToggle",
   claimWaterSupplementVideo: "videoRewardWaterSupplementToggle",
   claimGuildVideoReward: "videoRewardGuildToggle",
-  // 升级弹窗「分享/看视频」奖励（默认关闭；绕过广告直发，风险见文案）。
+  // 升级弹窗「分享/看视频」奖励（默认开启；绕过广告直发，风险见文案）。
   claimLevelUpShareReward: "videoRewardLevelUpShareToggle",
-  // 到达型等级奖励补领 2 项（默认开启）：补领已获得、只是没领的一次性奖励，不绕过广告。
+  // 首次制作花艺品「分享/看视频」奖励（默认开启；绕过广告直发，风险见文案）。
+  claimFlowerArtFirstShareReward: "videoRewardFlowerArtFirstShareToggle",
+  // 到达型等级奖励补领 2 项（默认关闭，待实机验证）：补领已获得、只是没领的一次性奖励，不绕过广告。
   claimLevelSysReward: "levelRewardSysToggle",
   claimRoadGrowReward: "levelRewardRoadGrowToggle",
-  // 「邮件附件自动领取」2 项（默认开启）：附件是已发放产出，过期即删；领前过经验布防。
+  // 三批「到达型奖励」新开关（默认关闭，待实机验证）：花艺三线达档 / 每日签到+累计档 /
+  // 周活跃任务+成长之路宝箱。接口均未实机验证，按 AGENTS.md §18.2 一律默认关 + fail-closed。
+  claimCollectionTierReward: "collectionTierRewardToggle",
+  claimDailySignReward: "dailySignRewardToggle",
+  claimSignGradeReward: "signGradeRewardToggle",
+  claimTaskWeekReward: "taskWeekRewardToggle",
+  claimRoadGrowBoxReward: "roadGrowBoxRewardToggle",
+  // 「邮件附件自动领取」2 项（收益默认关闭，保护开关默认开启）：附件是已发放产出，过期即删；领前过经验布防。
   claimMailRewards: "mailClaimRewardsToggle",
   mailClaimRespectExperienceGuard: "mailClaimRespectExperienceGuardToggle",
   experienceGuardThresholdPercent: "experienceGuardThresholdInput",
+  // 等级布防模式是单选（protect / follow），一个设置键对应两个控件 id。
+  experienceGuardMode: [
+    "experienceGuardModeProtectInput",
+    "experienceGuardModeFollowInput",
+  ],
   autoSubmitOrdinaryResidentOrdersForLevelUp: "ordinaryAutoSubmitToggle",
   autoSubmitCyclicStoryOrders: "cyclicStoryAutoSubmitToggle",
   cyclicStoryOnlyHighestExperienceOrder: "cyclicStoryOnlyHighestExperienceToggle",
@@ -259,8 +280,15 @@ const VIDEO_REWARD_CONTROL_PROMPTS = Object.freeze({
     label: "升级弹窗分享/看视频奖励",
     warning: "注意：这是绕过广告/分享 SDK 直接发请求，违反平台规则，账号存在风控或封禁风险；且只在等级真的上涨时触发一次，协议层错过就补不回来。",
   },
+  // 首次制作花艺品分享奖励：同样绕过广告/分享，按 artId 一次性发放。
+  videoRewardFlowerArtFirstShareToggle: {
+    settingKey: "claimFlowerArtFirstShareReward",
+    label: "首次制作花艺品分享/看视频奖励",
+    warning: "注意：这是绕过广告/分享 SDK 直接发请求，违反平台规则，账号存在风控或封禁风险；按花艺品一次性发放，单轮最多 1 次、每天最多 5 次。",
+  },
 });
-// 「等级奖励补领」开关的中文文案（默认开启，与上面「看视频奖励」相反）。
+// 「到达型奖励领取」开关的中文文案（**全部默认关闭，待实机验证**，与上面「看视频奖励」相反）。
+// 这些入口都是「已经到达、只是没点领取」的白拿收益，但相关协议请求尚未实机验证。
 const LEVEL_REWARD_CONTROL_PROMPTS = Object.freeze({
   levelRewardSysToggle: {
     settingKey: "claimLevelSysReward",
@@ -269,6 +297,34 @@ const LEVEL_REWARD_CONTROL_PROMPTS = Object.freeze({
   levelRewardRoadGrowToggle: {
     settingKey: "claimRoadGrowReward",
     label: "成长之路等级节点补领（待实机验证）",
+  },
+  // 花艺三线达档（c_flowerCollect type=11/12/13，gs.collectRwd.recv）。
+  collectionTierRewardToggle: {
+    settingKey: "claimCollectionTierReward",
+    label: "花艺三线达档奖励领取（待实机验证）",
+    offSuffix: "不再自动领取花艺三线达档奖励。",
+  },
+  // 每日签到 + 累计 7/14/21/28 天档（c_open.sys_sign，gs.sign.sign / gs.sign.recvGradeRwd）。
+  dailySignRewardToggle: {
+    settingKey: "claimDailySignReward",
+    label: "每日签到（待实机验证）",
+    offSuffix: "不再自动签到；累计签到档也会一起停止。",
+  },
+  signGradeRewardToggle: {
+    settingKey: "claimSignGradeReward",
+    label: "累计签到 7/14/21/28 天档（待实机验证）",
+    offSuffix: "不再领取累计签到档位。",
+  },
+  // 周活跃任务 5 档 + 成长之路宝箱 4 档（work/task-extra-state.mjs）。
+  taskWeekRewardToggle: {
+    settingKey: "claimTaskWeekReward",
+    label: "周活跃任务档位领取（待实机验证）",
+    offSuffix: "不再自动领取周活跃任务档位。",
+  },
+  roadGrowBoxRewardToggle: {
+    settingKey: "claimRoadGrowBoxReward",
+    label: "成长之路宝箱领取（待实机验证）",
+    offSuffix: "不再自动领取成长之路宝箱。",
   },
 });
 // 「邮件附件自动领取」开关的中文文案。
@@ -382,6 +438,28 @@ document.addEventListener("change", (event) => {
     ));
     return;
   }
+  if (
+    event.target?.id === "experienceGuardModeProtectInput"
+    || event.target?.id === "experienceGuardModeFollowInput"
+  ) {
+    const profile = currentProfile();
+    if (!profile) {
+      showToast("请先选择账号。");
+      renderQueue();
+      return;
+    }
+    const experienceGuardMode = event.target.value === "follow" ? "follow" : "protect";
+    guarded(() => updateProfileSettings(
+      { experienceGuardMode },
+      {
+        // 模式由运行中的自动化进程在**下一轮循环**读取，不是立即生效。
+        successMessage: experienceGuardMode === "follow"
+          ? "等级布防已切到「自动跟进模式」：经验阈值按 0 处理、等级上涨自动跟进上限（安全阀仍在）。下一轮自动化循环生效。"
+          : "等级布防已切到「保护模式」：0.5% 阈值 + 等级上限双保险。下一轮自动化循环生效。",
+      },
+    ));
+    return;
+  }
   if (event.target?.id === "teamOrderGuardMultiplierInput") {
     queueControlDrafts.delete(event.target.id);
     const profile = currentProfile();
@@ -445,15 +523,26 @@ document.addEventListener("change", (event) => {
     ));
     return;
   }
-  // 「等级奖励补领」2 个开关：默认开启，成功文案写清「下一轮循环生效」。
+  // 「到达型奖励领取」7 个开关：默认关闭（待实机验证），成功文案写清「下一轮循环生效」。
   const levelRewardControl = LEVEL_REWARD_CONTROL_PROMPTS[event.target?.id];
   if (levelRewardControl) {
+    // 累计签到档「跟随主开关」：主开关关着时不允许单独打开，否则写入会被合并层强制回 false，
+    // 提示语会和真实落库结果不一致（用户以为开了、实际没开）。
+    if (
+      levelRewardControl.settingKey === "claimSignGradeReward"
+      && event.target.checked
+      && currentProfile()?.settings?.claimDailySignReward !== true
+    ) {
+      event.target.checked = false;
+      showToast("累计签到档跟随「每日签到」主开关：请先开启每日签到。");
+      return;
+    }
     guarded(() => updateProfileSettings(
       { [levelRewardControl.settingKey]: event.target.checked },
       {
         successMessage: event.target.checked
           ? `${levelRewardControl.label}已开启，下一轮自动化循环生效。`
-          : `${levelRewardControl.label}已关闭，不再补领该来源的等级奖励。`,
+          : `${levelRewardControl.label}已关闭，${levelRewardControl.offSuffix || "不再补领该来源的等级奖励。"}`,
       },
     ));
     return;
@@ -795,6 +884,11 @@ async function refreshAll(options = {}) {
     ),
   ]);
   const profiles = sortProfiles(profileSettingsClient.applyProfilesResponse(profilesData));
+  // 设置接线可用性（代码事实，来自服务端 setting-availability.mjs）：随账号列表一起下发。
+  // 旧服务端没有该字段时保持上一次读到的值（首次为空 = 全部视为已接线，行为与旧版本一致）。
+  const settingAvailability = Array.isArray(profilesData?.settingAvailability)
+    ? profilesData.settingAvailability
+    : state.settingAvailability || [];
   const selectedProfileId = chooseProfileId(profiles, state.selectedProfileId);
   const selectedProfileChanged = selectedProfileId !== state.selectedProfileId;
   const profileStatus = selectedProfileId
@@ -829,6 +923,7 @@ async function refreshAll(options = {}) {
         : state.runtimeTransport?.recoveredAt || null,
     },
     profiles,
+    settingAvailability,
     selectedProfileId,
     migration,
     gameVersion,
@@ -1822,7 +1917,12 @@ function getControlIdsForSettings(settings) {
 
 function getControlIdsForSettingKeys(keys) {
   return keys
-    .map((key) => PROFILE_SETTINGS_CONTROL_IDS[key])
+    .flatMap((key) => {
+      const controlIds = PROFILE_SETTINGS_CONTROL_IDS[key];
+      if (!controlIds) return [];
+      // 单值（普通开关/输入）与数组（模式单选等复合控件）都要支持。
+      return Array.isArray(controlIds) ? controlIds : [controlIds];
+    })
     .filter(Boolean);
 }
 
@@ -2333,13 +2433,32 @@ function canMutateProfileSettings(profileId) {
     && !profileState.blockState;
 }
 
+// ── 设置接线可用性（单一事实来源在服务端 work/system/setting-availability.mjs）──
+// 服务端在 GET /api/profiles 响应里下发 settingAvailability 数组（{ key, label, wired, probe, reason }），
+// 前端**不猜**哪些键没接线：wired === false 的键一律灰显不可选、显示为关闭并写明原因。
+// 服务端 work/system/profile-store.mjs 还会把未接线键的有效值强制成 false（双保险）。
+function getUnwiredSettingsMap() {
+  const unwired = new Map();
+  const entries = Array.isArray(state.settingAvailability) ? state.settingAvailability : [];
+  for (const entry of entries) {
+    if (!entry?.key || entry.wired !== false) continue;
+    unwired.set(entry.key, {
+      key: entry.key,
+      label: entry.label || entry.key,
+      notice: UNWIRED_SETTING_NOTICE,
+      reason: entry.reason || "代码路径尚未接通",
+    });
+  }
+  return unwired;
+}
+
 function applyProfileSettingsControlStates() {
   const profile = currentProfile();
   const profileId = profile?.id || null;
   const canMutate = canMutateProfileSettings(profileId);
-  for (const [key, controlId] of Object.entries(PROFILE_SETTINGS_CONTROL_IDS)) {
-    const control = $(controlId);
-    if (!control) continue;
+  const unwiredSettings = getUnwiredSettingsMap();
+  for (const [key, controlIdOrIds] of Object.entries(PROFILE_SETTINGS_CONTROL_IDS)) {
+    const controlIds = Array.isArray(controlIdOrIds) ? controlIdOrIds : [controlIdOrIds];
     const transactionView = getProfileSettingsControlState(profileId, key);
     const dependencyBlocked = (
       key === "skipWaterwheelVideoBuckets"
@@ -2362,9 +2481,15 @@ function applyProfileSettingsControlStates() {
         "profile-missing",
         "unavailable",
       ].includes(transactionView.status);
-    control.disabled = !canMutate || dependencyBlocked || customerRewardBlocked;
-    control.setAttribute("aria-busy", transactionView.busy ? "true" : "false");
-    control.dataset.settingsTransactionState = transactionView.status;
+    // 未接线的设置：即使账号状态正常也不允许改（用户点了也只会是什么都不发生，属于误导）。
+    const unwiredBlocked = unwiredSettings.has(key);
+    for (const controlId of controlIds) {
+      const control = $(controlId);
+      if (!control) continue;
+      control.disabled = !canMutate || dependencyBlocked || customerRewardBlocked || unwiredBlocked;
+      control.setAttribute("aria-busy", transactionView.busy ? "true" : "false");
+      control.dataset.settingsTransactionState = transactionView.status;
+    }
   }
 }
 
@@ -2634,12 +2759,15 @@ function buildVideoRewardQueueView() {
   ]) {
     view[`${settingKey}Enabled`] = settings[settingKey] !== false;
   }
-  // 升级弹窗分享奖励与上面 6 项相反：默认 false，只有显式 true 才算开（fail-closed）。
-  view.claimLevelUpShareRewardEnabled = settings.claimLevelUpShareReward === true;
+  // 升级弹窗分享奖励：默认开启，缺省即开，只有显式 false 才关闭（与服务端 normalize 同口径）。
+  view.claimLevelUpShareRewardEnabled = settings.claimLevelUpShareReward !== false;
+  // 首次制作花艺品分享奖励：同上，缺省即开。
+  view.claimFlowerArtFirstShareRewardEnabled = settings.claimFlowerArtFirstShareReward !== false;
   return view;
 }
 
-// 「等级奖励补领」卡片视图：2 个开关的 checked 全部来自账号设置，**默认 false（待实机验证）**。
+// 「到达型奖励领取」卡片视图：7 个开关的 checked 全部来自账号设置。
+// **全部默认 false（待实机验证）**，只有显式 true 才显示为开（fail-closed，与服务端 normalize 同口径）。
 // disabled 统一按「是否允许改账号设置」判断（无账号/协议不兼容/设置损坏时禁用）。
 function buildLevelRewardQueueView() {
   const profile = currentProfile();
@@ -2651,14 +2779,26 @@ function buildLevelRewardQueueView() {
     status: disabled
       ? "选择账号并完成设置同步后可开关"
       : "默认关闭（待实机验证）；开启后下一轮自动化循环生效",
-    rule: "补领的是已经获得、只是没领的一次性奖励：任务等级奖励按当前激活配置表发放（旧版元宝、新版金币），成长之路节点发元宝或随机土壤。注意：这两个接口尚未实机验证（返回体与幂等语义未知），验证通过前请保持关闭。",
+    rule: "这里都是「已经到达、只是没点领取」的奖励：任务等级奖励、成长之路节点与宝箱、花艺三线达档、每日签到与累计 7/14/21/28 天档、周活跃任务档位。均为白拿、不花资源、不看广告。注意：相关接口尚未实机验证（返回体与幂等语义未知），默认关闭，验证通过前请保持关闭。",
     disabled,
   };
   for (const settingKey of [
     "claimLevelSysReward",
     "claimRoadGrowReward",
+    "claimCollectionTierReward",
+    "claimDailySignReward",
+    "claimSignGradeReward",
+    "claimTaskWeekReward",
+    "claimRoadGrowBoxReward",
   ]) {
     view[`${settingKey}Enabled`] = settings[settingKey] === true;
+  }
+  // 未接线的键（服务端 settingAvailability 判定，前端不猜）：不管存储里是什么值都显示为关闭，
+  // 控件由 applyProfileSettingsControlStates 灰显，卡片下方写「尚未接线，暂不可选」。
+  view.unwired = {};
+  for (const [settingKey, entry] of getUnwiredSettingsMap()) {
+    view[`${settingKey}Enabled`] = false;
+    view.unwired[settingKey] = entry.notice;
   }
   return view;
 }
@@ -2789,15 +2929,35 @@ function buildExperienceGuardQueueView(row) {
         settlementUncertain,
       }
     : currentGuard;
+  // 等级布防模式（protect / follow）：缺省/非法值按 protect 处理（与服务端枚举一致）。
+  const experienceGuardMode = normalizeExperienceGuardModeInput(
+    profile?.settings?.experienceGuardMode,
+  );
   const guardView = buildExperienceGuardView({
     accountLevel,
     thresholdPercent: profile?.settings?.experienceGuardThresholdPercent,
     experienceGuard: effectiveGuard,
+    mode: experienceGuardMode,
   });
   const pending = getProfileSettingsControlState(
     profile?.id,
     "experienceGuardThresholdPercent",
   ).busy;
+  const modeBusy = getProfileSettingsControlState(
+    profile?.id,
+    "experienceGuardMode",
+  ).busy;
+  const autoFollowCount = Number(persistentState?.autoFollowCount) || 0;
+  const lastAutoFollow = persistentState?.lastAutoFollow || null;
+  const followSummary = autoFollowCount > 0
+    ? `已自动跟进 ${autoFollowCount} 次`
+      + (lastAutoFollow
+        ? `（最近 ${lastAutoFollow.fromLevel} → ${lastAutoFollow.toLevel} 级）`
+        : "")
+    : "尚未发生自动跟进";
+  const modeNote = experienceGuardMode === "follow"
+    ? `follow 模式：经验保护百分比已忽略（按 0 处理），升级前不拦；${followSummary}。异常跳跃仍会熔断。`
+    : "当前为保护模式：经验保护百分比与等级上限同时生效；切换模式后下一轮自动化循环生效。";
   const rearmPending = Boolean(guardControl?.pendingRearm)
     || Boolean(guardControl?.pendingSettlementRecovery)
     || experienceGuardRearmFlights.has(profile?.id);
@@ -2838,6 +2998,12 @@ function buildExperienceGuardQueueView(row) {
     inputValue: guardView.thresholdPercentText,
     inputDisabled: !canMutateProfileSettings(profile?.id),
     inputBusy: pending,
+    // 模式来自账号设置（不是 derive 视图）：protect 时视图不返回 mode 字段。
+    mode: experienceGuardMode,
+    modeDisabled: !canMutateProfileSettings(profile?.id),
+    modeBusy,
+    modeNote,
+    thresholdIgnored: experienceGuardMode === "follow",
     panelBlocked: guardView.blocked,
     panelPending: pending,
     status: guardView.statusText,

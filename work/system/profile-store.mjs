@@ -9,13 +9,17 @@ import {
   parseCredentialInput,
 } from "./credentials.mjs";
 import { protectValue, unprotectValue } from "./dpapi.mjs";
+import { listUnwiredSettingKeys } from "./setting-availability.mjs";
 import {
   isAllowedFlowerRackTargetArtId,
   normalizeFlowerRackTargetArtId,
 } from "../flower-rack-state.mjs";
 import {
+  DEFAULT_EXPERIENCE_GUARD_MODE,
   DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
+  isValidExperienceGuardMode,
   isValidExperienceGuardThresholdPercent,
+  normalizeExperienceGuardMode,
   DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
   isValidTeamOrderGuardMultiplier,
 } from "../experience-settlement.mjs";
@@ -40,6 +44,12 @@ export const DEFAULT_PROFILE_SETTINGS = {
   // 旧默认 4（只放行收益 3）会让 2/3 的顾客订单被按官方按钮拒绝。
   customerOrderFlowerCurrencyRewardReleaseMask: 7,
   experienceGuardThresholdPercent: DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
+  // 等级布防模式（用户 2026-12-09 选择「选项 C」）：
+  //   - "protect"（**默认** = 现状）：0.5% 阈值 + 等级上限布防 + 越级熔断 + 人工重新布防；
+  //   - "follow" ：阈值按 0 处理，等级正常上涨自动跟进上限（不熔断），
+  //     但单次观察跳跃异常/经验与等级矛盾仍熔断（安全阀）。
+  // 默认必须是 protect：用户硬指令「新功能默认不改变现有行为」，由用户在控制台显式切换。
+  experienceGuardMode: DEFAULT_EXPERIENCE_GUARD_MODE,
   flowerRackTargetArtId: null,
   // 花架「未设置上架花艺时自动挑一个」：**默认 false（未实机验证，不进生产）**。
   // 背景：flowerRackTargetArtId 默认 null ⇒ 现状是整条花架链不上架、收益 0；本开关是补救手段。
@@ -97,6 +107,29 @@ export const DEFAULT_PROFILE_SETTINGS = {
   // （元宝 472→477、金币 34452→35452）；但**历史等级补不回来**（发 id=7 静默不发奖），
   // 所以老账号迁移只改开关默认值，不会去补领历史等级。
   claimLevelUpShareReward: true,
+  // 首次制作花艺品「分享/看视频」奖励（c_share[6]：元宝5+水滴5+金币1000）：**默认 true**
+  // （用户 2026-12-09 决策「花瓶的我记得第一次是给元宝的，看广告给」）。
+  // 按 artId 一次性发放：候选 = flowerArtTot.flowerArt.makeList − sRecvList − 本地已尝试，
+  // 单轮最多 1 次、每天最多 5 次，两阶段落盘保证崩溃后不重发。
+  // 同样绕过分享/广告 SDK，有风控风险，因此在 WebUI 上提供关闭按钮。
+  claimFlowerArtFirstShareReward: true,
+  // ── 三批「到达型奖励」新开关：**全部默认关闭（待实机验证）** ──
+  // 收益依据：
+  //   · 花艺三线达档（c_flowerCollect type=11/12/13）：实解三线合计 7110 元宝 + 加速卡/金币/水滴/称号；
+  //   · 每日签到 + 累计档（c_open.sys_sign，$usrTot.sign）：首周期元宝 300，满 60 天 500；
+  //   · 周活跃任务（c_task_week 5 档）：元宝 70/周 + 水滴/雇佣书/加速卡/花坊币；
+  //   · 成长之路宝箱（c_task_roadGrow 4 档）：金币/VIP特权卡/花种（0 元宝）。
+  // 四个接口从未在本工程实机跑过（返回体、幂等、账本路径都只有客户端/配置证据），
+  // 按用户 2026-12-09 指令「没测试完的不要进入生产环境」+ AGENTS.md §18.2 默认关闭、fail-closed。
+  // 9905 实机验证通过后逐个改默认 true + normalize 改 `!== false` + 独立迁移标记
+  // （**不要**混进 videoRewardsDefaultOn / levelRewardsVerified）。
+  claimCollectionTierReward: false,
+  claimDailySignReward: false,
+  // 累计档「跟随主开关」：主开关关时强制关；主开关开且本项未显式 false 时跟随开启。
+  // 默认值写 false（未验证一律关），真正的跟随语义在 normalizeProfileSettings 里实现。
+  claimSignGradeReward: false,
+  claimTaskWeekReward: false,
+  claimRoadGrowBoxReward: false,
 };
 const PROFILE_SETTINGS_CANONICAL_KEYS = Object.freeze(
   Object.keys(DEFAULT_PROFILE_SETTINGS),
@@ -126,6 +159,21 @@ export const MAIL_CLAIM_SETTING_KEYS = Object.freeze([
   "claimMailRewards",
   "mailClaimRespectExperienceGuard",
 ]);
+// 花艺三线达档奖励领取 1 项开关：默认 false（待实机验证），只有显式 true 才开启。
+export const COLLECTION_REWARD_SETTING_KEYS = Object.freeze([
+  "claimCollectionTierReward",
+]);
+// 每日签到 + 累计档 2 项开关：默认 false（待实机验证），只有显式 true 才开启。
+// 累计档跟随主开关：主开关关时强制关（normalize / merge 两处都实现）。
+export const SIGN_CLAIM_SETTING_KEYS = Object.freeze([
+  "claimDailySignReward",
+  "claimSignGradeReward",
+]);
+// 周活跃任务档位 + 成长之路宝箱 2 项开关：默认 false（待实机验证）。
+export const TASK_EXTRA_SETTING_KEYS = Object.freeze([
+  "claimTaskWeekReward",
+  "claimRoadGrowBoxReward",
+]);
 const PROFILE_SETTINGS_LEGACY_REVISION_KEYS = new Set([
   "autoSubmitOrdinaryResidentOrders",
 ]);
@@ -140,6 +188,7 @@ export const PROFILE_SETTING_INPUT_KEYS = Object.freeze([
   "autoCompleteCyclicNoteHighestRewardTask",
   "customerOrderFlowerCurrencyRewardReleaseMask",
   "experienceGuardThresholdPercent",
+  "experienceGuardMode",
   "flowerRackTargetArtId",
   "flowerRackAutoSelectTargetArt",
   "materialShopMidnightRefreshEnabled",
@@ -161,6 +210,13 @@ export const PROFILE_SETTING_INPUT_KEYS = Object.freeze([
   "claimRoadGrowReward",
   "claimMailRewards",
   "mailClaimRespectExperienceGuard",
+  "claimLevelUpShareReward",
+  "claimFlowerArtFirstShareReward",
+  "claimCollectionTierReward",
+  "claimDailySignReward",
+  "claimSignGradeReward",
+  "claimTaskWeekReward",
+  "claimRoadGrowBoxReward",
 ]);
 
 export function normalizePearlHireItemReserveCount(value, fallback = 100) {
@@ -225,6 +281,9 @@ export const VIDEO_REWARD_DEFAULT_ON_MIGRATION = "videoRewardsDefaultOn";
 export const VIDEO_REWARD_DEFAULT_ON_KEYS = Object.freeze([
   ...VIDEO_REWARD_SETTING_KEYS,
   "claimLevelUpShareReward",
+  // 首次制作花艺品分享奖励（c_share[6]）——同类「看广告/分享」入口，默认开启。
+  // 老账号文件里没有这个键（normalize 缺省即 true），但为与其余 8 项同口径一并写入。
+  "claimFlowerArtFirstShareReward",
 ]);
 
 export function migrateVideoRewardDefaults(record) {
@@ -662,7 +721,7 @@ export function normalizeProfileSettings(settings = {}) {
   const levelUpEnabled = hasNewSetting
     ? settings.autoSubmitOrdinaryResidentOrdersForLevelUp === true
     : settings?.autoSubmitOrdinaryResidentOrders === true;
-  return {
+  const normalized = {
     ...DEFAULT_PROFILE_SETTINGS,
     autoReceiveWaterwheelBuckets:
       typeof settings?.autoReceiveWaterwheelBuckets === "boolean"
@@ -689,6 +748,8 @@ export function normalizeProfileSettings(settings = {}) {
     )
       ? settings.experienceGuardThresholdPercent
       : DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
+    // 枚举二选一；旧文件缺键或写了非法值一律回落到 protect（fail-safe，保持现状）。
+    experienceGuardMode: normalizeExperienceGuardMode(settings?.experienceGuardMode),
     flowerRackTargetArtId: normalizeFlowerRackTargetArtId(settings?.flowerRackTargetArtId),
     // 默认关闭（未实机验证）：只有显式 true 才开启，缺省/非法值一律回落到 false（fail-closed）。
     flowerRackAutoSelectTargetArt: settings?.flowerRackAutoSelectTargetArt === true,
@@ -740,7 +801,29 @@ export function normalizeProfileSettings(settings = {}) {
       settings?.mailClaimRespectExperienceGuard !== false,
     // 升级分享奖励：缺省即 true（默认开启），只有显式 false 才关闭。
     claimLevelUpShareReward: settings?.claimLevelUpShareReward !== false,
+    // 首次制作花艺品分享奖励：缺省即 true（默认开启），只有显式 false 才关闭。
+    claimFlowerArtFirstShareReward: settings?.claimFlowerArtFirstShareReward !== false,
+    // 花艺三线达档领取：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
+    claimCollectionTierReward: settings?.claimCollectionTierReward === true,
+    // 每日签到：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
+    claimDailySignReward: settings?.claimDailySignReward === true,
+    // 累计档：跟随主开关 —— 主开关关时强制关；主开关开时缺省跟随开，只有显式 false 才单独关。
+    claimSignGradeReward: settings?.claimDailySignReward === true
+      && settings?.claimSignGradeReward !== false,
+    // 周活跃任务 + 成长之路宝箱：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
+    // 必须与 work/inspect-garden-dryrun.mjs 的 DEFAULT_PROFILE_SETTINGS / normalizeProfileSettings
+    // 两处一致，否则会出现「控制台显示关、dryrun 实际在发请求」（本项目已踩过三次）。
+    claimTaskWeekReward: settings?.claimTaskWeekReward === true,
+    claimRoadGrowBoxReward: settings?.claimRoadGrowBoxReward === true,
   };
+  // 未接线的设置键一律强制为 false（有效值恒为 false）：
+  // 登记处见 work/system/setting-availability.mjs（单一事实来源）。
+  // 理由：没接线的功能不该有「文件里存着 true」的状态，否则将来接线时会突然开始领东西，
+  // 用户会莫名其妙。接线完成、把 availability 的 wired 改成 true 之后，这个循环自动不再作用于该键。
+  for (const key of listUnwiredSettingKeys()) {
+    if (Object.hasOwn(normalized, key)) normalized[key] = false;
+  }
+  return normalized;
 }
 
 export function mergeProfileSettings(existing = {}, input = {}) {
@@ -841,6 +924,18 @@ export function mergeProfileSettings(existing = {}, input = {}) {
       throw err;
     }
     settings.experienceGuardThresholdPercent = value;
+  }
+  if (Object.hasOwn(input || {}, "experienceGuardMode")) {
+    const value = input.experienceGuardMode;
+    // 枚举显式校验：非法值直接 400，不静默回落 protect——
+    // 否则用户以为已经切到 follow，实际仍在 protect，属于"看起来放宽了却没放宽"的危险错位。
+    if (!isValidExperienceGuardMode(value)) {
+      const err = new Error("Invalid experienceGuardMode");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.experienceGuardMode = value;
   }
   if (Object.hasOwn(input || {}, "flowerRackTargetArtId")) {
     if (!isAllowedFlowerRackTargetArtId(input.flowerRackTargetArtId)) {
@@ -989,7 +1084,40 @@ export function mergeProfileSettings(existing = {}, input = {}) {
     }
     settings.claimLevelUpShareReward = input.claimLevelUpShareReward;
   }
+  // 首次制作花艺品分享奖励开关：只接受布尔（fail-closed，不接受 "true"/1 之类）。
+  if (Object.hasOwn(input || {}, "claimFlowerArtFirstShareReward")) {
+    if (typeof input.claimFlowerArtFirstShareReward !== "boolean") {
+      const err = new Error("Invalid claimFlowerArtFirstShareReward");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.claimFlowerArtFirstShareReward = input.claimFlowerArtFirstShareReward;
+  }
+  // 三批到达型奖励开关：只接受布尔（fail-closed，不接受 "true"/1 之类）。
+  for (const key of [
+    ...COLLECTION_REWARD_SETTING_KEYS,
+    ...SIGN_CLAIM_SETTING_KEYS,
+    ...TASK_EXTRA_SETTING_KEYS,
+  ]) {
+    if (!Object.hasOwn(input || {}, key)) continue;
+    if (typeof input[key] !== "boolean") {
+      const err = new Error(`Invalid ${key}`);
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings[key] = input[key];
+  }
+  // 累计档跟随主开关：主开关关时强制关（与 normalizeProfileSettings 同口径）。
+  if (settings.claimDailySignReward !== true) settings.claimSignGradeReward = false;
   settings.autoSubmitOrdinaryResidentOrders = settings.autoSubmitOrdinaryResidentOrdersForLevelUp;
+  // 未接线键在写入路径同样强制 false（与 normalizeProfileSettings 同口径，
+  // 登记处见 work/system/setting-availability.mjs）：避免 patch 把一个 true 落到 profile 文件里，
+  // 等将来接线上线后突然开始领东西。接线完成后这里自动不再生效。
+  for (const key of listUnwiredSettingKeys()) {
+    if (Object.hasOwn(settings, key)) settings[key] = false;
+  }
   return settings;
 }
 

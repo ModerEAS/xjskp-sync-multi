@@ -12,6 +12,21 @@ import {
   extractMailList,
   loadMailConfig,
 } from "./mail-state.mjs";
+// 等级布防模式（protect / follow）的枚举与归一化放在 experience-guard-state.mjs
+// （布防状态机所在模块，只依赖 node 内置模块，无环）。这里再导出给账号设置层与 UI 层用。
+import {
+  DEFAULT_EXPERIENCE_GUARD_MODE,
+  EXPERIENCE_GUARD_MODES,
+  isValidExperienceGuardMode,
+  normalizeExperienceGuardMode,
+} from "./experience-guard-state.mjs";
+
+export {
+  DEFAULT_EXPERIENCE_GUARD_MODE,
+  EXPERIENCE_GUARD_MODES,
+  isValidExperienceGuardMode,
+  normalizeExperienceGuardMode,
+};
 
 const EXPERIENCE_ITEM_ID = 2;
 const ORDER_EXPERIENCE_SKILL_TYPE = 2;
@@ -91,6 +106,27 @@ export function calculateExperienceGuardThreshold(
     thresholdRemainingExp,
     protectionLimitExp: required - thresholdRemainingExp,
   };
+}
+
+// 账号设置 experienceGuardMode 与阈值的关系：
+//   - protect：阈值取账号设置（默认 0.5，行为与旧版本一致）；
+//   - follow ：阈值**强制按 0 处理**（不受 experienceGuardThresholdPercent 影响），
+//     否则升级前仍会被 0.5% 保护线卡住，等于没放宽。
+export function resolveExperienceGuardThresholdPercent(mode, configuredPercent) {
+  if (normalizeExperienceGuardMode(mode) === EXPERIENCE_GUARD_MODES.FOLLOW) return 0;
+  return isValidExperienceGuardThresholdPercent(configuredPercent)
+    ? configuredPercent
+    : DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT;
+}
+
+// 等级布防层是否启用：
+//   - protect 模式沿用现状：阈值 0 = 整层布防关闭（enabled:false）；
+//   - follow 模式阈值恒为 0，但「等级上限熔断 / 自动跟进」这层安全阀必须继续生效，
+//     所以不能用 thresholdPercent > 0 判断，必须走这个函数。
+export function isExperienceGuardActive(mode, thresholdPercent) {
+  if (normalizeExperienceGuardMode(mode) === EXPERIENCE_GUARD_MODES.FOLLOW) return true;
+  return isValidExperienceGuardThresholdPercent(thresholdPercent)
+    && thresholdPercent > 0;
 }
 
 export const DIRECT_EXPERIENCE_IFACES = new Set([
@@ -187,6 +223,36 @@ export const NO_DIRECT_EXPERIENCE_IFACES = new Set([
   // experience-settlement.test.mjs 与 level-reward-state.test.mjs 的配置断言兜底。
   "gs.taskSys.recvLvlRwd",
   "gs.roadGrow.recv",
+  // ── 花艺三线达档领取（work/collection-state.mjs，c_flowerCollect type=11/12/13）──
+  // 三型各 53 行、其中 52 行有奖；实解奖励道具集合 =
+  // {1 元宝, 7 水滴, 11 金币, 1001 加速卡, 7002..7009/7053..7055 花农称号,
+  //  7021..7028/7056..7058 收藏称号, 7041..7048/7059/7060/7147 花艺称号}，不含经验道具(2)。
+  // 服务端账本型到达奖励，奖励内容 100% 由本地配置表决定，不存在邮件那种动态 items 通道，
+  // 故归 none（不是 conditional）：唯一不确定性是「何时到档」，不影响经验口径。
+  // 漏归类会被经验保护判 unknown => 永久跳过，且把阈值调到 0 也救不回来。
+  "gs.collectRwd.recv",
+  // ── 周活跃任务 + 成长之路宝箱（work/task-extra-state.mjs）──
+  // gs.taskWeek.recv：c_task_week 5 行 rewards = 元宝(1) + 水滴(7)/雇佣书(1003)/加速卡(1001)/花坊币(1002)；
+  // gs.roadGrow.recvBox：c_task_roadGrow.$gradeReward = 金币(11)/VIP特权卡(1008)/粉红木槿花(21282)。
+  // 两表合计 14 条奖励条目，item 2 命中 0 条（实解自当前激活配置表）。
+  "gs.taskWeek.recv",
+  "gs.roadGrow.recvBox",
+  // ── 每日签到 + 累计签到档（work/sign-state.mjs / work/sign-claim.mjs）──
+  // 归类 none 的双重证据：
+  //   ① 实解 c_sign（61 行）/ c_signReward（19 行）/ c_signType（9 行）全部奖励字段，
+  //      道具 id 只有 {1 元宝, 7 水滴, 11 金币, 957 随机土壤, 1001 加速卡, 1002 花坊币,
+  //      1223 头像框券, 1401~1436 花材, 21281}，不含经验道具(2)；
+  //      work/sign-config.test.mjs 用断言钉死了这个道具 id 集合（官方改表必红）。
+  //   ② 客户端签到成功回调 _afterSignNetCb（game.js@3757480）只刷新 UI 与红点，
+  //      没有经验弹窗/经验结算路径。
+  // signType.enter / signType.recv / sign_seven 只登记、不发送（渠道/活动期门槛），
+  // 一并归类，避免未来接线时漏判。
+  "gs.sign.enterSign",
+  "gs.sign.sign",
+  "gs.sign.recvGradeRwd",
+  "gs.sign.sign_seven",
+  "gs.signType.enter",
+  "gs.signType.recv",
 ]);
 
 export function classifyExperienceInterface(iface) {

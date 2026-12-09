@@ -596,7 +596,10 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
       customerOrderFlowerCurrencyRewardReleaseMask: 7,
       cyclicStoryOnlyHighestExperienceOrder: false,
       experienceGuardThresholdPercent: 0.5,
+      // 等级布防模式（protect/follow）：canonical 键，全量快照必须齐全。
+      experienceGuardMode: "protect",
       flowerRackTargetArtId: 302003,
+      flowerRackAutoSelectTargetArt: false,
       materialShopMidnightRefreshEnabled: false,
       materialShopRefreshWindowStart: "23:50",
       materialShopRefreshMaxCostYuanbao: 4,
@@ -614,9 +617,17 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
       claimGuildVideoReward: true,
       claimLevelSysReward: false,
       claimRoadGrowReward: false,
-      claimMailRewards: true,
+      claimMailRewards: false,
       mailClaimRespectExperienceGuard: true,
       claimLevelUpShareReward: true,
+      // 花艺首单分享奖励（其它代理新增）+ 本次新增的 5 个「到达型奖励」开关
+      // （默认关闭，待实机验证）：全量快照必须逐字齐全。
+      claimFlowerArtFirstShareReward: true,
+      claimCollectionTierReward: false,
+      claimDailySignReward: false,
+      claimSignGradeReward: false,
+      claimTaskWeekReward: false,
+      claimRoadGrowBoxReward: false,
     });
     const runtime = await runner.runtime();
     assert.equal(runtime.active.profileId, "main");

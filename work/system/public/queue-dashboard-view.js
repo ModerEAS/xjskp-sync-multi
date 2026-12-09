@@ -90,7 +90,7 @@ function createCommonCards(document, options) {
     waterwheel: createWaterwheelCard(document, "queue-layout-common-1"),
     // 「看视频奖励」紧跟水车卡片（水车视频奖励开关在水车卡片里，其余 6 项在此卡片）。
     videoReward: createVideoRewardCard(document, "queue-layout-common-video-reward"),
-    // 「等级奖励补领」紧跟看视频奖励卡片（两项开关默认开启，和看视频奖励相反）。
+    // 「到达型奖励领取」紧跟看视频奖励卡片（7 项开关默认关闭、待实机验证，和看视频奖励相反）。
     levelReward: createLevelRewardCard(document, "queue-layout-common-level-reward"),
     // 「邮件附件自动领取」紧跟等级奖励补领卡片（同样默认开启，且是白拿已发放的产出）。
     mailClaim: createMailClaimCard(document, "queue-layout-common-mail-claim"),
@@ -225,6 +225,15 @@ const VIDEO_REWARD_SWITCHES = [
     title: "升级弹窗分享/看视频奖励",
     description: "每升 1 级 1 次、每天最多 3 次，元宝×5 + 水滴×5 + 金币×1000；绕过广告直发，有风控风险",
   },
+  {
+    // 首次制作某个花艺品时弹的那个「分享/看视频」按钮：元宝5 + 水滴5 + 金币1000。
+    // 按 artId 一次性发放（服务端账本 c_share[6] + flowerArtTot.flowerArt.sRecvList），
+    // 单轮最多 1 次、每天最多 5 次；协议层错过就补不回来。
+    id: "videoRewardFlowerArtFirstShareToggle",
+    settingKey: "claimFlowerArtFirstShareReward",
+    title: "首次制作花艺品分享/看视频奖励",
+    description: "每个花艺品首次制作时 1 次（每天最多 5 次），元宝×5 + 水滴×5 + 金币×1000；绕过广告直发，有风控风险",
+  },
 ];
 
 function createVideoRewardCard(document, layoutClass) {
@@ -273,22 +282,56 @@ function patchVideoRewardCard(record, view) {
   }
 }
 
-// 「等级奖励补领」2 个开关：补领已到达但没领的一次性等级奖励（不绕过广告、不产生新收益）。
-// **默认关闭、标注「待实机验证」**：两个接口（gs.taskSys.<混淆方法> / gs.roadGrow.recv）
-// 只有客户端与配置证据，返回体/幂等语义未在实机确认，按「没验证完不进生产」的约束默认关。
-// 奖励道具按激活配置表发放，文案不写死元宝或金币（旧版 fe15e 是元宝，新版 522.0.14 改金币）。
+// 「到达型奖励领取」7 个开关：都是「已经到达、只是没点领取」的白拿奖励（不绕过广告、不产生新收益）。
+// **全部默认关闭、标注「待实机验证」**：相关接口只有客户端与配置证据，返回体/幂等语义未在实机确认，
+// 按「没验证完不进生产」的约束默认关。奖励道具按激活配置表发放，文案不写死元宝或金币。
 const LEVEL_REWARD_SWITCHES = [
   {
     id: "levelRewardSysToggle",
     settingKey: "claimLevelSysReward",
     title: "任务等级奖励（⚠ 待实机验证）",
-    description: "c_task_sys_lvl：补领已到达未领的 1/4/5/10 级档位，按当前表发元宝或金币",
+    description: "c_task_sys_lvl：补领已到达未领的 1/4/5/10 级档位，按当前表发元宝或金币；默认关闭（待实机验证）",
   },
   {
     id: "levelRewardRoadGrowToggle",
     settingKey: "claimRoadGrowReward",
     title: "成长之路等级节点（⚠ 待实机验证）",
-    description: "c_task_roadGrow：补领已到达未领的 6/9/12/14/16/18/20 级节点，元宝或随机土壤",
+    description: "c_task_roadGrow：补领已到达未领的 6/9/12/14/16/18/20 级节点，元宝或随机土壤；默认关闭（待实机验证）",
+  },
+  {
+    // 花艺三线「达档即领」（c_flowerCollect type=11/12/13，gs.collectRwd.recv {type}）。
+    id: "collectionTierRewardToggle",
+    settingKey: "claimCollectionTierReward",
+    title: "花艺三线达档（⚠ 待实机验证）",
+    description: "花农/收藏/花艺创作三线各 52 档，按经验门槛领；累计 7110 元宝 + 加速卡/金币/水滴/称号；默认关闭（待实机验证）",
+  },
+  {
+    // 每日签到（c_open.sys_sign，gs.sign.sign {patchDay:null}）：付费补签永远不会自动发。
+    id: "dailySignRewardToggle",
+    settingKey: "claimDailySignReward",
+    title: "每日签到（⚠ 待实机验证）",
+    description: "每天自动签到一次；60 天周期里 20 天给元宝 20；只签今天，不会花钱补签；默认关闭（待实机验证）",
+  },
+  {
+    // 累计签到档（c_sign.$grade=[7,14,21,28]，gs.sign.recvGradeRwd {gradeIdx}）：跟随每日签到主开关。
+    id: "signGradeRewardToggle",
+    settingKey: "claimSignGradeReward",
+    title: "累计签到 7/14/21/28 天档（⚠ 待实机验证）",
+    description: "累计签到 7/14/21/28 天各一档（水滴/花坊币/加速卡/元宝 100）；主开关关时跟着关；默认关闭（待实机验证）",
+  },
+  {
+    // 周活跃任务（c_task_week 5 档，gs.taskWeek.recv {id}）：必领先于成长之路宝箱。
+    id: "taskWeekRewardToggle",
+    settingKey: "claimTaskWeekReward",
+    title: "周活跃任务档位（⚠ 待实机验证）",
+    description: "每周 5 档（活跃度 100/200/350/500/650），元宝 70/周 + 水滴/雇佣书/加速卡/花坊币；默认关闭（待实机验证）",
+  },
+  {
+    // 成长之路宝箱（c_task_roadGrow 4 档，gs.roadGrow.recvBox {idx}）：看成长积分，排在周活跃之后。
+    id: "roadGrowBoxRewardToggle",
+    settingKey: "claimRoadGrowBoxReward",
+    title: "成长之路宝箱（⚠ 待实机验证）",
+    description: "成长积分到档领 4 个宝箱（金币 1 万 + 2 张 VIP 特权卡 + 花种，0 元宝）；默认关闭（待实机验证）",
   },
 ];
 
@@ -297,7 +340,7 @@ function createLevelRewardCard(document, layoutClass) {
   const record = createCardShell(
     document,
     "level-reward",
-    "等级奖励补领（待实机验证）",
+    "到达型奖励领取（默认关闭，待实机验证）",
     layoutClass,
     { status: true, rule: true },
   );
@@ -312,9 +355,22 @@ function createLevelRewardCard(document, layoutClass) {
       definition.description,
       `${definition.id}-description`,
     );
-    text.append(createTextLeaf(document, "strong", definition.title), description);
+    // 「尚未接线，暂不可选」提示：文案由 app.js 依据服务端 settingAvailability 事实填入，
+    // 默认 hidden；已接线的开关永远不会显示它（不给用户看技术细节）。
+    const unwiredNotice = createTextLeaf(
+      document,
+      "small",
+      "",
+      `${definition.id}-unwired`,
+    );
+    unwiredNotice.hidden = true;
+    text.append(
+      createTextLeaf(document, "strong", definition.title),
+      description,
+      unwiredNotice,
+    );
     label.append(toggle, text);
-    return { ...definition, label, toggle, description };
+    return { ...definition, label, toggle, description, unwiredNotice };
   });
   record.root.append(
     ...switches.map((item) => item.label),
@@ -332,8 +388,17 @@ function patchLevelRewardCard(record, view) {
   setBooleanPropertyIfChanged(record.rule, "hidden", !view.rule);
   for (const item of record.switches) {
     const name = `${item.settingKey}Enabled`;
-    setBooleanPropertyIfChanged(item.toggle, "checked", view[name] === true);
-    setBooleanPropertyIfChanged(item.toggle, "disabled", view.disabled === true);
+    // 未接线（服务端 settingAvailability 判定）：灰显不可选 + 强制显示为关闭 + 写明原因。
+    // 已接线的开关按账号设置原样显示，行为与旧版本完全一致。
+    const unwiredNotice = view.unwired?.[item.settingKey] || "";
+    setBooleanPropertyIfChanged(item.toggle, "checked", !unwiredNotice && view[name] === true);
+    setBooleanPropertyIfChanged(
+      item.toggle,
+      "disabled",
+      view.disabled === true || Boolean(unwiredNotice),
+    );
+    setTextIfChanged(item.unwiredNotice, unwiredNotice);
+    setBooleanPropertyIfChanged(item.unwiredNotice, "hidden", !unwiredNotice);
   }
 }
 
@@ -700,6 +765,60 @@ function createExperienceGuardCard(document, layoutClass, options = {}) {
   record.root.classList.add("experience-guard-queue-card");
   const panel = createElement(document, "section", ["experience-guard-panel"]);
   setAttributeIfChanged(panel, "aria-label", "经验保护设置与状态");
+  // 等级布防模式（单选）：默认 protect，用户 2026-12-09 选定「选项 C」= follow。
+  // 两个选项必须写清代价：follow 放宽的是"升级前不拦"，安全阀（异常跳跃熔断）仍然保留。
+  const modeControl = createElement(document, "fieldset", ["experience-guard-mode-control"]);
+  const modeProtectInput = createControl(
+    document,
+    "input",
+    "experienceGuardModeProtectInput",
+    { type: "radio", name: "experienceGuardMode", value: "protect" },
+  );
+  const modeProtectLabel = createElement(document, "label", ["experience-guard-mode-option"]);
+  setAttributeIfChanged(modeProtectLabel, "for", "experienceGuardModeProtectInput");
+  const modeProtectText = createElement(document, "span");
+  modeProtectText.append(
+    createTextLeaf(document, "strong", "保护模式（默认）"),
+    createTextLeaf(
+      document,
+      "small",
+      "0.5% 经验阈值 + 等级上限双保险；等级越过上限立即熔断，所有有经验动作暂停，需人工「重新布防」",
+      "experience-guard-mode-protect-description",
+    ),
+  );
+  modeProtectLabel.append(modeProtectInput, modeProtectText);
+  const modeFollowInput = createControl(
+    document,
+    "input",
+    "experienceGuardModeFollowInput",
+    { type: "radio", name: "experienceGuardMode", value: "follow" },
+  );
+  const modeFollowLabel = createElement(document, "label", ["experience-guard-mode-option"]);
+  setAttributeIfChanged(modeFollowLabel, "for", "experienceGuardModeFollowInput");
+  const modeFollowText = createElement(document, "span");
+  modeFollowText.append(
+    createTextLeaf(document, "strong", "自动跟进模式（选项 C）"),
+    createTextLeaf(
+      document,
+      "small",
+      "阈值按 0 处理、升级前不拦；等级正常上涨自动跟进上限（= 自动重新布防）。安全阀保留：单次同步跳 2 级及以上或经验与等级矛盾时仍熔断，需人工重新布防",
+      "experience-guard-mode-follow-description",
+    ),
+  );
+  modeFollowLabel.append(modeFollowInput, modeFollowText);
+  const modeNote = createTextLeaf(
+    document,
+    "small",
+    "",
+    "experience-guard-mode-note",
+  );
+  modeNote.classList.add("queue-note");
+  modeControl.append(
+    createTextLeaf(document, "legend", "等级布防模式"),
+    modeProtectLabel,
+    modeFollowLabel,
+    modeNote,
+  );
   const control = createElement(document, "label", ["experience-guard-percent-control"]);
   const inputWrap = createElement(document, "span", ["experience-guard-input-wrap"]);
   const input = createControl(document, "input", "experienceGuardThresholdInput", {
@@ -733,11 +852,23 @@ function createExperienceGuardCard(document, layoutClass, options = {}) {
   );
   rearmButton.addEventListener("click", () => options.onExperienceGuardRearm?.());
   rearm.append(rearmButton, rearmStatus);
-  panel.append(control, status.root, threshold.root, remaining.root, levelUpShareTip, rearm);
+  panel.append(
+    modeControl,
+    control,
+    status.root,
+    threshold.root,
+    remaining.root,
+    levelUpShareTip,
+    rearm,
+  );
   record.root.append(panel, record.rule);
   return {
     ...record,
     panel,
+    modeControl,
+    modeProtectInput,
+    modeFollowInput,
+    modeNote,
     input,
     status: status.value,
     threshold: threshold.value,
@@ -752,8 +883,25 @@ function createExperienceGuardCard(document, layoutClass, options = {}) {
 function patchExperienceGuardCard(record, view, document, options) {
   patchQueueState(record.root, view.state);
   patchPending(record, view.hasData, view.pending);
+  // 等级布防模式单选（protect / follow）：checked 来自账号设置，禁用与「下一轮生效」由 app.js 决定。
+  for (const [input, modeValue] of [
+    [record.modeProtectInput, "protect"],
+    [record.modeFollowInput, "follow"],
+  ]) {
+    setBooleanPropertyIfChanged(input, "checked", view.mode === modeValue);
+    setBooleanPropertyIfChanged(input, "disabled", view.modeDisabled === true);
+    setAttributeIfChanged(input, "aria-busy", view.modeBusy ? "true" : "false");
+  }
+  toggleClassIfChanged(record.modeControl, "follow", view.mode === "follow");
+  setTextIfChanged(record.modeNote, view.modeNote || "");
+  setBooleanPropertyIfChanged(record.modeNote, "hidden", !view.modeNote);
   patchDraftValue(document, record.input, view.inputValue, options);
-  setBooleanPropertyIfChanged(record.input, "disabled", view.inputDisabled);
+  // follow 模式阈值为 0（已忽略），输入框直接禁用，避免用户误以为还能调。
+  setBooleanPropertyIfChanged(
+    record.input,
+    "disabled",
+    view.inputDisabled || view.thresholdIgnored === true,
+  );
   setAttributeIfChanged(record.input, "aria-busy", view.inputBusy ? "true" : "false");
   toggleClassIfChanged(record.panel, "blocked", view.panelBlocked);
   toggleClassIfChanged(record.panel, "pending", view.panelPending);
