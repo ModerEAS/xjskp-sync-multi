@@ -77,7 +77,11 @@ function artConfig(arts) {
 function makeSync({ orderMap = {}, nextGenTimeMs = START_MS - 2_000, bag = {}, noble = true } = {}) {
   const sync = {
     $usrTot: {
-      cntMap: { 107: { type: 107, tdyCnt: 0 } },
+      // 官方当日计数必带 rTime。缺 rTime 时 work/order-shared.mjs 的 getUsrCountInfo 判不出
+      // 「tdyCnt 是不是今天的」（countKnown=false、countSource=panel-invalid、tdyCnt=null）
+      // ⇒ 上游 dailyCountKnown=false ⇒ 生成闸门 daily-generation-state-unknown ⇒ genOrder 一次都不发。
+      // rTime 取同一个本地日（基准时间 START_MS - 60s），与假时钟同源。
+      cntMap: { 107: { type: 107, tdyCnt: 0, rTime: new Date(START_MS - 60_000).toISOString() } },
       data: {
         id: "customer-order-t4-account",
         lvl: 40,
