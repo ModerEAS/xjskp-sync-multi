@@ -31,6 +31,7 @@ import { createRunHistory } from "./run-history.mjs";
  * @property {ReturnType<typeof createMailFailureCooldown>} mailFailureCooldown 邮件领取失败冷却表：mailKey → 解禁时间戳(ms)，带 isBlocked/markFailure/clear 三个方法
  * @property {ReturnType<typeof createSignClaimTracker>} signClaimTracker 每日签到领取记账本：{ claimed:Set, cooldownUntil:Map }，整体透传给 runSignClaimRound
  * @property {{ value: boolean }} videoOrderPathBWarned 「订单侧视频奖励 path B 未接线」这次说明已经打过日志没有；只用于避免重复刷屏
+ * @property {Map<string, number>} videoOrderFailureUntil 视频订单失败冷却表：key「video:<shareId>:<boxId|kind>」→ 解禁时间戳(ms)，窗口 5 分钟
  * @property {ReturnType<typeof createLevelRewardClaimTracker>} levelRewardClaimTracker 等级奖励记账本：{ claimed:Set, cooldownUntil:Map }，整体透传给 runLevelRewardClaimRound
  * @property {ReturnType<typeof createTaskExtraClaimTracker>} taskExtraClaimTracker 周活跃/成长宝箱记账本：{ claimed:Set, cooldownUntil:Map }，整体透传给 runTaskExtraClaimRound
  * @property {ReturnType<typeof createCollectionClaimTracker>} collectionClaimTracker 花艺三线达档记账本：{ cooldownUntil:Map }，整体透传给 runCollectionClaimRound
@@ -50,6 +51,7 @@ export function createAutomationState() {
     mailFailureCooldown: createMailFailureCooldown({ cooldownMs: MAIL_FAILURE_COOLDOWN_MS }),
     signClaimTracker: createSignClaimTracker(),
     videoOrderPathBWarned: { value: false },
+    videoOrderFailureUntil: new Map(),
     levelRewardClaimTracker: createLevelRewardClaimTracker(),
     taskExtraClaimTracker: createTaskExtraClaimTracker(),
     collectionClaimTracker: createCollectionClaimTracker(),

@@ -407,3 +407,98 @@ lead 批了**方案 A**（`runHistory` 进 state + 主文件留一行过渡别�
    已用探针复现：同一个门禁对「导入一个根本不存在的名字」会报 TS2305，对「模块里有声明但没 export 的名字」**不报**。详见 notes §11。
 3. **测试里 `logOrderStatusParsed` 会真写状态文档**：必须用 `STATUS_DOC_DIR`/`ORDER_STATUS_JSON_PATH` 指到 `runtime/tmp`，
    否则会覆盖 `outputs/` 里用户真实的文档。已在用例里加 `withStatusDocDirInTemp` 包一层。
+
+---
+
+## 第三批（DI-4b）：特价 / 视频订单提交线搬出（2026-12-09）
+
+> lead 授权范围：`di-4-recon.md` + spec §5 —— `videoOrderFailureUntil` 进 `automation-state.mjs`；
+> 主文件 2146–2501 区块（特价/视频订单 + 常量 + 两个 helper，约 356 行）搬出；目标 7820 → 约 7469 行。
+> **实际 7820 → 7460 行**（比目标少 9 行，因为合并搬迁又清掉 6 个死导入；见下方账）。
+
+### 搬了什么
+
+| 内容 | 类型 | 行数 | 落在哪 | 逐字差异 |
+| --- | --- | ---: | --- | ---: |
+| `videoOrderFailureUntil` | Map<string, number> | — | `work/automation-state.mjs`（58 → **60** 行） | 新增字段 + JSDoc |
+| `VIDEO_ORDER_FAILURE_COOLDOWN_MS` | 只读常量 | 1 | `work/special-order-submit-line.mjs` | **0** |
+| `videoOrderCooldownKey` | 纯函数 | 3 | 同上 | **1**（只加 export，便于用例直接验证键拼法） |
+| `isVideoActionCoolingDown` | 纯函数（只读冷却表） | 6 | 同上 | **2**（签名加 state + 首行解构） |
+| `autoSubmitSpecialOrders` | 业务函数 | 343 | 同上 | **7**（签名 + 解构 + 3 处 automationState→state + 2 处 helper 补 state 实参） |
+
+- 新模块 **398 行**（含 9 行来源说明 + 29 个导入名 / 11 个模块），`node --check` 通过，UTF-8 正常。
+- 主文件账：删 356 行区块 − 6 个本轮新产生的死导入 + 1 行新模块 import + 1 行调用点补实参 = **−360**。
+- 182 个「改动前就已经是死的」导入**一个没动**（notes §14 已记为阶段二欠账）。
+
+### 这次 DI 的特殊之处：冷却表「读在 helper、写在业务函数」
+
+`videoOrderFailureUntil` 有两个使用者：`isVideoActionCoolingDown` 只读，
+`autoSubmitSpecialOrders` 里 3 处失败分支写（set）+ 1 处成功分支清（delete）。
+两者搬进同一个模块、都从同一份 state 取，所以「同一槽位 5 分钟内不重试」的口径不受搬家影响；
+若只搬一半，剩下那半就在主文件里变成孤儿全局变量（DI-2 已踩过同类问题）。
+
+helper 签名改成 `(action, state, nowMs = Date.now())` —— state 插在**中间**而不是末尾，
+因为它的两个调用点都在被搬走的函数体内，这样调用点只各加一个 state 实参，不必调换实参顺序。
+
+### lead 特别要求：证明调用点实参断言真的覆盖了新函数（已做负向取证）
+
+做法：临时把 dryrun 里 `autoSubmitSpecialOrders` 调用点的 automationState 那一行删掉（7460 → 7459 行），
+跑 `node --test work/dryrun-callsite-arity.test.mjs`，实测输出：
+
+    not ok 2 - any function that takes a trailing state parameter must receive it at every call site
+        这些调用点漏传或多传了参数（含 state）：[{"name":"autoSubmitSpecialOrders","expected":8,"actual":7}]
+    # tests 4 / # pass 3 / # fail 1
+
+确认**变红、且报出具体函数名与形参/实参个数**，改回后 4 / 4 全绿。
+另附覆盖清单实测：自维护口径已自动纳入 `autoSubmitSpecialOrders`（形参 8、调用点 1、实参 8）；
+`isVideoActionCoolingDown` 因尾参是 `nowMs = Date.now()` 不在自维护口径内，改由新增的冷却专项用例覆盖。
+
+### 验收读数
+
+| 检查 | 结果 |
+| --- | --- |
+| 全量 59 文件（`work/inspect-garden-cycle.*.test.mjs`，无过滤） | **225 / 197 / 28** = 基线 27 红 + **1 条已登记的既有红**（水车收桶），新增 0 / 消失 0 / 顺序一致 |
+| **订单线 35 文件**（本批真正的安全网） | **224 / 209 / 15**，15 条红名**逐条一致、顺序一致** |
+| 验收集 59 文件（`--test-name-pattern=runGardenCycle`） | **154 / 135 / 19**，19 条红名与 DI-4a 那次**逐条一致、顺序一致** |
+| 新增专项用例（视频单失败冷却） | **5 / 5** |
+| 调用点实参断言 | **4 / 4**（另有临时少传实参的负向验证，见上） |
+| 打包 / 基线 / 契约 | **17 / 17** |
+| 类型门禁 | 致命 **0** / 基线 **0** |
+| `node --check` | 4 / 4 |
+| 对外导出 | 仍 **50 个** |
+| 循环依赖 | 无（新模块只 import 11 个既有底层模块，不 import dryrun） |
+
+**关于「全量 28 红」**：`inspect-garden-cycle.waterwheel-bucket.test.mjs` 也在 59 文件范围内，
+它这轮在**全量跑**里也是红的，所以「全量 27 红」这个基线本身会在 **27 / 28 之间漂移** —— 与验收集的 18/19 漂移是同一根因。
+DI-4a 那次全量跑它是绿的，这次是红的；两次都**没有新增红名、没有消失红名**。
+
+### 反向对照
+
+| 步骤 | 读数 |
+| --- | --- |
+| 移出 `work/special-order-submit-line.mjs` → 跑冷却专项 | **1 / 0 / 1**（ERR_MODULE_NOT_FOUND，装载失败）→ 移回 **5 / 5 / 0** |
+
+### 附带跑了一次更大范围（265 文件），发现一条 DI-3 遗留的失效断言
+
+除上述两组标准读数外，还跑了一次 265 个测试文件的全项目范围：**2203 / 2170 / 33**。
+33 条里 28 条已与上面两组对上，剩下 5 条在 59 文件之外，逐条看过失败原因，**都与本批无关**：
+
+| 用例 | 失败原因（实测） |
+| --- | --- |
+| experience guard view calculates status… / …shows no-threshold copy… | 实际值多了 settlementUncertain: false 字段，期望对象里没有 ⇒ 用例期望过期（经验结算那批改的），与订单线无关 |
+| automation session shares one AccountCommandGateway… | 命令网关共享用例，与订单线无关 |
+| system API supports selected-profile bulk start and stop… | 多账号启停接口用例，与订单线无关 |
+| dryrun wiring keeps the module imported, defaults off…（`level-reward-state.test.mjs:447`） | **源码断言失效**：它断言 dryrun 里还有 `import { DEFAULT_MAX_CLAIMS_PER_ROUND, LEVEL_REWARD_IFACES, createLevelRewardClaimTracker, runLevelRewardClaimRound } from "./level-reward-state.mjs";`。取证：DI-3（7dad64d，21:31）搬走 `claimLevelRewardsOnce` 时这个导入块变成死导入被一并删掉；该测试文件最后一次被改是 b78f71e（15:10，「修两条拆分导致的源码断言失效」），**早于 DI-3**，此后没跟上 ⇒ **DI-3 遗留**，不是本批引入 |
+
+按规矩本批**不改**这 5 条，只记录（详见 notes §17）。其中最后一条属阶段二第 5 项欠账
+「拆分期间被改写的源码断言，逐条确认没被放宽」的反面情形：这次是**该改而没改**。
+
+### 本批踩的坑
+
+1. **生成脚本里的模板字符串被中文内容里的反引号截断**：在生成文档/代码的脚本里用 String.raw 包一段含反引号的 JS 注释，
+   反引号直接把模板提前结束 ⇒ 程序报 Expected a semicolon。改成字符占位符替换后正常。
+2. **「全量 59 文件」的口径要写清楚是哪个 glob**：我先拿 `runtime/tmp/testlist.txt`（265 个文件）当全量，
+   跑出 2203 / 2170 / 33，差点误报成回归。真正的基线口径是 `work/inspect-garden-cycle.*.test.mjs`（59 个文件、225 条用例）。
+   **以后报「全量」必须带上 glob 和文件数。**
+3. **doc 里的行数锚点会随批次漂移**：recon 写的「2146–2501」在本批开工时实际是 1998–2353（DI-4a 搬走 411 行后整体上移）。
+   定位一律用唯一字符串锚点 + spanOf 现算，不照抄 recon 的行号。
