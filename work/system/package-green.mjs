@@ -21,6 +21,8 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "benefit-box-line.mjs",
+  "automation-state.mjs",
   "game-ws-session-line.mjs",
   "status-document-format.mjs",
   "garden-free-water-receive-line.mjs",

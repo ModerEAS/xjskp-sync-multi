@@ -387,7 +387,6 @@ import {
   MAX_MATERIAL_SHOP_REFRESH_ATTEMPTS_PER_CYCLE,
   DAILY_TASK_ENTER_RETRY_MS,
   DAILY_TASK_FAILURE_COOLDOWN_MS,
-  BENEFIT_BOX_FAILURE_COOLDOWN_MS,
   MAIL_FAILURE_COOLDOWN_MS,
   ORDER_MILESTONE_FAILURE_COOLDOWN_MS,
 } from "./automation-settings-defaults.mjs";
@@ -721,11 +720,18 @@ import {
   openGameWsSession,
   reopenGameWsSessionWithRetry,
 } from "./game-ws-session-line.mjs";
+import { createAutomationState } from "./automation-state.mjs";
+import {
+  autoReceiveBenefitBox,
+} from "./benefit-box-line.mjs";
 
 const STATUS_DOCUMENT_CONTEXT_CACHE_TTL_MS = 5 * 60 * 1000;
 let activeAutomationModuleHealth = null;
 let lastGardenArtifactCompletion = null;
 const statusDocumentContextCache = new Map();
+
+// 周期状态宿主（DI 化）：实例只在主文件创建一次，逐批把搬出去的状态字段交给它持有。
+const automationState = createAutomationState();
 
 installDirectLogTee();
 
@@ -2999,98 +3005,6 @@ async function autoHandleDailyTasks(ws, gsToken, syncValue, cycle = null, option
     boxActions,
     failedActions,
     dailyTaskStatus: status,
-  };
-}
-
-const benefitBoxFailureUntil = new Map();
-
-async function autoReceiveBenefitBox(ws, gsToken, syncValue, cycle = null, options = {}) {
-  const empty = {
-    syncValue,
-    receivedCount: 0,
-    receivedActions: [],
-    failedActions: [],
-    benefitBoxStatus: null,
-  };
-  if (process.env.AUTO_BENEFIT_BOX === "0") {
-    console.log(JSON.stringify({ step: "benefitBoxSkip", reason: "disabled" }));
-    return empty;
-  }
-
-  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
-  let next = syncValue;
-  let status = summarizeBenefitBoxStatus(next, { nowMs });
-  const maxActions = Math.max(1, Number(process.env.BENEFIT_BOX_MAX_ACTIONS_PER_CYCLE || 8));
-  const receivedActions = [];
-  const failedActions = [];
-
-  for (let stepIndex = 1; stepIndex <= maxActions; stepIndex += 1) {
-    const nowLimit = Date.now();
-    const action = getAutoReceiveBenefitBoxActions(status)
-      .find((candidate) => {
-        const blockedUntil = benefitBoxFailureUntil.get(candidate.iface);
-        return !(blockedUntil && blockedUntil > nowLimit);
-      });
-    if (!action) break;
-    console.log(JSON.stringify({
-      step: "benefitBoxActionPlan",
-      cycle,
-      benefitBoxStep: stepIndex,
-      iface: action.iface,
-      args: action.args || {},
-      availableText: status.availableText,
-      reason: action.reason,
-    }));
-    try {
-      const rsp = await requestSync(ws, gsToken, action.iface, action.args || {}, `${action.iface} failed`);
-      next = mergeLandSync(next, rsp.value);
-      benefitBoxFailureUntil.delete(action.iface);
-      receivedActions.push(action);
-      console.log(JSON.stringify({
-        step: "benefitBoxReceived",
-        cycle,
-        benefitBoxStep: stepIndex,
-        iface: action.iface,
-        dsName: rsp.dsName,
-        err: null,
-      }));
-      next = await refreshLazySync(ws, gsToken, next, "benefitBoxLazySyncAfterDraw");
-      status = summarizeBenefitBoxStatus(next, { nowMs });
-    } catch (err) {
-      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
-      if (isExperienceActionBlockedError(err)) break;
-      failedActions.push({ ...action, message: err.message });
-      benefitBoxFailureUntil.set(action.iface, Date.now() + BENEFIT_BOX_FAILURE_COOLDOWN_MS);
-      console.log(JSON.stringify({
-        step: "benefitBoxActionFailed",
-        cycle,
-        benefitBoxStep: stepIndex,
-        iface: action.iface,
-        cooldownMs: BENEFIT_BOX_FAILURE_COOLDOWN_MS,
-        message: err.message,
-      }));
-    }
-  }
-
-  if (!receivedActions.length && !failedActions.length) {
-    console.log(JSON.stringify({
-      step: "benefitBoxStatus",
-      cycle,
-      status: status.status,
-      statusText: status.statusText,
-      availableText: status.availableText,
-      boxCdText: status.boxCdText,
-      nextBoxAtText: status.nextBoxAtText,
-      reasonText: status.reasonText,
-    }));
-  }
-
-  return {
-    syncValue: next,
-    receivedCount: receivedActions.length,
-    receivedActions,
-    failedActions,
-    benefitBoxStatus: status,
   };
 }
 
@@ -8007,7 +7921,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     "benefitBoxReceiveError",
     benefitBox,
     async () => {
-      benefitBox = await autoReceiveBenefitBox(ws, gsToken, syncValue, cycle);
+      benefitBox = await autoReceiveBenefitBox(ws, gsToken, syncValue, cycle, {}, automationState);
       syncValue = benefitBox.syncValue;
       return benefitBox;
     },
