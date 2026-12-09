@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import test from "node:test";
+
+import { readDryrunSourceBundle } from "./fixtures/dryrun-source-bundle.mjs";
 
 import {
   FLOWER_CURRENCY_ITEM_ID,
@@ -99,7 +100,10 @@ test("customer generation blocks when existing orders and real visitors occupy e
 });
 
 test("customer generation source contains no simulated visitor or available-candidate request fallback", () => {
-  const source = fs.readFileSync(new URL("./inspect-garden-dryrun.mjs", import.meta.url), "utf8");
+  // 2026-12-09：顾客订单线已从主文件拆出到 customer-order-state.mjs，
+  // 改用「自动拼接主文件及其整个 import 闭包」的夹具，以后再怎么拆都不用改这条。
+  // 副作用是「不应该出现」的三条断言变严格了（扫描 171 个文件而非 1 个）。
+  const source = readDryrunSourceBundle();
   assert.doesNotMatch(source, /simulated-c_orderCustomerNpc/);
   assert.doesNotMatch(source, /availableNpcIds\.slice/);
   assert.doesNotMatch(source, /sync\.orderCustomer\.(?:guestNpcIds|visitNpcIds|visitorNpcIds|guestNpcIdList)/);
