@@ -11,6 +11,7 @@ import {
   makeCyclicNoteSync,
   makeSync,
   withDefaultExperienceLazySync,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：周期笔记状态文档与任务处理。
@@ -19,7 +20,7 @@ import {
 
 test("runGardenCycle writes active cyclic note status JSON and automation queue details", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-cyclic-note-status-json-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   fs.writeFileSync(settingsPath, JSON.stringify({
     autoHandleCyclicNote: true,

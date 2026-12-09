@@ -16,6 +16,7 @@ import {
   makeSync,
   raw,
   withDefaultExperienceLazySync,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：花架花材制作与库存同步。
@@ -27,7 +28,7 @@ test("runGardenCycle does not use unconfirmed rack flower art inventory when mak
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   Date.now = () => nowMs;
   fs.writeFileSync(settingsPath, JSON.stringify({
     flowerRackTargetArtId: EXPECTED_DEFAULT_RACK_ART_ID,

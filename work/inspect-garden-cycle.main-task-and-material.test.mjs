@@ -12,6 +12,7 @@ import {
   makeSync,
   raw,
   withDefaultExperienceLazySync,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：主线任务展示与材料刷新。
@@ -69,7 +70,7 @@ test("runGardenCycle renders main task status details when current task id is mi
 
 test("runGardenCycle submits ordinary resident orders beyond resident main task remaining progress", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-ordinary-resident-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
@@ -250,7 +251,7 @@ test("runGardenCycle submits ordinary resident orders beyond resident main task 
 
 test("runGardenCycle submits ordinary resident orders with an unfinished level-up main task", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-ordinary-level-up-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const oldLog = console.log;

@@ -11,6 +11,7 @@ import {
   makeSync,
   raw,
   withDefaultExperienceLazySync,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：珍珠状态刷新与浇水前水量记录。
@@ -19,7 +20,7 @@ import {
 
 test("runGardenCycle refreshes pearl state when login sync has no pearlTot", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-pearl-refresh-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:30:00.000Z");

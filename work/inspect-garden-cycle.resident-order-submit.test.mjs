@@ -11,6 +11,7 @@ import {
   makeSync,
   raw,
   withDefaultExperienceLazySync,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：居民订单提交（与主任务进度无关）。
@@ -19,7 +20,7 @@ import {
 
 test("runGardenCycle single-sample validation submits exactly one ordinary order without profile or special-order changes", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-ordinary-single-sample-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const oldLog = console.log;
@@ -195,7 +196,7 @@ test("runGardenCycle single-sample validation submits exactly one ordinary order
 
 test("runGardenCycle skips ordinary resident order submit when profile setting is disabled", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-ordinary-setting-off-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const oldLog = console.log;

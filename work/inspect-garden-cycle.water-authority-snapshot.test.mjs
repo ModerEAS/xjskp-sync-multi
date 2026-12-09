@@ -13,6 +13,7 @@ import {
   makeSync,
   raw,
   withDefaultExperienceLazySync,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：权威快照与本地增量还原。
@@ -228,7 +229,7 @@ test("runGardenCycle sends no level-reward or mail request while both features s
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   Date.now = () => nowMs;
   // 只关掉 7 项看视频奖励（否则会先发 gs.usr.share），等级奖励/邮件两个新功能**故意不写**，
   // 用于验证它们的产品默认值是关闭的：dryrun 的 DEFAULT_PROFILE_SETTINGS = false +
@@ -279,7 +280,7 @@ test("runGardenCycle sends no collection/sign/task-extra request while all five 
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   Date.now = () => nowMs;
   // 只关掉 7 项看视频奖励（否则会先发 gs.usr.share）。五个新功能的键**故意不写**：
   // 它们的产品默认值必须是关闭的（DEFAULT_PROFILE_SETTINGS = false + normalize 用 === true），

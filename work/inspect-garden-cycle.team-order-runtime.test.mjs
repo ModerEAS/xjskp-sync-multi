@@ -8,6 +8,7 @@ import { ITEM_IDS } from "./garden-state.mjs";
 
 import {
   raw,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：组队订单运行时：自定义守卫倍率、最终经验差、升级后经验重置。
@@ -16,7 +17,7 @@ import {
 
 test("team-order runtime applies an injected custom guard multiplier", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "team-order-guard-multiplier-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const historyPath = path.join(outDir, "team-order-experience-history.json");
   const oldEnv = { ...process.env };
   process.env.PROFILE_SETTINGS_PATH = settingsPath;

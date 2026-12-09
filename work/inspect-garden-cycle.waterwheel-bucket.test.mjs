@@ -14,6 +14,7 @@ import {
   makeSync,
   raw,
   withDefaultExperienceLazySync,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：水车水桶领取/跳过基础序列。
@@ -100,7 +101,7 @@ test("runGardenCycle receives non-video waterwheel bucket below threshold and st
 test("runGardenCycle consumes exactly one local bucket when the receive advances the daily claim count", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-near-daily-limit-"));
   const oldEnv = { ...process.env };
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   // 只验证水车收桶计数：7 项看视频奖励默认开启时会先领水车视频奖励（share 9），
   // 本用例的 ws mock 不认这个 iface，会抛错并改变收桶次数。显式关闭以隔离被测行为。
   fs.writeFileSync(settingsPath, JSON.stringify(VIDEO_REWARDS_OFF_FOR_CYCLE_TEST), "utf8");
@@ -188,13 +189,13 @@ test("runGardenCycle leaves video waterwheel bucket untouched below threshold", 
   // 本用例断言「水桶保持不动、不发 skip」；7 项看视频奖励默认开启时会先领水车视频奖励，
   // 从而走「先跳视频再收」分支，这里显式关闭，保持只验证水车本身的判定。
   fs.writeFileSync(
-    path.join(outDir, "profile-settings.json"),
+    cycleTestSettingsPath(outDir),
     JSON.stringify(VIDEO_REWARDS_OFF_FOR_CYCLE_TEST),
     "utf8",
   );
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
-    PROFILE_SETTINGS_PATH: path.join(outDir, "profile-settings.json"),
+    PROFILE_SETTINGS_PATH: cycleTestSettingsPath(outDir),
     AUTO_HANDLE_WATERWHEEL: "1",
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",

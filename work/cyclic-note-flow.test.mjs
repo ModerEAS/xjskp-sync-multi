@@ -10,6 +10,7 @@ import {
 } from "./inspect-garden-dryrun.mjs";
 import { loadPearlConfig } from "./pearl-state.mjs";
 import { getDryrunSourceFiles } from "./fixtures/dryrun-source-bundle.mjs";
+import { cycleTestSettingsPath } from "./fixtures/cycle-test-helpers.mjs";
 
 const NOW_MS = Date.now();
 const CONFIG = {
@@ -74,7 +75,7 @@ function options(extra = {}) {
 
 function withEnabledSetting() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cyclic-note-flow-"));
-  const settingsPath = path.join(dir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(dir);
   fs.writeFileSync(settingsPath, JSON.stringify({
     autoHandleCyclicNote: true,
     autoCompleteCyclicNoteHighestRewardTask: true,

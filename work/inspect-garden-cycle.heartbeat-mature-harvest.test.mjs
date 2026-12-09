@@ -10,6 +10,7 @@ import {
   assignCycleEnv,
   makeSync,
   raw,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：心跳中的成熟收获与经验边界。
@@ -122,7 +123,7 @@ test("waitWithOnlineHeartTick handles near-mature flowers during status refresh"
 
 test("waitWithOnlineHeartTick stops a partial mature harvest at the experience boundary", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-wait-experience-guard-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   fs.writeFileSync(settingsPath, `${JSON.stringify({ experienceGuardThresholdPercent: 0.5 })}\n`, "utf8");
   const oldEnv = { ...process.env };
   const oldNow = Date.now;

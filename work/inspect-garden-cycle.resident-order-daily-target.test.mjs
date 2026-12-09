@@ -10,6 +10,7 @@ import {
   makeSync,
   raw,
   withDefaultExperienceLazySync,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：居民订单日目标与失败记录。
@@ -18,7 +19,7 @@ import {
 
 test("runGardenCycle submits ordinary resident orders with the switch on regardless of main-task state", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-ordinary-main-task-independent-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   Date.now = () => Date.parse("2026-06-16T02:00:00.000Z");
@@ -138,7 +139,7 @@ test("runGardenCycle submits ordinary resident orders with the switch on regardl
 
 test("runGardenCycle stops ordinary resident orders at the account daily target setting", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-ordinary-daily-target-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   Date.now = () => Date.parse("2026-06-16T02:00:00.000Z");
@@ -277,7 +278,7 @@ test("runGardenCycle stops ordinary resident orders at the account daily target 
 
 test("runGardenCycle records an ordinary order failure and stops the remaining ordinary batch", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-ordinary-failure-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   Date.now = () => Date.parse("2026-06-16T02:00:00.000Z");

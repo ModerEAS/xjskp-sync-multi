@@ -10,6 +10,7 @@ import {
   makeSync,
   raw,
   withDefaultExperienceLazySync,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：致命错误检查点与同步恢复。
@@ -207,7 +208,7 @@ test("per-order team checkpoints rethrow fatal errors before later resident-orde
         const outDir = fs.mkdtempSync(
           path.join(os.tmpdir(), `garden-cycle-${orderKind}-${fatalCase.name}-`),
         );
-        const settingsPath = path.join(outDir, "profile-settings.json");
+        const settingsPath = cycleTestSettingsPath(outDir);
         fs.writeFileSync(
           settingsPath,
           `${JSON.stringify({ autoSubmitOrdinaryResidentOrdersForLevelUp: true })}\n`,

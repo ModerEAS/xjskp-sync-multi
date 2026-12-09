@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { cycleTestSettingsPath } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：运行时档案设置：珍珠预留、居民订单日目标、周期故事开关、视频奖励、水车开关。
 // 只搬位置：测试名、断言与夹具调用逐字未改（改测试名会让验收基准对不上）。
@@ -91,7 +92,7 @@ test("runtime profile settings normalize the cyclic story highest experience swi
 
 test("runtime cyclic story auto submit setting reads the persisted profile switch", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "cyclic-story-auto-submit-setting-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   process.env.PROFILE_SETTINGS_PATH = settingsPath;
   try {
@@ -118,7 +119,7 @@ test("runtime cyclic story auto submit setting reads the persisted profile switc
 
 test("runtime cyclic story highest experience setting reads the persisted profile switch", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "cyclic-story-highest-experience-setting-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   process.env.PROFILE_SETTINGS_PATH = settingsPath;
   try {
@@ -145,7 +146,7 @@ test("runtime cyclic story highest experience setting reads the persisted profil
 
 test("runtime team-order protections reload the current profile settings without restart", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "team-order-runtime-settings-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   process.env.PROFILE_SETTINGS_PATH = settingsPath;
   process.env.PROFILE_ID = "p1";

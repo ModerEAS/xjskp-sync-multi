@@ -10,6 +10,7 @@ import {
   loadCustomerOrderFlowerCurrencyHistory,
   updateCustomerOrderFlowerCurrencyHistory,
 } from "./customer-order-flower-currency-history.mjs";
+import { cycleTestSettingsPath } from "./fixtures/cycle-test-helpers.mjs";
 
 const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?customer-order-runtime=${Date.now()}`);
 
@@ -395,7 +396,7 @@ test("an unreadable customer reward settings file pauses the cycle without finis
   const outDir = await fsp.mkdtemp(path.join(os.tmpdir(), "xjskp-customer-runtime-settings-fail-closed-"));
   t.after(() => fsp.rm(outDir, { recursive: true, force: true }));
   const historyPath = path.join(outDir, "customer-order-flower-currency-history.json");
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   await fsp.writeFile(settingsPath, "{invalid json", "utf8");
   const ws = makeFakeWs();
   const result = await runCustomerCycle(t, {

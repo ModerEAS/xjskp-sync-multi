@@ -11,6 +11,7 @@ import {
   makeLandEntries,
   makeSync,
   raw,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：心跳状态刷新文档。
@@ -154,7 +155,7 @@ test("waitWithOnlineHeartTick syncs fresh status documents every five seconds wi
 
 test("waitWithOnlineHeartTick writes loop refresh snapshots without overwriting last action flow", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-loop-refresh-status-mode-"));
-  const settingsPath = path.join(outDir, "settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir, "settings.json");
   const oldEnv = { ...process.env };
   const startMs = Date.parse("2026-06-17T07:00:00.000Z");
   let nowMs = startMs;

@@ -12,6 +12,7 @@ import {
   makeSync,
   raw,
   withDefaultExperienceLazySync,
+  cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：水车视频桶严格顺序与失败处理。
@@ -20,7 +21,7 @@ import {
 
 test("runGardenCycle does not recv when video bucket skip fails", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-video-skip-fail-"));
-  const settingsPath = path.join(outDir, "settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir, "settings.json");
   const oldEnv = { ...process.env };
   const oldLog = console.log;
   const logs = [];
@@ -102,7 +103,7 @@ test("runGardenCycle does not recv when video bucket skip fails", async () => {
 
 test("runGardenCycle stops the cycle action after video bucket recv fails without repeating skip", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-video-recv-fail-"));
-  const settingsPath = path.join(outDir, "settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir, "settings.json");
   const oldEnv = { ...process.env };
   const oldLog = console.log;
   const logs = [];
@@ -169,7 +170,7 @@ test("runGardenCycle stops the cycle action after video bucket recv fails withou
 
 test("runGardenCycle rechecks the parent switch after waterwheel enter before sending skip or recv", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-parent-disabled-after-enter-"));
-  const settingsPath = path.join(outDir, "settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir, "settings.json");
   const oldEnv = { ...process.env };
   fs.writeFileSync(settingsPath, JSON.stringify({
     autoReceiveWaterwheelBuckets: true,
@@ -246,7 +247,7 @@ test("runGardenCycle rechecks the parent switch after waterwheel enter before se
 
 test("runGardenCycle stops after video skip when the parent switch is disabled before recv", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-waterwheel-parent-disabled-after-skip-"));
-  const settingsPath = path.join(outDir, "settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir, "settings.json");
   const oldEnv = { ...process.env };
   const oldLog = console.log;
   const logs = [];

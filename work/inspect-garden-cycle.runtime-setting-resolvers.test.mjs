@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { readDryrunSourceBundle } from "./fixtures/dryrun-source-bundle.mjs";
+import { cycleTestSettingsPath } from "./fixtures/cycle-test-helpers.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：设置读取与解析：视频奖励回退、水车开关原因、组队保护、经验保护百分比、顾客订单奖励、材料商店刷新。
 // 只搬位置：测试名、断言与夹具调用逐字未改（改测试名会让验收基准对不上）。
@@ -12,7 +13,7 @@ import { readDryrunSourceBundle } from "./fixtures/dryrun-source-bundle.mjs";
 
 test("runtime video reward entries read account settings first and fall back to env", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "video-reward-settings-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   try {
     process.env.PROFILE_SETTINGS_PATH = settingsPath;
@@ -96,7 +97,7 @@ test("video reward share entries build the client-accurate ext (13 tries 0 and 1
 
 test("waterwheel automation setting resolver distinguishes runtime and profile disable reasons", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "waterwheel-setting-resolver-"));
-  const settingsPath = path.join(outDir, "settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir, "settings.json");
   const oldEnv = { ...process.env };
 
   try {
@@ -185,7 +186,7 @@ test("runtime experience guard settings preserve the account percentage contract
 
 test("runtime customer order reward release setting preserves legacy defaults and fails closed on invalid data", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "customer-order-release-setting-"));
-  const settingsPath = path.join(outDir, "settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir, "settings.json");
   const oldEnv = { ...process.env };
   process.env.PROFILE_SETTINGS_PATH = settingsPath;
   try {
@@ -248,7 +249,7 @@ test("runtime customer order reward release setting preserves legacy defaults an
 
 test("runtime material shop refresh settings load per profile and keep the hard cost ceiling", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "material-shop-runtime-settings-"));
-  const settingsPath = path.join(outDir, "profile-settings.json");
+  const settingsPath = cycleTestSettingsPath(outDir);
   const oldEnv = { ...process.env };
   process.env.PROFILE_SETTINGS_PATH = settingsPath;
   delete process.env.AUTO_REFRESH_MATERIAL_SHOP_BEFORE_MIDNIGHT;
