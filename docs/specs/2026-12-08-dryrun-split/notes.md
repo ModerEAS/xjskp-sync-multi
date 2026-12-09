@@ -190,3 +190,42 @@ dryrun：17117 → 16879（automation-errors）→ 16710（codec）→ **16636**
 - `runtime/tmp/check-imports.mjs`：比对全部模块导出名，能补上上面这个盲区。
 
 **今后每次写文件之前先跑 `npm run typecheck`**：15 秒，比跑 138 个慢用例（几分钟）快一个数量级，而且**不需要运行任何业务代码**。
+
+## 9. `waitWithOnlineHeartTick` 的「零延迟空转」（2026-12-09 已修，属真实缺陷）
+
+- **位置**：`work/inspect-garden-dryrun.mjs` 的 `waitWithOnlineHeartTick`（循环体 `waitMs` 计算与等待）
+- **现象**：`waitMs = min(剩余时间, 心跳到期, 权威快照到期, 资产同步到期, 顾客单到期)` 恰好为 0 时，
+  旧写法 `if (waitMs > 0 || remainingMs <= 0) await 等待(waitMs)` **既不等待也不推进时间** ⇒ 空转。
+- **发现路径（值得复用）**：不是读代码看出来的，是**在循环里每轮打印四个到期时间**看出来的：
+  `nowMs=0 waitMs=0 heart=60000 auth=30000 asset=10000 cust=0` 每轮一模一样 ⇒ 立刻定位。
+  **排障手法：不要猜，把每一轮的决策输入打出来。**
+- **为什么会出现 `cust=0` 一直不消失**：`customerOrderScheduler.dueInMs()` 返回 0（"现在就该生成"），
+  但 `beginGeneration()` 的 4 道闸（in-flight / invalid-clock / next-generation-time-invalid / decision.due !== true）
+  会**在发请求之前**返回 false，而这几条路径**不写 retryAt/healthCheck** ⇒ 下一轮仍报 0。
+- **影响（已取证）**：**不是请求风暴** —— `refreshCustomerOrders` 里唯一的 `requestSync(` 在 L6566，
+  位于 `beginGeneration()`（L6508）成功之后；被拦下的路径直接 return，不发任何请求。
+  真实影响是：**白烧 CPU + 日志刷屏**，一直持续到本周期剩余时间耗尽（`totalMs = getLoopSleepSeconds() * 1000`）。
+- **修法（最小改动，未动任何调度语义）**：每轮至少让出 1ms ——
+  `const delayMs = waitMs > 0 ? waitMs : Math.min(1, remainingMs);` 然后无条件 `await waitForAutomationDelay(delayMs, ...)`。
+- **回归**：`work/inspect-garden-cycle.heartbeat-and-water.test.mjs` 新增
+  「waitWithOnlineHeartTick never busy-spins when a due-now scheduler does nothing」，断言：等待次数 ≤ 总毫秒数+5、
+  每次等待 ≥1ms、注入时钟必须被推进到周期结束。**修复前该用例 `test timed out after 15000ms`，修复后通过；整文件 6/6。**
+
+## 10. 拆分产出的「验收集」只覆盖 62% —— 82/85 条用例从没跑过（2026-12-09 补测）
+
+- `--test-name-pattern=runGardenCycle` 只覆盖名字含该串的用例（135–138 条）；59 个文件里其实有 **220 条**真用例。
+- 本次对 59 个文件**逐个单跑（不带过滤）**摸清了剩下 85 条的状态（详见 progress.md 的表）。
+- **教训**：把「验收基线」直接等同于「某个 filter 能跑到的用例」会留下盲区 —— 上面第 9 条的死循环就藏在这 85 条里。
+  以后任何"基线"都必须写明**过滤条件**，并定期跑一次不过滤的全量对账。
+
+## 11. 跨用例共享状态：经验保护状态文件（2026-12-09 发现，测试侧已隔离，业务侧未动）
+
+- **现象**：`work/inspect-garden-cycle.team-runtime-session.test.mjs` 里"该抛的致命错误没抛"，逐层剥出根因之一是
+  `experience-guard-account-identity-mismatch`。
+- **机理**：经验保护状态路径 = `dirname(dirname(PROFILE_SETTINGS_PATH))/system/experience-guards/<profileId>.json`；
+  用例把 `profile-settings.json` 直接放到 `mkdtemp` 目录下 ⇒ 祖父目录是**系统临时目录** ⇒
+  所有用同一 `PROFILE_ID`（夹具默认 `cycle-test-account`）的用例**共用同一个状态文件**。
+  实测该文件确实存在（`%TEMP%/system/experience-guards/cycle-test-account.json`），一旦被某次运行写成"带账号身份的合法状态"，
+  之后的"无身份同步包"用例就一律被判 invalid。
+- **处理**：只在该用例里显式设 `EXPERIENCE_GUARD_STATE_PATH` 指到自己的临时目录（**测试隔离，不改业务逻辑**）。
+- **风险**：凡是「settings 直接放 mkdtemp 根」+「会触发经验保护」的用例都可能互相污染。**未全仓排查，留给后续任务。**

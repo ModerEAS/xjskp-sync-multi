@@ -74,3 +74,11 @@
 - 「临时超标待拆」清单里职责单一的文件（如 533 行的升级分享奖励、602 行的收水桶函数）**不再需要结构性拆分**，整个搬进独立文件即达标；
 - 真正还要拆的只有两个：`work/inspect-garden-dryrun.mjs`（混十几条业务线）与 `work/inspect-garden-cycle.test.mjs`（混几十个业务域）；
 - 这条修正同时更新进了：长期 goal 目标文本 / AGENTS.md §7 与 §18.13 / 两个在飞代理的任务书 / 每小时巡检提示词。
+## 2026-12-09 14:35 周期集成测试已按业务域拆分
+
+- `work/inspect-garden-cycle.test.mjs`（**17894 行**）已拆成 **59 个文件**（`work/inspect-garden-cycle.<业务域>.test.mjs`），**原文件已删除**。
+- 用例总数 **222 条**（拆分前后逐条比对一致），公共夹具抽到 `work/fixtures/cycle-test-helpers.mjs`（647 行）。
+- 验收：`--test-name-pattern=runGardenCycle` 拆前拆后都是 **138 条 / 120 通过 / 18 失败**，18 条红名字逐条相同；并行整批约 **124 秒**（拆前 186 秒）。
+- **注意**：串行全跑（`--test-concurrency=1`）反而更慢（387 秒），因为 59 个进程各自要重新加载被测源码。**要全量就并行跑。**
+- 拆分方式：唯一字符串锚点 + 行区间切片，先把切片按原文拼回去验证 634280 字节逐字节相等，再分发；每段断言「在本文件中恰好出现 1 次」。**全程未数大括号。**
+- 遗留 1 条：`runAutomationSession creates one team runtime and reuses it across cycle calls` 是「读 dryrun 源码做正则断言」，已交 dryrun 负责人按新代码形状更新。
