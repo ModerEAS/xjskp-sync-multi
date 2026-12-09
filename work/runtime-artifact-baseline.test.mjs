@@ -37,14 +37,20 @@ test("production game interface references exactly match the frozen automation c
 
 test("production request cadence and system-log tee seams remain guarded", async () => {
   const source = await readFile("work/inspect-garden-dryrun.mjs", "utf8");
+  // requestSync 的**定义**已搬进 work/game-protocol-gateway.mjs（P1 底座拆分第二批）；
+  // 断言原文一个字不放宽，只是改成「定义在新模块 + dryrun 仍在用」的双文件断言，
+  // 这样「有人删掉节流/tee」仍会被抓到（本用例的防护意图不变）。
+  const gatewaySource = await readFile("work/game-protocol-gateway.mjs", "utf8");
   assert.match(
-    source,
+    gatewaySource,
     /async function requestSync\(ws, gsToken, iface, arg = \{\}, errorPrefix = iface, options = \{\}\)/,
   );
   assert.match(
-    source,
+    gatewaySource,
     /ws\.request\(\s*iface,\s*arg,\s*gsToken,\s*options\.requestContext \|\| \{\}/s,
   );
+  // 接缝没被绕过：dryrun 必须仍然通过 requestSync( 发请求。
+  assert.match(source, /requestSync\(/);
   assert.match(
     source,
     /const tick = await requestSync\(ws, gsToken, "gs\.usr\.heartTick", \{\},/,

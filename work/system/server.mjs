@@ -1,87 +1,49 @@
-import http from "node:http";
-import { createHash } from "node:crypto";
+// 系统服务端：组合根。把请求路由、账号服务、生命周期、静态文件分发到同目录的 server-*.mjs。
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
-
-import { createLegacyCredentialMigrator } from "./legacy-credentials.mjs";
-import { createGameVersionScheduler } from "./game-version-scheduler.mjs";
-import { createGameVersionService } from "./game-version-service.mjs";
-import { readGameCodeStatus } from "./game-code-status.mjs";
+import { DEFAULT_PORT, DEFAULT_STARTUP_CONFIRM_MS, DELETE_OPERATION_TIMEOUT_MS, DELETE_QUIESCENCE_POLL_MS, DELETE_QUIESCENCE_PROBE_TIMEOUT_MS, DELETE_QUIESCENCE_TIMEOUT_MS, DELETE_STOP_TIMEOUT_MS, NOT_HANDLED, decodeCanonicalProfileId, isRunnerProfileActive, lanAccessUrls, openBrowser, positiveTimeoutMs, sendJson } from "./server-helpers.mjs";
+import { PROFILE_SETTINGS_PROTOCOL_VERSION } from "./profile-settings-protocol.mjs";
+import { acquireServerSingletonGuard, resolveServerGuardIdentity } from "./server-singleton-guard.mjs";
+import { apiAlipayLogin } from "./server-api-alipay.mjs";
+import { apiExperienceGuard, apiExperienceGuardSettlement } from "./server-api-experience-guard.mjs";
+import { apiProfileActions, apiProfileDelete, apiProfileLogs, apiProfileReset, apiProfileSettings, apiProfileStatus, apiProfileTeamOrders, apiProfileValidate } from "./server-api-profile-actions.mjs";
+import { apiProfilesBulk, apiProfilesMigration } from "./server-api-profiles.mjs";
+import { apiSystem } from "./server-api-system.mjs";
+import { createAccountDeleteService } from "./account-delete-service.mjs";
+import { createAccountResetService } from "./account-reset-service.mjs";
+import { createAlipayLoginService, resolveEgoBrowserPath } from "./alipay-login-service.mjs";
+import { createAutomationRunner } from "./process-manager.mjs";
+import { createDesiredRunStore } from "./automation-recovery.mjs";
 import { createGameDataOperationCoordinator } from "./game-data-operation-coordinator.mjs";
 import { createGameDataSyncService } from "./game-data-sync-service.mjs";
+import { createGameVersionScheduler } from "./game-version-scheduler.mjs";
+import { createGameVersionService } from "./game-version-service.mjs";
+import { createLegacyCredentialMigrator } from "./legacy-credentials.mjs";
 import { createLocalRequestGuard } from "./local-request-guard.mjs";
-import { createAlipayLoginService, resolveEgoBrowserPath } from "./alipay-login-service.mjs";
-import { planCapturedCredentialWrite } from "./alipay-credential-merge.mjs";
-import { REQUIRED_CREDENTIAL_FIELDS } from "./credentials.mjs";
-import { deriveBabiCredentials } from "../derive-babi-credentials.mjs";
-import { createAutomationRunner, normalizeMaxParallelTasks } from "./process-manager.mjs";
-import { createProfileOperationCoordinator } from "./profile-operation-coordinator.mjs";
-import { createDesiredRunStore } from "./automation-recovery.mjs";
-import { createAccountResetService } from "./account-reset-service.mjs";
-import { createAccountDeleteService } from "./account-delete-service.mjs";
-import {
-  createProfileStore,
-} from "./profile-store.mjs";
-import { getSettingAvailability } from "./setting-availability.mjs";
 import { createProfileCanonicalMigration } from "./profile-canonical-migration.mjs";
-import {
-  PROFILE_SETTINGS_PROTOCOL_VERSION,
-  isCanonicalProfileSettingsId,
-} from "./profile-settings-protocol.mjs";
-import {
-  completeProfileSettingsMutation,
-  createProfileSettingsKernel,
-  createProfileSettingsService,
-  prepareProfileSettingsMutationEnvelope,
-} from "./profile-settings-service.mjs";
+import { createProfileDelete } from "./server-profile-delete.mjs";
+import { createProfileOperationCoordinator } from "./profile-operation-coordinator.mjs";
+import { createProfileService } from "./server-profile-service.mjs";
+import { createProfileSettingsKernel, createProfileSettingsService } from "./profile-settings-service.mjs";
 import { createProfileStartCoordination } from "./profile-start-coordination.mjs";
+import { createProfileStore } from "./profile-store.mjs";
 import { createRuntimeSettingsStore } from "./runtime-settings-store.mjs";
+import { createServerLifecycle } from "./server-lifecycle.mjs";
+import { createStaticServing } from "./server-static.mjs";
 import { createSystemSettingsStore } from "./system-settings-store.mjs";
-import {
-  isSafeTeamOrderHtmlName,
-  listTeamOrderArtifacts,
-  resolveRealPathWithinRoot,
-} from "./team-order-artifacts.mjs";
-import {
-  backupServerLock,
-  clearServerLock,
-  readServerLock,
-  serverLockPath,
-  writeServerLock,
-} from "./runtime-lock.mjs";
-import {
-  acquireServerSingletonGuard,
-  resolveServerGuardIdentity,
-} from "./server-singleton-guard.mjs";
-import { isSafeLogName, listLogFiles, readJsonFileSafe, readLogFile } from "./status-store.mjs";
-import { readProfileActionLog } from "./action-log-service.mjs";
-import { buildProfileStatusSummary } from "./status-summary.mjs";
-import { buildProfileStatusProjection } from "./status-projection.mjs";
-import {
-  createExperienceGuardRearmRequest,
-  createExperienceGuardSettlementRecoveryRequest,
-  createPersistentExperienceLevelGuard,
-} from "../experience-guard-state.mjs";
+import { deriveBabiCredentials } from "../derive-babi-credentials.mjs";
+import { fileURLToPath } from "node:url";
+import { getSettingAvailability } from "./setting-availability.mjs";
+import { readServerLock, serverLockPath } from "./runtime-lock.mjs";
+import { spawn } from "node:child_process";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_PORT = 43722;
-const DEFAULT_STARTUP_CONFIRM_MS = 10000;
-const DELETE_QUIESCENCE_TIMEOUT_MS = 20000;
-const DELETE_QUIESCENCE_POLL_MS = 250;
-// 删除账号期间的单步等待上限。删除操作会占用该 profile 的串行队列，
-// 任何一步无限等待都会让 /api/profiles 等共用同一队列的接口一起卡死，
-// 因此 stop、静止探测、整体协调都必须有明确超时。
-const DELETE_STOP_TIMEOUT_MS = 15000;
-const DELETE_QUIESCENCE_PROBE_TIMEOUT_MS = 5000;
-const DELETE_OPERATION_TIMEOUT_MS = 60000;
-const SESSION_EXPIRED_EXIT_CODE = 42;
-const VALIDATION_SESSION_EXPIRED_MESSAGE = "验证失败：会话已过期，请重新导入最新凭据。";
-const VALIDATION_MISSING_SERVER_MESSAGE = "验证失败：未能确认账号区服，请重新导入最新凭据。";
 
 export function createSystemServer(options = {}) {
+  const ctx = {};
+  // 可变生命周期状态用访问器挂到 ctx 上，保持与原闭包变量完全一致。
+  const defineLet = (name, read, write) => Object.defineProperty(ctx, name, { get: read, set: write, enumerable: true });
+
   const rootDir = options.rootDir || path.resolve(__dirname, "..", "..");
   const runtimeDir = options.runtimeDir || path.join(rootDir, "runtime");
   const publicDir = options.publicDir || path.join(__dirname, "public");
@@ -162,7 +124,7 @@ export function createSystemServer(options = {}) {
     runtimeSettingsStore,
     desiredRunStore,
     systemOperationCoordinator: gameDataOperationCoordinator,
-    profileLoader: (profileId) => loadExecutableProfile(profileId, { requireServer: true }),
+    profileLoader: (profileId) => ctx.loadExecutableProfile(profileId, { requireServer: true }),
     recoveryCoordinator: (request) => {
       if (!profileStartCoordination) {
         const error = new Error("Profile start coordination is not ready");
@@ -188,7 +150,7 @@ export function createSystemServer(options = {}) {
     rootDir,
     runtimeDir,
     egoPath: options.egoBrowserPath || resolveEgoBrowserPath(process.env),
-    applyCredentials: (captured, context) => applyCapturedAlipayCredentials(captured, context),
+    applyCredentials: (captured, context) => ctx.applyCapturedAlipayCredentials(captured, context),
     spawn: options.alipayLoginSpawn,
     now: options.alipayLoginNow,
     fs: options.alipayLoginFs,
@@ -215,18 +177,6 @@ export function createSystemServer(options = {}) {
       },
     ),
   });
-  if (!profileStartCoordination) {
-    profileStartCoordination = createProfileStartCoordination({
-      runCanonical: profileOperationCoordinator.runCanonical,
-      profileStore,
-      runtimeSettingsStore,
-      desiredRunStore,
-      canonicalMigration,
-      loadExecutableProfile,
-      runner: options.coordinatedRunner || runner,
-      now: options.profileStartNow,
-    });
-  }
   const legacyMigrator = options.legacyMigrator || createLegacyCredentialMigrator({
     rootDir,
     profileStore,
@@ -254,6 +204,70 @@ export function createSystemServer(options = {}) {
   let discoveryStartedAt = null;
   let discoveryWritten = false;
 
+  Object.assign(ctx, {
+    options,
+    rootDir,
+    runtimeDir,
+    publicDir,
+    listenHost,
+    profileStore,
+    accountResetService,
+    accountDeleteService,
+    deleteQuiescenceTimeoutMs,
+    deleteQuiescencePollMs,
+    deleteStopTimeoutMs,
+    deleteQuiescenceProbeTimeoutMs,
+    deleteOperationTimeoutMs,
+    gameDataOperationCoordinator,
+    gameVersionService,
+    gameVersionScheduler,
+    runtimeSettingsStore,
+    systemSettingsStore,
+    profileOperationCoordinator,
+    deriveBabiCredentialValues,
+    desiredRunStore,
+    runner,
+    gameDataSyncService,
+    alipayLoginService,
+    canonicalMigration,
+    profileSettingsKernel,
+    profileSettingsService,
+    legacyMigrator,
+    requestGuard,
+    singletonGuardFactory,
+    singletonIdentityResolver,
+    singletonGuardOptions,
+    singletonHealthTimeoutMs,
+  });
+  defineLet("profileStartCoordination", () => profileStartCoordination, (value) => { profileStartCoordination = value; });
+  defineLet("httpServer", () => httpServer, (value) => { httpServer = value; });
+  defineLet("host", () => host, (value) => { host = value; });
+  defineLet("port", () => port, (value) => { port = value; });
+  defineLet("closing", () => closing, (value) => { closing = value; });
+  defineLet("closePromise", () => closePromise, (value) => { closePromise = value; });
+  defineLet("shutdownRunnerStopped", () => shutdownRunnerStopped, (value) => { shutdownRunnerStopped = value; });
+  defineLet("singletonGuard", () => singletonGuard, (value) => { singletonGuard = value; });
+  defineLet("serverIdentity", () => serverIdentity, (value) => { serverIdentity = value; });
+  defineLet("discoveryLifecycle", () => discoveryLifecycle, (value) => { discoveryLifecycle = value; });
+  defineLet("discoveryStartedAt", () => discoveryStartedAt, (value) => { discoveryStartedAt = value; });
+  defineLet("discoveryWritten", () => discoveryWritten, (value) => { discoveryWritten = value; });
+  Object.assign(ctx, createProfileService(ctx), createProfileDelete(ctx), createServerLifecycle(ctx), createStaticServing(ctx));
+  ctx.handle = handle;
+
+  // 启动协调器依赖 loadExecutableProfile，必须等服务工厂挂到 ctx 之后创建。
+  if (!profileStartCoordination) {
+    profileStartCoordination = createProfileStartCoordination({
+      runCanonical: profileOperationCoordinator.runCanonical,
+      profileStore,
+      runtimeSettingsStore,
+      desiredRunStore,
+      canonicalMigration,
+      loadExecutableProfile: ctx.loadExecutableProfile,
+      runner: options.coordinatedRunner || runner,
+      now: options.profileStartNow,
+    });
+  }
+
   async function handle(req, res) {
     try {
       const url = new URL(req.url, "http://127.0.0.1");
@@ -263,10 +277,10 @@ export function createSystemServer(options = {}) {
         return;
       }
       if (url.pathname.startsWith("/artifacts/")) {
-        await serveArtifact(req, res, url);
+        await ctx.serveArtifact(req, res, url);
         return;
       }
-      await serveStatic(req, res, url);
+      await ctx.serveStatic(req, res, url);
     } catch (err) {
       sendJson(res, err.statusCode || 500, {
         error: err.code || "SERVER_ERROR",
@@ -291,6 +305,7 @@ export function createSystemServer(options = {}) {
   }
 
   async function handleApi(req, res, url) {
+
     requestGuard.assertLocalHost(req, port);
     if (req.method === "GET" && url.pathname === "/api/session") {
       sendJson(res, 200, {
@@ -341,311 +356,26 @@ export function createSystemServer(options = {}) {
       return;
     }
 
-    if (req.method === "GET" && url.pathname === "/api/system/game-version") {
-      sendJson(res, 200, await getGameVersionStatus());
-      return;
-    }
+    if (await apiSystem(ctx, req, res, url) !== NOT_HANDLED) return;
 
-    if (req.method === "POST" && url.pathname === "/api/system/game-version/check") {
-      const body = await requestGuard.readJsonBody(req);
-      const profileId = String(body?.profileId || "");
-      if (!/^[A-Za-z0-9_-]+$/.test(profileId)) {
-        const error = new Error("请选择用于检查游戏官方版本的账号");
-        error.statusCode = 400;
-        error.code = "INVALID_PROFILE_ID";
-        throw error;
-      }
-      sendJson(res, 200, {
-        ...await gameVersionService.check(profileId),
-        schedule: gameVersionScheduler.getStatus?.() || null,
-      });
-      return;
-    }
-
-    if (req.method === "POST" && url.pathname === "/api/system/game-data/sync") {
-      const body = await requestGuard.readJsonBody(req);
-      const profileId = String(body?.profileId || "");
-      if (!/^[A-Za-z0-9_-]+$/.test(profileId)) {
-        const error = new Error("请选择用于同步游戏代码和数据的账号");
-        error.statusCode = 400;
-        error.code = "INVALID_PROFILE_ID";
-        throw error;
-      }
-      const result = await gameDataSyncService.sync(profileId);
-      sendJson(res, 200, {
-        data: {
-          ...await gameDataSyncService.getStatus(),
-          previousVersion: result.previousDataVersion || null,
-          previousCodeVersion: result.previousCodeVersion || null,
-          activeCodeVersion: result.activeCodeVersion || null,
-          codeCompatibilityStatus: result.codeCompatibilityStatus || null,
-          loaderCount: result.loaderCount ?? null,
-        },
-        codeUpdated: Boolean(
-          result.activeCodeVersion
-          && result.activeCodeVersion !== result.previousCodeVersion
-        ),
-      });
-      return;
-    }
-
-    if (req.method === "GET" && url.pathname === "/api/system/settings") {
-      sendJson(res, 200, await systemSettingsStore.read());
-      return;
-    }
-
-    if (req.method === "POST" && url.pathname === "/api/system/settings") {
-      const body = await requestGuard.readJsonBody(req);
-      const settings = validateSystemSettingsInput(body);
-      await systemSettingsStore.write(settings);
-      requestGuard.setAllowedHosts(settings.allowedHosts);
-      sendJson(res, 200, settings);
-      return;
-    }
-
-    if (req.method === "POST" && url.pathname === "/api/system/stop") {
-      const body = await requestGuard.readJsonBody(req);
-      if (body.instanceId && body.instanceId !== serverIdentity?.instanceId) {
-        const error = new Error("The requested server instance is no longer the current owner");
-        error.statusCode = 409;
-        error.code = "SYSTEM_SERVER_INSTANCE_MISMATCH";
-        throw error;
-      }
-      const result = await runner.stop(null);
-      shutdownRunnerStopped = true;
-      sendJson(res, 200, result);
-      setTimeout(() => close({ stopRunner: false }).catch(() => {}), 50);
-      return;
-    }
-
-    if (req.method === "POST" && url.pathname === "/api/system/stop-legacy") {
-      const result = runner.stopLegacy
-        ? await runner.stopLegacy()
-        : { stopped: false, reason: "unsupported" };
-      sendJson(res, 200, result);
-      return;
-    }
-
-    if (req.method === "GET" && url.pathname === "/api/migration/legacy-credentials") {
-      sendJson(res, 200, await legacyMigrator.inspect());
-      return;
-    }
-
-    if (req.method === "POST" && url.pathname === "/api/migration/legacy-credentials") {
-      const migration = await legacyMigrator.migrate();
-      if (!migration?.profile?.id) {
-        sendJson(res, 200, migration);
-        return;
-      }
-      const committed = await profileSettingsService.readCommitted(migration.profile.id);
-      if (committed.statusCode !== 200) {
-        sendProfileSettingsResult(res, committed);
-        return;
-      }
-      sendJson(res, 200, {
-        ...migration,
-        settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
-        profile: committed.body.profile,
-      });
-      return;
-    }
+    if (await apiProfilesMigration(ctx, req, res, url) !== NOT_HANDLED) return;
 
     if (req.method === "GET" && url.pathname === "/api/profiles") {
       // 账号/设置接口附带「设置接线可用性」这一代码事实（登记处见 setting-availability.mjs），
       // 控制台据此把还没接线的开关灰显不可选；前端不许自己猜哪些键没接线。
       // 只加字段、不减字段，保持向后兼容（旧前端忽略该字段）。
       sendJson(res, 200, {
-        ...(await listProfilesWithLegacyMigration()),
+        ...(await ctx.listProfilesWithLegacyMigration()),
         settingAvailability: getSettingAvailability(),
       });
       return;
     }
 
-    if (req.method === "POST" && url.pathname === "/api/profiles/import") {
-      const body = await requestGuard.readJsonBody(req);
-      if (body && Object.hasOwn(body, "settings")) {
-        sendJson(res, 400, {
-          error: "PROFILE_SETTINGS_IMPORT_NOT_SUPPORTED",
-          message: "Profile settings cannot be imported through the credentials route",
-        });
-        return;
-      }
-      const profile = await profileStore.importProfile(body);
-      const committed = await profileSettingsService.readCommitted(profile.id);
-      if (committed.statusCode !== 200) {
-        sendProfileSettingsResult(res, committed);
-        return;
-      }
-      sendJson(res, 200, {
-        settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
-        profile: committed.body.profile,
-      });
-      return;
-    }
+    if (await apiProfilesBulk(ctx, req, res, url) !== NOT_HANDLED) return;
 
-    if (req.method === "POST" && url.pathname === "/api/profiles/bulk/start") {
-      const body = await requestGuard.readJsonBody(req);
-      const result = await bulkStartProfiles(body?.profileIds);
-      sendJson(res, result.error ? 409 : 200, result);
-      return;
-    }
+    if (await apiAlipayLogin(ctx, req, res, url) !== NOT_HANDLED) return;
 
-    if (req.method === "POST" && url.pathname === "/api/profiles/bulk/stop") {
-      const body = await requestGuard.readJsonBody(req);
-      sendJson(res, 200, await bulkStopProfiles(body?.profileIds));
-      return;
-    }
-
-    if (url.pathname === "/api/alipay-login/start" && req.method === "POST") {
-      const body = await requestGuard.readJsonBody(req);
-      const rawProfileId = typeof body?.profileId === "string" ? body.profileId.trim() : "";
-      const profileId = rawProfileId ? validateCanonicalProfileId(rawProfileId) : null;
-      if (profileId) {
-        await profileStore.getProfile(profileId);
-        if (await isRunnerProfileActive(runner, profileId)) {
-          const error = new Error("请先停止该账号的自动化任务，再重新扫码登录");
-          error.code = "ALIPAY_LOGIN_PROFILE_RUNNING";
-          error.statusCode = 409;
-          throw error;
-        }
-      }
-      sendJson(res, 200, await alipayLoginService.start({
-        profileId,
-        force: body?.force !== false,
-      }));
-      return;
-    }
-
-    if (url.pathname === "/api/alipay-login/status" && req.method === "GET") {
-      sendJson(res, 200, await alipayLoginService.status({
-        sessionId: url.searchParams.get("session") || null,
-      }));
-      return;
-    }
-
-    if (url.pathname === "/api/alipay-login/qr" && req.method === "GET") {
-      const png = await alipayLoginService.readQr({
-        sessionId: url.searchParams.get("session") || null,
-      });
-      if (!png) {
-        sendJson(res, 404, { error: "ALIPAY_LOGIN_QR_NOT_READY", message: "二维码尚未就绪" });
-        return;
-      }
-      sendBuffer(res, 200, png, "image/png");
-      return;
-    }
-
-    if (url.pathname === "/api/alipay-login/cancel" && req.method === "POST") {
-      const body = await requestGuard.readJsonBody(req);
-      sendJson(res, 200, await alipayLoginService.cancel({
-        sessionId: body?.sessionId || url.searchParams.get("session") || null,
-      }));
-      return;
-    }
-
-    const legacySettlementResolutionRoute = url.pathname.match(/^\/api\/profiles\/([^/]+)\/experience-guard\/resolve-legacy-settlement\/?$/);
-    if (legacySettlementResolutionRoute && req.method === "POST") {
-      const profileId = decodeCanonicalProfileId(legacySettlementResolutionRoute[1]);
-      await accountResetService.assertProfileReady(profileId);
-      await profileStore.getProfile(profileId);
-      const body = await requestGuard.readJsonBody(req);
-      try {
-        if (body?.legacyUnverified !== true) {
-          const error = new Error("Legacy settlement resolution requires explicit unverified confirmation");
-          error.code = "EXPERIENCE_GUARD_SETTLEMENT_LEGACY_CONFIRMATION_REQUIRED";
-          throw error;
-        }
-        const resolved = await profileOperationCoordinator.runCanonical(profileId, async () => {
-          if (await isRunnerProfileActive(runner, profileId)) {
-            const error = new Error("Stop the account before resolving a settlement without an execution fingerprint");
-            error.code = "EXPERIENCE_GUARD_SETTLEMENT_LEGACY_ACCOUNT_RUNNING";
-            throw error;
-          }
-          const statePath = resolveWithinRoot(
-            runtimeDir,
-            "system",
-            "experience-guards",
-            `${profileId}.json`,
-          );
-          const request = createExperienceGuardSettlementRecoveryRequest({
-            profileId,
-            statePath,
-            pendingRequestId: body?.pendingRequestId,
-            expectedStateRevision: body?.expectedStateRevision,
-            confirmed: body?.confirm === true,
-            legacyUnverified: true,
-            operatorReason: body?.operatorReason,
-          });
-          const guard = createPersistentExperienceLevelGuard({ profileId, statePath });
-          const state = guard.resolveProtectedAction({
-            requestId: request.pendingRequestId,
-            outcome: "rejected",
-            recoveryRequestId: request.requestId,
-            source: "operator-confirmed-legacy-recovery",
-            reason: request.operatorReason,
-          });
-          return { request, state };
-        });
-        sendJson(res, 200, {
-          profileId,
-          resolutionState: "resolved-operator-confirmed-legacy-recovery",
-          request: resolved.request,
-          state: resolved.state,
-        });
-      } catch (error) {
-        const statusCode = [
-          "EXPERIENCE_GUARD_SETTLEMENT_LEGACY_CONFIRMATION_REQUIRED",
-          "EXPERIENCE_GUARD_SETTLEMENT_CONFIRMATION_REQUIRED",
-          "EXPERIENCE_GUARD_SETTLEMENT_LEGACY_OPERATOR_REASON_REQUIRED",
-        ].includes(error?.code)
-          ? 400
-          : 409;
-        sendJson(res, statusCode, {
-          error: error?.code || "EXPERIENCE_GUARD_SETTLEMENT_LEGACY_RESOLUTION_FAILED",
-          message: error?.message || String(error),
-          currentStateRevision: error?.currentStateRevision ?? null,
-        });
-      }
-      return;
-    }
-
-    const settlementRecoveryRoute = url.pathname.match(/^\/api\/profiles\/([^/]+)\/experience-guard\/recover-settlement\/?$/);
-    if (settlementRecoveryRoute && req.method === "POST") {
-      const profileId = decodeCanonicalProfileId(settlementRecoveryRoute[1]);
-      await accountResetService.assertProfileReady(profileId);
-      await profileStore.getProfile(profileId);
-      const body = await requestGuard.readJsonBody(req);
-      const statePath = resolveWithinRoot(
-        runtimeDir,
-        "system",
-        "experience-guards",
-        `${profileId}.json`,
-      );
-      try {
-        const request = createExperienceGuardSettlementRecoveryRequest({
-          profileId,
-          statePath,
-          pendingRequestId: body?.pendingRequestId,
-          expectedStateRevision: body?.expectedStateRevision,
-          confirmed: body?.confirm === true,
-        });
-        sendJson(res, 202, {
-          profileId,
-          recoveryState: "pending-authoritative-settlement-confirmation",
-          request,
-        });
-      } catch (error) {
-        const statusCode = error?.code === "EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_CONFIRMATION_REQUIRED"
-          ? 400
-          : 409;
-        sendJson(res, statusCode, {
-          error: error?.code || "EXPERIENCE_GUARD_SETTLEMENT_RECOVERY_FAILED",
-          message: error?.message || String(error),
-          currentStateRevision: error?.currentStateRevision ?? null,
-        });
-      }
-      return;
-    }
+    if (await apiExperienceGuardSettlement(ctx, req, res, url) !== NOT_HANDLED) return;
 
     const profileRoute = url.pathname.match(/^\/api\/profiles\/([^/]+)\/(start|stop|once|orders|status|logs|action-log|reset|validate|settings|team-orders|experience-guard|delete)\/?$/);
     if (!profileRoute) {
@@ -656,1484 +386,37 @@ export function createSystemServer(options = {}) {
     const profileId = decodeCanonicalProfileId(profileRoute[1]);
     const action = profileRoute[2];
 
-    if (action === "experience-guard" && req.method === "GET") {
-      await accountResetService.assertProfileReady(profileId);
-      await profileStore.getProfile(profileId);
-      const statePath = resolveWithinRoot(
-        runtimeDir,
-        "system",
-        "experience-guards",
-        `${profileId}.json`,
-      );
-      const guard = createPersistentExperienceLevelGuard({ profileId, statePath });
-      sendJson(res, 200, {
-        profileId,
-        state: guard.getState(),
-        pendingRearm: guard.getPendingRearm(),
-        pendingSettlement: guard.getPendingSettlement(),
-        pendingSettlementRecovery: guard.getPendingSettlementRecovery(),
-      });
-      return;
-    }
+    if (await apiExperienceGuard(ctx, req, res, url, profileId, action) !== NOT_HANDLED) return;
 
-    if (action === "experience-guard" && req.method === "POST") {
-      await accountResetService.assertProfileReady(profileId);
-      await profileStore.getProfile(profileId);
-      const body = await requestGuard.readJsonBody(req);
-      const statePath = resolveWithinRoot(
-        runtimeDir,
-        "system",
-        "experience-guards",
-        `${profileId}.json`,
-      );
-      try {
-        const request = createExperienceGuardRearmRequest({
-          profileId,
-          statePath,
-          expectedStateRevision: body?.expectedStateRevision,
-          confirmed: body?.confirm === true,
-        });
-        sendJson(res, 202, {
-          profileId,
-          rearmState: "pending-authoritative-confirmation",
-          request,
-        });
-      } catch (error) {
-        const statusCode = error?.code === "EXPERIENCE_GUARD_REARM_CONFIRMATION_REQUIRED"
-          ? 400
-          : 409;
-        sendJson(res, statusCode, {
-          error: error?.code || "EXPERIENCE_GUARD_REARM_FAILED",
-          message: error?.message || String(error),
-          currentStateRevision: error?.currentStateRevision ?? null,
-        });
-      }
-      return;
-    }
+    if (await apiProfileSettings(ctx, req, res, url, profileId, action) !== NOT_HANDLED) return;
 
-    if (req.method === "GET" && action === "settings") {
-      await accountResetService.assertProfileReady(profileId);
-      sendProfileSettingsResult(
-        res,
-        await profileSettingsService.readCommitted(profileId),
-      );
-      return;
-    }
+    if (await apiProfileActions(ctx, req, res, url, profileId, action) !== NOT_HANDLED) return;
 
-    if (req.method === "POST" && action === "settings") {
-      const envelope = prepareProfileSettingsMutationEnvelope({
-        profileId,
-        ifMatch: req.headers["if-match"],
-        transactionId: req.headers["x-xjskp-settings-transaction-id"],
-      });
-      if (!envelope.ok) {
-        sendProfileSettingsResult(res, envelope.result);
-        return;
-      }
-      const body = await requestGuard.readJsonBody(req);
-      const completed = completeProfileSettingsMutation(envelope.envelope, body);
-      if (!completed.ok) {
-        sendProfileSettingsResult(res, completed.result);
-        return;
-      }
-      sendProfileSettingsResult(
-        res,
-        await profileSettingsService.mutatePrepared(completed.prepared),
-      );
-      return;
-    }
+    if (await apiProfileValidate(ctx, req, res, url, profileId, action) !== NOT_HANDLED) return;
 
-    if (req.method === "POST" && action === "start") {
-      sendJson(res, 200, await runProfileAutomation(profileId, "loop"));
-      return;
-    }
+    if (await apiProfileReset(ctx, req, res, url, profileId, action) !== NOT_HANDLED) return;
 
-    if (req.method === "POST" && action === "stop") {
-      sendJson(res, 200, await runner.stop(profileId));
-      return;
-    }
+    if (await apiProfileDelete(ctx, req, res, url, profileId, action) !== NOT_HANDLED) return;
 
-    if (req.method === "POST" && action === "once") {
-      sendJson(res, 200, await runProfileAutomation(profileId, "once"));
-      return;
-    }
+    if (await apiProfileTeamOrders(ctx, req, res, url, profileId, action) !== NOT_HANDLED) return;
 
-    if (req.method === "POST" && action === "orders") {
-      sendJson(res, 200, await runProfileAutomation(profileId, "orders"));
-      return;
-    }
+    if (await apiProfileStatus(ctx, req, res, url, profileId, action) !== NOT_HANDLED) return;
 
-    if (req.method === "POST" && action === "validate") {
-      const result = await runProfileAutomation(profileId, "orders", {
-        requireServer: false,
-        assertRunnableSession: false,
-      });
-      const failure = await buildValidationFailure(profileId, result);
-      if (failure) {
-        const committed = await profileSettingsService.readCommitted(profileId);
-        if (committed.statusCode !== 200) {
-          sendProfileSettingsResult(res, committed);
-          return;
-        }
-        sendJson(res, failure.statusCode, {
-          valid: false,
-          settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
-          profile: committed.body.profile,
-          result,
-          ...failure.body,
-        });
-        return;
-      }
-      const serverInfo = await readValidatedServerInfo(profileId);
-      const valid = serverInfo?.serverIdx != null;
-      const updatedProfile = valid && profileStore.markValidated
-        ? await profileStore.markValidated(profileId, undefined, serverInfo)
-        : await profileStore.getProfile(profileId);
-      const committed = await profileSettingsService.readCommitted(updatedProfile.id);
-      if (committed.statusCode !== 200) {
-        sendProfileSettingsResult(res, committed);
-        return;
-      }
-      sendJson(res, valid ? 200 : 422, {
-        valid,
-        settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
-        profile: committed.body.profile,
-        result,
-        ...(valid ? {} : { error: "MISSING_ACCOUNT_SERVER", message: VALIDATION_MISSING_SERVER_MESSAGE }),
-      });
-      return;
-    }
-
-    if (req.method === "POST" && action === "reset") {
-      if (!profileStore.resetCredentials || !accountResetService) {
-        sendJson(res, 501, { error: "NOT_SUPPORTED", message: "Profile reset is not supported by this store" });
-        return;
-      }
-      const result = await profileOperationCoordinator.runCanonical(profileId, async () => {
-        try {
-          await profileStore.getProfile(profileId);
-        } catch (error) {
-          if (error?.code === "ENOENT") {
-            error.statusCode = 404;
-            error.code = "PROFILE_NOT_FOUND";
-          }
-          throw error;
-        }
-        const resetPlan = await accountResetService.plan([profileId]);
-        return await accountResetService.execute(resetPlan, {
-          validateQuiescent: async (plan) => assertProfileResetQuiescent(profileId, plan),
-        });
-      });
-      const committed = await profileSettingsService.readCommitted(profileId);
-      if (committed.statusCode !== 200) {
-        sendProfileSettingsResult(res, committed);
-        return;
-      }
-      sendJson(res, 200, {
-        resetState: "credentials-cleared",
-        operationId: result.operationId,
-        artifactActions: result.targets,
-        settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
-        profile: committed.body.profile,
-      });
-      return;
-    }
-
-    if (req.method === "POST" && action === "delete") {
-      const body = await requestGuard.readJsonBody(req);
-      if (body?.confirm !== true) {
-        sendJson(res, 400, {
-          error: "PROFILE_DELETE_CONFIRMATION_REQUIRED",
-          message: "删除账号需要确认（confirm: true）",
-        });
-        return;
-      }
-      if (!profileStore.deleteProfile || !accountDeleteService) {
-        sendJson(res, 501, {
-          error: "NOT_SUPPORTED",
-          message: "Profile deletion is not supported by this store",
-        });
-        return;
-      }
-      await accountResetService.assertProfileReady(profileId);
-      try {
-        await profileStore.getProfile(profileId);
-      } catch (error) {
-        if (error?.code === "ENOENT" || error?.code === "PROFILE_NOT_FOUND") {
-          error.statusCode = 404;
-          error.code = "PROFILE_NOT_FOUND";
-        }
-        throw error;
-      }
-      // 必须在进入 profileOperationCoordinator 之前停止任务：runner.stop 内部会经
-      // recoveryCoordinator 回调 handleRecoveryEvent("stop")，后者再次进入同一个
-      // profile 的串行队列（process-manager stopDesiredRun → profile-start-coordination
-      // runForProfile → runCanonical）。若在队列内调用就会自锁，删除请求永不返回，
-      // 且共用同一队列的 GET /api/profiles 一起卡死。
-      await stopProfileForDelete(profileId);
-      const result = await withTimeout(
-        profileOperationCoordinator.runCanonical(profileId, async () => {
-          await waitForProfileDeleteQuiescence(profileId);
-          const deletePlan = await accountDeleteService.plan([profileId]);
-          return await accountDeleteService.execute(deletePlan, {
-            validateQuiescent: async (plan) => assertProfileDeleteQuiescent(profileId, plan),
-          });
-        }),
-        deleteOperationTimeoutMs,
-        () => profileDeleteOperationTimeoutError(),
-      );
-      sendJson(res, 200, {
-        deleted: true,
-        profileId,
-        operationId: result.operationId,
-        archivePath: result.targets?.[0]?.archivePath || null,
-      });
-      return;
-    }
-
-    if (req.method === "GET" && action === "team-orders") {
-      sendJson(res, 200, await listProfileTeamOrderArtifacts(profileId, {
-        page: url.searchParams.get("page"),
-        pageSize: url.searchParams.get("pageSize"),
-      }));
-      return;
-    }
-
-    if (req.method === "GET" && action === "status") {
-      const statusDir = resolveWithinRoot(runtimeDir, "status", profileId);
-      const logDir = resolveWithinRoot(runtimeDir, "logs", profileId);
-      const gardenStatusPath = path.join(statusDir, "garden-status.json");
-      const orderStatusPath = path.join(statusDir, "order-status.json");
-      const full = url.searchParams.get("full") === "1";
-      if (!full) {
-        const revision = await buildProfileStatusRevision({
-          profileId,
-          gardenStatusPath,
-          orderStatusPath,
-        });
-        const etag = `"${revision}"`;
-        if (requestEtagMatches(req.headers["if-none-match"], etag)) {
-          sendNotModified(res, etag);
-          return;
-        }
-        const [gardenStatus, orderStatus] = await Promise.all([
-          readJsonFileSafe(gardenStatusPath),
-          readJsonFileSafe(orderStatusPath),
-        ]);
-        const summary = buildProfileStatusSummary({
-          profileId,
-          statusDir,
-          logDir,
-          gardenStatus,
-          orderStatus,
-          logs: [],
-        });
-        const projection = buildProfileStatusProjection({ gardenStatus, orderStatus });
-        sendJson(res, 200, { summary, projection, revision }, { etag });
-        return;
-      }
-      const [gardenStatus, orderStatus] = await Promise.all([
-        readJsonFileSafe(gardenStatusPath),
-        readJsonFileSafe(orderStatusPath),
-      ]);
-      const logs = await listLogFiles(logDir, { limit: 8 });
-      const summary = buildProfileStatusSummary({
-        profileId,
-        statusDir,
-        logDir,
-        gardenStatus,
-        orderStatus,
-        logs,
-      });
-      const projection = buildProfileStatusProjection({ gardenStatus, orderStatus });
-      const revision = await buildProfileStatusRevision({
-        profileId,
-        gardenStatusPath,
-        orderStatusPath,
-      });
-      sendJson(res, 200, {
-        summary,
-        projection,
-        revision,
-        gardenStatus,
-        orderStatus,
-        logs,
-        readMeta: {
-          full: true,
-          trigger: url.searchParams.get("trigger") || "unknown",
-          generation: url.searchParams.get("generation") || null,
-          source: "local-runtime-artifacts",
-        },
-      });
-      return;
-    }
-
-    if (req.method === "GET" && action === "logs") {
-      const logDir = resolveWithinRoot(runtimeDir, "logs", profileId);
-      const name = url.searchParams.get("name");
-      if (name) {
-        sendJson(res, 200, { log: await readLogFile(logDir, name) });
-      } else {
-        sendJson(res, 200, { logs: await listLogFiles(logDir) });
-      }
-      return;
-    }
-
-    // 操作日志：只读解析最近的自动化日志，给人看的执行时间线。
-    if (req.method === "GET" && action === "action-log") {
-      const logDir = resolveWithinRoot(runtimeDir, "logs", profileId);
-      sendJson(res, 200, await readProfileActionLog({
-        profileId,
-        logDir,
-        limit: url.searchParams.get("limit"),
-        includeChecks: url.searchParams.get("includeChecks"),
-      }));
-      return;
-    }
+    if (await apiProfileLogs(ctx, req, res, url, profileId, action) !== NOT_HANDLED) return;
 
     sendJson(res, 405, { error: "METHOD_NOT_ALLOWED", message: "Unsupported method" });
   }
 
-  async function loadExecutableProfile(profileId, options = {}) {
-    await accountResetService.assertProfileReady(profileId);
-    const profile = await profileStore.getProfile(profileId);
-    // 先做完整性检查再解密：否则 loadProfileEnv 只会抛一句英文 "missing credentials"，
-    // 控制台既拿不到 missingFields，也无法给出可读提示。
-    const missingFields = Array.isArray(profile.missingFields) ? profile.missingFields : [];
-    if (missingFields.length) {
-      const err = new Error(`账号凭据不全：缺少 ${missingFields.join(" / ")}，请重新扫码或导入完整凭据后再试。`);
-      err.code = "PROFILE_CREDENTIALS_INCOMPLETE";
-      err.statusCode = 422;
-      err.missingFields = missingFields;
-      throw err;
-    }
-    const env = await profileStore.loadProfileEnv(profileId);
-    if (options.requireServer && !profile.serverIdx) {
-      const err = new Error("账号信息缺少区服，请先验证账号。");
-      err.code = "MISSING_ACCOUNT_SERVER";
-      err.statusCode = 422;
-      throw err;
-    }
-    return { ...profile, env };
-  }
-
-  async function assertRunnableSession(profileId) {
-    const runtime = await runner.runtime();
-    if (runtime.activeByProfile?.[profileId]) return;
-    const lastExit = runtime.lastTaskExits?.[profileId]
-      || (runtime.lastExit?.profileId === profileId ? runtime.lastExit : null);
-    if (lastExit?.reason !== "session-expired") return;
-    const err = new Error("账号会话失效，请先验证账号。");
-    err.code = "SESSION_EXPIRED";
-    err.statusCode = 422;
-    err.profileId = profileId;
-    err.reason = "session-expired";
-    err.category = lastExit.category || "login-state";
-    err.exitCode = lastExit.exitCode ?? 42;
-    err.lastExit = lastExit;
-    throw err;
-  }
-
-  async function runProfileAutomation(profileId, mode, options = {}) {
-    const requireServer = options.requireServer !== false;
-    const shouldAssertRunnableSession = options.assertRunnableSession !== false;
-    if (shouldAssertRunnableSession) await assertRunnableSession(profileId);
-    await loadExecutableProfile(profileId, { requireServer });
-    if (mode === "loop") {
-      return await profileStartCoordination.startManualLoop(profileId);
-    }
-    return await profileStartCoordination.runManualOnce(profileId, mode);
-  }
-
-  // 扫码登录抓到的凭据：优先写回同一 PC_USER_ID 的账号，其次写回发起扫码的账号，
-  // 都没有时新建账号。
-  async function applyCapturedAlipayCredentials(captured, context = {}) {
-    const pcUserId = String(captured?.pcUserId || "").trim();
-    const pcToken = String(captured?.pcToken || "").trim();
-    const ctoken = String(captured?.ctoken || "").trim();
-    if (!pcToken) {
-      const error = new Error("未读取到 PC_TOKEN，请重新扫码登录");
-      error.code = "ALIPAY_LOGIN_MISSING_TOKEN";
-      throw error;
-    }
-    if (!pcUserId) {
-      const error = new Error("未读取到 PC_USER_ID，请重新扫码登录");
-      error.code = "ALIPAY_LOGIN_MISSING_USER_ID";
-      throw error;
-    }
-
-    const profiles = await profileStore.listProfiles();
-    let target = profiles.find((item) => item.pcUserId === pcUserId) || null;
-    if (!target && context.profileId) {
-      const requested = profiles.find((item) => item.id === context.profileId) || null;
-      if (requested && (!requested.pcUserId || requested.pcUserId === pcUserId)) {
-        target = requested;
-      }
-    }
-
-    // 扫码只能读到 PC 三项；BABI_TOKEN / OPEN_ID 不驻留在网页上。
-    // 写回规则：页面读到的字段才覆盖，读不到的一律沿用档案旧值，绝不用空值覆盖；
-    // 旧值也缺失时才现场换发（deriveBabiCredentials），并且只在缺字段时才换发，
-    // 避免每次扫码都多建一次游戏会话。
-    const existing = target?.id
-      ? await profileStore
-        .loadProfileCredentialFields(target.id, REQUIRED_CREDENTIAL_FIELDS)
-        .catch(() => ({}))
-      : {};
-
-    let derived = null;
-    let deriveError = null;
-    const needsDerived = !existing.BABI_TOKEN || !existing.OPEN_ID;
-    if (needsDerived && ctoken) {
-      try {
-        derived = await deriveBabiCredentialValues({
-          CTOKEN: ctoken,
-          PC_TOKEN: pcToken,
-          PC_USER_ID: pcUserId,
-        });
-      } catch (error) {
-        deriveError = error;
-      }
-    }
-
-    const plan = planCapturedCredentialWrite({
-      captured: { ctoken, pcUserId, pcToken },
-      existing,
-      derived,
-    });
-
-    if (deriveError) {
-      console.error(JSON.stringify({
-        step: "alipayCredentialDeriveFailed",
-        profileId: target?.id || pcUserId,
-        code: deriveError.code || null,
-        message: String(deriveError.message || deriveError).slice(0, 300),
-        missingFields: plan.missingFields,
-      }));
-    }
-    if (plan.missingFields.length) {
-      console.warn(JSON.stringify({
-        step: "alipayCredentialFieldsMissing",
-        profileId: target?.id || pcUserId,
-        missingFields: plan.missingFields,
-        preservedFields: plan.preservedFields,
-        creatingNewProfile: !target?.id,
-      }));
-      // 新建档案缺字段会直接把账号锁死在「凭据不全」，宁可本次扫码失败也不写半个档案
-      if (!target?.id) {
-        const error = new Error(
-          `扫码只拿到 ${plan.capturedFields.join(" / ")}，`
-          + `无法补齐 ${plan.missingFields.join(" / ")}（换发失败或未执行）；已中止写回，请改用「导入凭据」补齐后再启动。`,
-        );
-        error.code = "ALIPAY_LOGIN_MISSING_DERIVED_CREDENTIALS";
-        error.missingFields = plan.missingFields;
-        throw error;
-      }
-    }
-
-    const credentialSummary = {
-      capturedFields: plan.capturedFields,
-      preservedFields: plan.preservedFields,
-      derivedFields: plan.derivedFields,
-      missingFields: plan.missingFields,
-    };
-
-    return await profileOperationCoordinator.runCanonical(
-      target?.id || pcUserId,
-      async () => {
-        const imported = await profileStore.importProfile({
-          id: target?.id || pcUserId,
-          label: target?.label || `账号 ${pcUserId.slice(-4)}`,
-          credentials: plan.credentials,
-        });
-        // importProfile 的返回值只按本次传入的字段判定完整性，这里重新读一次完整档案
-        const profile = await profileStore.getProfile(imported.id).catch(() => imported);
-        return { profile, credentialSummary };
-      },
-    );
-  }
-
-  async function bulkStartProfiles(profileIds = []) {
-    const ids = uniqueProfileIds(profileIds);
-    const runtimeBefore = await runner.runtime();
-    const activeByProfile = runtimeBefore.activeByProfile || {};
-    const lastTaskExits = runtimeBefore.lastTaskExits || {};
-    const skipped = [];
-    const candidates = [];
-
-    for (const profileId of ids) {
-      if (activeByProfile[profileId]) {
-        skipped.push({ profileId, reason: "already-running", message: "账号已在运行中" });
-        continue;
-      }
-      if (lastTaskExits[profileId]?.reason === "session-expired") {
-        skipped.push({ profileId, reason: "session-expired", message: "账号会话失效，请先验证账号" });
-        continue;
-      }
-      let profile = null;
-      try {
-        profile = await profileStore.getProfile(profileId);
-      } catch {
-        skipped.push({ profileId, reason: "not-found", message: "账号不存在" });
-        continue;
-      }
-      if (!profile.hasCredentials) {
-        skipped.push({ profileId, reason: "missing-credentials", message: "账号凭据缺失" });
-        continue;
-      }
-      if (!profile.serverIdx) {
-        skipped.push({ profileId, reason: "missing-account-server", message: "账号未验证区服" });
-        continue;
-      }
-      try {
-        await profileStore.loadProfileEnv(profileId);
-        candidates.push(profileId);
-      } catch (err) {
-        skipped.push({ profileId, reason: "missing-credentials", message: err.message || "账号凭据缺失" });
-      }
-    }
-
-    const runningCount = Number(runtimeBefore.runningCount ?? Object.keys(activeByProfile).length);
-    const maxParallelTasks = normalizeMaxParallelTasks(runtimeBefore.maxParallelTasks);
-    if (maxParallelTasks !== null && runningCount + candidates.length > maxParallelTasks) {
-      return {
-        error: "MAX_PARALLEL_TASKS_REACHED",
-        message: `最多只能同时运行 ${maxParallelTasks} 个账号`,
-        started: [],
-        skipped,
-        runningCount,
-        maxParallelTasks,
-      };
-    }
-
-    const startResults = await Promise.all(candidates.map(async (profileId) => {
-      try {
-        return { profileId, task: await runProfileAutomation(profileId, "loop") };
-      } catch (err) {
-        return {
-          profileId,
-          error: {
-            reason: err.code || "start-failed",
-            message: err.message || "启动失败",
-          },
-        };
-      }
-    }));
-    const started = [];
-    for (const result of startResults) {
-      if (result.task) {
-        started.push(result.task);
-      } else {
-        skipped.push({ profileId: result.profileId, ...result.error });
-      }
-    }
-    const runtimeAfter = await runner.runtime();
-    return {
-      started,
-      skipped,
-      runningCount: runtimeAfter.runningCount ?? started.length,
-      maxParallelTasks: runtimeAfter.maxParallelTasks ?? maxParallelTasks,
-    };
-  }
-
-  async function bulkStopProfiles(profileIds = null) {
-    const runtimeBefore = await runner.runtime();
-    const ids = Array.isArray(profileIds) ? uniqueProfileIds(profileIds) : [];
-    if (!Array.isArray(profileIds)) {
-      const activeTasks = runtimeBefore.activeTasks || [];
-      const result = await runner.stop(null);
-      const runtimeAfter = await runner.runtime();
-      return {
-        stopped: result.stoppedTasks || (result.stopped ? activeTasks : []),
-        skipped: [],
-        runningCount: runtimeAfter.runningCount ?? 0,
-        maxParallelTasks: runtimeAfter.maxParallelTasks ?? runtimeBefore.maxParallelTasks ?? null,
-      };
-    }
-
-    const stopped = [];
-    const skipped = [];
-    for (const profileId of ids) {
-      const result = await runner.stop(profileId);
-      if (result.stopped) {
-        stopped.push(result);
-      } else {
-        skipped.push({ profileId, reason: result.reason || "not-running", message: "账号未运行" });
-      }
-    }
-    const runtimeAfter = await runner.runtime();
-    return {
-      stopped,
-      skipped,
-      runningCount: runtimeAfter.runningCount ?? 0,
-      maxParallelTasks: runtimeAfter.maxParallelTasks ?? runtimeBefore.maxParallelTasks ?? null,
-    };
-  }
-
-  async function readValidatedServerInfo(profileId) {
-    const status = await readJsonFileSafe(resolveWithinRoot(runtimeDir, "status", profileId, "garden-status.json"));
-    const accountLevel = status.ok
-      ? (status.data?.summary?.accountLevel || status.data?.accountLevel || null)
-      : null;
-    const serverIdx = Number(accountLevel?.serverIdx ?? accountLevel?.lastGsIdx);
-    if (!Number.isFinite(serverIdx) || serverIdx <= 0) return null;
-    return { serverIdx };
-  }
-
-  async function buildValidationFailure(profileId, result = {}) {
-    if (Number(result?.exitCode ?? 0) === 0) return null;
-    const runtime = await runner.runtime().catch(() => null);
-    const runtimeExit = runtime?.lastTaskExits?.[profileId]
-      || (runtime?.lastExit?.profileId === profileId ? runtime.lastExit : null)
-      || null;
-    const lastExit = result?.lastExit || runtimeExit || null;
-    const exitCode = result?.exitCode ?? lastExit?.exitCode ?? null;
-    const reason = result?.reason
-      || result?.lastExit?.reason
-      || lastExit?.reason
-      || (Number(exitCode) === SESSION_EXPIRED_EXIT_CODE ? "session-expired" : null);
-
-    if (reason === "session-expired") {
-      return {
-        statusCode: 422,
-        body: {
-          error: "SESSION_EXPIRED",
-          message: VALIDATION_SESSION_EXPIRED_MESSAGE,
-          reason,
-          category: lastExit?.category || result?.category || "login-state",
-          exitCode: exitCode ?? SESSION_EXPIRED_EXIT_CODE,
-          lastExit,
-        },
-      };
-    }
-
-    return {
-      statusCode: 422,
-      body: {
-        error: "VALIDATION_FAILED",
-        message: result?.message || lastExit?.message || `验证失败：退出码 ${exitCode ?? "-"}`,
-        ...(reason ? { reason } : {}),
-        ...(lastExit?.category || result?.category ? { category: lastExit?.category || result?.category } : {}),
-        ...(exitCode != null ? { exitCode } : {}),
-        ...(lastExit ? { lastExit } : {}),
-      },
-    };
-  }
-
-  async function listProfilesWithLegacyMigration() {
-    const profiles = await profileStore.listProfiles();
-    const committedProfiles = await Promise.all(
-      profiles.map((profile) => buildCommittedProfileListItem(profile)),
-    );
-    if (profiles.some((profile) => profile.hasCredentials)) {
-      return {
-        settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
-        profiles: committedProfiles,
-        legacyMigration: { attempted: false, migrated: false },
-      };
-    }
-
-    const status = await legacyMigrator.inspect();
-    if (!status.complete) {
-      return {
-        settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
-        profiles: committedProfiles,
-        legacyMigration: { attempted: false, migrated: false, status },
-      };
-    }
-
-    return {
-      settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
-      profiles: committedProfiles,
-      legacyMigration: { attempted: false, migrated: false, status },
-    };
-  }
-
-  async function buildCommittedProfileListItem(profile) {
-    const committed = await profileSettingsService.readCommitted(profile.id);
-    if (committed.body?.profile) {
-      return {
-        ...committed.body.profile,
-        runtimeSyncStatus: committed.body.runtimeSyncStatus,
-        ...(committed.body.error
-          ? { settingsStateError: committed.body.error }
-          : {}),
-      };
-    }
-    return {
-      ...withoutProfileSettingsState(profile),
-      runtimeSyncStatus: committed.body?.runtimeSyncStatus || "degraded",
-      settingsStateError: committed.body?.error || "PROFILE_SETTINGS_RUNTIME_DEGRADED",
-      ...(committed.body?.collisionSources
-        ? { collisionSources: committed.body.collisionSources }
-        : {}),
-    };
-  }
-
-  async function assertProfileResetQuiescent(profileId, resetPlan) {
-    const runtime = await (runner.snapshot ? runner.snapshot() : runner.runtime());
-    const target = resetPlan?.targets?.find((candidate) => candidate.profileId === profileId);
-    const unresolvedActiveArtifact = target?.artifacts?.find((artifact) => artifact.kind === "active-task") || null;
-    const desiredArtifact = target?.artifacts?.find((artifact) => artifact.kind === "desired-run") || null;
-    let persistedDesired = null;
-    if (desiredArtifact) {
-      try {
-        persistedDesired = JSON.parse(await fs.readFile(desiredArtifact.path, "utf8"));
-      } catch (error) {
-        if (error?.code !== "ENOENT") persistedDesired = { desiredState: "unresolved" };
-      }
-    }
-    const active = runtime.activeByProfile?.[profileId]
-      || runtime.activeTasks?.find((task) => task.profileId === profileId)
-      || (runtime.active?.profileId === profileId ? runtime.active : null)
-      || (runtime.activeTask?.task?.profileId === profileId ? runtime.activeTask : null);
-    const recovery = runtime.recoveryByProfile?.[profileId]
-      || runtime.desiredRuns?.find((record) => record.profileId === profileId)
-      || null;
-    const desiredState = recovery?.desiredState || persistedDesired?.desiredState || null;
-    const recoveryStatus = String(recovery?.recoveryStatus || "").toLowerCase();
-    const recoveryBlocking = recovery?.recoveryPending === true
-      || ["scheduled", "starting", "running"].includes(recoveryStatus);
-    if (!active && !unresolvedActiveArtifact && desiredState !== "running" && desiredState !== "unresolved" && !recoveryBlocking) return;
-    const error = new Error("请先停止账号任务，并等待自动恢复和 active-task 状态完全收敛后再重置凭据");
-    error.statusCode = 409;
-    error.code = "PROFILE_RESET_REQUIRES_STOP";
-    error.active = active || undefined;
-    error.recovery = recovery || undefined;
-    error.desiredState = desiredState || undefined;
-    throw error;
-  }
-
-  async function inspectProfileDeleteQuiescence(profileId, deletePlan) {
-    const runtime = await (runner.snapshot ? runner.snapshot() : runner.runtime());
-    const target = deletePlan?.targets?.find((candidate) => candidate.profileId === profileId) || null;
-    const unresolvedActiveArtifact = target?.artifacts?.find((artifact) => artifact.kind === "active-task") || null;
-    const desiredArtifact = target?.artifacts?.find((artifact) => artifact.kind === "desired-run") || null;
-    let persistedDesired = null;
-    if (desiredArtifact) {
-      try {
-        persistedDesired = JSON.parse(await fs.readFile(desiredArtifact.path, "utf8"));
-      } catch (error) {
-        if (error?.code !== "ENOENT") persistedDesired = { desiredState: "unresolved" };
-      }
-    }
-    const active = runtime.activeByProfile?.[profileId]
-      || runtime.activeTasks?.find((task) => task.profileId === profileId)
-      || (runtime.active?.profileId === profileId ? runtime.active : null)
-      || (runtime.activeTask?.task?.profileId === profileId ? runtime.activeTask : null);
-    const recovery = runtime.recoveryByProfile?.[profileId]
-      || runtime.desiredRuns?.find((record) => record.profileId === profileId)
-      || null;
-    const desiredState = recovery?.desiredState || persistedDesired?.desiredState || null;
-    const recoveryStatus = String(recovery?.recoveryStatus || "").toLowerCase();
-    const recoveryBlocking = recovery?.recoveryPending === true
-      || ["scheduled", "starting", "running"].includes(recoveryStatus);
-    const quiescent = !active
-      && !unresolvedActiveArtifact
-      && desiredState !== "running"
-      && desiredState !== "unresolved"
-      && !recoveryBlocking;
-    return { quiescent, active: active || null, recovery, desiredState };
-  }
-
-  async function assertProfileDeleteQuiescent(profileId, deletePlan) {
-    const state = await inspectProfileDeleteQuiescenceBounded(profileId, deletePlan);
-    if (state.quiescent) return;
-    throw profileDeleteRequiresStopError(state);
-  }
-
-  async function waitForProfileDeleteQuiescence(profileId) {
-    const deadline = Date.now() + deleteQuiescenceTimeoutMs;
-    for (;;) {
-      const state = await inspectProfileDeleteQuiescenceBounded(profileId, null);
-      if (state.quiescent) return;
-      if (Date.now() >= deadline) throw profileDeleteRequiresStopError(state);
-      await new Promise((resolve) => setTimeout(resolve, deleteQuiescencePollMs));
-    }
-  }
-
-  // runner.snapshot() 会枚举系统进程；底层调用若卡住，这里必须有上限，
-  // 否则删除请求会一直持有该 profile 的串行队列。
-  async function inspectProfileDeleteQuiescenceBounded(profileId, deletePlan) {
-    return await withTimeout(
-      inspectProfileDeleteQuiescence(profileId, deletePlan),
-      deleteQuiescenceProbeTimeoutMs,
-      () => profileDeleteQuiescenceTimeoutError(),
-    );
-  }
-
-  async function stopProfileForDelete(profileId) {
-    try {
-      await withTimeout(
-        Promise.resolve().then(() => runner.stop(profileId)),
-        deleteStopTimeoutMs,
-        () => {
-          const error = new Error("停止账号任务超时");
-          error.code = "PROFILE_DELETE_STOP_TIMEOUT";
-          return error;
-        },
-      );
-    } catch (error) {
-      // 与原有行为一致：停止失败不直接中断删除，交给静止检查判定；
-      // 超时只记录告警，避免删除请求无限等待。
-      if (error?.code === "PROFILE_DELETE_STOP_TIMEOUT") {
-        console.warn(JSON.stringify({
-          step: "profileDeleteStopTimeout",
-          profileId,
-          timeoutMs: deleteStopTimeoutMs,
-        }));
-      }
-    }
-  }
-
-  function profileDeleteQuiescenceTimeoutError() {
-    const error = new Error("检查账号运行状态超时，无法确认账号已静止，请稍后重试");
-    error.statusCode = 503;
-    error.code = "PROFILE_DELETE_QUIESCENCE_TIMEOUT";
-    return error;
-  }
-
-  function profileDeleteOperationTimeoutError() {
-    const error = new Error("删除账号超时，操作未完成，请稍后重试");
-    error.statusCode = 503;
-    error.code = "PROFILE_DELETE_TIMEOUT";
-    return error;
-  }
-
-  function profileDeleteRequiresStopError(state) {
-    const error = new Error("请先停止账号任务，并等待运行状态完全收敛后再删除账号");
-    error.statusCode = 409;
-    error.code = "PROFILE_DELETE_REQUIRES_STOP";
-    error.active = state.active || undefined;
-    error.recovery = state.recovery || undefined;
-    error.desiredState = state.desiredState || undefined;
-    return error;
-  }
-
-  async function getGameVersionStatus() {
-    const [version, data] = await Promise.all([
-      gameVersionService.getStatus(),
-      gameDataSyncService.getStatus(),
-    ]);
-    return {
-      ...version,
-      schedule: gameVersionScheduler.getStatus?.() || null,
-      code: await readGameCodeStatus({
-        rootDir,
-        localVersion: version.localVersion,
-        officialVersion: version.remoteVersion,
-        comparison: version.comparison,
-        fs: options.gameCodeStatusFs,
-      }),
-      data,
-    };
-  }
-
-  async function listen(preferredPort = DEFAULT_PORT) {
-    if (httpServer || singletonGuard) return;
-    if (closing) {
-      const error = new Error("The system server is stopping");
-      error.code = "SYSTEM_SERVER_STOPPING";
-      throw error;
-    }
-    shutdownRunnerStopped = false;
-    let restoreAttempted = false;
-    let schedulerStarted = false;
-    try {
-      serverIdentity = await singletonIdentityResolver(runtimeDir, singletonGuardOptions);
-      const inspectOwner = () => inspectDiscoveryOwner({
-        runtimeDir,
-        rootDir,
-        identity: serverIdentity,
-        timeoutMs: singletonHealthTimeoutMs,
-      });
-      const preflightOwner = await inspectOwner();
-      throwIfLegacyOwner(preflightOwner);
-
-      singletonGuard = await singletonGuardFactory({
-        ...singletonGuardOptions,
-        runtimeDir,
-        identity: serverIdentity,
-        inspectOwner,
-      });
-      serverIdentity = {
-        ...serverIdentity,
-        instanceId: singletonGuard.instanceId || serverIdentity.instanceId,
-        canonicalRuntimeDir: singletonGuard.canonicalRuntimeDir || serverIdentity.canonicalRuntimeDir,
-        guardName: singletonGuard.guardName || serverIdentity.guardName,
-      };
-
-      const postAcquireOwner = await inspectOwner();
-      throwIfVerifiedOwner(postAcquireOwner);
-      await backupServerLock(runtimeDir, { instanceId: serverIdentity.instanceId });
-
-      await gameDataSyncService.initialize?.();
-
-      if (await systemSettingsStore.exists()) {
-        requestGuard.setAllowedHosts((await systemSettingsStore.read()).allowedHosts);
-      }
-      httpServer = http.createServer(handle);
-      port = await listenWithFallback(httpServer, preferredPort, listenHost);
-      host = httpServer.address()?.address || "0.0.0.0";
-      discoveryStartedAt = new Date().toISOString();
-      await writeDiscovery("starting");
-      discoveryWritten = true;
-
-      restoreAttempted = true;
-      await runner.restoreDesiredLoops?.();
-      gameVersionScheduler.start?.();
-      schedulerStarted = true;
-      await writeDiscovery("ready");
-    } catch (error) {
-      await rollbackStartup({ restoreAttempted, schedulerStarted });
-      throw error;
-    }
-  }
-
-  async function close(options = {}) {
-    if (closePromise) return closePromise;
-    closePromise = closeInternal(options).finally(() => {
-      closePromise = null;
-    });
-    return closePromise;
-  }
-
-  async function closeInternal(options = {}) {
-    if (!httpServer && !singletonGuard && !discoveryWritten) return;
-    closing = true;
-    let firstError = null;
-    const cleanup = async (operation) => {
-      try {
-        await operation();
-      } catch (error) {
-        firstError ||= error;
-      }
-    };
-    try {
-      if (discoveryWritten) await cleanup(() => writeDiscovery("stopping"));
-      await cleanup(async () => gameVersionScheduler.stop?.());
-      await cleanup(async () => alipayLoginService.dispose?.());
-      if (options.stopRunner !== false && !shutdownRunnerStopped && runner?.stop) {
-        await cleanup(async () => {
-          if (runner.shutdown) await runner.shutdown();
-          else await runner.stop(null);
-          shutdownRunnerStopped = true;
-        });
-      }
-      await cleanup(closeHttpServer);
-      if (discoveryWritten && serverIdentity?.instanceId) {
-        await cleanup(() => clearServerLock(runtimeDir, { instanceId: serverIdentity.instanceId }));
-      }
-      if (singletonGuard) await cleanup(() => singletonGuard.release());
-    } finally {
-      resetServerLifecycleState();
-      closing = false;
-    }
-    if (firstError) throw firstError;
-  }
-
-  async function writeDiscovery(lifecycle) {
-    discoveryLifecycle = lifecycle;
-    await writeServerLock({
-      runtimeDir,
-      rootDir,
-      port,
-      instanceId: serverIdentity.instanceId,
-      canonicalRuntimeDir: serverIdentity.canonicalRuntimeDir,
-      guardName: serverIdentity.guardName,
-      lifecycle,
-      startedAt: discoveryStartedAt,
-    });
-  }
-
-  async function rollbackStartup({ restoreAttempted, schedulerStarted }) {
-    if (schedulerStarted) {
-      try {
-        await gameVersionScheduler.stop?.();
-      } catch {}
-    }
-    if (restoreAttempted && runner?.stop) {
-      try {
-        if (runner.shutdown) await runner.shutdown();
-        else await runner.stop(null);
-        shutdownRunnerStopped = true;
-      } catch {}
-    }
-    try {
-      await closeHttpServer();
-    } catch {}
-    if (discoveryWritten && serverIdentity?.instanceId) {
-      try {
-        await clearServerLock(runtimeDir, { instanceId: serverIdentity.instanceId });
-      } catch {}
-    }
-    if (singletonGuard) {
-      try {
-        await singletonGuard.release();
-      } catch {}
-    }
-    resetServerLifecycleState();
-  }
-
-  async function closeHttpServer() {
-    const current = httpServer;
-    httpServer = null;
-    if (!current?.listening) return;
-    await new Promise((resolve, reject) => {
-      current.close((error) => (error ? reject(error) : resolve()));
-    });
-  }
-
-  function resetServerLifecycleState() {
-    httpServer = null;
-    host = null;
-    port = null;
-    singletonGuard = null;
-    serverIdentity = null;
-    discoveryLifecycle = null;
-    discoveryStartedAt = null;
-    discoveryWritten = false;
-  }
-
   return {
-    listen,
-    close,
+    listen: ctx.listen,
+    close: ctx.close,
     get host() {
-      return host;
+      return ctx.host;
     },
     get port() {
-      return port;
+      return ctx.port;
     },
   };
-
-  async function serveStatic(req, res, url) {
-    if (req.method !== "GET") {
-      sendText(res, 405, "Method not allowed", "text/plain; charset=utf-8");
-      return;
-    }
-    const rel = url.pathname === "/" ? "index.html" : decodePathComponent(url.pathname.slice(1), "Invalid static path encoding");
-    const filePath = resolveWithinRoot(publicDir, rel);
-    try {
-      const content = await fs.readFile(filePath);
-      sendBuffer(res, 200, content, contentType(filePath));
-    } catch (err) {
-      if (err.code === "ENOENT") {
-        sendText(res, 404, "Not found", "text/plain; charset=utf-8");
-      } else {
-        throw err;
-      }
-    }
-  }
-
-  async function serveArtifact(req, res, url) {
-    if (req.method !== "GET") {
-      sendText(res, 405, "Method not allowed", "text/plain; charset=utf-8");
-      return;
-    }
-    const parts = url.pathname.split("/").filter(Boolean).map((part) => decodePathComponent(part, "Invalid artifact path encoding"));
-    const [, profileId, kind, name] = parts;
-    const safeProfileId = validateCanonicalProfileId(profileId);
-    let filePath = null;
-    let teamOrderArtifact = false;
-    if (kind === "garden-status.html") filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "garden-status.html");
-    if (kind === "garden-status.json") filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "garden-status.json");
-    if (kind === "order-status.json") filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "order-status.json");
-    if (kind === "logs") {
-      if (!isSafeLogName(name)) throw invalidPathParameter("Invalid log file name");
-      filePath = resolveWithinRoot(runtimeDir, "logs", safeProfileId, name);
-    }
-    if (kind === "team-orders") {
-      if (parts.length !== 4 || !isSafeTeamOrderHtmlName(name)) {
-        throw invalidPathParameter("Invalid team order artifact file name");
-      }
-      filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "team-orders", name);
-      teamOrderArtifact = true;
-    }
-    if (!filePath) {
-      sendText(res, 404, "Not found", "text/plain; charset=utf-8");
-      return;
-    }
-    try {
-      if (teamOrderArtifact) {
-        const realProfileStatusDir = await resolveProfileStatusRealDir(safeProfileId);
-        filePath = await resolveRealPathWithinRoot(realProfileStatusDir, filePath);
-      }
-      const content = await fs.readFile(filePath);
-      sendBuffer(res, 200, content, contentType(filePath));
-    } catch (err) {
-      if (err.code === "ENOENT") {
-        sendText(res, 404, "Not found", "text/plain; charset=utf-8");
-      } else {
-        throw err;
-      }
-    }
-  }
-
-  async function listProfileTeamOrderArtifacts(profileId, options) {
-    const teamOrderDir = resolveWithinRoot(runtimeDir, "status", profileId, "team-orders");
-    try {
-      const realProfileStatusDir = await resolveProfileStatusRealDir(profileId);
-      const realTeamOrderDir = await resolveRealPathWithinRoot(realProfileStatusDir, teamOrderDir);
-      return await listTeamOrderArtifacts(realTeamOrderDir, {
-        ...options,
-        containmentRoot: realProfileStatusDir,
-      });
-    } catch (error) {
-      if (error?.code === "ENOENT") {
-        return await listTeamOrderArtifacts(teamOrderDir, options);
-      }
-      throw error;
-    }
-  }
-
-  async function resolveProfileStatusRealDir(profileId) {
-    const statusRoot = resolveWithinRoot(runtimeDir, "status");
-    const profileStatusDir = resolveWithinRoot(statusRoot, profileId);
-    const realStatusRoot = await fs.realpath(statusRoot);
-    const realProfileStatusDir = await resolveRealPathWithinRoot(realStatusRoot, profileStatusDir);
-    const expectedProfileStatusDir = path.resolve(realStatusRoot, profileId);
-    if (path.relative(expectedProfileStatusDir, realProfileStatusDir) !== "") {
-      const error = new Error("Profile status path resolves to another profile");
-      error.code = "INVALID_PATH";
-      error.statusCode = 400;
-      throw error;
-    }
-    return realProfileStatusDir;
-  }
-}
-
-function positiveTimeoutMs(value, fallback) {
-  const number = Number(value);
-  return Number.isFinite(number) && number > 0 ? Math.floor(number) : fallback;
-}
-
-// 给可能永不 settle 的等待加一个明确上限；超时抛出调用方提供的错误。
-function withTimeout(promise, timeoutMs, createError) {
-  if (!(timeoutMs > 0)) return Promise.resolve(promise);
-  let timer = null;
-  const timeout = new Promise((resolve, reject) => {
-    timer = setTimeout(() => reject(createError()), timeoutMs);
-    timer.unref?.();
-  });
-  return Promise.race([Promise.resolve(promise), timeout]).finally(() => {
-    if (timer) clearTimeout(timer);
-  });
-}
-
-function sendJson(res, statusCode, data, headers = {}) {
-  sendText(res, statusCode, JSON.stringify(data), "application/json; charset=utf-8", headers);
-}
-
-function sendProfileSettingsResult(res, result) {
-  if (!result || !Number.isInteger(result.statusCode) || !result.body) {
-    throw new TypeError("A profile settings service result is required");
-  }
-  sendJson(res, result.statusCode, result.body);
-}
-
-function withoutProfileSettingsState(profile = {}) {
-  const {
-    settings,
-    settingsEpoch,
-    settingsRevision,
-    settingsKeyRevisions,
-    ...metadata
-  } = profile;
-  return metadata;
-}
-
-async function isRunnerProfileActive(runner, profileId) {
-  const snapshot = await (runner.snapshot ? runner.snapshot() : runner.runtime());
-  if (snapshot?.activeByProfile && Object.hasOwn(snapshot.activeByProfile, profileId)) {
-    return true;
-  }
-  return (snapshot?.activeTasks || []).some((task) => task?.profileId === profileId);
-}
-
-function validateSystemSettingsInput(body) {
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    throw invalidSystemSettings("请求体必须是 JSON 对象");
-  }
-  if (!Array.isArray(body.allowedHosts)) {
-    throw invalidSystemSettings("allowedHosts 必须是数组");
-  }
-  const allowedHosts = [];
-  for (const raw of body.allowedHosts) {
-    const value = String(raw ?? "").trim().toLowerCase();
-    if (!value) throw invalidSystemSettings("白名单条目不能为空");
-    if (value.length > 255) throw invalidSystemSettings("白名单条目过长");
-    if (/[\/?#\s]/.test(value) || value.includes("://")) {
-      throw invalidSystemSettings("白名单条目格式无法解析");
-    }
-    const colon = value.lastIndexOf(":");
-    let hostName = value;
-    if (colon > 0 && /^\d+$/.test(value.slice(colon + 1))) {
-      const port = Number(value.slice(colon + 1));
-      if (port < 1 || port > 65535) throw invalidSystemSettings("端口超出范围");
-      hostName = value.slice(0, colon);
-    }
-    const ipv4 = hostName.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-    if (ipv4 && ipv4.slice(1).some((part) => Number(part) > 255)) {
-      throw invalidSystemSettings("IP 地址超出范围");
-    }
-    allowedHosts.push(value);
-  }
-  return { allowedHosts };
-}
-
-function invalidSystemSettings(message) {
-  const err = new Error(message);
-  err.statusCode = 400;
-  err.code = "INVALID_SYSTEM_SETTINGS";
-  return err;
-}
-
-function sendText(res, statusCode, text, type, headers = {}) {
-  res.writeHead(statusCode, {
-    "content-type": type,
-    "cache-control": "no-store",
-    ...headers,
-  });
-  res.end(text);
-}
-
-function sendNotModified(res, etag) {
-  res.writeHead(304, {
-    "cache-control": "no-store",
-    etag,
-  });
-  res.end();
-}
-
-async function buildProfileStatusRevision({ profileId, gardenStatusPath, orderStatusPath }) {
-  const [garden, order] = await Promise.all([
-    statusFileSignature(gardenStatusPath),
-    statusFileSignature(orderStatusPath),
-  ]);
-  return createHash("sha256")
-    .update(JSON.stringify({ profileId, garden, order }))
-    .digest("hex");
-}
-
-async function statusFileSignature(filePath) {
-  try {
-    const stat = await fs.stat(filePath);
-    return {
-      size: stat.size,
-      mtimeMs: stat.mtimeMs,
-    };
-  } catch (error) {
-    if (error?.code === "ENOENT") return { missing: true };
-    return { error: error?.code || "STAT_FAILED" };
-  }
-}
-
-function requestEtagMatches(header, etag) {
-  return String(header || "")
-    .split(",")
-    .map((value) => value.trim())
-    .some((value) => value === etag || value === `W/${etag}` || value === "*");
-}
-
-function sendBuffer(res, statusCode, content, type) {
-  res.writeHead(statusCode, {
-    "content-type": type,
-    "cache-control": "no-store",
-  });
-  res.end(content);
-}
-
-function contentType(filePath) {
-  if (filePath.endsWith(".html")) return "text/html; charset=utf-8";
-  if (filePath.endsWith(".css")) return "text/css; charset=utf-8";
-  if (filePath.endsWith(".js")) return "text/javascript; charset=utf-8";
-  if (filePath.endsWith(".svg")) return "image/svg+xml";
-  if (filePath.endsWith(".json")) return "application/json; charset=utf-8";
-  if (filePath.endsWith(".log")) return "text/plain; charset=utf-8";
-  return "application/octet-stream";
-}
-
-function uniqueProfileIds(profileIds = []) {
-  if (!Array.isArray(profileIds)) return [];
-  return Array.from(new Set(profileIds.map((id) => validateCanonicalProfileId(id))));
-}
-
-function decodeCanonicalProfileId(value) {
-  return validateCanonicalProfileId(
-    decodePathComponent(value, "Invalid profile id encoding"),
-  );
-}
-
-function validateCanonicalProfileId(value) {
-  const profileId = String(value || "");
-  if (!isCanonicalProfileSettingsId(profileId)) {
-    const error = invalidPathParameter("Profile ID must already be in canonical form");
-    error.code = "INVALID_PROFILE_ID_CANONICAL_FORM";
-    throw error;
-  }
-  return profileId;
-}
-
-function decodePathComponent(value, message) {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    throw invalidPathParameter(message);
-  }
-}
-
-function resolveWithinRoot(rootDir, ...segments) {
-  const root = path.resolve(rootDir);
-  const candidate = path.resolve(root, ...segments);
-  const relative = path.relative(root, candidate);
-  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
-    throw invalidPathParameter("Resolved path escapes its configured root");
-  }
-  return candidate;
-}
-
-function invalidPathParameter(message) {
-  const err = new Error(message);
-  err.statusCode = 400;
-  err.code = "INVALID_PATH_PARAMETER";
-  return err;
-}
-
-function listenWithFallback(server, preferredPort, listenHost = "::") {
-  return new Promise((resolve, reject) => {
-    let candidate = Number(preferredPort);
-    if (!Number.isInteger(candidate) || candidate < 0) candidate = DEFAULT_PORT;
-    const maxPort = candidate + 30;
-    const tryListen = () => {
-      server.once("error", onError);
-      // 双栈监听（:: + ipv6Only=false）：同时接受 IPv4 与 IPv6 回环/局域网连接。
-      // 解决 cloudflared 把 localhost 解析为 ::1（IPv6）时连不上仅监听 0.0.0.0 的服务。
-      server.listen(candidate, listenHost, () => {
-        server.off("error", onError);
-        resolve(server.address().port);
-      });
-    };
-    const onError = (err) => {
-      server.off("error", onError);
-      if (err.code === "EADDRINUSE" && candidate > 0 && candidate < maxPort) {
-        candidate += 1;
-        tryListen();
-        return;
-      }
-      reject(err);
-    };
-    tryListen();
-  });
-}
-
-async function inspectDiscoveryOwner({ runtimeDir, rootDir, identity, timeoutMs }) {
-  const lock = await readServerLock(runtimeDir);
-  const discoveryPort = Number(lock?.port);
-  if (!lock || !Number.isInteger(discoveryPort) || discoveryPort < 1 || discoveryPort > 65535) {
-    return null;
-  }
-
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(`http://127.0.0.1:${discoveryPort}/api/health`, {
-      signal: controller.signal,
-    });
-    if (!response.ok) return null;
-    const health = await response.json();
-    if (Number(health?.pid) !== Number(lock.pid) || Number(health?.port) !== discoveryPort) {
-      return null;
-    }
-
-    if (Number(lock.version) === 1) {
-      if (!sameConfiguredPath(lock.rootDir, rootDir)) return null;
-      if (health.runtimeDir && !sameConfiguredPath(health.runtimeDir, runtimeDir)) return null;
-      return {
-        status: "legacy",
-        healthy: true,
-        version: 1,
-        pid: Number(lock.pid),
-        port: discoveryPort,
-        rootDir: lock.rootDir,
-      };
-    }
-
-    if (Number(lock.version) !== 2 || Number(health?.version) !== 2) return null;
-    if (!lock.instanceId || lock.instanceId !== health.instanceId) return null;
-    if (lock.canonicalRuntimeDir !== identity.canonicalRuntimeDir) return null;
-    if (health.canonicalRuntimeDir !== identity.canonicalRuntimeDir) return null;
-    if (lock.guardName !== identity.guardName || health.guardName !== identity.guardName) return null;
-    if (lock.lifecycle !== health.lifecycle) return null;
-    return {
-      status: lock.lifecycle === "ready" ? "ready" : lock.lifecycle,
-      healthy: true,
-      version: 2,
-      instanceId: lock.instanceId,
-      pid: Number(lock.pid),
-      port: discoveryPort,
-      lifecycle: lock.lifecycle,
-      canonicalRuntimeDir: lock.canonicalRuntimeDir,
-      guardName: lock.guardName,
-    };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-function throwIfLegacyOwner(owner) {
-  if (owner?.status !== "legacy") return;
-  const error = new Error("A legacy server is still running for this runtimeDir; stop it before starting v2");
-  error.code = "SYSTEM_SERVER_LEGACY_OWNER_RUNNING";
-  error.owner = owner;
-  throw error;
-}
-
-function throwIfVerifiedOwner(owner) {
-  throwIfLegacyOwner(owner);
-  if (owner?.status === "ready" && Number(owner.version) === 2) {
-    const error = new Error("A server already owns this runtimeDir");
-    error.code = "SYSTEM_SERVER_ALREADY_RUNNING";
-    error.owner = owner;
-    throw error;
-  }
-  if (owner?.healthy) {
-    const error = new Error("Another server is active but its singleton ownership is unresolved");
-    error.code = "SYSTEM_SERVER_SINGLETON_UNRESOLVED";
-    error.owner = owner;
-    throw error;
-  }
-}
-
-function sameConfiguredPath(left, right) {
-  if (!left || !right) return false;
-  if (process.platform === "win32") {
-    return path.win32.normalize(String(left).replaceAll("/", "\\")).toLowerCase()
-      === path.win32.normalize(String(right).replaceAll("/", "\\")).toLowerCase();
-  }
-  return path.resolve(String(left)) === path.resolve(String(right));
-}
-
-function lanAccessUrls(port) {
-  const urls = [];
-  for (const infos of Object.values(os.networkInterfaces())) {
-    for (const info of infos || []) {
-      if (info.family === "IPv4" && !info.internal) {
-        urls.push(`http://${info.address}:${port}/`);
-      }
-    }
-  }
-  return urls;
-}
-
-function openBrowser(url) {
-  if (process.platform === "win32") {
-    spawn("cmd", ["/c", "start", "", url], {
-      detached: true,
-      stdio: "ignore",
-    }).unref();
-  }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {

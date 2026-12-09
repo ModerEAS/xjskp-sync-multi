@@ -455,10 +455,11 @@ test("dryrun wiring keeps the module imported, defaults off (pending verificatio
   assert.match(dryrun, /claimLevelSysReward: settings\?\.claimLevelSysReward === true,/);
   assert.match(dryrun, /claimRoadGrowReward: settings\?\.claimRoadGrowReward === true,/);
   assert.match(dryrun, /source: "level-reward-no-experience",/);
-  // 3) 账号设置层（profile-store）也必须默认关闭。
-  const profileStore = await readFile("work/system/profile-store.mjs", "utf8");
-  assert.match(profileStore, /claimLevelSysReward: false,\n  claimRoadGrowReward: false,/);
-  assert.match(profileStore, /claimLevelSysReward: settings\?\.claimLevelSysReward === true,/);
+  // 3) 账号设置层（profile-store 拆分后的 defaults / merge 模块）也必须默认关闭。
+  const profileSettingsDefaults = await readFile("work/system/profile-settings-defaults.mjs", "utf8");
+  assert.match(profileSettingsDefaults, /claimLevelSysReward: false,\n  claimRoadGrowReward: false,/);
+  const profileSettingsMerge = await readFile("work/system/profile-settings-merge.mjs", "utf8");
+  assert.match(profileSettingsMerge, /claimLevelSysReward: settings\?\.claimLevelSysReward === true,/);
   // 4) 模块层默认关闭。
   assert.deepEqual(resolveLevelRewardSettings({}), {
     claimLevelSysReward: false,

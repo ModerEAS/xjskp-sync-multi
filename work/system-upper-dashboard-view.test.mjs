@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import { readAppSource, readQueueDashboardSource, readStylesSource } from "./fixtures/public-source-bundle.mjs";
 
 const viewModule = await import("./system/public/upper-dashboard-view.js").catch(() => ({}));
 const { createUpperDashboardRenderer } = viewModule;
@@ -117,7 +118,7 @@ test("T2 exposes a cached upper-dashboard renderer and static HTML nodes", async
 });
 
 test("T2 fixed renderers do not retain full-container HTML rebuilds", async () => {
-  const script = await readFile(path.join(publicDir, "app.js"), "utf8");
+  const script = await readAppSource();
   const summaryRenderer = functionSlice(script, "renderSummary", "renderQueue");
   const levelRenderer = functionSlice(script, "renderAccountLevelSummary", "renderArtifactLinks");
   const artifactRenderer = functionSlice(script, "renderArtifactLinks", "renderTeamOrders");

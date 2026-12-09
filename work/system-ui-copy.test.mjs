@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { readAppSource, readQueueDashboardSource, readStylesSource } from "./fixtures/public-source-bundle.mjs";
 
 const publicDir = path.join(import.meta.dirname, "system", "public");
 const mojibakePattern = /椴滆姳|璐﹀彿|鐘舶|鑷姩|閼奉|閸殀/;
@@ -23,8 +24,8 @@ test("console html uses readable Chinese wizard-first account copy", async () =>
 test("console places the official version control in the requested toolbar and topbar positions", async () => {
   const [html, script, styles] = await Promise.all([
     readFile(path.join(publicDir, "index.html"), "utf8"),
-    readFile(path.join(publicDir, "app.js"), "utf8"),
-    readFile(path.join(publicDir, "styles.css"), "utf8"),
+    readAppSource(),
+    readStylesSource(),
   ]);
   const lockIndex = html.indexOf('id="lockState"');
   const versionIndex = html.indexOf('id="gameVersionMeta"');
@@ -54,8 +55,8 @@ test("console places the official version control in the requested toolbar and t
 test("console removes redundant visible English section labels and task hint row", async () => {
   const [html, script, styles] = await Promise.all([
     readFile(path.join(publicDir, "index.html"), "utf8"),
-    readFile(path.join(publicDir, "app.js"), "utf8"),
-    readFile(path.join(publicDir, "styles.css"), "utf8"),
+    readAppSource(),
+    readStylesSource(),
   ]);
 
   assert.doesNotMatch(html, /XJSKP LOCAL CONSOLE/);
@@ -74,7 +75,7 @@ test("console removes redundant visible English section labels and task hint row
 });
 
 test("console script exposes legacy migration and validation workflow copy", async () => {
-  const script = await readFile(path.join(publicDir, "app.js"), "utf8");
+  const script = await readAppSource();
 
   assert.match(script, /api\/migration\/legacy-credentials/);
   assert.match(script, /迁移完成/);
@@ -84,7 +85,7 @@ test("console script exposes legacy migration and validation workflow copy", asy
 });
 
 test("console styles prevent cramped profile cards and support a wizard layout", async () => {
-  const styles = await readFile(path.join(publicDir, "styles.css"), "utf8");
+  const styles = await readStylesSource();
 
   assert.match(styles, /\.wizard-panel/);
   assert.match(styles, /\.profile-card/);
@@ -95,7 +96,7 @@ test("console styles prevent cramped profile cards and support a wizard layout",
 });
 
 test("console styles keep the live summary compact without fixed-width overflow", async () => {
-  const styles = await readFile(path.join(publicDir, "styles.css"), "utf8");
+  const styles = await readStylesSource();
 
   assert.match(styles, /\.summary-panel\s*{[^}]*align-self:\s*start/s);
   assert.match(styles, /\.summary-columns\s*{[^}]*gap:\s*8px/s);
@@ -112,9 +113,9 @@ test("console styles keep the live summary compact without fixed-width overflow"
 
 test("console styles keep the account panel compact for multiple profiles", async () => {
   const [script, collections, styles] = await Promise.all([
-    readFile(path.join(publicDir, "app.js"), "utf8"),
+    readAppSource(),
     readFile(path.join(publicDir, "keyed-collections-view.js"), "utf8"),
-    readFile(path.join(publicDir, "styles.css"), "utf8"),
+    readStylesSource(),
   ]);
 
   assert.match(script, /formatCompactDateTime/);
@@ -137,7 +138,7 @@ test("console styles keep the account panel compact for multiple profiles", asyn
 test("console lays out account, middle workspace, and action log columns without inline detail tabs", async () => {
   const [html, styles] = await Promise.all([
     readFile(path.join(publicDir, "index.html"), "utf8"),
-    readFile(path.join(publicDir, "styles.css"), "utf8"),
+    readStylesSource(),
   ]);
 
   const accountColumnStart = html.indexOf('<div class="console-column console-column-account">');
@@ -177,10 +178,10 @@ test("console lays out account, middle workspace, and action log columns without
 test("console monitor uses common, secondary, cyclic-story, cyclic-note, and team-order tabs", async () => {
   const [html, script, queueView, cyclicView, styles] = await Promise.all([
     readFile(path.join(publicDir, "index.html"), "utf8"),
-    readFile(path.join(publicDir, "app.js"), "utf8"),
-    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
+    readAppSource(),
+    readQueueDashboardSource(),
     readFile(path.join(publicDir, "cyclic-story-view.js"), "utf8"),
-    readFile(path.join(publicDir, "styles.css"), "utf8"),
+    readStylesSource(),
   ]);
 
   assert.match(html, /id="queueTabs"/);
@@ -237,8 +238,8 @@ test("console monitor uses common, secondary, cyclic-story, cyclic-note, and tea
 
 test("flower rack target selector reserves enough width for complete option text", async () => {
   const [queueView, styles] = await Promise.all([
-    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
-    readFile(path.join(publicDir, "styles.css"), "utf8"),
+    readQueueDashboardSource(),
+    readStylesSource(),
   ]);
 
   assert.match(queueView, /\["queue-switch", "flower-rack-target-switch"\]/);
@@ -252,8 +253,8 @@ test("flower rack target selector reserves enough width for complete option text
 
 test("console monitor uses queue data without inline detail tab rendering code", async () => {
   const [script, queueView, queueCollections, archiveView] = await Promise.all([
-    readFile(path.join(publicDir, "app.js"), "utf8"),
-    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
+    readAppSource(),
+    readQueueDashboardSource(),
     readFile(path.join(publicDir, "queue-collections-view.js"), "utf8"),
     readFile(path.join(publicDir, "team-order-archive-view.js"), "utf8"),
   ]);
@@ -277,10 +278,10 @@ test("console monitor uses queue data without inline detail tab rendering code",
 
 test("console monitor maps queue aliases and shows waterwheel and satin material data", async () => {
   const [script, queueView, specialOrderView, styles] = await Promise.all([
-    readFile(path.join(publicDir, "app.js"), "utf8"),
-    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
+    readAppSource(),
+    readQueueDashboardSource(),
     readFile(path.join(publicDir, "special-order-view.js"), "utf8"),
-    readFile(path.join(publicDir, "styles.css"), "utf8"),
+    readStylesSource(),
   ]);
 
   assert.match(script, /aliases:\s*\[\s*"水车水桶"\s*\]/);
@@ -322,8 +323,8 @@ test("console monitor maps queue aliases and shows waterwheel and satin material
 
 test("satin material metrics use a scoped six-column 2/3/3 layout", async () => {
   const [queueView, styles] = await Promise.all([
-    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
-    readFile(path.join(publicDir, "styles.css"), "utf8"),
+    readQueueDashboardSource(),
+    readStylesSource(),
   ]);
 
   assert.match(queueView, /function createSatinMaterialCard\(/);
@@ -353,7 +354,7 @@ test("satin material metrics use a scoped six-column 2/3/3 layout", async () => 
 });
 
 test("console styles include responsive overflow guardrails across desktop and mobile", async () => {
-  const styles = await readFile(path.join(publicDir, "styles.css"), "utf8");
+  const styles = await readStylesSource();
 
   assert.match(styles, /body\s*{[^}]*overflow-x:\s*hidden/s);
   assert.match(styles, /\.topbar-actions\s*>\s*\*\s*{[^}]*min-width:\s*0/s);
@@ -380,9 +381,9 @@ test("console styles include responsive overflow guardrails across desktop and m
 
 test("customer order reward controls stay in a compact scoped row and keep the existing mapping", async () => {
   const [app, queueView, styles] = await Promise.all([
-    readFile(path.join(publicDir, "app.js"), "utf8"),
-    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
-    readFile(path.join(publicDir, "styles.css"), "utf8"),
+    readAppSource(),
+    readQueueDashboardSource(),
+    readStylesSource(),
   ]);
 
   assert.match(queueView, /\["customer-order-reward-switches"\]/);
@@ -421,7 +422,7 @@ test("customer order reward controls stay in a compact scoped row and keep the e
 });
 
 test("console styles expand high-resolution layouts and avoid desktop monitor clipping", async () => {
-  const styles = await readFile(path.join(publicDir, "styles.css"), "utf8");
+  const styles = await readStylesSource();
 
   assert.match(styles, /\.shell\s*{[^}]*width:\s*min\(1840px,\s*calc\(100vw - 32px\)\)/s);
 
@@ -446,10 +447,10 @@ test("console styles expand high-resolution layouts and avoid desktop monitor cl
 
 test("console monitor renders six compact ordinary resident order slots", async () => {
   const [script, queueView, queueCollections, styles] = await Promise.all([
-    readFile(path.join(publicDir, "app.js"), "utf8"),
-    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
+    readAppSource(),
+    readQueueDashboardSource(),
     readFile(path.join(publicDir, "queue-collections-view.js"), "utf8"),
-    readFile(path.join(publicDir, "styles.css"), "utf8"),
+    readStylesSource(),
   ]);
   const ordinarySlots = queueCollections;
 
@@ -504,8 +505,8 @@ test("console monitor renders six compact ordinary resident order slots", async 
 
 test("console monitor exposes the account resident order daily target copy", async () => {
   const [script, queueView] = await Promise.all([
-    readFile(path.join(publicDir, "app.js"), "utf8"),
-    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
+    readAppSource(),
+    readQueueDashboardSource(),
   ]);
 
   assert.match(queueView, /每日完成上限/);
@@ -520,8 +521,8 @@ test("console monitor exposes the account resident order daily target copy", asy
 test("console task panel shows account level and experience above artifact links", async () => {
   const [html, script, styles] = await Promise.all([
     readFile(path.join(publicDir, "index.html"), "utf8"),
-    readFile(path.join(publicDir, "app.js"), "utf8"),
-    readFile(path.join(publicDir, "styles.css"), "utf8"),
+    readAppSource(),
+    readStylesSource(),
   ]);
 
   assert.match(html, /id="accountLevelSummary"/);
@@ -535,9 +536,9 @@ test("console task panel shows account level and experience above artifact links
 test("console moves the editable experience guard fields into the automation card without duplication", async () => {
   const [html, script, queueView, styles] = await Promise.all([
     readFile(path.join(publicDir, "index.html"), "utf8"),
-    readFile(path.join(publicDir, "app.js"), "utf8"),
-    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
-    readFile(path.join(publicDir, "styles.css"), "utf8"),
+    readAppSource(),
+    readQueueDashboardSource(),
+    readStylesSource(),
   ]);
   const accountSummary = script.slice(
     script.indexOf("function renderAccountLevelSummary"),
@@ -585,8 +586,8 @@ test("console moves the editable experience guard fields into the automation car
 
 test("console monitor shows actionable main task details instead of generic queue text", async () => {
   const [script, queueView] = await Promise.all([
-    readFile(path.join(publicDir, "app.js"), "utf8"),
-    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
+    readAppSource(),
+    readQueueDashboardSource(),
   ]);
 
   assert.match(script, /function buildMainTaskQueueView\(/);
@@ -608,9 +609,9 @@ test("console monitor shows actionable main task details instead of generic queu
 test("console surfaces login-state auto stop without marking credentials missing", async () => {
   const [html, script, queueView, styles] = await Promise.all([
     readFile(path.join(publicDir, "index.html"), "utf8"),
-    readFile(path.join(publicDir, "app.js"), "utf8"),
-    readFile(path.join(publicDir, "queue-dashboard-view.js"), "utf8"),
-    readFile(path.join(publicDir, "styles.css"), "utf8"),
+    readAppSource(),
+    readQueueDashboardSource(),
+    readStylesSource(),
   ]);
 
   assert.match(html, /id="automationStopBanner"/);
@@ -632,9 +633,9 @@ test("console surfaces login-state auto stop without marking credentials missing
 test("console embeds a collapsible remote access settings panel next to the topbar", async () => {
   const [html, script, view, styles] = await Promise.all([
     readFile(path.join(publicDir, "index.html"), "utf8"),
-    readFile(path.join(publicDir, "app.js"), "utf8"),
+    readAppSource(),
     readFile(path.join(publicDir, "allowed-hosts-view.js"), "utf8"),
-    readFile(path.join(publicDir, "styles.css"), "utf8"),
+    readStylesSource(),
   ]);
 
   const topbarActionsStart = html.indexOf("class=\"topbar-actions\"");

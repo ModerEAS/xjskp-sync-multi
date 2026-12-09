@@ -1,0 +1,122 @@
+/* 对话框与提示：支付宝扫码登录对话框、全局 toast 提示。 */
+
+.alipay-login-dialog {
+  width: min(540px, calc(100vw - 28px));
+}
+
+.alipay-login-body {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+  justify-items: center;
+}
+
+.alipay-login-body .hint {
+  margin: 0;
+  text-align: left;
+  justify-self: stretch;
+}
+
+.alipay-qr-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 320px;
+  padding: 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.alipay-qr-frame img {
+  max-width: min(100%, 360px);
+  max-height: 360px;
+  padding: 10px;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.alipay-qr-placeholder {
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  line-height: 1.7;
+}
+
+.alipay-login-status {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.alipay-login-status[data-state="ok"] {
+  color: var(--ok);
+}
+
+.alipay-login-status[data-state="error"] {
+  color: var(--danger);
+}
+
+.alipay-login-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  width: 100%;
+}
+
+
+label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+input,
+textarea {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px;
+  background: rgba(0, 0, 0, 0.2);
+  color: var(--text);
+  outline: none;
+}
+
+textarea {
+  min-height: 150px;
+  resize: vertical;
+}
+
+input:focus,
+textarea:focus {
+  border-color: var(--accent-2);
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.hint {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.toast {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 10;
+  max-width: min(460px, calc(100vw - 36px));
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: #10282b;
+  box-shadow: var(--shadow);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}

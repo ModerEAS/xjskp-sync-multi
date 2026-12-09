@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { readAppSource, readQueueDashboardSource, readStylesSource } from "./fixtures/public-source-bundle.mjs";
 
 const viewModule = await import("./system/public/queue-collections-view.js").catch(() => ({}));
 const { createQueueCollectionsRenderer } = viewModule;
@@ -172,7 +173,7 @@ test("cyclic-note uses a full-width keyed card with three spacious task panels",
 
   const [view, styles] = await Promise.all([
     readFile("work/system/public/queue-collections-view.js", "utf8"),
-    readFile("work/system/public/styles.css", "utf8"),
+    readStylesSource(),
   ]);
 
   assert.match(view, /\["queue-card",\s*"cyclic-note-queue-card"\]/);

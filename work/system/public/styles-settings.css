@@ -1,0 +1,159 @@
+/* 设置与表格：设置事务面板、标签页、表格与产物链接。 */
+
+.settings-transaction-panel {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 10px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 9px 12px;
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--muted);
+}
+
+.settings-transaction-panel[data-state="conflict"],
+.settings-transaction-panel[data-state="protocol-incompatible"],
+.settings-transaction-panel[data-state="blocked-settings-state-invalid"] {
+  border-color: rgba(255, 92, 122, 0.55);
+  color: #ffb3c1;
+}
+
+.settings-transaction-panel[data-state="confirming"],
+.settings-transaction-panel[data-state="blocked-runtime-degraded"],
+.settings-transaction-panel[data-state="profile-committed-runtime-degraded"] {
+  border-color: rgba(255, 205, 112, 0.55);
+  color: #ffd98f;
+}
+
+.settings-transaction-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.queue-empty {
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  padding: 16px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.025);
+  line-height: 1.55;
+}
+
+.queue-matrix > .queue-empty {
+  grid-column: 1 / -1;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+
+.tabs button.active {
+  border-color: rgba(32, 191, 166, 0.75);
+  background: rgba(22, 184, 158, 0.16);
+}
+
+.tab-content {
+  margin-top: 12px;
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+th,
+td {
+  border-bottom: 1px solid rgba(121, 230, 214, 0.1);
+  padding: 10px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+th {
+  background: rgba(32, 191, 166, 0.12);
+  color: #d8f2ee;
+  font-weight: 700;
+}
+
+.json-block {
+  max-height: 420px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin: 10px 0 0;
+  padding: 12px;
+  background: rgba(0, 0, 0, 0.2);
+  color: #d8eee9;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.log-list {
+  display: grid;
+  gap: 8px;
+}
+
+.log-list a,
+.artifact-links a {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.log-list a {
+  display: grid;
+  gap: 4px;
+  padding: 10px;
+  overflow-wrap: anywhere;
+}
+
+.log-list small {
+  color: var(--muted);
+}
+
+.artifact-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.artifact-links a {
+  padding: 8px 11px;
+  color: #c9f2ec;
+}
+
+.task-artifact-links {
+  margin-top: 0;
+  border-top: 1px solid rgba(121, 230, 214, 0.1);
+  padding-top: 10px;
+}
+
+.task-artifact-links a {
+  min-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px;
+  font-size: 12px;
+}

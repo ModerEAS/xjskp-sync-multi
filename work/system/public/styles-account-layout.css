@@ -1,0 +1,393 @@
+/* 布局与账号：三栏网格、账号启动向导、账号卡片列表。 */
+
+/* 三栏容器：左栏账号向导、中栏任务控制+状态摘要+自动化监控、右栏操作日志 */
+.console-column {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.account-panel {
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  align-self: stretch;
+  gap: 10px;
+  max-height: calc(100vh - 104px);
+  overflow: hidden;
+  padding: 14px;
+}
+
+.wizard-panel {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: linear-gradient(180deg, rgba(28, 85, 80, 0.22), rgba(255, 255, 255, 0.025));
+}
+
+.wizard-panel[data-state="ready"] {
+  border-color: rgba(87, 216, 139, 0.45);
+}
+
+.wizard-panel[data-state="legacy-found"] {
+  border-color: rgba(225, 170, 69, 0.52);
+}
+
+.wizard-panel[data-state="invalid"],
+.wizard-panel[data-state="missing"] {
+  border-color: rgba(240, 108, 108, 0.38);
+}
+
+.wizard-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.wizard-heading p {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.status-badge.ready,
+.status-badge.ok {
+  border-color: rgba(87, 216, 139, 0.5);
+  color: var(--ok);
+}
+
+.status-badge.legacy-found,
+.status-badge.warn {
+  border-color: rgba(225, 170, 69, 0.5);
+  color: var(--warn);
+}
+
+.status-badge.invalid,
+.status-badge.missing,
+.status-badge.danger {
+  border-color: rgba(240, 108, 108, 0.48);
+  color: var(--danger);
+}
+
+.wizard-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wizard-actions button {
+  min-height: 32px;
+}
+
+.missing-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.missing-fields span {
+  border: 1px solid rgba(240, 108, 108, 0.34);
+  border-radius: 999px;
+  padding: 4px 8px;
+  color: #ffd9d9;
+  background: rgba(240, 108, 108, 0.08);
+}
+
+.missing-field-items,
+.profile-items {
+  display: contents;
+}
+
+.profile-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.profile-list {
+  display: grid;
+  align-content: start;
+  grid-auto-rows: max-content;
+  gap: 8px;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-color: rgba(121, 230, 214, 0.34) transparent;
+}
+
+.profile-card {
+  display: grid;
+  align-self: start;
+  width: 100%;
+  min-height: 58px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px 8px;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.045);
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.profile-card:hover {
+  border-color: rgba(66, 199, 231, 0.42);
+  background: rgba(66, 199, 231, 0.08);
+}
+
+.profile-card.active {
+  border-color: rgba(32, 191, 166, 0.86);
+  background: rgba(22, 184, 158, 0.13);
+}
+
+.profile-card.running {
+  border-color: rgba(87, 216, 139, 0.52);
+}
+
+.profile-card.expired,
+.profile-card.error {
+  border-color: rgba(240, 108, 108, 0.44);
+}
+
+.profile-card.missing,
+.profile-card.unverified {
+  border-color: rgba(225, 170, 69, 0.34);
+}
+
+.profile-main {
+  grid-column: 1;
+  grid-row: 1;
+  display: grid;
+  min-width: 0;
+  min-height: 38px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 8px;
+  align-items: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.profile-main:hover:not(:disabled) {
+  border-color: transparent;
+  background: transparent;
+}
+
+.profile-title {
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.profile-id {
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #b7d8d3;
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+.profile-meta {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.25;
+  justify-self: end;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-meta:nth-child(3) {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.profile-meta:nth-child(4) {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+.profile-meta.ok {
+  color: var(--ok);
+}
+
+.profile-meta.warn {
+  color: var(--warn);
+}
+
+.profile-run-badge {
+  grid-column: 1;
+  grid-row: 2;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid rgba(121, 230, 214, 0.13);
+  border-radius: 6px;
+  padding: 5px 7px;
+  background: rgba(0, 0, 0, 0.13);
+  overflow: hidden;
+}
+
+.profile-run-badge strong {
+  flex: 0 0 auto;
+  color: #d6f2ed;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.profile-run-badge span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-run-badge.running strong {
+  color: var(--ok);
+}
+
+.profile-run-badge.expired strong,
+.profile-run-badge.error strong {
+  color: var(--danger);
+}
+
+.profile-run-badge.missing strong,
+.profile-run-badge.unverified strong {
+  color: var(--warn);
+}
+
+.account-actions {
+  flex-wrap: wrap;
+}
+
+.task-panel {
+  display: grid;
+  gap: 10px;
+}
+
+.task-panel .profile-chip {
+  max-width: min(100%, 300px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 10px;
+}
+
+.task-grid > div,
+.metric,
+.queue-card {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.task-grid > div {
+  display: grid;
+  gap: 7px;
+  min-height: 74px;
+  padding: 12px;
+}
+
+.label,
+.metric span,
+.queue-card span,
+.queue-card small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.task-grid strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 18px;
+}
+
+.toolbar {
+  flex-wrap: wrap;
+}
+
+.account-level-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.account-summary-chip,
+.experience-guard-panel {
+  min-width: 0;
+  min-height: 30px;
+  border: 1px solid rgba(45, 212, 191, 0.3);
+  border-radius: 6px;
+  padding: 6px 10px;
+  background: rgba(20, 184, 166, 0.08);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.experience-guard-panel {
+  display: grid;
+  grid-template-columns: minmax(180px, 0.9fr) minmax(230px, 1.4fr) minmax(150px, 0.8fr) minmax(180px, 1fr);
+  flex: 1 1 760px;
+  align-items: center;
+  gap: 8px 14px;
+  border-color: rgba(250, 204, 21, 0.45);
+  background: rgba(250, 204, 21, 0.08);
+  color: #fef3c7;
+}
+
+.experience-guard-panel.blocked {
+  border-color: rgba(248, 113, 113, 0.7);
+  background: rgba(127, 29, 29, 0.32);
+  color: #fecaca;
+}
+
+.experience-guard-panel.pending {
+  opacity: 0.76;
+}
+
+.experience-guard-percent-control,
+.experience-guard-input-wrap,
+.experience-guard-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
