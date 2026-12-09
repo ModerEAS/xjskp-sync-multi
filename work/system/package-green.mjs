@@ -31,6 +31,10 @@ const WORK_FILES = [
   "automation-module-health.mjs",
   "automation-stop.mjs",
   "benefit-box-state.mjs",
+  "sign-config.mjs",
+  "sign-state.mjs",
+  "sign-claim.mjs",
+  "collection-state.mjs",
   "cyclic-note-natural-completion.mjs",
   "cyclic-note-state.mjs",
   "cyclic-story-state.mjs",
@@ -58,8 +62,13 @@ const WORK_FILES = [
   "game-code-compatibility.mjs",
   "game-release-candidate-sync.mjs",
   "game-release-version.mjs",
+  "garden-action-time.mjs",
+  "garden-item-utils.mjs",
+  "garden-plant-context.mjs",
+  "garden-resource-status.mjs",
   "garden-state.mjs",
   "inspect-garden-dryrun.mjs",
+  "flower-art-first-share-reward.mjs",
   "level-reward-state.mjs",
   "level-up-share-reward.mjs",
   "loop-interval.mjs",
@@ -86,11 +95,13 @@ const WORK_FILES = [
   "stop-system.ps1",
   "sync-latest-static-config.mjs",
   "sync-latest-static-config.ps1",
+  "task-extra-state.mjs",
   "team-order-archive.mjs",
   "team-order-experience-history.mjs",
   "team-order-runner.mjs",
   "team-order-state.mjs",
   "video-reward.mjs",
+  "share-quota.mjs",
   "waterwheel-state.mjs",
   "waterwheel-bucket-state.mjs",
   "water-drop-status.mjs",
@@ -232,6 +243,10 @@ function discoverRelativeFiles(dir, base = dir) {
 
 function shouldIncludeDirectoryEntry(entry) {
   if (entry.name === ".tmp") return false;
+  // 单元/护栏测试不随绿色包发布：work/system/ 目录下约定用 *.test.mjs 放测试
+  // （work/system/setting-availability.test.mjs 等），只把运行时模块打进包。
+  // buildPackagePlan 的「包内不得出现 .test.mjs」断言依赖这条过滤。
+  if (entry.isFile() && /\.test\.mjs$/i.test(entry.name)) return false;
   return true;
 }
 

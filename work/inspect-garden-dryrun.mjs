@@ -67,12 +67,79 @@ import {
   summarizeLand as summarizeBaseLand,
   summarizePlantCandidates,
 } from "./garden-state.mjs";
+// 花园资源状态投影（土地/水滴/双倍金币/账号资料），逐字搬自本文件。
+import {
+  buildWaterDecision,
+  getAccountUserData,
+  getAuthoritativeWaterDropCount,
+  getDoubleGoldStatus,
+  getState,
+  getWaterDropAuthority,
+  getWaterDropStatus,
+  isActionablePlantWaterRefill,
+  isActionableWaterDropAuthority,
+  isClientComputedServerBaselineSourcePath,
+  isRawServerWaterDropSourcePath,
+  normalizeWaterDropAuthority,
+  WATER_DROP_AUTHORITY_FIELD,
+} from "./garden-resource-status.mjs";
+// 花园种植上下文（该不该种 / 浇哪组 / 缺多少水），逐字搬自本文件。
+import {
+  chooseExistingGroupFlowerId,
+  getFirstSeededLandGroup,
+  getFlowerMaturityMs,
+  getPlantGroupEmptyLandIds,
+  getPlantLandGroup,
+  getPlantLandGroupCandidates,
+  getPlantLandGroupSortIndex,
+  getPlantLandGroupWindowDecision,
+  getPlantSeedCandidatesByInventory,
+  getPlantWaterRefillContext,
+  getPlantWaterRefillThreshold,
+  getSeededLandGroup,
+  getSortedPlantLandGroups,
+  groupNextTimeStats,
+  isImmediateFillPlantingEnabled,
+  nonEmptyGroupFlowerIds,
+  PLANT_FILL_EMPTY_IMMEDIATE_DEFAULT,
+  PLANT_FILL_SELECTION_RULE_TEXT,
+  PLANT_LAND_GROUP_BASE_ID,
+  PLANT_LAND_GROUP_SIZE,
+  PLANT_LAND_GROUP_WINDOW_BLOCK_REASONS,
+  PLANT_LAND_GROUP_WINDOW_MS,
+  PLANT_LAND_GROUP_WINDOW_SECONDS,
+  planImmediatePlantFill,
+  plantingBlockerReasonText,
+  resolvePlantLandGroupFlower,
+} from "./garden-plant-context.mjs";
+// 物品增减/影子账本（纯计算），逐字搬自本文件（P1 底座拆分）。
+import {
+  extractResponseItemDelta,
+  getItemShortageError,
+  getStructuredRequestError,
+  isItemShortageError,
+  parseCustomerOrderItemShortageError,
+  parseItemShortageError,
+  parseJsonFromErrorMessage,
+  setLocalBagItemCount,
+  setLocalItemCount,
+  toFiniteNumber,
+} from "./garden-item-utils.mjs";
 import {
   attachHardSyncState,
   attachTimeAuthorityState,
   createTimeAuthority,
   getTimeAuthoritySnapshot,
 } from "./time-authority.mjs";
+// 花园动作时钟（服务器时间快照 → 本地动作时间 / 每日重置窗口），逐字搬自本文件。
+import {
+  getResourceActionNowMs,
+  getTrustedGardenNowMs,
+  getTrustedResourceActionNowMs,
+  getWaterwheelMidnightFlushState,
+  resolveGardenNowMs,
+  resolveResourceActionTime,
+} from "./garden-action-time.mjs";
 import {
   ORDER_CUSTOMER_IFACES,
   ORDER_FLOWER_IFACES,
@@ -170,6 +237,13 @@ import {
   parseShareIdList,
   resolveVideoRewardSettings,
 } from "./video-reward.mjs";
+// 每日额度门控：c_share.limit + 同步包 shareTot.recvCnt（见 work/video-reward.mjs 该段头注释）。
+import {
+  buildShareQuotaPlan,
+  isShareQuotaExhausted,
+  parseShareTot,
+  readShareDailyLimit,
+} from "./video-reward.mjs";
 // 到达型等级奖励补领（任务系统等级档位 + 成长之路节点）：纯函数 + 注入式 request，
 // 证据/风险/无经验依据见 work/level-reward-state.mjs 头部与
 // docs/specs/2026-12-08-level-paid-reward §10.2。两项账号设置默认开启（补领的是已获得奖励）。
@@ -179,6 +253,39 @@ import {
   createLevelRewardClaimTracker,
   runLevelRewardClaimRound,
 } from "./level-reward-state.mjs";
+// 周活跃任务档位（c_task_week）+ 成长之路宝箱（c_task_roadGrow.$grade/$gradeReward）：
+// 纯函数 + 注入式 request，判定见 work/task-extra-state.mjs 头部。
+// 两项账号设置默认关闭（待实机验证）；两个开关都关时**零请求**。
+// 顺序：必须排在等级奖励轮次之后 —— 宝箱看的是成长积分，节点/任务领奖会抬高它。
+import {
+  DEFAULT_MAX_CLAIMS_PER_ROUND as DEFAULT_TASK_EXTRA_MAX_PER_ROUND,
+  createTaskExtraClaimTracker,
+  runTaskExtraClaimRound,
+} from "./task-extra-state.mjs";
+// 每日签到 + 累计签到档（c_open.sys_sign，账本 $usrTot.sign）。
+// 判定在 sign-state.mjs，编排在 sign-claim.mjs（开关 / 主线门槛 / 白名单 / 上限 / 冷却）。
+// 取证与收益依据：runtime/tmp/shared-patch/sign-impl.md §2。
+import {
+  DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND,
+  createSignClaimTracker,
+  resolveSignEntryGate,
+  runSignClaimRound,
+} from "./sign-claim.mjs";
+// 花艺三线达档奖励（c_flowerCollect type=11/12/13 共 52 档）：纯函数 + 注入式 request。
+// 账号设置 claimCollectionTierReward **默认关闭**（gs.collectRwd.recv 未实机验证）。
+import {
+  DEFAULT_COLLECTION_MAX_CLAIMS_PER_ROUND,
+  createCollectionClaimTracker,
+  runCollectionClaimRound,
+} from "./collection-state.mjs";
+// 首次制作花艺品「分享/看视频」奖励（c_share[6]）：按 artId 一次性发放。
+// 证据/风控/四道闸见 work/flower-art-first-share-reward.mjs 头部注释。
+import {
+  FLOWER_ART_FIRST_SHARE_DAILY_LIMIT,
+  FLOWER_ART_FIRST_SHARE_SETTING_KEY,
+  maybeClaimFlowerArtFirstShareReward,
+  resolveFlowerArtFirstShareRewardStatePath,
+} from "./flower-art-first-share-reward.mjs";
 // 邮件（系统/补偿/活动结算邮件）附件自动领取：纯函数 + 注入式 request。
 // 取证 / 经验归类 / "不领就永久丢" 推导见 runtime/tmp/module-patch/impl-mail.md。
 // 只发 gs.mail.pick（列表来自 lazySync 的 mailTot），永不发 del / delOneKey。
@@ -262,17 +369,21 @@ import {
   resolveExperienceGuardStatePath,
 } from "./experience-guard-state.mjs";
 import {
+  DEFAULT_EXPERIENCE_GUARD_MODE,
   DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
   DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
   calculateExperienceGuardThreshold,
   classifyExperienceInterface,
   estimateExperienceAction,
   evaluateExperienceAction,
+  isExperienceGuardActive,
   isValidExperienceGuardThresholdPercent,
   isValidTeamOrderGuardMultiplier,
   loadExperienceSettlementConfig,
   markNobleSessionState,
+  normalizeExperienceGuardMode,
   NOBLE_SESSION_STATE_FIELD,
+  resolveExperienceGuardThresholdPercent,
 } from "./experience-settlement.mjs";
 import {
   evaluateTeamOrderTrigger,
@@ -288,6 +399,9 @@ const DEFAULT_PROFILE_SETTINGS = {
   skipWaterwheelVideoBuckets: false,
   autoSubmitOrdinaryResidentOrdersForLevelUp: false,
   experienceGuardThresholdPercent: DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
+  // 等级布防模式（protect/follow）。**默认必须是 protect**（= 现状 + 人工重新布防）；
+  // follow = 用户 2026-12-09 拍板的「选项 C」：阈值按 0 处理、等级上涨自动跟进上限。
+  experienceGuardMode: DEFAULT_EXPERIENCE_GUARD_MODE,
   materialShopMidnightRefreshEnabled: false,
   materialShopRefreshWindowStart: DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_START,
   materialShopRefreshMaxCostYuanbao: DEFAULT_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO,
@@ -321,6 +435,14 @@ const DEFAULT_PROFILE_SETTINGS = {
   // 尚未实机验证，默认 false + 只有显式 true 才开启（fail-closed）。
   claimLevelSysReward: false,
   claimRoadGrowReward: false,
+  // 花艺三线达档奖励领取（c_flowerCollect type=11/12/13 的 52 档）：**默认关闭（待实机验证）**。
+  // 实解三线合计 7110 元宝 + 加速卡/金币/水滴/称号，且不含经验道具 2（纯白拿），
+  // 但 gs.collectRwd.recv 从未实机跑过（一次发一档还是发全部可领档未验证），
+  // 按用户 2026-12-09 指令「没测试完的不要进入生产环境」默认关闭，由控制台开关控制。
+  claimCollectionTierReward: false,
+  // 周活跃任务 + 成长之路宝箱：**默认关闭**（接口未实机验证，fail-closed）。
+  claimTaskWeekReward: false,
+  claimRoadGrowBoxReward: false,
   // 邮件附件自动领取：**默认关闭**（同上，gs.mail.pick 未实机验证）。
   // 风险提示：邮件附件过期会被服务端删除且无法找回，开启后收益明确；验证通过后再默认开。
   claimMailRewards: false,
@@ -332,8 +454,15 @@ const DEFAULT_PROFILE_SETTINGS = {
   //    => 功能实际上完全没生效（fail-closed 反而把它关死了）。键名与
   //    work/level-up-share-reward.mjs 的 LEVEL_UP_SHARE_SETTING_KEY 必须一致。
   claimLevelUpShareReward: true,
+  // 首次制作花艺品「分享/看视频」奖励（c_share[6]）：**默认开启**（用户 2026-12-09 决策）。
+  // 按 artId 一次性发放；候选 = flowerArtTot.flowerArt.makeList − sRecvList − 本地已尝试；
+  // 单轮最多 1 次、每天最多 5 次；两阶段落盘（崩溃不重发）。
+  claimFlowerArtFirstShareReward: true,
+  // 每日签到 + 累计签到档：**默认关闭（待实机验证）**，只有显式 true 才开启（fail-closed）。
+  // 与 work/system/profile-store.mjs 同口径（本项目已因两处不一致踩坑三次）。
+  claimDailySignReward: false,
+  claimSignGradeReward: false,
 };
-const WATER_DROP_AUTHORITY_FIELD = "__xjskpWaterDropAuthority";
 const ACCOUNT_MODULE_INTERVAL_MS = Object.freeze({
   flowerUpgrade: 5 * 60 * 1000,
   fmlLand: 2 * 60 * 1000,
@@ -345,117 +474,17 @@ const ACCOUNT_MODULE_INTERVAL_MS = Object.freeze({
   dailyTask: 2 * 60 * 1000,
   benefitBox: 60 * 60 * 1000,
   orderMilestone: 10 * 60 * 1000,
+  // 签到按自然日刷新（判据是 $usrTot.sign.lTime 落在本地今天），30 分钟一次足够；
+  // 已签 / 已领累计档时 runSignClaimRound 内部 zero-request 早退，不会重复签。
+  dailySign: 30 * 60 * 1000,
 });
 const STATUS_DOCUMENT_CONTEXT_CACHE_TTL_MS = 5 * 60 * 1000;
 let activeAutomationModuleHealth = null;
 let lastGardenArtifactCompletion = null;
 const statusDocumentContextCache = new Map();
 
-function getTrustedGardenNowMs(timeAuthority, localNowMs) {
-  const fallbackNowMs = Number.isFinite(localNowMs) ? localNowMs : Date.now();
-  const snapshot = getTimeAuthoritySnapshot(timeAuthority, { nowMs: fallbackNowMs });
-  if (snapshot.trusted && Number.isFinite(snapshot.correctedNowMs)) {
-    return snapshot.correctedNowMs;
-  }
-  if (!Object.hasOwn(timeAuthority || {}, "lastAcceptedSample")
-    && timeAuthority?.trusted === true
-    && Number.isFinite(timeAuthority.correctedNowMs)) {
-    return timeAuthority.correctedNowMs;
-  }
-  return fallbackNowMs;
-}
-
-function resolveGardenNowMs(syncValue, timeInput) {
-  if (typeof timeInput === "number") {
-    return Number.isFinite(timeInput) ? timeInput : Date.now();
-  }
-
-  if (timeInput && typeof timeInput === "object") {
-    const localNowMs = Number.isFinite(timeInput.nowMs) ? timeInput.nowMs : Date.now();
-    const explicitAuthority = timeInput.timeAuthority
-      || (Object.hasOwn(timeInput, "trusted") || Object.hasOwn(timeInput, "correctedNowMs")
-        ? timeInput
-        : null);
-    return explicitAuthority
-      ? getTrustedGardenNowMs(explicitAuthority, localNowMs)
-      : localNowMs;
-  }
-
-  const localNowMs = Date.now();
-  return getTrustedGardenNowMs(syncValue?.$timeAuthority, localNowMs);
-}
-
-function getResourceActionLocalNowMs(options = {}) {
-  if (Object.hasOwn(options, "nowMs")) return options.nowMs;
-  if (typeof options.nowFn === "function") {
-    return options.nowFn();
-  }
-  if (typeof options.timeAuthorityNowFn === "function") {
-    return options.timeAuthorityNowFn();
-  }
-  return Date.now();
-}
-
-function getTrustedResourceActionNowMs(timeAuthority, localNowMs) {
-  if (!Number.isFinite(localNowMs)) return Number.NaN;
-  const fallbackNowMs = localNowMs;
-  const snapshot = getTimeAuthoritySnapshot(timeAuthority, {
-    nowMs: fallbackNowMs,
-  });
-  return snapshot.trusted && Number.isFinite(snapshot.correctedNowMs)
-    ? snapshot.correctedNowMs
-    : fallbackNowMs;
-}
-
-function resolveResourceActionTime(syncValue, options = {}) {
-  if (
-    options.actionTime
-    && typeof options.actionTime === "object"
-    && Object.hasOwn(options.actionTime, "nowMs")
-  ) {
-    return options.actionTime;
-  }
-  const localNowMs = getResourceActionLocalNowMs(options);
-  const timeAuthority = options.timeAuthority || syncValue?.$timeAuthority || null;
-  const authoritySnapshot = getTimeAuthoritySnapshot(timeAuthority, {
-    nowMs: localNowMs,
-  });
-  const trusted = Boolean(
-    authoritySnapshot.trusted
-    && Number.isFinite(authoritySnapshot.correctedNowMs),
-  );
-  return {
-    localNowMs,
-    nowMs: trusted ? authoritySnapshot.correctedNowMs : localNowMs,
-    timeAuthority,
-    timeTrusted: trusted,
-    clockSource: trusted
-      ? authoritySnapshot.clockSource
-      : "local-fallback",
-    timeAuthorityReason: trusted
-      ? null
-      : authoritySnapshot.rejectionReason || "no-trusted-time-authority",
-  };
-}
-
-export function getResourceActionNowMs(syncValue, options = {}) {
-  return resolveResourceActionTime(syncValue, options).nowMs;
-}
-
-function getState(syncValue, timeInput) {
-  return getBaseState(syncValue, resolveGardenNowMs(syncValue, timeInput));
-}
-
 function summarizeLand(syncValue, timeInput) {
   return summarizeBaseLand(syncValue, resolveGardenNowMs(syncValue, timeInput));
-}
-
-function getWaterDropStatus(syncValue, timeInput) {
-  return getBaseWaterDropStatus(syncValue, resolveGardenNowMs(syncValue, timeInput));
-}
-
-function getDoubleGoldStatus(syncValue, timeInput) {
-  return getBaseDoubleGoldStatus(syncValue, resolveGardenNowMs(syncValue, timeInput));
 }
 
 function formatConsoleArgForLog(arg) {
@@ -522,6 +551,8 @@ function normalizeProfileSettings(settings = {}) {
       isValidExperienceGuardThresholdPercent(settings?.experienceGuardThresholdPercent)
         ? settings.experienceGuardThresholdPercent
         : DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
+    // 枚举二选一；旧设置文件没有这个键 / 写了非法值 => 回落到 protect（fail-safe，保持现状）。
+    experienceGuardMode: normalizeExperienceGuardMode(settings?.experienceGuardMode),
     materialShopMidnightRefreshEnabled:
       settings?.materialShopMidnightRefreshEnabled === true,
     materialShopRefreshWindowStart:
@@ -558,6 +589,11 @@ function normalizeProfileSettings(settings = {}) {
     // 等级奖励补领：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
     claimLevelSysReward: settings?.claimLevelSysReward === true,
     claimRoadGrowReward: settings?.claimRoadGrowReward === true,
+    // 花艺三线达档奖励：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
+    claimCollectionTierReward: settings?.claimCollectionTierReward === true,
+    // 周活跃任务 + 成长之路宝箱：默认关闭（待实机验证），只有显式 true 才开启。
+    claimTaskWeekReward: settings?.claimTaskWeekReward === true,
+    claimRoadGrowBoxReward: settings?.claimRoadGrowBoxReward === true,
     // 邮件附件自动领取：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
     claimMailRewards: settings?.claimMailRewards === true,
     // 邮件领取前的经验布防：缺省即开启（fail-safe），只有显式 false 才关闭。
@@ -565,6 +601,13 @@ function normalizeProfileSettings(settings = {}) {
       settings?.mailClaimRespectExperienceGuard !== false,
     // 升级分享奖励：默认开启（用户要求升级时领），只有显式 false 才关闭。
     claimLevelUpShareReward: settings?.claimLevelUpShareReward !== false,
+    // 首次制作花艺品分享奖励：缺省即开启，只有显式 false 才关闭。
+    claimFlowerArtFirstShareReward: settings?.claimFlowerArtFirstShareReward !== false,
+    // 每日签到 + 累计档：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
+    // 累计档跟随主开关：主开关关时强制关。
+    claimDailySignReward: settings?.claimDailySignReward === true,
+    claimSignGradeReward: settings?.claimDailySignReward === true
+      && settings?.claimSignGradeReward !== false,
     // 花架上架花艺：与 work/system/profile-store.mjs 同口径（normalizeFlowerRackTargetArtId）。
     flowerRackTargetArtId: normalizeFlowerRackTargetArtId(settings?.flowerRackTargetArtId),
     // 自动挑花艺：**fail-closed**，只有显式 true 才开启（默认 false）。
@@ -657,8 +700,22 @@ function getWaterwheelAutomationSetting() {
   };
 }
 
+// 等级布防模式（protect / follow）：每轮读一次设置文件（readProfileAutomationSettings 不缓存），
+// 所以控制台切换后**下一轮自动化循环**生效，不需要重启任务。
+function getExperienceGuardMode() {
+  return normalizeExperienceGuardMode(
+    readProfileAutomationSettings().experienceGuardMode,
+  );
+}
+
 function getExperienceGuardThresholdPercent() {
-  return readProfileAutomationSettings().experienceGuardThresholdPercent;
+  const settings = readProfileAutomationSettings();
+  // follow 模式：阈值**强制按 0 处理**（不受 experienceGuardThresholdPercent 影响），
+  // 否则升级前仍会被 0.5% 保护线卡住，等于没放宽；protect 模式行为与旧版本一致。
+  return resolveExperienceGuardThresholdPercent(
+    normalizeExperienceGuardMode(settings.experienceGuardMode),
+    settings.experienceGuardThresholdPercent,
+  );
 }
 
 function getTeamOrderGuardMultiplier() {
@@ -883,21 +940,45 @@ function loadShopGiftbagConfigRows(configPath = process.env.STATIC_CONFIG_PATH |
   return rows;
 }
 
+// 每日额度门控的上限来源：静态表 c_share（88 行）。必须实解，不许估算（AGENTS 18.1）。
+// 与 loadShopGiftbagConfigRows 同样是「按配置路径缓存解码结果」。
+const cShareRowsCache = new Map();
+
+function loadShareConfigRows(configPath = process.env.STATIC_CONFIG_PATH || getDefaultStaticConfigPath()) {
+  if (cShareRowsCache.has(configPath)) return cShareRowsCache.get(configPath);
+  let rows = [];
+  try {
+    if (fs.existsSync(configPath)) {
+      const raw = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      const table = findConfigTable(raw, "c_share");
+      if (table) rows = decodeConfigRows(table, "c_share");
+    }
+  } catch {
+    rows = [];
+  }
+  cShareRowsCache.set(configPath, rows);
+  return rows;
+}
+
+/**
+ * 单入口额度检查：读同步包 shareTot（当日已领次数）+ c_share.limit（当日上限）。
+ * 纯计算在 work/video-reward.mjs；这里只负责取配置与取同步包。
+ * 上限或已领次数读不到时**不拦**（fail-open，见该文件头注释的论证），只由调用方打日志。
+ */
+function checkVideoShareQuota(shareId, syncValue, nowMs = Date.now()) {
+  return isShareQuotaExhausted(shareId, {
+    shareTot: parseShareTot(syncValue),
+    limitInfo: readShareDailyLimit(shareId, { configRows: loadShareConfigRows() }),
+    nowMs,
+  });
+}
+
 function firstFiniteNumber(source, keys) {
   for (const key of keys) {
     const n = toFiniteNumber(source?.[key], null);
     if (n != null) return n;
   }
   return null;
-}
-
-function getAccountUserData(syncValue) {
-  return syncValue?.$usrTot?.data
-    || syncValue?.$usrTot?.usr
-    || syncValue?.usrTot?.data
-    || syncValue?.usrTot?.usr
-    || syncValue?.usr
-    || {};
 }
 
 function loadAccountLevelRows(configPath = process.env.STATIC_CONFIG_PATH || getDefaultStaticConfigPath()) {
@@ -942,9 +1023,19 @@ function roundPercent(value) {
 
 function summarizeExperienceGuard(syncValue, options = {}) {
   const accountLevel = options.accountLevel || summarizeAccountLevel(syncValue, options);
+  const guardMode = normalizeExperienceGuardMode(
+    options.experienceGuardMode === undefined
+      ? getExperienceGuardMode()
+      : options.experienceGuardMode,
+  );
   const thresholdPercent = isValidExperienceGuardThresholdPercent(options.thresholdPercent)
     ? options.thresholdPercent
     : getExperienceGuardThresholdPercent();
+  // follow 模式下阈值恒为 0，但等级布防安全阀仍然启用：不能再用 thresholdPercent > 0
+  // 判断"布防是否在保护"，否则异常跳跃熔断会在 UI/状态文档里显示成正常。
+  // 注意这里必须用**解析后**的阈值：protect 模式下多数调用方不传 options.thresholdPercent，
+  // 若用原始入参判断会把 protect 的越级熔断整段关掉。
+  const guardActive = isExperienceGuardActive(guardMode, thresholdPercent);
   const thresholdPercentText = formatExperienceGuardThresholdPercent(thresholdPercent);
   const thresholdLabel = thresholdPercent > 0
     ? `${thresholdPercentText}%门槛`
@@ -963,7 +1054,7 @@ function summarizeExperienceGuard(syncValue, options = {}) {
   const persistentState = syncValue?.$experienceGuardState || null;
   const settlementUncertain = persistentState?.invalid === true
     && persistentState?.invalidReason === "experience-guard-settlement-unresolved";
-  const persistentBlocked = thresholdPercent > 0 && (
+  const persistentBlocked = guardActive && (
     persistentState?.breached === true
     || persistentState?.invalid === true
   );
@@ -971,9 +1062,9 @@ function summarizeExperienceGuard(syncValue, options = {}) {
     ? Math.max(0, remainingExp - threshold.thresholdRemainingExp)
     : null;
   const blocked = options.stopped === true || thresholdReached || persistentBlocked;
-  const reason = persistentState?.invalid && thresholdPercent > 0
+  const reason = persistentState?.invalid && guardActive
     ? persistentState.invalidReason || "experience-guard-state-invalid"
-    : persistentState?.breached && thresholdPercent > 0
+    : persistentState?.breached && guardActive
       ? "experience-level-ceiling-breached"
       : !known
     ? "unknown"
@@ -992,7 +1083,9 @@ function summarizeExperienceGuard(syncValue, options = {}) {
         : "检测到异常经验，已停止后续收益动作")
     : (thresholdPercent > 0
         ? "收益动作正常，执行前按预测经验上界复核"
-        : "有经验动作正常执行");
+        : guardMode === "follow"
+          ? "follow 模式：阈值已忽略，等级上涨自动跟进；异常跳跃仍会熔断"
+          : "有经验动作正常执行");
   return {
     ...threshold,
     armedLevel: persistentState?.armedLevel ?? null,
@@ -1001,7 +1094,14 @@ function summarizeExperienceGuard(syncValue, options = {}) {
     breachEvidence: persistentState?.breachEvidence ?? null,
     stateRevision: persistentState?.stateRevision ?? null,
     settlementUncertain,
-    experienceProtectionBlocked: thresholdPercent > 0 && (
+    // 等级布防模式与自动跟进统计（状态文档/UI 展示用）。
+    experienceGuardMode: guardMode,
+    thresholdIgnored: guardMode === "follow",
+    autoFollowCount: Math.max(0, Number(persistentState?.autoFollowCount) || 0),
+    lastAutoFollowAt: persistentState?.lastAutoFollowAt ?? null,
+    lastAutoFollow: persistentState?.lastAutoFollow ?? null,
+    autoFollowAnomaly: persistentState?.breachEvidence?.autoFollowAnomaly === true,
+    experienceProtectionBlocked: guardActive && (
       thresholdReached || persistentState?.breached === true
     ),
     thresholdReached,
@@ -2002,40 +2102,6 @@ function isExperienceRewardIface(iface) {
   return classifyAutomationExperienceInterface(iface).kind !== "none";
 }
 
-function extractResponseItemDelta(value, itemId) {
-  if (Number(itemId) === ITEM_IDS.EXPERIENCE) {
-    return parseExperienceSettlementEvidence(null, value).deduplicatedDelta;
-  }
-  const key = String(itemId);
-  const sumMaps = (maps) => {
-    let found = false;
-    let total = 0;
-    for (const map of maps) {
-      if (!map || typeof map !== "object" || !Object.hasOwn(map, key)) continue;
-      const delta = Number(map[key]);
-      if (!Number.isFinite(delta)) continue;
-      found = true;
-      total += delta;
-    }
-    return found ? total : null;
-  };
-  const usrTot = value?.$usrTot || {};
-  const oiDelta = sumMaps([
-    usrTot.oi?.bi,
-    usrTot.oi?.bo,
-    value?.oi?.bi,
-    value?.oi?.bo,
-  ]);
-  if (oiDelta != null) return oiDelta;
-
-  const itemAddChg = usrTot.itemAddChg || value?.itemAddChg || {};
-  const directDelta = sumMaps([itemAddChg.itemMap]);
-  if (directDelta != null) return directDelta;
-  return sumMaps(
-    (itemAddChg.itemAddRcdList || []).map((record) => record?.itemMap),
-  );
-}
-
 function experienceEvidenceSource(evidence) {
   const canonicalAbsolute = (evidence?.absoluteCandidates || []).some(
     (candidate) => (
@@ -2289,115 +2355,12 @@ export function getCustomerOrderFlowerCurrencyRewardReleaseSetting() {
     };
   }
 }
-function getStructuredRequestError(err) {
-  if (err?.errMsg && typeof err.errMsg === "object") return err.errMsg;
-  const message = err?.message || String(err || "");
-  const start = message.indexOf("{");
-  if (start < 0) return null;
-  try {
-    return JSON.parse(message.slice(start));
-  } catch {
-    return null;
-  }
-}
-
-function isItemShortageError(err, itemId) {
-  const shortage = getItemShortageError(err);
-  return shortage?.itemId === Number(itemId);
-}
-
-function getItemShortageError(err) {
-  const payload = getStructuredRequestError(err);
-  const code = Number(payload?.code);
-  const itemId = Number(payload?.param?.iid);
-  if (code !== 301 || !Number.isFinite(itemId) || itemId <= 0) return null;
-  return { code, itemId };
-}
-
-function setLocalBagItemCount(syncValue, itemId, count) {
-  if (!itemId) return syncValue;
-  const out = { ...syncValue };
-  const usrTot = { ...(out.$usrTot || {}) };
-  const dataKey = usrTot.data ? "data" : usrTot.usr ? "usr" : "data";
-  const data = { ...(usrTot[dataKey] || {}) };
-  const bag = { ...(data.bag || data.itemMap || usrTot.bag || usrTot.itemMap || {}) };
-  bag[itemId] = Math.max(0, Math.floor(Number(count) || 0));
-  data.bag = bag;
-  usrTot[dataKey] = data;
-  out.$usrTot = usrTot;
-  return out;
-}
-
-function normalizeWaterDropAuthority(authority = {}) {
-  const trust = authority.trust === "authoritative"
-    ? "authoritative"
-    : authority.trust === "unknown"
-      ? "unknown"
-      : "partial";
-  const serverWaterDropCount = authority.serverWaterDropCount == null
-    ? null
-    : Math.max(0, Math.floor(Number(authority.serverWaterDropCount) || 0));
-  return {
-    trust,
-    serverWaterDropCount: trust === "authoritative" ? serverWaterDropCount : null,
-    serverWaterDropReason: authority.serverWaterDropReason || (
-      trust === "authoritative" ? "authoritative-water-drop" : trust === "unknown" ? "missing-authoritative-water-drop" : "partial-or-merged-water-drop"
-    ),
-    sourcePath: authority.sourcePath || null,
-    label: authority.label || null,
-    atMs: authority.atMs || Date.now(),
-  };
-}
-
 function setWaterDropAuthority(syncValue, authority) {
   if (!syncValue || typeof syncValue !== "object") return syncValue;
   return {
     ...syncValue,
     [WATER_DROP_AUTHORITY_FIELD]: normalizeWaterDropAuthority(authority),
   };
-}
-
-function getWaterDropAuthority(syncValue) {
-  return normalizeWaterDropAuthority(syncValue?.[WATER_DROP_AUTHORITY_FIELD] || { trust: "partial" });
-}
-
-function isRawServerWaterDropSourcePath(sourcePath) {
-  return /^(lazySync|usrLandRefresh|gsLogin|gsReconnectLogin|waterwheelReceive|freeWaterReceive)\./.test(String(sourcePath || ""));
-}
-
-function isClientComputedServerBaselineSourcePath(sourcePath) {
-  const normalized = String(sourcePath || "");
-  return normalized.includes("$usrTot.")
-    && /\b(bag|itemMap)\[7\]/.test(normalized)
-    && /\bitemExt(Map)?\[7\]/.test(normalized);
-}
-
-function isActionableWaterDropAuthority(authority) {
-  const normalized = normalizeWaterDropAuthority(authority || { trust: "partial" });
-  if (normalized.trust !== "authoritative") return false;
-  if (normalized.serverWaterDropCount == null) return false;
-  const reason = String(normalized.serverWaterDropReason || "");
-  if (reason === "action-sync-authoritative-snapshot") return false;
-  if (reason === "client-computed-server-baseline") {
-    return isClientComputedServerBaselineSourcePath(normalized.sourcePath);
-  }
-  return isRawServerWaterDropSourcePath(normalized.sourcePath);
-}
-
-function isActionablePlantWaterRefill(plantWaterRefill) {
-  return isActionableWaterDropAuthority({
-    trust: plantWaterRefill?.waterDropTrust,
-    serverWaterDropCount: plantWaterRefill?.serverWaterDropCount,
-    serverWaterDropReason: plantWaterRefill?.serverWaterDropReason,
-    sourcePath: plantWaterRefill?.serverWaterDropSourcePath,
-    label: plantWaterRefill?.waterDropAuthorityLabel,
-  });
-}
-
-function getAuthoritativeWaterDropCount(plantWaterRefill) {
-  if (!isActionablePlantWaterRefill(plantWaterRefill)) return null;
-  const count = Number(plantWaterRefill.serverWaterDropCount);
-  return Number.isFinite(count) ? count : null;
 }
 
 function qualifyWaterDropSourcePath(sourcePath, prefix = "") {
@@ -3599,13 +3562,6 @@ function getFreeWaterThreshold() {
   );
 }
 
-function getPlantWaterRefillThreshold() {
-  return Math.max(
-    1,
-    Math.floor(toFiniteNumber(process.env.PLANT_WATER_REFILL_THRESHOLD, 16)),
-  );
-}
-
 function getWaterwheelMaxReceivesPerCycle() {
   return Math.max(
     1,
@@ -3658,6 +3614,10 @@ function createAutomationAccountCommandGateway(
     ...options,
     profileId,
     experienceLevelGuard,
+    // 网关每轮调它：follow 模式阈值按 0、布防安全阀继续生效、observe/getDecision 带 mode。
+    // 允许调用方注入（测试/单轮覆盖用），与其它 options 的回退写法保持一致。
+    getExperienceGuardMode:
+      options.getExperienceGuardMode || (() => getExperienceGuardMode()),
     resolveProtectedActionSettlement:
       options.resolveProtectedActionSettlement || resolveProtectedActionSettlement,
     validateActionAfterAuthorityRefresh:
@@ -3856,6 +3816,11 @@ function createAutomationExperienceLevelGuard(options = {}) {
           profileId,
           statePath: experienceGuardStatePath,
           requireIdentity: true,
+          // 可审计日志：follow 模式每次自动跟进都会发一条（protect 模式永不触发）。
+          // 字段：step/profileId/fromLevel/toLevel/source/observedAt。
+          onEvent: (event) => {
+            console.log(JSON.stringify({ ...event, pid: process.pid }));
+          },
           rearmPath:
             options.experienceGuardRearmPath
             || process.env.EXPERIENCE_GUARD_REARM_PATH,
@@ -4119,23 +4084,6 @@ function isPlantWaterEnoughForRefill(plantWaterRefill) {
   );
 }
 
-function buildWaterDecision(plantWaterRefill, extra = {}) {
-  const authoritativeWaterDropCount = getAuthoritativeWaterDropCount(plantWaterRefill);
-  const refillNeeded = Boolean(
-    plantWaterRefill?.needsPlanting
-    && authoritativeWaterDropCount != null
-    && authoritativeWaterDropCount < Number(plantWaterRefill.threshold),
-  );
-  return {
-    ...(plantWaterRefill || {}),
-    refillNeeded,
-    canReceiveWater: refillNeeded && !extra.blockedReason,
-    blockedReason: extra.blockedReason || null,
-    blockedReasonText: extra.blockedReasonText || null,
-    trusted: plantWaterRefill?.waterDropTrust === "authoritative" && !extra.blockedReason,
-  };
-}
-
 function logWaterRefillSkip(source, cycle, reason, reasonText, plantWaterRefill, status = null) {
   console.log(JSON.stringify({
     step: "waterRefillSkip",
@@ -4192,34 +4140,6 @@ function getFreeWaterReceiveSyncState(beforeStatus, afterStatus, planned) {
   }
 
   return "unchanged";
-}
-
-// 水桶每日 0 点重置，未领的会被清空。临近重置时必须无条件领取，否则水滴白白浪费。
-// 窗口默认 90 分钟（22:30 起），可用 WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES 调整；设为 0 关闭。
-function getWaterwheelFlushBeforeResetMinutes() {
-  const raw = process.env.WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES;
-  if (raw === undefined || raw === "") return 90;
-  const value = Number(raw);
-  if (!Number.isFinite(value) || value < 0) return 90;
-  return value;
-}
-
-function getMinutesUntilDailyReset(nowMs = Date.now()) {
-  const now = new Date(nowMs);
-  const nextMidnight = new Date(now.getTime());
-  nextMidnight.setHours(24, 0, 0, 0);
-  return (nextMidnight.getTime() - now.getTime()) / 60000;
-}
-
-function getWaterwheelMidnightFlushState(nowMs = Date.now()) {
-  const windowMinutes = getWaterwheelFlushBeforeResetMinutes();
-  if (!(windowMinutes > 0)) return { active: false, windowMinutes, minutesUntilReset: null };
-  const minutesUntilReset = getMinutesUntilDailyReset(nowMs);
-  return {
-    active: minutesUntilReset <= windowMinutes,
-    windowMinutes,
-    minutesUntilReset: Math.round(minutesUntilReset * 10) / 10,
-  };
 }
 
 async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle, options = {}) {
@@ -4462,14 +4382,40 @@ async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle, optio
         if (isWaterwheelVideoRewardEnabledForCycle()) {
           const shareId = Number(status.bucketShareId) || VIDEO_SHARE_IDS.waterwheel;
           // 与 A 路径共用最小间隔缓存，避免同一 shareId 一轮内重复扣额度。
-          const claim = await claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, {
-            bucketNo: planned.nextBucketNo,
-          });
-          action.videoShareClaim = {
-            ok: claim.ok,
-            skipped: claim.skipped === true,
-            shareId,
-          };
+          // 每日额度门控：水车视频奖励每天只有 c_share[9].limit = 6 次（实解值），
+          // 用完后不再发请求 —— 旧实现每轮都发，服务端持续回业务错误。
+          const quotaNowMs = actionTimeOptions.actionTime.nowMs;
+          const quota = checkVideoShareQuota(shareId, next, quotaNowMs);
+          if (quota.exhausted) {
+            console.log(JSON.stringify({
+              step: "videoShareQuotaExhausted",
+              cycle,
+              shareId,
+              source: "waterwheel-video-bucket",
+              reason: quota.reason,
+              limit: quota.limit,
+              usedCount: quota.usedCount,
+              usedSource: quota.usedSource,
+              remaining: quota.remaining,
+              crossDayReset: quota.crossDayReset,
+              nowMs: quotaNowMs,
+            }));
+            action.videoShareQuota = {
+              exhausted: true,
+              reason: quota.reason,
+              usedCount: quota.usedCount,
+              limit: quota.limit,
+            };
+          } else {
+            const claim = await claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, {
+              bucketNo: planned.nextBucketNo,
+            });
+            action.videoShareClaim = {
+              ok: claim.ok,
+              skipped: claim.skipped === true,
+              shareId,
+            };
+          }
         }
         const skip = await requestSync(
           ws,
@@ -5538,19 +5484,6 @@ async function autoHandlePearl(ws, gsToken, syncValue, cycle, options = {}) {
   return { syncValue: next, actionCount: actions.length, actions, receivedCount, hireCount, dailyFreeCount };
 }
 
-function setLocalItemCount(sync, itemId, count) {
-  const out = { ...sync };
-  const usrTot = { ...(out.$usrTot || {}) };
-  const dataKey = usrTot.data ? "data" : usrTot.usr ? "usr" : "data";
-  const data = { ...(usrTot[dataKey] || {}) };
-  const bag = { ...(data.bag || data.itemMap || usrTot.bag || usrTot.itemMap || {}) };
-  bag[itemId] = Math.max(0, Math.floor(Number(count) || 0));
-  data.bag = bag;
-  usrTot[dataKey] = data;
-  out.$usrTot = usrTot;
-  return out;
-}
-
 function applyLocalItemDeltasForUnchanged(beforeSync, afterSync, deltas = []) {
   let out = afterSync;
   for (const { itemId, delta } of deltas) {
@@ -5789,34 +5722,6 @@ function markCustomerOrderPendingArtSync(sync, npcId, pendingArtSync) {
     ...entry,
     automationPendingArtSync: pendingArtSync,
   }));
-}
-
-function parseJsonFromErrorMessage(message) {
-  const text = String(message || "");
-  const start = text.indexOf("{");
-  if (start < 0) return null;
-  try {
-    return JSON.parse(text.slice(start));
-  } catch {
-    return null;
-  }
-}
-
-function parseItemShortageError(err) {
-  const payload = err?.errMsg || parseJsonFromErrorMessage(err?.message);
-  const code = Number(payload?.code ?? payload?.type);
-  const itemId = Number(
-    payload?.param?.iid
-      ?? payload?.param?.itemId
-      ?? payload?.iid
-      ?? payload?.itemId,
-  );
-  if (code !== 301 || !Number.isFinite(itemId) || itemId <= 0) return null;
-  return { code, itemId, payload };
-}
-
-function parseCustomerOrderItemShortageError(err) {
-  return parseItemShortageError(err);
 }
 
 export async function autoHandleFlowerRack(ws, gsToken, syncValue, cycle, options = {}) {
@@ -6967,6 +6872,9 @@ function createTeamOrderSessionRuntime(syncValue, options = {}) {
   let teamOrderReservation = null;
   let settledTeamExperienceDelta = null;
   const readExperienceGuardThresholdPercent = () => {
+    // follow 模式阈值恒 0（与 getExperienceGuardThresholdPercent 同口径）：
+    // 即使调用方显式注入了百分比，也不能把 follow 的"不设阈值"重新打开。
+    if (getExperienceGuardMode() === "follow") return 0;
     const configured = typeof options.getExperienceGuardThresholdPercent === "function"
       ? options.getExperienceGuardThresholdPercent()
       : getExperienceGuardThresholdPercent();
@@ -8682,6 +8590,63 @@ const DAILY_TASK_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
 let dailyTaskEnterAttemptAtMs = 0;
 const dailyTaskFailureUntil = new Map();
 
+// ───────────────────── 每日签到 + 累计签到档（默认关闭，待实机验证） ─────────────────────
+// 数据来自登录同步包 $usrTot.sign（G.ISign），不需要额外查询：
+//   lTime                     -> 判「今天签过没」（本地自然日，口径同客户端 PSignDailyDlg）
+//   doneCount + patches.length -> 累计天数，对比 c_sign.$grade=[7,14,21,28]
+//   gradeRecord               -> 已领的累计档下标
+// 入口门槛：c_open.sys_sign.cnd=[["$mainTask","320001"]]（主线第 32 步：累计培育 6 种花）。
+// 同步包里没有签到账本时不判「未解锁」以外的任何事，**只读不发**（不拿 enterSign 试探）。
+// 红线：付费补签（patchDay>0 扣元宝）在 sign-claim.mjs 里参数形状被钉死为 { patchDay: null }。
+const SIGN_CLAIM_TRACKER = createSignClaimTracker();
+
+function getSignClaimMaxPerRound() {
+  const configured = Number(
+    process.env.AUTO_CLAIM_SIGN_MAX_PER_ROUND || DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND,
+  );
+  return Number.isFinite(configured) && configured >= 0
+    ? Math.floor(configured)
+    : DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND;
+}
+
+async function claimDailySignOnce(ws, gsToken, syncValue, cycle) {
+  try {
+    const result = await runSignClaimRound({
+      sync: syncValue,
+      cycle,
+      settings: readProfileAutomationSettings(),
+      tracker: SIGN_CLAIM_TRACKER,
+      maxPerRound: getSignClaimMaxPerRound(),
+      request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+      mergeSync: mergeLandSync,
+      // 会话过期 / 请求超时 / 经验保护停止必须上抛，不能吞（与其它模块一致）。
+      shouldRethrow: (error) => isSessionExpiredError(error)
+        || isWsRequestTimeoutError(error)
+        || isExperienceGuardError(error),
+      log: (entry) => console.log(JSON.stringify(entry)),
+    });
+    if (result.claimedCount) {
+      // 领到东西后补一次 lazySync，让后续模块看到最新账本（与 level-reward 一致）。
+      result.syncValue = await refreshLazySync(
+        ws, gsToken, result.syncValue, "signClaimLazySyncAfterClaim",
+      );
+    }
+    return result;
+  } catch (error) {
+    if (isSessionExpiredError(error)
+      || isWsRequestTimeoutError(error)
+      || isExperienceGuardError(error)) {
+      throw error;
+    }
+    console.warn(JSON.stringify({
+      step: "dailySignCycleFailed",
+      cycle,
+      message: String(error?.message || error),
+    }));
+    return null;
+  }
+}
+
 async function autoHandleDailyTasks(ws, gsToken, syncValue, cycle = null, options = {}) {
   const empty = {
     syncValue,
@@ -9562,12 +9527,6 @@ function parseNumberList(value) {
     .split(/[,\s]+/)
     .map((item) => Number(item.trim()))
     .filter((item) => Number.isFinite(item));
-}
-
-function toFiniteNumber(value, fallback = null) {
-  if (value == null || value === "") return fallback;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
 }
 
 function parseTimeMs(value) {
@@ -11233,81 +11192,8 @@ async function plantOneLand(ws, gsToken, syncValue, landId, flowerId) {
   return { syncValue: next, plantedCount: 1, flowerId, landId };
 }
 
-const PLANT_FILL_EMPTY_IMMEDIATE_DEFAULT = true;
-const PLANT_FILL_SELECTION_RULE_TEXT = "plant any empty land immediately, own seed inventory ascending, then flowerId ascending";
-
-function isImmediateFillPlantingEnabled(env = process.env) {
-  const raw = env?.PLANT_FILL_EMPTY_IMMEDIATE;
-  if (raw == null || String(raw).trim() === "") return PLANT_FILL_EMPTY_IMMEDIATE_DEFAULT;
-  return !/^(0|false|off|no|disabled)$/i.test(String(raw).trim());
-}
-
 function resolvePlantSelectionRuleText() {
   return isImmediateFillPlantingEnabled() ? PLANT_FILL_SELECTION_RULE_TEXT : PLANT_SELECTION_RULE_TEXT;
-}
-
-function getPlantSeedCandidatesByInventory(syncValue, options = {}) {
-  const forcedFlowerId = Number(options.forcedFlowerId ?? process.env.FLOWER_ID) || 0;
-  const ordered = summarizePlantCandidates(syncValue)
-    .map((item) => ({
-      flowerId: Number(item.flowerId) || 0,
-      lvl: item.lvl,
-      inventory: Math.max(0, Math.floor(Number(item.count) || 0)),
-      palaceOrderMissing: Number(item.palaceOrderMissing) || 0,
-    }))
-    .filter((item) => item.flowerId > 0 && item.inventory > 0)
-    .sort((a, b) => a.inventory - b.inventory || a.flowerId - b.flowerId);
-  return forcedFlowerId
-    ? ordered.filter((item) => item.flowerId === forcedFlowerId)
-    : ordered;
-}
-
-export function planImmediatePlantFill(syncValue, options = {}) {
-  const emptyLandIds = (Array.isArray(options.emptyLandIds)
-    ? options.emptyLandIds
-    : getState(syncValue).recommendation.emptyLandIds)
-    .map((id) => Number(id))
-    .filter((id) => Number.isFinite(id))
-    .sort((a, b) => a - b);
-  const rawWaterCount = Number(options.waterDropCount);
-  const waterLimit = Number.isFinite(rawWaterCount)
-    ? Math.max(0, Math.floor(rawWaterCount))
-    : emptyLandIds.length;
-  const rawMaxPlantCount = Number(options.maxPlantCount);
-  const maxPlantCount = Number.isFinite(rawMaxPlantCount)
-    ? Math.max(0, Math.floor(rawMaxPlantCount))
-    : emptyLandIds.length;
-  const limit = Math.max(0, Math.min(emptyLandIds.length, waterLimit, maxPlantCount));
-  const candidates = getPlantSeedCandidatesByInventory(syncValue, options);
-  const assignments = [];
-  for (const candidate of candidates) {
-    for (let i = 0; i < candidate.inventory && assignments.length < limit; i += 1) {
-      assignments.push({
-        landId: emptyLandIds[assignments.length],
-        flowerId: candidate.flowerId,
-        seedInventory: candidate.inventory,
-      });
-    }
-    if (assignments.length >= limit) break;
-  }
-  const groups = [];
-  for (const assignment of assignments) {
-    const last = groups[groups.length - 1];
-    if (last && last.flowerId === assignment.flowerId) last.landIds.push(assignment.landId);
-    else groups.push({ flowerId: assignment.flowerId, seedInventory: assignment.seedInventory, landIds: [assignment.landId] });
-  }
-  return {
-    emptyLandIds,
-    emptyLandCount: emptyLandIds.length,
-    waterDropCount: Number.isFinite(rawWaterCount) ? Math.max(0, Math.floor(rawWaterCount)) : null,
-    limit,
-    assignments,
-    groups,
-    unplantedLandCount: Math.max(0, emptyLandIds.length - assignments.length),
-    inventoryShortfallCount: Math.max(0, limit - assignments.length),
-    candidateFlowers: candidates.map((item) => ({ flowerId: item.flowerId, inventory: item.inventory })),
-    selectionRule: PLANT_FILL_SELECTION_RULE_TEXT,
-  };
 }
 
 function getImmediateFillPlantBudget(waterDropCount) {
@@ -11450,15 +11336,6 @@ async function plantEmptyLandsImmediateFill(ws, gsToken, syncValue, options = {}
   };
 }
 
-const PLANT_LAND_GROUP_SIZE = 16;
-const PLANT_LAND_GROUP_BASE_ID = 1001;
-const PLANT_LAND_GROUP_WINDOW_MS = 60 * 1000;
-const PLANT_LAND_GROUP_WINDOW_SECONDS = Math.floor(PLANT_LAND_GROUP_WINDOW_MS / 1000);
-const PLANT_LAND_GROUP_WINDOW_BLOCK_REASONS = new Set([
-  "existing-land-group-mature-window-exceeded",
-  "predicted-land-group-mature-window-exceeded",
-]);
-
 function getPlantingRuleStatus() {
   const fillEmptyImmediately = isImmediateFillPlantingEnabled();
   return {
@@ -11473,18 +11350,6 @@ function getPlantingRuleStatus() {
       ? "有空地立即补种（不等整组空出）：按持有花种库存从少到多依次种满空地，一种花种用完再换下一种。"
       : "保留同组同熟窗口：同一 16 块地分组的当前或预测成熟跨度超过 60 秒时，即使水滴足够也跳过补种。",
   };
-}
-
-function plantingBlockerReasonText(reason) {
-  if (PLANT_LAND_GROUP_WINDOW_BLOCK_REASONS.has(reason)) return "保留同组同熟窗口导致跳过补种";
-  if (reason === "no-water-for-plant") return "水滴为 0，等待补水后再补种";
-  if (reason === "waiting-water-for-fill") return "水滴不足（需预留浇水），等待补水后再补种";
-  if (reason === "no-seed-inventory-for-fill") return "没有可种植的花种库存";
-  if (reason === "waiting-water-for-land-group") return "水滴不足，等待补水后再补种";
-  if (reason === "waiting-empty-for-land-group") return "同组土地未全部空出，等待整组空出后再种植";
-  if (reason === "cycle-land-group-window-exceeded") return "本轮同组补种耗时超过窗口，停止继续补种";
-  if (reason === "mixed-land-group-flower") return "同组已有不同目标花，跳过补种";
-  return reason || "-";
 }
 
 function durationTextOrNull(ms) {
@@ -11540,65 +11405,6 @@ function formatPlantingBlockerStatus(blockers = []) {
   return `${first.reasonText}：空地 ${emptyLandCount}，水滴 ${first.waterDropCount ?? "-"}，组 ${first.groupIndex ?? first.groupKey ?? "-"}，目标花 ${first.flowerId ?? "-"}，当前成熟跨度 ${first.currentMatureSpanText ?? first.currentMatureSpanMs ?? "-"}，预测成熟跨度 ${first.predictedMatureSpanText ?? first.predictedMatureSpanMs ?? "-"}`;
 }
 
-function getPlantLandGroup(syncValue, landId) {
-  const targetLandId = Number(landId);
-  const rows = getState(syncValue).land.rows
-    .map((row) => ({ ...row, landId: Number(row.landId), flowerId: Number(row.flowerId) || 0 }))
-    .sort((a, b) => a.landId - b.landId);
-  const index = rows.findIndex((row) => row.landId === targetLandId);
-  if (index < 0) {
-    return {
-      groupIndex: null,
-      groupKey: `land:${targetLandId}`,
-      groupLandIds: [targetLandId],
-      groupRows: [],
-    };
-  }
-
-  const fixedRange = targetLandId >= PLANT_LAND_GROUP_BASE_ID;
-  const groupIndex = fixedRange
-    ? Math.floor((targetLandId - PLANT_LAND_GROUP_BASE_ID) / PLANT_LAND_GROUP_SIZE)
-    : Math.floor(index / PLANT_LAND_GROUP_SIZE);
-  const groupStartId = fixedRange
-    ? PLANT_LAND_GROUP_BASE_ID + groupIndex * PLANT_LAND_GROUP_SIZE
-    : rows[groupIndex * PLANT_LAND_GROUP_SIZE]?.landId ?? targetLandId;
-  const groupEndId = fixedRange
-    ? groupStartId + PLANT_LAND_GROUP_SIZE - 1
-    : rows[Math.min(rows.length - 1, groupIndex * PLANT_LAND_GROUP_SIZE + PLANT_LAND_GROUP_SIZE - 1)]?.landId ?? groupStartId;
-  const groupRows = fixedRange
-    ? rows.filter((row) => row.landId >= groupStartId && row.landId <= groupEndId)
-    : rows.slice(groupIndex * PLANT_LAND_GROUP_SIZE, groupIndex * PLANT_LAND_GROUP_SIZE + PLANT_LAND_GROUP_SIZE);
-  const groupLandIds = groupRows.map((row) => row.landId);
-  return {
-    groupIndex,
-    groupStartId,
-    groupEndId,
-    groupKey: `${groupStartId}-${groupEndId}`,
-    groupLandIds,
-    groupRows,
-  };
-}
-
-function chooseExistingGroupFlowerId(groupRows) {
-  const stats = new Map();
-  for (const [index, row] of groupRows.entries()) {
-    const flowerId = Number(row.flowerId) || 0;
-    if (!flowerId || row.empty) continue;
-    const current = stats.get(flowerId) || { flowerId, count: 0, firstIndex: index };
-    current.count += 1;
-    stats.set(flowerId, current);
-  }
-  return [...stats.values()]
-    .sort((a, b) => b.count - a.count || a.firstIndex - b.firstIndex || a.flowerId - b.flowerId)[0]?.flowerId || 0;
-}
-
-function nonEmptyGroupFlowerIds(groupRows) {
-  return [...new Set(groupRows
-    .filter((row) => !row.empty)
-    .map((row) => Number(row.flowerId) || 0)
-    .filter(Boolean))];
-}
-
 function selectPlantLandGroupFlower(syncValue, landId, fallbackFlowerId, groupTargets, options = {}) {
   const group = getPlantLandGroup(syncValue, landId);
   const forcedFlowerId = Number(options.forcedFlowerId) || 0;
@@ -11621,433 +11427,6 @@ function selectPlantLandGroupFlower(syncValue, landId, fallbackFlowerId, groupTa
   const flowerId = Number(fallbackFlowerId) || 0;
   if (flowerId) groupTargets.set(group.groupKey, flowerId);
   return { ...group, flowerId, source: "recommended-land-group" };
-}
-
-function getSortedPlantLandGroups(syncValue) {
-  const groups = new Map();
-  const rows = getState(syncValue).land.rows
-    .map((row) => ({ ...row, landId: Number(row.landId) }))
-    .filter((row) => Number.isFinite(row.landId))
-    .sort((a, b) => a.landId - b.landId);
-  for (const row of rows) {
-    const group = getPlantLandGroup(syncValue, row.landId);
-    if (!groups.has(group.groupKey)) groups.set(group.groupKey, group);
-  }
-  return [...groups.values()].sort((a, b) => {
-    const ai = Number.isFinite(a.groupIndex) ? a.groupIndex : Number.MAX_SAFE_INTEGER;
-    const bi = Number.isFinite(b.groupIndex) ? b.groupIndex : Number.MAX_SAFE_INTEGER;
-    const as = Number.isFinite(a.groupStartId) ? a.groupStartId : (a.groupLandIds?.[0] ?? Number.MAX_SAFE_INTEGER);
-    const bs = Number.isFinite(b.groupStartId) ? b.groupStartId : (b.groupLandIds?.[0] ?? Number.MAX_SAFE_INTEGER);
-    return as - bs || ai - bi;
-  });
-}
-
-function getPlantLandGroupSortIndex(sortedGroups, groupSelection) {
-  const directIndex = sortedGroups.findIndex((group) => group.groupKey === groupSelection.groupKey);
-  if (directIndex >= 0) return directIndex;
-  const groupIndex = Number(groupSelection.groupIndex);
-  return Number.isFinite(groupIndex) && groupIndex >= 0 ? groupIndex : 0;
-}
-
-function resolvePlantLandGroupFlower(syncValue, groupSelection, fallbackFlowerId, groupTargets, options = {}) {
-  const forcedFlowerId = Number(options.forcedFlowerId) || 0;
-  if (forcedFlowerId) {
-    groupTargets.set(groupSelection.groupKey, forcedFlowerId);
-    return { flowerId: forcedFlowerId, source: "forced-flower-id" };
-  }
-
-  const existingFlowerId = chooseExistingGroupFlowerId(groupSelection.groupRows);
-  if (existingFlowerId) {
-    groupTargets.set(groupSelection.groupKey, existingFlowerId);
-    return { flowerId: existingFlowerId, source: "existing-land-group" };
-  }
-
-  const cachedFlowerId = Number(groupTargets.get(groupSelection.groupKey)) || 0;
-  if (cachedFlowerId) return { flowerId: cachedFlowerId, source: "cached-land-group" };
-
-  const plantCandidates = Array.isArray(options.plantCandidates)
-    ? options.plantCandidates
-    : summarizePlantCandidates(syncValue);
-  const sortedGroups = Array.isArray(options.sortedGroups)
-    ? options.sortedGroups
-    : getSortedPlantLandGroups(syncValue);
-  const groupSortIndex = getPlantLandGroupSortIndex(sortedGroups, groupSelection);
-  const mappedFlowerId = Number(plantCandidates[groupSortIndex]?.flowerId) || 0;
-  if (mappedFlowerId) {
-    groupTargets.set(groupSelection.groupKey, mappedFlowerId);
-    return { flowerId: mappedFlowerId, source: "sorted-land-group-candidate" };
-  }
-
-  const flowerId = Number(fallbackFlowerId) || 0;
-  if (flowerId) groupTargets.set(groupSelection.groupKey, flowerId);
-  return { flowerId, source: "recommended-land-group" };
-}
-
-function getPlantGroupEmptyLandIds(groupRows) {
-  return groupRows
-    .filter((row) => row.empty)
-    .map((row) => Number(row.landId))
-    .filter((id) => Number.isFinite(id))
-    .sort((a, b) => a - b);
-}
-
-function getSeededLandGroup(syncValue, landId) {
-  const groupSelection = getPlantLandGroup(syncValue, landId);
-  const seededLandIds = groupSelection.groupRows
-    .filter((row) => Number(row.state) === 1)
-    .map((row) => Number(row.landId))
-    .filter((id) => Number.isFinite(id))
-    .sort((a, b) => a - b);
-  return {
-    ...groupSelection,
-    seededLandIds,
-    requiredWaterCount: seededLandIds.length,
-    actualGroupSize: groupSelection.groupLandIds.length || seededLandIds.length,
-  };
-}
-
-function getFirstSeededLandGroup(syncValue) {
-  const seeded = getState(syncValue).land.rows.find((row) => row.state === 1);
-  return seeded ? getSeededLandGroup(syncValue, seeded.landId) : null;
-}
-
-function getPlantLandGroupCandidates(syncValue, fallbackFlowerId, groupTargets, options = {}) {
-  const forcedFlowerId = Number(options.forcedFlowerId) || 0;
-  const emptyLandIds = getState(syncValue).recommendation.emptyLandIds
-    .map((id) => Number(id))
-    .filter((id) => Number.isFinite(id))
-    .sort((a, b) => a - b);
-  const seenGroupKeys = new Set();
-  const candidates = [];
-  for (const landId of emptyLandIds) {
-    const groupSelection = getPlantLandGroup(syncValue, landId);
-    if (seenGroupKeys.has(groupSelection.groupKey)) continue;
-    seenGroupKeys.add(groupSelection.groupKey);
-    const emptyGroupLandIds = getPlantGroupEmptyLandIds(groupSelection.groupRows);
-    if (!emptyGroupLandIds.length) continue;
-    const actualGroupSize = groupSelection.groupLandIds.length || emptyGroupLandIds.length;
-    candidates.push({
-      ...groupSelection,
-      startLandId: emptyGroupLandIds[0],
-      emptyLandIds: emptyGroupLandIds,
-      actualGroupSize,
-      wholeGroupEmpty: emptyGroupLandIds.length === actualGroupSize,
-      requiredWaterCount: actualGroupSize,
-    });
-  }
-  const sortedCandidates = candidates.sort((a, b) => {
-    const ai = Number.isFinite(a.groupIndex) ? a.groupIndex : Number.MAX_SAFE_INTEGER;
-    const bi = Number.isFinite(b.groupIndex) ? b.groupIndex : Number.MAX_SAFE_INTEGER;
-    return ai - bi || a.startLandId - b.startLandId;
-  });
-  const plantCandidates = summarizePlantCandidates(syncValue);
-  const sortedGroups = getSortedPlantLandGroups(syncValue);
-  return sortedCandidates.map((candidate) => {
-    const resolved = resolvePlantLandGroupFlower(
-      syncValue,
-      candidate,
-      fallbackFlowerId,
-      groupTargets,
-      { forcedFlowerId, plantCandidates, sortedGroups },
-    );
-    return {
-      ...candidate,
-      flowerId: resolved.flowerId,
-      source: resolved.source,
-    };
-  });
-}
-
-function getFlowerMaturityMs(syncValue, flowerId) {
-  const targetFlowerId = Number(flowerId) || 0;
-  if (!targetFlowerId) return null;
-  const item = getCultivatedFlowerInventory(syncValue).find((row) => Number(row.flowerId) === targetFlowerId);
-  const seconds = Number(item?.maturitySeconds);
-  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : null;
-}
-
-function groupNextTimeStats(groupRows, flowerId, nowMs = Date.now()) {
-  const targetFlowerId = Number(flowerId) || 0;
-  const times = groupRows
-    .filter((row) => !row.empty)
-    .filter((row) => !targetFlowerId || Number(row.flowerId) === targetFlowerId)
-    .map((row) => row.nextTime ? Date.parse(row.nextTime) : 0)
-    .filter((time) => Number.isFinite(time) && time > nowMs)
-    .sort((a, b) => a - b);
-  if (!times.length) return { count: 0, minMs: null, maxMs: null, spanMs: 0 };
-  const minMs = times[0];
-  const maxMs = times[times.length - 1];
-  return { count: times.length, minMs, maxMs, spanMs: maxMs - minMs };
-}
-
-function getPlantLandGroupWindowDecision(syncValue, groupSelection, groupStartedAtMs, options = {}) {
-  const nowMs = options.nowMs ?? Date.now();
-  const flowerId = Number(groupSelection?.flowerId) || 0;
-  if (!flowerId) return { ok: false, reason: "no-flower-id" };
-
-  const existingFlowerIds = nonEmptyGroupFlowerIds(groupSelection.groupRows);
-  if (existingFlowerIds.length === 1 && existingFlowerIds[0] !== flowerId) {
-    return {
-      ok: false,
-      reason: "existing-land-group-flower-mismatch",
-      existingFlowerIds,
-      flowerId,
-    };
-  }
-
-  if (groupStartedAtMs && nowMs - groupStartedAtMs > PLANT_LAND_GROUP_WINDOW_MS) {
-    return {
-      ok: false,
-      reason: "cycle-land-group-window-exceeded",
-      elapsedMs: nowMs - groupStartedAtMs,
-      windowMs: PLANT_LAND_GROUP_WINDOW_MS,
-    };
-  }
-
-  const nextTimeStats = groupNextTimeStats(groupSelection.groupRows, flowerId, nowMs);
-  if (nextTimeStats.spanMs > PLANT_LAND_GROUP_WINDOW_MS) {
-    return {
-      ok: false,
-      reason: "existing-land-group-mature-window-exceeded",
-      ...nextTimeStats,
-      windowMs: PLANT_LAND_GROUP_WINDOW_MS,
-    };
-  }
-
-  const maturityMs = getFlowerMaturityMs(syncValue, flowerId);
-  if (!groupStartedAtMs && nextTimeStats.count && maturityMs) {
-    const predictedNextTimeMs = nowMs + maturityMs;
-    const minMs = Math.min(nextTimeStats.minMs, predictedNextTimeMs);
-    const maxMs = Math.max(nextTimeStats.maxMs, predictedNextTimeMs);
-    const predictedSpanMs = maxMs - minMs;
-    if (predictedSpanMs > PLANT_LAND_GROUP_WINDOW_MS) {
-      return {
-        ok: false,
-        reason: "predicted-land-group-mature-window-exceeded",
-        ...nextTimeStats,
-        predictedNextTimeMs,
-        predictedSpanMs,
-        maturityMs,
-        windowMs: PLANT_LAND_GROUP_WINDOW_MS,
-      };
-    }
-  }
-
-  return {
-    ok: true,
-    reason: existingFlowerIds.length > 1 ? "mixed-existing-land-group-healing" : "within-land-group-window",
-    existingFlowerIds,
-    ...nextTimeStats,
-    maturityMs,
-    windowMs: PLANT_LAND_GROUP_WINDOW_MS,
-  };
-}
-
-function getPlantWaterRefillContext(syncValue) {
-  const threshold = getPlantWaterRefillThreshold();
-  const waterDrop = getWaterDropStatus(syncValue);
-  const authority = getWaterDropAuthority(syncValue);
-  const waterDropActionable = isActionableWaterDropAuthority(authority);
-  const state = getState(syncValue);
-  const waterDropCount = waterDrop.count;
-  const serverWaterDropCount = waterDropActionable ? authority.serverWaterDropCount : null;
-  const decisionWaterDropCount = serverWaterDropCount ?? waterDropCount;
-  const waterDropTrust = waterDropActionable
-    ? "authoritative"
-    : authority.trust === "unknown"
-      ? "unknown"
-      : "partial";
-  const seededBacklogCount = state.land.rows.filter((row) => row.state === 1).length;
-  const emptyLandCount = state.recommendation.emptyLandIds.length;
-
-  const base = {
-    threshold,
-    waterDropCount,
-    decisionWaterDropCount,
-    waterDropText: `${waterDrop.count}/${waterDrop.displayLimit}`,
-    waterDropLow: decisionWaterDropCount < threshold,
-    waterDropTrust,
-    waterDropAuthoritative: waterDropActionable,
-    waterDropActionable,
-    serverWaterDropCount,
-    serverWaterDropReason: authority.serverWaterDropReason,
-    serverWaterDropSourcePath: authority.sourcePath,
-    waterDropAuthorityTrust: authority.trust,
-    waterDropAuthorityLabel: authority.label,
-    seededBacklogCount,
-    emptyLandCount,
-    needsPlanting: false,
-  };
-
-  if (seededBacklogCount) {
-    const seededGroup = getFirstSeededLandGroup(syncValue);
-    const seededThreshold = Math.max(1, Number(seededGroup?.requiredWaterCount) || seededBacklogCount);
-    const waterKnown = waterDropActionable;
-    const seededDecisionWaterDropCount = waterKnown ? Number(serverWaterDropCount) : waterDropCount;
-    const waterEnough = waterKnown && seededDecisionWaterDropCount >= seededThreshold;
-    return {
-      ...base,
-      threshold: seededThreshold,
-      decisionWaterDropCount: seededDecisionWaterDropCount,
-      waterDropLow: seededDecisionWaterDropCount < seededThreshold,
-      needsPlanting: true,
-      needsWater: !waterEnough,
-      refillTarget: "seeded-land-group",
-      reason: !waterKnown ? "waiting-authoritative-water-drop" : waterEnough ? "seeded-water-enough" : "seeded-water-refill-needed",
-      reasonText: waterEnough
-        ? `已种未浇土地组水滴足够，先浇完整组 ${seededDecisionWaterDropCount} >= ${seededThreshold}`
-        : `已种未浇土地组需要补水，当前权威水滴 ${seededDecisionWaterDropCount} < ${seededThreshold}`,
-      groupKey: seededGroup?.groupKey ?? null,
-      groupIndex: seededGroup?.groupIndex ?? null,
-      groupStartId: seededGroup?.groupStartId ?? null,
-      groupEndId: seededGroup?.groupEndId ?? null,
-      actualGroupSize: seededGroup?.actualGroupSize ?? seededBacklogCount,
-      maxGroupSize: PLANT_LAND_GROUP_SIZE,
-      requiredWaterCount: seededThreshold,
-      seededLandIds: seededGroup?.seededLandIds || [],
-      seededLandCount: seededGroup?.seededLandIds?.length ?? seededBacklogCount,
-    };
-  }
-
-  if (seededBacklogCount) {
-    return {
-      ...base,
-      reason: "seeded-backlog-before-plant",
-      reasonText: "存在已种未浇水土地，先处理已种土地，不领取补水",
-    };
-  }
-
-  if (!emptyLandCount) {
-    return {
-      ...base,
-      reason: "no-empty-land",
-      reasonText: "当前没有空地需要种植",
-    };
-  }
-
-  if (isImmediateFillPlantingEnabled()) {
-    const immediatePlan = planImmediatePlantFill(syncValue, {
-      emptyLandIds: state.recommendation.emptyLandIds,
-      forcedFlowerId: Number(process.env.FLOWER_ID) || 0,
-    });
-    const immediateRequiredWaterCount = 1;
-    return {
-      ...base,
-      needsPlanting: true,
-      fillEmptyImmediately: true,
-      reason: !waterDropActionable
-        ? "waiting-authoritative-water-drop"
-        : decisionWaterDropCount < immediateRequiredWaterCount
-          ? "plant-water-refill-needed"
-          : "plant-water-enough",
-      reasonText: !waterDropActionable
-        ? "waiting authoritative water drop before planting"
-        : decisionWaterDropCount < immediateRequiredWaterCount
-          ? `plant fill needs water: ${decisionWaterDropCount} < ${immediateRequiredWaterCount}`
-          : `plant fill water ready: ${decisionWaterDropCount} >= ${immediateRequiredWaterCount}`,
-      requiredWaterCount: immediateRequiredWaterCount,
-      waterDropLow: decisionWaterDropCount < threshold,
-      emptyLandIds: state.recommendation.emptyLandIds,
-      emptyLandCount,
-      plannedPlantCount: immediatePlan.assignments.length,
-      plannedFlowerBreakdown: immediatePlan.groups.map((group) => ({
-        flowerId: group.flowerId,
-        landCount: group.landIds.length,
-        seedInventory: group.seedInventory,
-      })),
-      flowerId: immediatePlan.assignments[0]?.flowerId ?? null,
-      flowerSource: "inventory-ascending",
-      selectionRule: PLANT_FILL_SELECTION_RULE_TEXT,
-    };
-  }
-
-  const forcedFlowerId = Number(process.env.FLOWER_ID) || 0;
-  const fallbackFlowerId = forcedFlowerId || state.recommendation.plantFlower?.flowerId;
-  const candidates = getPlantLandGroupCandidates(
-    syncValue,
-    fallbackFlowerId,
-    new Map(),
-    { forcedFlowerId },
-  );
-  const blockedGroups = [];
-
-  for (const candidate of candidates) {
-    const candidateThreshold = Math.max(1, Number(candidate.requiredWaterCount) || threshold);
-    if (!candidate.wholeGroupEmpty) {
-      blockedGroups.push({
-        groupKey: candidate.groupKey,
-        groupIndex: candidate.groupIndex,
-        groupStartId: candidate.groupStartId,
-        groupEndId: candidate.groupEndId,
-        actualGroupSize: candidate.actualGroupSize ?? candidate.groupLandIds.length,
-        maxGroupSize: PLANT_LAND_GROUP_SIZE,
-        reason: "waiting-empty-for-land-group",
-        flowerId: candidate.flowerId,
-        emptyLandIds: candidate.emptyLandIds,
-        requiredWaterCount: candidateThreshold,
-        waterDropCount,
-      });
-      continue;
-    }
-
-    const groupWindow = getPlantLandGroupWindowDecision(syncValue, candidate, null);
-    if (!groupWindow.ok) {
-      blockedGroups.push({
-        groupKey: candidate.groupKey,
-        groupIndex: candidate.groupIndex,
-        groupStartId: candidate.groupStartId,
-        groupEndId: candidate.groupEndId,
-        actualGroupSize: candidate.actualGroupSize ?? candidate.groupLandIds.length,
-        maxGroupSize: PLANT_LAND_GROUP_SIZE,
-        reason: groupWindow.reason,
-        flowerId: candidate.flowerId,
-        emptyLandIds: candidate.emptyLandIds,
-        requiredWaterCount: candidateThreshold,
-        waterDropCount,
-      });
-      continue;
-    }
-
-    return {
-      ...base,
-      threshold: candidateThreshold,
-      waterDropLow: decisionWaterDropCount < candidateThreshold,
-      needsPlanting: true,
-      reason: !waterDropActionable
-        ? "waiting-authoritative-water-drop"
-        : decisionWaterDropCount < candidateThreshold ? "plant-water-refill-needed" : "plant-water-enough",
-      reasonText: !waterDropActionable
-        ? "waiting authoritative water drop before planting"
-        : decisionWaterDropCount < candidateThreshold
-          ? `plant group needs water: ${decisionWaterDropCount} < ${candidateThreshold}`
-          : `plant group water ready: ${decisionWaterDropCount} >= ${candidateThreshold}`,
-      groupKey: candidate.groupKey,
-      groupIndex: candidate.groupIndex,
-      groupStartId: candidate.groupStartId,
-      groupEndId: candidate.groupEndId,
-      actualGroupSize: candidate.actualGroupSize ?? candidate.groupLandIds.length,
-      maxGroupSize: PLANT_LAND_GROUP_SIZE,
-      requiredWaterCount: candidateThreshold,
-      emptyLandIds: candidate.emptyLandIds,
-      flowerId: candidate.flowerId,
-      flowerSource: candidate.source,
-    };
-  }
-
-  return {
-    ...base,
-    reason: blockedGroups.some((group) => group.reason === "waiting-empty-for-land-group")
-      ? "waiting-empty-for-land-group"
-      : candidates.length
-        ? "no-eligible-empty-land"
-        : "no-plant-candidate",
-    reasonText: blockedGroups.some((group) => group.reason === "waiting-empty-for-land-group")
-      ? plantingBlockerReasonText("waiting-empty-for-land-group")
-      : candidates.length
-        ? "当前空地组暂不满足同组种植窗口"
-        : "当前没有可种植的土地组",
-    blockedGroups,
-  };
 }
 
 function isWaterDropShortageError(err) {
@@ -13317,11 +12696,28 @@ function writeStatusDocuments(syncValue, context = {}) {
   };
   const experienceGuardThresholdPercentText =
     formatExperienceGuardThresholdPercent(experienceGuard.thresholdPercent);
+  const experienceGuardMode = experienceGuard.experienceGuardMode || "protect";
+  const experienceGuardModeText = experienceGuardMode === "follow"
+    ? "自动跟进模式（follow）"
+    : "保护模式（protect）";
+  const experienceGuardAutoFollowText = experienceGuardMode === "follow"
+    ? `；已自动跟进 ${experienceGuard.autoFollowCount ?? 0} 次`
+      + (experienceGuard.lastAutoFollow
+        ? `（最近 ${experienceGuard.lastAutoFollow.fromLevel} → ${experienceGuard.lastAutoFollow.toLevel} 级）`
+        : "")
+    : "";
   const experienceGuardAutomationRow = {
     area: "经验保护",
     pending: experienceGuard.blocked ? 1 : 0,
-    status: experienceGuard.reasonText,
-    rule: `${experienceGuardThresholdPercentText}%经验保护门槛：保护线为升级所需经验 × ${experienceGuardThresholdPercentText}% = ${experienceGuard.thresholdRemainingExp ?? "未知"}；已知有经验动作逐次按“当前经验 + 预测经验上界 < 升级所需经验 - 保护线”放行；到达或越过保护线仅跳过有经验动作，无经验动作继续`,
+    // 可审计：模式、阈值是否被忽略、自动跟进次数都写进状态文档。
+    experienceGuardMode,
+    autoFollowCount: experienceGuard.autoFollowCount ?? 0,
+    lastAutoFollow: experienceGuard.lastAutoFollow ?? null,
+    autoFollowAnomaly: experienceGuard.autoFollowAnomaly === true,
+    status: `${experienceGuardModeText}：${experienceGuard.reasonText}`,
+    rule: experienceGuardMode === "follow"
+      ? `自动跟进模式：经验保护百分比已忽略（阈值按 0 处理），等级正常上涨自动跟进等级上限（= 自动重新布防）；安全阀保留——单次观察涨 ≥5 级、单次动作经验 ≥ 当前等级所需经验 ×10、或经验与等级自相矛盾时仍熔断，需人工重新布防${experienceGuardAutoFollowText}`
+      : `${experienceGuardThresholdPercentText}%经验保护门槛：保护线为升级所需经验 × ${experienceGuardThresholdPercentText}% = ${experienceGuard.thresholdRemainingExp ?? "未知"}；已知有经验动作逐次按“当前经验 + 预测经验上界 < 升级所需经验 - 保护线”放行；到达或越过保护线仅跳过有经验动作，无经验动作继续`,
     state: experienceGuard.blocked ? "blocked" : "idle",
   };
   const cyclicNoteAutomationRow = cyclicNoteStatus.active
@@ -14734,6 +14130,69 @@ function getLegacyShareIdTargets() {
  *
  * 因此本函数只做「观察到等级从 N 涨到 M → 领 M 这一份」，绝不补历史等级。
  */
+/**
+ * 首次制作花艺品分享奖励的一轮入口（默认开启）。
+ *
+ * 触发粒度：**按 artId（花艺品）**，不是按花瓶、不是按件。证据：
+ *   - c_flowerVase 130 行全部带 shareId:6（每种花瓶都指向同一个分享配置）；
+ *   - 客户端 PFlowerArtFinishDlg._tap_btn_share / _tap_btn_ad：
+ *     `var n={opType:2,id:o}; e.UT.share(6,n,...)`，o = d.artId ⇒ ext.id = artId；
+ *   - 弹窗条件 `-1 == (flowerArtCtrl.d.sRecvList||[]).indexOf(artId) && (isCanShare(6)||isCanAd(6))`
+ *     ⇒ 只有该 artId 还没领过才弹。
+ *
+ * 账本：同步包 flowerArtTot.flowerArt = {exp, makeList, sRecvList}，
+ *   makeList = 已制作过的 artId、sRecvList = 服务端「首次分享奖励已领」账本，
+ *   因此**可以直接判定哪些 artId 还没领**（不用盲发）。
+ *
+ * 四道闸（见 work/flower-art-first-share-reward.mjs）：
+ *   1) 账本未知（同步包没有 makeList）→ 不发；
+ *   2) 设置显式 false → 不发；
+ *   3) 单轮最多 1 次请求；每天最多 5 次（AUTO_FLOWER_ART_SHARE_DAILY_LIMIT 可调）；
+ *   4) 两阶段落盘：发请求前先写 pending，请求中崩溃 → 下次只记「结果未知」，绝不重发。
+ */
+function getFlowerArtFirstShareDailyLimit() {
+  const configured = Number(process.env.AUTO_FLOWER_ART_SHARE_DAILY_LIMIT || "");
+  return Number.isFinite(configured) && configured > 0
+    ? Math.floor(configured)
+    : FLOWER_ART_FIRST_SHARE_DAILY_LIMIT;
+}
+
+async function maybeFlowerArtFirstShareRewardAction(ws, gsToken, syncValue, cycle) {
+  try {
+    const settings = readProfileAutomationSettings();
+    // 缺省即开启，只有显式 false 才关闭（与 normalize 同口径）。
+    if (settings[FLOWER_ART_FIRST_SHARE_SETTING_KEY] === false) return;
+    const result = await maybeClaimFlowerArtFirstShareReward({
+      request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+      settings,
+      sync: syncValue,
+      profileId: process.env.PROFILE_ID || null,
+      statePath: resolveFlowerArtFirstShareRewardStatePath({
+        settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+        profileId: process.env.PROFILE_ID || null,
+      }),
+      dailyLimit: getFlowerArtFirstShareDailyLimit(),
+      log: (entry) => console.log(JSON.stringify({ ...entry, cycle })),
+      warn: (entry) => console.warn(JSON.stringify({ ...entry, cycle })),
+    });
+    // 只在真的发出去一次时打提醒，避免每天刷同一条日志。
+    if (result.action === "claim" && result.reminder) {
+      console.log(JSON.stringify({
+        step: "flowerArtFirstShareRewardReminder",
+        cycle,
+        artId: result.artId,
+        text: result.reminder,
+      }));
+    }
+  } catch (error) {
+    console.warn(JSON.stringify({
+      step: "flowerArtFirstShareRewardCycleFailed",
+      cycle,
+      message: String(error?.message || error),
+    }));
+  }
+}
+
 async function maybeLevelUpShareRewardAction(ws, gsToken, syncValue, cycle) {
   try {
     const settings = readProfileAutomationSettings();
@@ -14846,7 +14305,17 @@ async function claimConfiguredVideoShares(ws, gsToken, cycle, options = {}) {
     // 只把「双倍金币 buff 生效时间」带回去给同轮后续模块（花架）用，不合并整个响应体：
     // 具体金额/道具已经由服务端结算，这里只需要让状态展示跟上，避免误合并 itemAddChg。
     let videoDouble = null;
-    for (const { shareId, settingKey, source } of targets) {
+    // 每日额度门控（用户原话：「发过了就不要再发一次，不然就要被服务器当做异常处理了」）：
+    // 水车 6 次/天、珍珠 2 次/天用完后，旧实现仍每 60 秒重发一次（一天几百个无效请求，
+    // 服务端持续回业务错误）。这里在发请求前先读同步包 shareTot.recvCnt + c_share.limit，
+    // 用尽即跳过；商城礼包（8/15）不在本函数，见下面的礼包门控。
+    const quotaPlan = buildShareQuotaPlan(targets, {
+      syncValue: syncForGate,
+      configRows: loadShareConfigRows(),
+      nowMs: Date.now(),
+    });
+    for (const entry of quotaPlan.logs) console.log(JSON.stringify({ ...entry, cycle }));
+    for (const { shareId, settingKey, source } of quotaPlan.allowed) {
       // 最小间隔由 claimVideoShareWithThrottle 统一保证（与 A+ 共享缓存）；
       // 13/14 的 ext.id 也由它通过 buildShareExtVariants 补齐：
       //   13 => id = receiveIdx，0/1 两个档位都试；14 => id = 1（客户端写死）。
@@ -14896,9 +14365,21 @@ async function claimFreeGiftbagsOnce(ws, gsToken, cycle, options = {}) {
     const enabledGiftbagShareIds = new Set();
     if (enabled.claimShopGiftbagYuanbaoVideo) enabledGiftbagShareIds.add(8);
     if (enabled.claimShopGiftbagWaterVideo) enabledGiftbagShareIds.add(15);
-    if (!enabledGiftbagShareIds.size && String(process.env.AUTO_CLAIM_FREE_GIFTBAG || "") !== "1") {
+    const legacyFreeGiftbagMode = String(process.env.AUTO_CLAIM_FREE_GIFTBAG || "") === "1";
+    if (!enabledGiftbagShareIds.size && !legacyFreeGiftbagMode) {
       return;
     }
+    // 每日额度门控（c_share[8].limit=20 / c_share[15].limit=10，实解值）：用尽的 shareId 直接不领；
+    // 两个都用尽时连 gs.shopGiftbag.enter 都不发（enter 本身也是一次请求）。
+    const giftbagQuotaPlan = buildShareQuotaPlan(
+      [...enabledGiftbagShareIds].map((shareId) => ({ shareId })),
+      { syncValue: options.syncValue || null, configRows: loadShareConfigRows(), nowMs: Date.now() },
+    );
+    for (const entry of giftbagQuotaPlan.logs) {
+      console.log(JSON.stringify({ ...entry, cycle, source: "shop-giftbag-share" }));
+    }
+    for (const blocked of giftbagQuotaPlan.blocked) enabledGiftbagShareIds.delete(blocked.shareId);
+    if (!enabledGiftbagShareIds.size && !legacyFreeGiftbagMode) return;
     let state;
     try {
       const enter = await requestSync(ws, gsToken, SHOP_GIFTBAG_IFACES.enter, {}, "shop giftbag enter failed");
@@ -14960,6 +14441,24 @@ async function claimFreeGiftbagsOnce(ws, gsToken, cycle, options = {}) {
     }));
     if (!freeBags.length) return;
     for (const bag of freeBags) {
+      // 每日额度门控：c_share[bag.shareId].limit 用完后不再发 share 请求（对 env 兜底模式同样生效）。
+      const bagQuota = checkVideoShareQuota(bag.shareId, options.syncValue, nowMs);
+      if (bagQuota.exhausted) {
+        console.log(JSON.stringify({
+          step: "videoShareQuotaExhausted",
+          cycle,
+          shareId: bag.shareId,
+          shopId: bag.shopId,
+          source: "shop-giftbag-share",
+          reason: bagQuota.reason,
+          limit: bagQuota.limit,
+          usedCount: bagQuota.usedCount,
+          remaining: bagQuota.remaining,
+          crossDayReset: bagQuota.crossDayReset,
+          nowMs,
+        }));
+        continue;
+      }
       // 进程内兜底：同一进程内不重复领取同一个礼包，直到 cd 过去。
       const rec = FREE_GIFTBAG_CACHE.get(bag.shopId) || { lastAt: 0 };
       const cdMs = (bag.cdSeconds || 7200) * 1000;
@@ -15004,6 +14503,50 @@ function getLevelRewardClaimMaxPerRound() {
     : DEFAULT_MAX_CLAIMS_PER_ROUND;
 }
 
+// ───────────── 周活跃任务档位 + 成长之路宝箱（默认关闭，待实机验证） ─────────────
+// 账本来自登录同步包，不需要额外查询：
+//   taskTot.week.progress[3026] / recvMap / uTime  -> 周活跃度、已领档位、跨周重置
+//   roadGrow.score / gradeRecord                   -> 成长积分、已领宝箱下标
+// 顺序（同一轮内）：先领周活跃（gs.taskWeek.recv {id}），重新读账本后再领宝箱
+// （gs.roadGrow.recvBox {idx}）—— 因为任务/节点领奖会抬高成长积分。
+// 成长之路**节点**领取已由等级奖励轮次负责，这里不重复。
+const TASK_EXTRA_CLAIM_TRACKER = createTaskExtraClaimTracker();
+
+function getTaskExtraClaimMaxPerRound() {
+  const configured = Number(
+    process.env.AUTO_CLAIM_TASK_EXTRA_MAX_PER_ROUND || DEFAULT_TASK_EXTRA_MAX_PER_ROUND,
+  );
+  return Number.isFinite(configured) && configured > 0
+    ? Math.floor(configured)
+    : DEFAULT_TASK_EXTRA_MAX_PER_ROUND;
+}
+
+async function claimTaskExtraRewardsOnce(ws, gsToken, syncValue, cycle) {
+  try {
+    return await runTaskExtraClaimRound({
+      sync: syncValue,
+      cycle,
+      settings: readProfileAutomationSettings(),
+      tracker: TASK_EXTRA_CLAIM_TRACKER,
+      maxPerRound: getTaskExtraClaimMaxPerRound(),
+      request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+      mergeSync: mergeLandSync,
+      // 会话过期 / 请求超时不能被当成普通失败吞掉（否则主循环不会重连）。
+      shouldThrow: (error) => isSessionExpiredError(error) || isWsRequestTimeoutError(error),
+      log: (entry) => console.log(JSON.stringify(entry)),
+    });
+  } catch (error) {
+    // 致命错误必须上抛，与邮件/其它模块一致。
+    if (isSessionExpiredError(error) || isWsRequestTimeoutError(error)) throw error;
+    console.warn(JSON.stringify({
+      step: "taskExtraCycleFailed",
+      cycle,
+      message: String(error?.message || error),
+    }));
+    return null;
+  }
+}
+
 async function claimLevelRewardsOnce(ws, gsToken, syncValue, cycle) {
   try {
     return await runLevelRewardClaimRound({
@@ -15019,6 +14562,45 @@ async function claimLevelRewardsOnce(ws, gsToken, syncValue, cycle) {
   } catch (error) {
     console.warn(JSON.stringify({
       step: "levelRewardCycleFailed",
+      cycle,
+      message: String(error?.message || error),
+    }));
+    return null;
+  }
+}
+
+// ───────────────── 花艺三线达档奖励领取（默认关闭，待实机验证） ─────────────────
+// 数据来自登录同步包 collectRwdTot.rwdMap[type]（缺该键 => 账本未知 => 一个请求都不发）：
+//   { uid, type, lvl, exp, recvIds, uTime, cTime, artCreateRwdList }
+// 可领判定复刻客户端红点：exp >= 档位门槛 && 档位门槛 > 0 && 档位 id 不在 recvIds。
+// 单轮上限按 type 各自截断（默认 5/型），失败 10 分钟冷却；领取后立刻用返回同步包核对账本，
+// 核对不出结果就停发该 type（宁可漏一轮也不重发）。
+const COLLECTION_CLAIM_TRACKER = createCollectionClaimTracker();
+
+function getCollectionClaimMaxPerRound() {
+  const configured = Number(
+    process.env.AUTO_CLAIM_COLLECTION_MAX_PER_ROUND || DEFAULT_COLLECTION_MAX_CLAIMS_PER_ROUND,
+  );
+  return Number.isFinite(configured) && configured > 0
+    ? Math.floor(configured)
+    : DEFAULT_COLLECTION_MAX_CLAIMS_PER_ROUND;
+}
+
+async function claimCollectionTiersOnce(ws, gsToken, syncValue, cycle) {
+  try {
+    return await runCollectionClaimRound({
+      sync: syncValue,
+      cycle,
+      settings: readProfileAutomationSettings(),
+      tracker: COLLECTION_CLAIM_TRACKER,
+      maxPerRound: getCollectionClaimMaxPerRound(),
+      request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+      mergeSync: mergeLandSync,
+      log: (entry) => console.log(JSON.stringify(entry)),
+    });
+  } catch (error) {
+    console.warn(JSON.stringify({
+      step: "collectionCycleFailed",
       cycle,
       message: String(error?.message || error),
     }));
@@ -15075,6 +14657,10 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   // 本地持久化去重（重启不重发）。**默认开启**（账号设置 claimLevelUpShareReward 默认 true，
   // 用户要求升级时一并领取），控制台可显式关闭。
   await maybeLevelUpShareRewardAction(ws, gsToken, syncValue, cycle);
+  // 首次制作花艺品「分享/看视频」奖励（c_share[6]）：按 artId 一次性领取，
+  // 单轮最多 1 次、每天最多 5 次；账本未知或已领过一律不发。控制台可关闭
+  // （账号设置 claimFlowerArtFirstShareReward=false）。
+  await maybeFlowerArtFirstShareRewardAction(ws, gsToken, syncValue, cycle);
   // 视频/分享奖励（默认全部关闭）。开启前务必阅读 spec §5：绕过广告违反平台规则，
   // 账号可能被风控或封禁；仅限自有账号、低频、单账号使用。
   // 开关来源：账号设置优先、env 兜底（readVideoRewardAutomationSettings）。
@@ -15101,7 +14687,8 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     || videoRewardSettings.enabled.claimShopGiftbagWaterVideo
     || String(process.env.AUTO_CLAIM_FREE_GIFTBAG || "") === "1"
   ) {
-    await claimFreeGiftbagsOnce(ws, gsToken, cycle, { videoRewardSettings });
+    // 传 syncValue：礼包侧也要读 shareTot 做 c_share 当日额度门控（不额外发请求）。
+    await claimFreeGiftbagsOnce(ws, gsToken, cycle, { videoRewardSettings, syncValue });
   }
   const accountScheduler = options.accountScheduler || null;
   const customerOrderScheduler = options.customerOrderScheduler || createCustomerOrderScheduler({
@@ -16255,6 +15842,35 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       return benefitBox;
     },
   );
+  // 每日签到 + 累计档差集：开关默认关 -> 零请求；已签 / 已领 -> 零请求（内部早退）。
+  // 挂在 benefitBox 之后：两者都是「日级、纯领取」模块。
+  let dailySign = {
+    syncValue,
+    claimedCount: 0,
+    failedCount: 0,
+    claimed: [],
+    failed: [],
+    signStatus: null,
+  };
+  dailySign = await runScheduledCycleStep(
+    "dailySign",
+    ACCOUNT_MODULE_INTERVAL_MS.dailySign,
+    "dailySignClaimError",
+    dailySign,
+    async () => {
+      const result = await claimDailySignOnce(ws, gsToken, syncValue, cycle);
+      dailySign = {
+        syncValue: result?.syncValue ?? syncValue,
+        claimedCount: result?.claimedCount ?? 0,
+        failedCount: result?.failedCount ?? 0,
+        claimed: result?.claimed ?? [],
+        failed: result?.failed ?? [],
+        signStatus: result?.status ?? null,
+      };
+      syncValue = dailySign.syncValue;
+      return dailySign;
+    },
+  );
   // 到达型等级奖励补领：任务系统等级档位（c_task_sys_lvl.rwdO）+ 成长之路等级节点
   // （c_task_roadGrow type=2）。两项账号设置默认开启；没有可领档位时零请求。
   // 这两个接口已归类为「无经验」（level-reward-no-experience），不受经验布防拦截。
@@ -16268,6 +15884,32 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     levelRewardStatus: levelRewardResult?.status ?? null,
   };
   syncValue = levelReward.syncValue;
+  // 花艺三线达档奖励（c_flowerCollect type=11/12/13）：账号设置默认关闭；
+  // 没有可领档位 / 账本未知时零请求。已归类为「无经验」，不受经验布防拦截。
+  const collectionResult = await claimCollectionTiersOnce(ws, gsToken, syncValue, cycle);
+  const collection = {
+    syncValue: collectionResult?.syncValue ?? syncValue,
+    claimedCount: collectionResult?.claimedCount ?? 0,
+    failedCount: collectionResult?.failedCount ?? 0,
+    claimedActions: collectionResult?.claimed ?? [],
+    collectionStatus: collectionResult?.status ?? null,
+  };
+  syncValue = collection.syncValue;
+  // 周活跃任务档位 + 成长之路宝箱：两项账号设置默认关闭；没有可领项时零请求。
+  // 顺序要求：必须排在等级奖励（节点领取会加成长积分）之后；本模块内部也是先领任务后领宝箱。
+  // 两个接口已归类为「无经验」，不受经验布防拦截。
+  const taskExtraResult = await claimTaskExtraRewardsOnce(ws, gsToken, syncValue, cycle);
+  const taskExtra = {
+    syncValue: taskExtraResult?.syncValue ?? syncValue,
+    claimedCount: taskExtraResult?.claimedCount ?? 0,
+    failedCount: taskExtraResult?.failedCount ?? 0,
+    weekClaimedCount: taskExtraResult?.weekClaimedCount ?? 0,
+    boxClaimedCount: taskExtraResult?.boxClaimedCount ?? 0,
+    claimedActions: taskExtraResult?.claimed ?? [],
+    failedActions: taskExtraResult?.failed ?? [],
+    taskExtraStatus: taskExtraResult?.status ?? null,
+  };
+  syncValue = taskExtra.syncValue;
   // 邮件附件自动领取：列表来自 syncValue.mailTot，取不到就 fail-closed 一封不领。
   // 只发 gs.mail.pick；每轮上限 8 封（临期优先）；失败 10 分钟冷却。
   let mailClaim = {
@@ -16388,6 +16030,15 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     benefitBoxStatusText: benefitBox.benefitBoxStatus?.statusText ?? null,
     benefitBoxAvailableText: benefitBox.benefitBoxStatus?.availableText ?? null,
     levelRewardClaimedCount: levelReward.claimedCount,
+    dailySignClaimedCount: dailySign.claimedCount,
+    dailySignFailedCount: dailySign.failedCount,
+    dailySignClaimedActions: dailySign.claimed,
+    dailySignFailedActions: dailySign.failed,
+    dailySignStatusText: dailySign.signStatus?.statusText ?? null,
+    dailySignSignedToday: dailySign.signStatus?.signedToday ?? null,
+    dailySignTotalSignDays: dailySign.signStatus?.totalSignDays ?? null,
+    dailySignEntryGateUnlocked: dailySign.signStatus?.entryGate?.unlocked ?? null,
+    dailySignEntryGateReason: dailySign.signStatus?.entryGate?.reason ?? null,
     levelRewardFailedCount: levelReward.failedCount,
     levelRewardClaimedActions: levelReward.claimedActions,
     levelRewardFailedActions: levelReward.failedActions,
@@ -16396,6 +16047,23 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     levelRewardSysProgressKnown: levelReward.levelRewardStatus?.sysProgressKnown ?? null,
     levelRewardRoadProgressKnown: levelReward.levelRewardStatus?.roadProgressKnown ?? null,
     levelRewardCurrentLevel: levelReward.levelRewardStatus?.currentLevel ?? null,
+    collectionClaimedCount: collection.claimedCount,
+    taskExtraClaimedCount: taskExtra.claimedCount,
+    taskExtraFailedCount: taskExtra.failedCount,
+    taskExtraWeekClaimedCount: taskExtra.weekClaimedCount,
+    taskExtraBoxClaimedCount: taskExtra.boxClaimedCount,
+    taskExtraClaimedActions: taskExtra.claimedActions,
+    taskExtraFailedActions: taskExtra.failedActions,
+    taskExtraStatusText: taskExtra.taskExtraStatus?.statusText ?? null,
+    taskExtraPendingCount: taskExtra.taskExtraStatus?.pendingCount ?? 0,
+    taskExtraWeekProgressKnown: taskExtra.taskExtraStatus?.weekProgressKnown ?? null,
+    taskExtraWeekActivity: taskExtra.taskExtraStatus?.weekActivity ?? null,
+    taskExtraBoxProgressKnown: taskExtra.taskExtraStatus?.boxProgressKnown ?? null,
+    taskExtraBoxScore: taskExtra.taskExtraStatus?.boxScore ?? null,
+    collectionFailedCount: collection.failedCount,
+    collectionStatusText: collection.collectionStatus?.statusText ?? null,
+    collectionPlanCount: collection.collectionStatus?.planCount ?? 0,
+    collectionLedgerKnown: collection.collectionStatus?.ledgerKnown ?? null,
     mailClaimedCount: mailClaim.claimedCount,
     mailClaimedActions: mailClaim.claimedActions.map((action) => ({
       mailKey: action.mailKey,
@@ -17376,6 +17044,10 @@ async function main(options = {}) {
 }
 
 export {
+  // 已搬进 ./garden-plant-context.mjs，保留原导出名做兼容（work/plant-fill-plan.test.mjs 直接从 dryrun import 它）。
+  planImmediatePlantFill,
+  // 已搬进 ./garden-action-time.mjs；这里保留原导出名做兼容（历史上它是 dryrun 唯一公开的时钟函数）。
+  getResourceActionNowMs,
   SESSION_EXPIRED_EXIT_CODE,
   EXPERIENCE_GUARD_EXIT_CODE,
   buildAutomationStoppedSummary,

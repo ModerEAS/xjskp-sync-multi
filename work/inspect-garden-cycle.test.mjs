@@ -4048,6 +4048,68 @@ test("runGardenCycle sends no level-reward or mail request while both features s
   }
 });
 
+test("runGardenCycle sends no collection/sign/task-extra request while all five switches stay default-off", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-default-off-newfeatures-"));
+  const oldEnv = { ...process.env };
+  const oldNow = Date.now;
+  const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
+  const settingsPath = path.join(outDir, "profile-settings.json");
+  Date.now = () => nowMs;
+  // 只关掉 7 项看视频奖励（否则会先发 gs.usr.share）。五个新功能的键**故意不写**：
+  // 它们的产品默认值必须是关闭的（DEFAULT_PROFILE_SETTINGS = false + normalize 用 === true），
+  // 所以这里应当零请求 —— 用户最在意的两条：「没测试完的不要进生产环境」+「发过了就不要再发一次」。
+  fs.writeFileSync(settingsPath, JSON.stringify({
+    ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST,
+    AUTO_HANDLE_WATERWHEEL: "0",
+  }), "utf8");
+  assignCycleEnv({
+    STATUS_DOC_DIR: outDir,
+    PROFILE_SETTINGS_PATH: settingsPath,
+    AUTO_SUBMIT_SPECIAL_ORDERS: "0",
+    AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
+    AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
+    AUTO_HANDLE_FLOWER_RACK: "0",
+    AUTO_HANDLE_PEARL: "0",
+  });
+
+  try {
+    const { runGardenCycle } = await import(`./inspect-garden-dryrun.mjs?default-off-newfeatures=${Date.now()}`);
+    // 同步包里带上三个账本（让它们「看起来可领」）—— 开关关着也必须零请求。
+    const sync = makeSync({ 1001: { state: 1, flowerId: 23001, lvl: 2, nextTime: "2099-06-16T10:40:00.000Z", harvestCnt: 0 } }, 0);
+    sync.collectRwdTot = {
+      rwdMap: {
+        11: { type: 11, lvl: 0, exp: 100, recvIds: [], uTime: null },
+        12: { type: 12, lvl: 0, exp: 100, recvIds: [], uTime: null },
+        13: { type: 13, lvl: 0, exp: 100, recvIds: [], uTime: null },
+      },
+    };
+    sync.$usrTot.data.sign = { lTime: null, doneCount: 0, patches: [], gradeRecord: [] };
+    sync.taskTot = { week: { progress: { 3026: 9999 }, recvMap: {}, uTime: null } };
+    sync.roadGrow = { score: 9999, gradeRecord: [] };
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.usrLand.refresh") return raw(sync);
+        if (iface === "gs.usr.heartTick") return raw({});
+        if (iface === "gs.usr.lazySync") return raw({});
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+
+    await runGardenCycle(withDefaultExperienceLazySync(ws), "test-token", sync, 1);
+
+    assert.deepEqual(requestLog.filter((item) => item.iface === "gs.collectRwd.recv"), []);
+    assert.deepEqual(requestLog.filter((item) => item.iface === "gs.taskWeek.recv"), []);
+    assert.deepEqual(requestLog.filter((item) => item.iface === "gs.roadGrow.recvBox"), []);
+    assert.deepEqual(requestLog.filter((item) => String(item.iface).startsWith("gs.sign.")), []);
+  } finally {
+    Date.now = oldNow;
+    process.env = oldEnv;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
 test("runGardenCycle performs a land refresh before blocking when restored water could cover a plant group", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-preplant-authority-refresh-"));
   const oldEnv = { ...process.env };
