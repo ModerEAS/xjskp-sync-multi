@@ -419,6 +419,13 @@ Frozen 后默认不要修改 `spec.md`。
 * 查看当前分支
 * 给出建议 commit message
 
+**提交署名一律用仓库自带身份，禁止用 `-c user.name=` / `-c user.email=` 覆盖。**
+（2026-12-09 用户原话：「**为什么又在这里偷偷地给我换用户名，用 git 自带的用户名 它不好吗**」
+「**正常的用仓库里自带的用户名提交**」。当天因此产生 43 条 `agent <agent@local>` / `lead <lead@local>` 假署名，属违规。）
+- 直接用 `git commit`，不加任何 `-c`；身份由 `git config user.name/user.email` 决定。
+- 也不许设置 `GIT_AUTHOR_NAME` / `GIT_COMMITTER_NAME` 环境变量。
+- 若 `git config user.name` 为空导致提交失败：**停下来问用户**，不许自己编一个。
+
 禁止自动执行：
 
 * `git push`
