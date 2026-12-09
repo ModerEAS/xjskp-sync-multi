@@ -708,3 +708,118 @@ DI-4b 那个 helper 因为尾参有默认值、两个调用点都在被搬函数
 3. **§B§state§B§ 形参名必须真叫 §B§state§B§**：我一度把 §B§claimFreeGiftbagsOnce§B§ 的形参写成 §B§enterState§B§（想跟局部变量区分），
    自维护口径只认「尾参字面是 §B§state§B§」⇒ 那个函数就**悄悄不在检查范围内**了。
    已改回 §B§state§B§ 形参 + 局部变量保留 §B§enterState§B§（两者不冲突，因为在不同作用域层级）。
+
+## DI-6（2026-12-10 01:00–01:50）：状态文档线 + 心跳/公会土地线，DI 系列收尾
+
+本批是 DI 系列**最后一批**，也是单函数最大的一批（状态文档生成 1629 行）。搬完后主文件只剩「周期编排 + 状态宿主」，
+阶段一的拆分目标达成。
+
+### 做了什么
+
+| 内容 | 类型 | 行数 | 落在哪 | 逐字差异 |
+| --- | --- | ---: | --- | ---: |
+| `statusDocumentContextCache` | `Map` | — | `automation-state.mjs`（66 → **76** 行） | 新增字段 |
+| `activeAutomationModuleHealth` | 对象/null | — | 同上 | 新增字段 |
+| `lastGardenArtifactCompletion` | 对象/null | — | 同上 | 新增字段 |
+| `lastOnlineHeartTickAttemptAtMs` | `number` | — | 同上 | 新增字段 |
+| `lastFmlLandScanAttemptAtMs` | `number` | — | 同上 | 新增字段 |
+| `writeStatusDocuments` | 业务函数（最大） | 1629 | `work/status-document-store.mjs`（**1833 行**） | **9 行** |
+| `readStatusDocumentContext` | 缓存 helper | 13 | 同上 | **3 行** |
+| `rememberStatusDocumentContext` | 缓存 helper | 6 | 同上 | **3 行** |
+| `clearStatusDocumentContextCache` | 缓存 helper | 7 | 同上 | **3 行** |
+| `readLastActionWaterDropFlow` | 缓存 helper | 11 | 同上 | **4 行** |
+| `refreshOnlineState` | 业务函数 | 61 | `work/heartbeat-line.mjs`（**225 行**） | **3 行** |
+| `autoHarvestFmlLand` | 业务函数 | 134 | 同上 | **4 行** |
+| `printSummary` | 业务函数 | 138 | `work/print-summary-line.mjs`（**172 行**） | **3 行** |
+
+主文件 **5713 → 3643 行**（净减 **2070**）。
+状态清单进度：DI-1(1) + DI-2(3) + DI-3(6) + DI-4a(1) + DI-4b(1) + DI-5(3) + DI-6(5) = **20 / 20** —— 状态清单做完。
+被搬出的函数累计 **29 个、约 5253 行**。
+
+### 本批最特殊的两个点
+
+**① 「读上一轮、写本轮」的缓存必须和它的写端一起搬。**
+`readStatusDocumentContext`（读，带 5 分钟 TTL）与 `rememberStatusDocumentContext`（写端落盘成功后回填）
+是一对，中间还有 `readLastActionWaterDropFlow` 依赖前者。只搬一半，另一边的缓存就成为主文件里的孤儿 Map。
+四个 helper + 主函数一起进同一个模块，共用同一份 `state`。
+
+**② 两处「局部变量与 state 形参同名」的被迫改名。**
+`writeStatusDocuments` 和 `printSummary` 函数体里本来就有一个局部变量存 `getState(syncValue)` 的返回值（原名叫 `state`），
+与新加的 `state` 形参会**直接语法错**（`Identifier 'state' has already been declared`）。
+已改名为 `gardenSnapshot`（语义更准：它就是花园快照），合计 **39 处代码行**（27 + 12），
+全在两个函数内部、纯改名零语义变化。这是本批 9 行 / 3 行差异之外的全部改动。
+
+### 加了第 16 条硬规矩：模板字符串里的 `${}` 是代码，扫描器不能整段抹掉
+
+生成 import 块时我的「抹掉字符串」扫描器把整个模板字符串都当字符串抹了，
+于是**凡是在模板里被调用的函数**（`escHtml(formatCompletedCount(order))` 这类，状态文档里成百上千处）
+都被判成「没用到」⇒ 漏了 9 个 import。`node --check` 全过（语法没问题），**类型门禁一枪打中 11 处 `TS2304`**。
+
+**规矩**：自己写源码扫描器时，模板字符串里的 `${}` 内部是代码，
+要保留（本批的 `stripKeepTemplateExpr` 就是干这个的）。
+更实用的做法：**别用自制扫描器去算 import，让类型门禁算** —— 它本来就是把这件事做对的工具。
+
+### 第 17 条硬规矩：难点不在「搬」而在「证明产物一字不差」
+
+状态文档是本项目唯一一个**把内部状态渲染成用户可见文件**的出口（HTML / MD / JSON 三份）。
+它「读上一轮、写本轮」，且大量字段是条件渲染 —— 光跑测试绿了，完全可能是「少渲染了一批行、行数变了但没人发现」。
+
+所以本批的核心验收是**搬前搬后逐字节比对**，做法见 notes §23。要点：
+
+1. 把 HEAD 版主文件用 `git show` 导出到 `work/_di6-baseline-dryrun.mjs`（同层才能解析相对 import），跑完即删；
+2. 同一份 `syncValue` + 同一个 `nowMs`；
+3. **两步序列**：先写一轮、再改上下文写第二轮 —— 只有第二轮才走到「读上一轮」的路径；
+4. 两个非确定输入必须固定：进程启动时间（`runHistory.startedAt`）、输出目录（文档里会写绝对路径）；
+5. 四个场景 × 两步 × 三份产物，**全部逐字节一致**。
+
+### 删除过渡别名（DI-4a 埋的收尾条件）
+
+DI-4a 在主文件留了一行 `const runHistory = automationState.runHistory;` + 一行 `DI-4 过渡` 标记，
+并写死「DI-6 搬 writeStatusDocuments 时删」。
+本批 `writeStatusDocuments` 搬走后，8 处直读改成从注入的 `state` 解构，别名与标记**全部删除**。
+
+**唯一一次修改「恰好 1 处」那条断言**，改成「恰好 0 处」，理由写在测试里：
+这是 DI-4a 就写死的收尾条件，本批正是那个场景。
+
+### 验收读数
+
+| 检查 | 时间 | 结果 |
+| --- | --- | --- |
+| 导入主文件的 15 个测试文件 | 01:41 | **144 / 144 / 0** |
+| 订单线 35 文件 | 01:30–01:31 | **224 / 209 / 15**，15 条红名与 `di4a-order-final.txt` 逐条一致、顺序一致 |
+| 验收集 59 文件（`--test-name-pattern=runGardenCycle`） | 01:31–01:33 | **154 / 136 / 18**，18 条红名与 `_base59d.txt` 逐条一致、顺序一致 |
+| 全量 59 文件 | 01:33–01:35 | **225 / 198 / 27**，27 条红名与 `_full-b9-reds.txt` 逐条一致、顺序一致 |
+| **状态文档逐字节比对** | 01:26 | 四场景 × 两步 × 三份产物（HTML 22635B / MD 8428B / JSON 71941B）**全部一致** |
+| DI 全部专项 | 01:39 | **94 / 94** |
+| 新增 DI-6 专项 | 01:38 | **5 / 5** |
+| 调用点实参断言 | 01:38 | **6 / 6**（含新增的 `statusWriter` 间接点断言） |
+| 打包 / 基线 / 契约 | 01:47 | **28 / 28**（含 `system-package-plan`） |
+| 三个负向探针 | 01:43 | 直调点删 state → 自维护口径红；**间接点删 state → 自维护口径仍绿、新断言红**；工厂少一个字段 → 4 条专项红。还原后全绿 |
+| 反向对照（三个新模块移出） | 01:41 | 15 / 15 → **8 个用例里有 3 个装载失败** → 15 / 15 |
+| 类型门禁 | 收尾 | 致命 **0** / 基线 **0** |
+| `node --check` | 收尾 | 9 / 9 |
+| 对外导出 | 收尾 | 仍 **50 个**（三个函数仍可从主文件 import） |
+| 打包清单 | 收尾 | `merge-pkg` closure +0 / package.json +3，复跑 0 新增 |
+| 循环依赖 | — | 无（`print-summary-line` → `status-document-store` 单向） |
+
+### 阶段一收尾结论
+
+主文件 **11245 → 3643 行（−67.6%）**。剩下的内容是：
+1. **周期编排** — `runGardenCycle`（约 1300 行，下一步可以整块搬成 `cycle-orchestrator`）；
+2. **状态宿主与接线** — `automationState` 创建、import 块、导出表、`mainInternal` / `main` 入口。
+
+没有别的「业务功能」还住在主文件里了。**阶段一目标（改任一业务功能不需要打开主文件）达成。**
+
+### 本批踩的坑
+
+1. **模板字符串里的 `${}` 被当字符串抹掉 → 漏 import 9 个**（见第 16 条硬规矩）。
+2. **`renameBareState` 的负向后顾 `(?<![\w$.])` 漏掉 `...state.x`**：
+   `...state.recommendation.plantFlower,` 前面是点号（spread 的第三个点），被判定为「属性访问」跳过，
+   导致搬过去的模块里还留着一处 `state.recommendation` 指向错误对象 ⇒ 运行期 `TypeError`。
+   **规矩：改名扫描要单独检查 `...` 展开写法。**
+3. **`assert.rejects` 包同步函数**：`writeStatusDocuments` 是同步函数，同步抛出的错误会直接逃出 `assert.rejects`，
+   测出来的红是「断言用错」而不是「代码错」。改用 `assert.throws`。
+4. **PowerShell 里 §B$files` 变量展开失败**时 `node --test $files` 会变成「无参全项目跑」，
+   跑出 2545 条用例、172 红，差点误报回归。**规矩：跑固定清单一律用 node 脚本 §B$spawnSync` 传参，别靠 PowerShell 拼。**
+5. **`_base59d.txt` 是 UTF-16LE**（§B$LASTEXITCODE` 重定向的产物），
+   按 UTF-8 读会得到一堆 null 字节、基线红名数算成 0。**规矩：读历史读数先用前几千字节里 0x00 的数量探测编码。**

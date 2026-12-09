@@ -21,6 +21,9 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "status-document-store.mjs",
+  "print-summary-line.mjs",
+  "heartbeat-line.mjs",
   "free-giftbag-line.mjs",
   "video-share-line.mjs",
   "waterwheel-bucket-line.mjs",

@@ -36,6 +36,11 @@ import { createRunHistory } from "./run-history.mjs";
  * @property {ReturnType<typeof createTaskExtraClaimTracker>} taskExtraClaimTracker 周活跃/成长宝箱记账本：{ claimed:Set, cooldownUntil:Map }，整体透传给 runTaskExtraClaimRound
  * @property {ReturnType<typeof createCollectionClaimTracker>} collectionClaimTracker 花艺三线达档记账本：{ cooldownUntil:Map }，整体透传给 runCollectionClaimRound
  * @property {ReturnType<typeof createRunHistory>} runHistory 本次进程启动后的顾客订单检查/处理历史：{ startedAt, startedAtText, customerOrderCheckSeq, customerOrderChecks[], customerOrderSubmissions[] }。不落盘读回，重启即空
+ * @property {Map<string, { cachedAt: number, context: object }>} statusDocumentContextCache 状态文档「上一轮上下文」缓存：cacheKey → { cachedAt, context }，TTL 5 分钟。**读上一轮、写本轮** 的语义靠它
+ * @property {object|null} activeAutomationModuleHealth 模块健康登记表实例；mainInternal 创建、多个业务线读取，整体赋值不给解构
+ * @property {object|null} lastGardenArtifactCompletion 上一次状态文档落盘完成度；writeStatusDocuments 写、emitAutomationReady 读
+ * @property {number} lastOnlineHeartTickAttemptAtMs 上一次在线心跳 attempt 时间戳(ms)；0 表示本进程还没打过
+ * @property {number} lastFmlLandScanAttemptAtMs 上一次公会土地扫描时间戳(ms)；0 表示本进程还没扫过
  * @property {Map<number, number>} videoShareClaimCache 视频分享最小间隔去重表：shareId → 上次领取时间戳(ms)。**A（逐入口领）与 A+（水桶领桶前领）两条路径共用这一张表**，避免同一 shareId 在窗口内重复扣额度
  * @property {Map<number, { lastAt: number }>} freeGiftbagCache 免费礼包进程内冷却表：shopId → { lastAt }，防止同一进程内重复领同一个礼包直到 cd 过去
  * @property {{ value: boolean }} freeGiftbagEnterKeysLogged 「礼包 enter 结构已经打过一次日志」标志；只用于避免重复刷屏
@@ -59,6 +64,11 @@ export function createAutomationState() {
     taskExtraClaimTracker: createTaskExtraClaimTracker(),
     collectionClaimTracker: createCollectionClaimTracker(),
     runHistory: createRunHistory(),
+    statusDocumentContextCache: new Map(),
+    activeAutomationModuleHealth: null,
+    lastGardenArtifactCompletion: null,
+    lastOnlineHeartTickAttemptAtMs: 0,
+    lastFmlLandScanAttemptAtMs: 0,
     videoShareClaimCache: new Map(),
     freeGiftbagCache: new Map(),
     freeGiftbagEnterKeysLogged: { value: false },

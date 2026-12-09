@@ -748,10 +748,7 @@ Agent 应主动维护必要文档，但不得为了文档完整而制造大量�
 
 ### 做了什么
 
-把主文件里的全局可变状态 `benefitBoxFailureUntil`（福利宝箱失败冷却表）改成**由调用方通过参数传进来**。
-
-说人话：原来它是一个「谁都能改的全局变量」，现在改成「谁要用，谁自己带一份进来」。
-新建 `work/automation-state.mjs` 只负责「造一份状态」，主文件在启动时造一次，用的时候传进去。
+详见 docs/specs/2026-12-09-dryrun-state-di/progress.md 的 18.14 批（逐字差异表 / 读数 / 负向探针都在那里，这里只留判据与教训，避免 AGENTS.md 超出工作区指令预算）。
 
 ### 三份产物
 
@@ -779,11 +776,7 @@ Agent 应主动维护必要文档，但不得为了文档完整而制造大量�
 
 ### 读数
 
-- 验收集 59 文件：**154 / 136 / 18**，红名**新增 0、消失 0、顺序完全一致**
-- 全量 59 文件：**225 / 198 / 27**，同上
-- 新增专项用例 **6 / 6**；打包/基线/契约 **17 / 17**；类型门禁 致命 **0**
-- 反向对照：移出 `automation-state.mjs` → 1/0/1（全红）→ 移回 6/6 全绿
-- 对外导出仍 **50 个**；无循环依赖
+详见 docs/specs/2026-12-09-dryrun-state-di/progress.md 的 18.14 批（逐字差异表 / 读数 / 负向探针都在那里，这里只留判据与教训，避免 AGENTS.md 超出工作区指令预算）。
 
 ### 状态清单进度
 
@@ -804,21 +797,7 @@ DI-1 完成 **1 / 20** 个状态（`benefitBoxFailureUntil`）。
 
 ### 做了什么
 
-| 状态 | 类型 | 归属函数 | 落在哪 |
-| --- | --- | --- | --- |
-| `orderMilestoneFailureUntil` | `Map<number, number>` | `autoReceiveOrderMilestones`(134) | `work/order-milestone-line.mjs` |
-| `dailyTaskEnterAttemptAtMs` | `number`（**会整体赋值**） | `autoHandleDailyTasks`(161) | `work/daily-task-line.mjs` |
-| `dailyTaskFailureUntil` | `Map<string, number>` | 同上 | 同上 |
-
-| 文件 | 行数 | 作用 |
-| --- | ---: | --- |
-| `work/automation-state.mjs` | 30 → **36** | 工厂里加三个字段，仍是**只造不建** |
-| `work/order-milestone-line.mjs` | **176** | 纯函数 `applyOrderMilestoneLocalClaims` + `autoReceiveOrderMilestones` |
-| `work/daily-task-line.mjs` | **188** | `autoHandleDailyTasks` 整体搬出 |
-| `work/order-milestone-line.test.mjs` | **120** | 5 条专项用例 |
-| `work/daily-task-line.test.mjs` | **176** | 8 条专项用例 |
-
-主文件 **8893 → 8569 行**（净减 324）。DI-2 合计搬走 3 个状态、2 个函数（295 行）。
+详见 docs/specs/2026-12-09-dryrun-state-di/progress.md 的 18.15 批（逐字差异表 / 读数 / 负向探针都在那里，这里只留判据与教训，避免 AGENTS.md 超出工作区指令预算）。
 
 ### 新加的第 4 条硬规矩：写回型状态不能解构
 
@@ -843,11 +822,7 @@ DI-1 里 `benefitBoxFailureUntil` 只被 Map 的方法读写，所以 `const { x
 
 ### 读数
 
-- 验收集 59 文件：**154 / 136 / 18**，红名**新增 0、消失 0、顺序完全一致**（两次写盘各测一遍，都是这个数）
-- 全量 59 文件：**225 / 198 / 27**，同上
-- 新增专项用例：里程碑 **5 / 5**、每日任务 **8 / 8**；DI 领域合并跑 **39 / 39**；打包/基线/契约 **17 / 17**；类型门禁 致命 **0**
-- 反向对照：移出 `automation-state.mjs` → 2/0/2（全红）→ 移回 11/11；移出 `daily-task-line.mjs` → 1/0/1 → 移回 8/8
-- 对外导出仍 **50 个**；无循环依赖
+详见 docs/specs/2026-12-09-dryrun-state-di/progress.md 的 18.15 批（逐字差异表 / 读数 / 负向探针都在那里，这里只留判据与教训，避免 AGENTS.md 超出工作区指令预算）。
 
 ### 状态清单进度
 
@@ -874,26 +849,7 @@ DI-1 搬走 1 个，**合计 4 / 20**。
 
 ### 做了什么
 
-| 状态 | 形状 | 落在哪 | 逐字差异 |
-| --- | --- | --- | ---: |
-| `mailFailureCooldown` | 带方法的普通对象（闭包式） | `work/mail-line.mjs` | 2 行 |
-| `signClaimTracker` | 普通对象（整体透传给下游） | `work/sign-line.mjs` | 4 行 |
-| `videoOrderPathBWarned` | `{ value: boolean }` 盒子 | `work/video-order-line.mjs` | 3 行 |
-| `levelRewardClaimTracker` | 普通对象（整体透传） | `work/level-reward-line.mjs` | 4 行 |
-| `taskExtraClaimTracker` | 普通对象（整体透传） | `work/task-extra-line.mjs` | 4 行 |
-| `collectionClaimTracker` | 普通对象（整体透传） | `work/collection-line.mjs` | 4 行 |
-
-| 文件 | 行数 | 作用 |
-| --- | ---: | --- |
-| `work/automation-state.mjs` | 36 → **55** | 工厂里加 6 个字段，仍是**只造不建** |
-| `work/mail-line.mjs` | **161** | `autoClaimMails`（125 行） |
-| `work/sign-line.mjs` | **69** | `claimDailySignOnce`（37 行） |
-| `work/video-order-line.mjs` | **34** | `claimVideoOrderRewards`（9 行） |
-| `work/level-reward-line.mjs` | **44** | `claimLevelRewardsOnce`（21 行） |
-| `work/task-extra-line.mjs` | **50** | `claimTaskExtraRewardsOnce`（25 行） |
-| `work/collection-line.mjs` | **44** | `claimCollectionTiersOnce`（21 行） |
-
-六个测试文件合计 **588 行 / 24 条用例**。主文件 **8569 → 8231 行**（净减 338）。
+详见 docs/specs/2026-12-09-dryrun-state-di/progress.md 的 18.16 批（逐字差异表 / 读数 / 负向探针都在那里，这里只留判据与教训，避免 AGENTS.md 超出工作区指令预算）。
 
 ### 第 5 条硬规矩：状态按「在函数里怎么被用」分五类
 
@@ -919,11 +875,7 @@ DI-1 搬走 1 个，**合计 4 / 20**。
 
 ### 读数
 
-- 验收集 59 文件：**154 / 136 / 18**，红名**新增 0、消失 0、顺序完全一致**（三次写盘各测一遍，都是这个数）
-- 全量 59 文件：**225 / 198 / 27**，同上
-- 新增专项用例 **24 / 24**；DI 全部专项合并跑 **55 / 55**；打包/基线/契约 **17 / 17**；类型门禁 致命 **0**
-- 反向对照：六个新模块逐个移出 `work/`，全部 **1 / 0 / 1**（全红 = 装载问题），移回后分别 5/5、4/4、3/3、4/4、4/4、4/4
-- 对外导出仍 **50 个**；无循环依赖
+详见 docs/specs/2026-12-09-dryrun-state-di/progress.md 的 18.16 批（逐字差异表 / 读数 / 负向探针都在那里，这里只留判据与教训，避免 AGENTS.md 超出工作区指令预算）。
 
 ### 状态清单进度
 
@@ -945,19 +897,7 @@ DI-4 拆三批（4a → 4b → 4c，按依赖顺序）。本批是 4a：先出�
 
 ### 做了什么
 
-| 状态 | 形状 | 落在哪 | 逐字差异 |
-| --- | --- | --- | ---: |
-| `runHistory` | 普通对象（两个数组各 200 条上限） | `automation-state.mjs` 新增字段 | — |
-
-| 函数 | 行数 | 落在哪 | 逐字差异 |
-| --- | ---: | --- | ---: |
-| `compactFlowerOrderStatus` | 25 | `work/order-status-log.mjs` | 0 |
-| `logOrderStatusParsed` | 121 | 同上 | 2 |
-| `getOrdinaryResidentPreflightActions` | 28 | `work/ordinary-resident-order-line.mjs` | 0 |
-| `getOrdinaryResidentOrderGateReason` | 8 | 同上 | 0 |
-| `autoSubmitOrdinaryResidentOrders` | 224 | 同上 | 3 |
-
-主文件 **8231 → 7820 行**（净减 411）。`automation-state.mjs` 55 → **58 行**。
+详见 docs/specs/2026-12-09-dryrun-state-di/progress.md 的 18.17 批（逐字差异表 / 读数 / 负向探针都在那里，这里只留判据与教训，避免 AGENTS.md 超出工作区指令预算）。
 
 ### 过渡别名（lead 批的方案 A）
 
@@ -1000,18 +940,7 @@ const runHistory = automationState.runHistory;
 
 ### 读数
 
-- 全量 59 文件：**225 / 198 / 27**，红名新增 0、消失 0、顺序完全一致
-- **订单线 35 文件：224 / 209 / 15**，红名逐条一致（这是本批真正的安全网，见 §4 的 R4）
-- 验收集：**154 / 135 / 19**（当时真实时钟已在 22:30 之后）。
-  多的那 1 条是水车收桶用例，**当时未定性，现已查明并修复**（详见下方 §18.19b）：
-  产品每天 **22:30–24:00** 有「临期清桶窗口」，窗口内每轮收桶上限被顶到 60，
-  用例设的 `WATERWHEEL_MAX_RECEIVES_PER_CYCLE=1` 失效 ⇒ 发第 2 次 `gs.waterwheel.recv` ⇒
-  **第 171 行「收桶请求恰好 1 次」断言失败**（`2 !== 1`）。
-  修后验收集恢复 **154 / 136 / 18**。
-  ⚠️ 本节此前记的「失败断言是 `storedBucketCount`」「两种跑法一次绿一次红」**两条都是错的**，
-  更正见 §18.19b。
-- 新增专项：调用点断言 **4 / 4**（改前 3 红 1 绿）、运行历史 **6 / 6**；DI 全部专项 **53 / 53**；打包/基线/契约 **17 / 17**
-- 反向对照：移出 3 个模块全部全红，移回全绿；对外导出仍 **50 个**
+详见 docs/specs/2026-12-09-dryrun-state-di/progress.md 的 18.17 批（逐字差异表 / 读数 / 负向探针都在那里，这里只留判据与教训，避免 AGENTS.md 超出工作区指令预算）。
 
 ### 状态清单进度
 
@@ -1023,16 +952,7 @@ DI-4 按依赖拆三批（4a → 4b → 4c）。本批是 4b：特价 / 视频�
 
 ### 做了什么
 
-| 内容 | 类型 | 行数 | 落在哪 | 逐字差异 |
-| --- | --- | ---: | --- | ---: |
-| videoOrderFailureUntil | Map<string, number> | — | work/automation-state.mjs（58 → **60** 行） | 新增字段 |
-| VIDEO_ORDER_FAILURE_COOLDOWN_MS | 只读常量 | 1 | work/special-order-submit-line.mjs | **0** |
-| videoOrderCooldownKey | 纯函数 | 3 | 同上 | **1** |
-| isVideoActionCoolingDown | 纯函数 | 6 | 同上 | **2** |
-| autoSubmitSpecialOrders | 业务函数 | 343 | 同上 | **7** |
-
-主文件 **7820 → 7460 行**（净减 360）；新模块 **398 行**。
-状态清单进度：DI-1(1) + DI-2(3) + DI-3(6) + DI-4a(1) + DI-4b(1) = **12 / 20**；被搬出的函数累计 **15 个、约 1378 行**。
+详见 docs/specs/2026-12-09-dryrun-state-di/progress.md 的 18.18 批（逐字差异表 / 读数 / 负向探针都在那里，这里只留判据与教训，避免 AGENTS.md 超出工作区指令预算）。
 
 ### 第 8 条硬规矩：state 插在「能让调用点改动最少」的位置，不一定要在末尾
 
@@ -1051,11 +971,7 @@ DI-4 按依赖拆三批（4a → 4b → 4c）。本批是 4b：特价 / 视频�
 
 ### 读数
 
-- 全量 59 文件（work/inspect-garden-cycle.*.test.mjs）：**225 / 197 / 28** = 基线 27 + 1 条已登记既有红；新增 0 / 消失 0 / 顺序一致
-- **订单线 35 文件：224 / 209 / 15**，逐条一致
-- 验收集：**154 / 135 / 19**，与 DI-4a 那次逐条一致
-- 新增冷却专项 **5 / 5**；调用点断言 **4 / 4**；打包/基线/契约 **17 / 17**；类型门禁 致命 **0**；对外导出仍 **50 个**
-- 反向对照：移出新模块 **1 / 0 / 1**（装载失败）→ 移回 **5 / 5**
+详见 docs/specs/2026-12-09-dryrun-state-di/progress.md 的 18.18 批（逐字差异表 / 读数 / 负向探针都在那里，这里只留判据与教训，避免 AGENTS.md 超出工作区指令预算）。
 
 ### 本批踩坑
 
@@ -1072,13 +988,7 @@ DI-4 三批收尾。本批是 4c：顾客订单线，**单函数 806 行，是�
 
 ### 做了什么
 
-| 内容 | 行数 | 落在哪 | 逐字差异 |
-| --- | ---: | --- | ---: |
-| `autoSubmitCustomerOrders` | 806 | `work/customer-order-line.mjs`（**875 行**） | **7 行**（export 前缀 1 + `state` 形参 1 + 取 `runHistory` 1 + `automationState`→`state` 6） |
-
-主文件 **7460 → 6641 行**（净减 819：删 807 + 3 处调用点补实参 − 16 个孤儿导入 + 1 行新 import）。
-**本批没有新增状态字段** —— `runHistory` 在 DI-4a 就已进 `automation-state.mjs`（该文件本批未改，仍 60 行）。
-状态清单进度仍是 **12 / 20**；被搬出的函数累计 **16 个、约 2184 行**。
+详见 docs/specs/2026-12-09-dryrun-state-di/progress.md 的 18.19 批（逐字差异表 / 读数 / 负向探针都在那里，这里只留判据与教训，避免 AGENTS.md 超出工作区指令预算）。
 
 ### 第 10 条硬规矩：注释里不要写「标识符紧跟左括号」
 
@@ -1102,12 +1012,7 @@ arity 用例把它当成一次真调用去配对括号 ⇒ 直接抛「括号没
 
 ### 读数
 
-- 订单线 35 文件：**224 / 209 / 15**，逐条一致（2026-12-09 23:36–23:37）
-- 全量 59 文件：**225 / 197 / 28** = 基线 27 + 水车那条已登记既有红；逐条一致（23:37–23:39）
-- 验收集：**154 / 135 / 19**，逐条一致（23:39–23:41）
-- 调用点断言 **5 / 5**（含两个负向探针：直调点红 `expected 7 actual 6`；间接点红「实际 6 个」而自维护口径仍绿）
-- DI 专项 **54 / 54**；打包/基线/契约 **17 / 17**；类型门禁 致命 **0**；对外导出仍 **50 个**
-- 反向对照：移出新模块 **8 / 8 → 1 / 0 / 1（装载失败）→ 8 / 8**
+详见 docs/specs/2026-12-09-dryrun-state-di/progress.md 的 18.19 批（逐字差异表 / 读数 / 负向探针都在那里，这里只留判据与教训，避免 AGENTS.md 超出工作区指令预算）。
 
 ### 本批踩坑
 
@@ -1183,20 +1088,7 @@ DI-4a（23:04）、DI-4b（23:28）都在 22:30 后。**和依赖注入一点关
 
 ### 做了什么
 
-| 内容 | 类型 | 行数 | 落在哪 | 逐字差异 |
-| --- | --- | ---: | --- | ---: |
-| `videoShareClaimCache` | `Map<number, number>` | — | `work/automation-state.mjs`（60 → **66** 行） | 新增字段 |
-| `freeGiftbagCache` | `Map<number, {lastAt}>` | — | 同上 | 新增字段 |
-| `freeGiftbagEnterKeysLogged` | `{ value: boolean }` 盒子 | — | 同上 | 新增字段 |
-| `isWaterwheelVideoRewardEnabledForCycle` | 薄壳 | 10 | `work/video-share-line.mjs`（172） | **1** |
-| `claimVideoShareWithThrottle` | 业务函数 | 22 | 同上 | **3** |
-| `claimConfiguredVideoShares` | 业务函数 | 84 | 同上 | **2** |
-| `claimFreeGiftbagsOnce` | 业务函数 | 129 | `work/free-giftbag-line.mjs`（168） | **12** |
-| `autoReceiveWaterwheelBuckets` | 业务函数（第二大） | 602 | `work/waterwheel-bucket-line.mjs`（655） | **2** |
-
-主文件 **6641 → 5713 行**（净减 **928**）。`automation-state.mjs` 60 → 66 行（14 个字段）。
-状态清单进度：DI-1(1) + DI-2(3) + DI-3(6) + DI-4a(1) + DI-4b(1) + DI-5(3) = **15 / 20**；
-被搬出的函数累计 **21 个、约 3034 行**。
+详见 docs/specs/2026-12-09-dryrun-state-di/progress.md 的 18.20 批（逐字差异表 / 读数 / 负向探针都在那里，这里只留判据与教训，避免 AGENTS.md 超出工作区指令预算）。
 
 ### 第 13 条硬规矩：多行调用末尾是右大括号而不是逗号时，实参补在**对象闭合之后**
 
@@ -1228,16 +1120,107 @@ DI-4a（23:04）、DI-4b（23:28）都在 22:30 后。**和依赖注入一点关
 
 ### 读数
 
-- DI-5 相关 9 文件：搬前 **94 / 94 / 0**（00:04）→ 搬后 **94 / 94 / 0**（00:28）⇒ 请求次数不变的核心证据
-- 订单线 35 文件：**224 / 209 / 15**（两次复跑都干净；首次多 1 条既有偶发，已取证并记 notes §22.2）
-- 验收集：**154 / 136 / 18**（水车红修好后，fail 数恢复可用）
-- 全量 59 文件：**225 / 198 / 27**，逐条一致
-- 新增专项 **5 / 5**；调用点断言 **5 / 5**（本批 3 个主函数全部自动纳入）+ 三个负向探针；DI 专项 **64 / 64**；打包/基线/契约 **17 / 17**
-- 类型门禁 致命 **0**；`node --check` 6/6；对外导出仍 **50 个**
-- 反向对照：三个新模块逐个移出 → 全红 → 移回全绿
+详见 docs/specs/2026-12-09-dryrun-state-di/progress.md 的 18.20 批（逐字差异表 / 读数 / 负向探针都在那里，这里只留判据与教训，避免 AGENTS.md 超出工作区指令预算）。
 
 ### 本批踩坑
 
 1. **`read` 的行数与 `split` 差 1**：按 `read` 返回的数组拼回文件会把末尾换行丢掉，行数少 1。**规矩：行数断言一律用 node 的 split。**
 2. **把 `automationState` 当成选项属性**（见第 13 条）。
 3. **`state` 形参改名导致静默漏检**（见第 14 条）。
+
+## 18.21 DI-6：状态依赖注入化第六批（2026-12-10，DI 系列收尾）
+
+本批搬走 DI 系列最后 5 个状态，并搬出全项目单函数最大的 `writeStatusDocuments`（1629 行）。
+搬完后主文件只剩「周期编排 + 状态宿主」，阶段一的拆分目标达成。
+
+### 做了什么
+
+| 内容 | 类型 | 行数 | 落在哪 | 逐字差异 |
+| --- | --- | ---: | --- | ---: |
+| `statusDocumentContextCache` | `Map` | — | `automation-state.mjs`（66 → **76** 行） | 新增字段 |
+| `activeAutomationModuleHealth` | 对象/null | — | 同上 | 新增字段 |
+| `lastGardenArtifactCompletion` | 对象/null | — | 同上 | 新增字段 |
+| `lastOnlineHeartTickAttemptAtMs` | `number` | — | 同上 | 新增字段 |
+| `lastFmlLandScanAttemptAtMs` | `number` | — | 同上 | 新增字段 |
+| `writeStatusDocuments` | 业务函数（最大） | 1629 | `work/status-document-store.mjs`（**1833 行**） | **9 行** |
+| `readStatusDocumentContext` | 缓存 helper | 13 | 同上 | **3 行** |
+| `rememberStatusDocumentContext` | 缓存 helper | 6 | 同上 | **3 行** |
+| `clearStatusDocumentContextCache` | 缓存 helper | 7 | 同上 | **3 行** |
+| `readLastActionWaterDropFlow` | 缓存 helper | 11 | 同上 | **4 行** |
+| `refreshOnlineState` | 业务函数 | 61 | `work/heartbeat-line.mjs`（**225 行**） | **3 行** |
+| `autoHarvestFmlLand` | 业务函数 | 134 | 同上 | **4 行** |
+| `printSummary` | 业务函数 | 138 | `work/print-summary-line.mjs`（**172 行**） | **3 行** |
+
+主文件 **5713 → 3643 行**（净减 **2070**）。
+状态清单：DI-1(1)+DI-2(3)+DI-3(6)+DI-4a(1)+DI-4b(1)+DI-5(3)+DI-6(5) = **20 / 20**，**状态清单做完**。
+被搬出的函数累计 **29 个、约 5253 行**。
+
+### 第 16 条硬规矩：模板字符串里的 `${}` 是代码，源码扫描器不能整段抹掉
+
+生成 import 块时，我的「抹掉字符串」扫描器把整个模板字符串都当字符串抹了，
+于是**凡是在模板里被调用的函数**（`escHtml(formatCompletedCount(order))` 这类，状态文档里成百上千处）
+都被判成「没用到」⇒ 漏了 9 个 import。`node --check` 全过（语法没问题），**类型门禁一枪打中 11 处 TS2304**。
+
+**规矩**：自己写源码扫描器时，模板字符串里 `${}` 内部是代码，要保留；
+更实用的做法是**别用自制扫描器算 import，让类型门禁算** —— 它本来就是把这件事做对的工具。
+
+同时提醒：`${}` 这个写法在 `String.raw` 模板里也会被插值，
+用它当注释/文档正文时会出现「Expression expected」这种莫名其妙的语法错。本批踩了 3 次，
+解决办法是用 `String.fromCharCode(36)` 拼出 `$`，或者干脆改写成「美元号加左花括号」。
+
+### 第 17 条硬规矩：难点不在「搬」，在「证明产物一字不差」
+
+状态文档是本项目唯一把内部状态渲染成**用户可见文件**的出口（HTML / MD / JSON 三份）。
+它「读上一轮、写本轮」，且大量字段是条件渲染 —— 光跑测试绿了，完全可能是「少渲染了一批行、但没人发现」。
+所以凡搬「输出物」类代码，验收必须包含**搬前搬后逐字节比对**，做法见
+`docs/specs/2026-12-09-dryrun-state-di/notes.md` §24。要点四条：
+
+1. HEAD 版主文件要用 `git show` 导出到 **`work/` 下**（同层才能解析相对 import），跑完即删；
+2. **两步序列**（先写一轮、再改上下文写第二轮）—— 只做一轮覆盖不到「读上一轮」的路径；
+3. 固定两个非确定输入：进程启动时间（`runHistory`）、输出目录（文档里有绝对路径）；
+4. 多场景：普通 / `loop-refresh`（读回）/ 停机 / 空上下文（占位分支）。
+
+### 第 18 条硬规矩：局部变量与 `state` 形参同名会语法错，改名要连 spread 一起查
+
+`writeStatusDocuments` 与 `printSummary` 函数体里本来就有局部变量 `state`（存 `getState(syncValue)` 的返回值），
+与新形参同名 ⇒ `Identifier 'state' has already been declared`。已改名为 `gardenSnapshot`（合计 39 处）。
+
+**但改名扫描器漏了 spread 写法**：`...state.recommendation.plantFlower` 里 `state` 前面是点号（spread 的第三个点），
+被负向后顾 `(?<![\w$.])` 判定成「属性访问」跳过 ⇒ 搬过去的模块里留着一处指向错误对象，`node --check` 和类型门禁都抓不到，运行期才 `TypeError`。
+
+**规矩**：改名扫描要单独检查 `...x` 展开写法；改完用「把所有可疑 token 列出来人工过一遍」兜底。
+
+### 关于「删过渡别名」那次断言修改（唯一一次）
+
+DI-4a 在主文件留了一行过渡别名 + 一行 `DI-4 过渡` 标记，并写死「DI-6 搬 `writeStatusDocuments` 时删」。
+本批正是那个场景：别名与标记**全部删除**，两条断言相应从「恰好 1 处」改成「恰好 0 处」，
+并把「主文件里 `runHistory` 顶层绑定数」从 1 改成 0、新增「从注入 state 解构 `runHistory` 恰好 3 处」。
+**理由是 DI-4a 就写死的收尾条件，不是为了让测试变绿。**
+
+### 读数
+
+- 导入主文件的 15 个测试文件：**144 / 144 / 0**
+- 订单线 35 文件：**224 / 209 / 15**，红名逐条一致、顺序一致
+- 验收集 59 文件：`154 / 136 / 18`，18 条红名逐条一致、顺序一致
+- 全量 59 文件：`225 / 198 / 27`，27 条红名逐条一致、顺序一致
+- **状态文档逐字节比对：四场景 × 两步 × 三份产物全部一致**
+- DI 全部专项 **94 / 94**；新增 DI-6 专项 **5 / 5**；调用点断言 **6 / 6**；打包/基线/契约 **28 / 28**
+- 类型门禁 致命 **0**；`node --check` 9 / 9；对外导出仍 **50 个**；无循环依赖
+- 反向对照：三个新模块移出 → 15 / 15 → 3 个装载失败 → 15 / 15
+- 三个负向探针（含 1 个专打「自维护口径盖不住的间接点」）全部按预期变红后还原
+
+### 本批踩坑
+
+1. **模板字符串 `${}` 被抹掉导致漏 import**（第 16 条）。
+2. **spread 写法漏改名**（第 18 条）。
+3. **`assert.rejects` 包同步函数 = 假红**：同步抛出的错会直接逃出断言函数，
+   红的原因是「断言用错」不是「代码错」。判据是被测函数是不是 async。
+4. **PowerShell 变量展开失败会让 `node --test` 变成「全项目跑」**：空变量不报错，只是静默退化成无参，
+   本批一度跑出 2545 条用例、172 红，差点误报回归。**跑固定清单一律用 node 脚本 `spawnSync` 传数组。**
+5. **历史读数文件可能是 UTF-16LE**（PowerShell 重定向产物）：按 UTF-8 读会让 `^not ok ` 一条都匹配不上，
+   基线红名算成 0 ⇒ 误判「全是新增」。读之前先数前 4000 字节里 0x00 的个数探编码。
+
+### 阶段一结论
+
+主文件 **11245 → 3643 行（−67.6%）**。剩下的是「周期编排（`runGardenCycle` 约 1300 行）+ 状态宿主与接线」。
+**改任一业务功能不需要打开主文件** —— 阶段一的目标达成，后续按 §18.12b 进入阶段二（清理拆分欠账）。

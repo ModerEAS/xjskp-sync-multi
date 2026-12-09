@@ -12,6 +12,11 @@ import {
   refreshOnlineState,
   writeStatusDocuments,
 } from "./inspect-garden-dryrun.mjs?time-authority-test";
+import { createAutomationState } from "./automation-state.mjs";
+
+/** DI-6：状态文档线与心跳线的跨轮状态。同一文件内共用一份，模拟真实进程只造一次的行为。 */
+const timeAuthorityState = createAutomationState();
+
 
 const LOCAL_EPOCH_MS = 1_700_000_000_000;
 
@@ -367,7 +372,7 @@ test("refreshOnlineState samples around the existing heartTick request and write
     nowMs: LOCAL_EPOCH_MS,
     timeAuthorityNowFn: () => nowMs,
     timeAuthorityMaxAgeMs: 10_000,
-  });
+  }, timeAuthorityState);
 
   assert.deepEqual(calls, ["gs.usr.heartTick"]);
   assert.equal(next.marker, "heartbeat-response");
@@ -395,7 +400,7 @@ test("refreshOnlineState trusts a fresh low-delta heartbeat without applying a s
     nowMs: LOCAL_EPOCH_MS,
     timeAuthorityNowFn: () => nowMs,
     timeAuthorityMaxAgeMs: 10_000,
-  });
+  }, timeAuthorityState);
 
   assert.equal(next.$timeAuthority.trusted, true);
   assert.equal(next.$timeAuthority.serverOffsetMs, 0);
@@ -416,7 +421,7 @@ test("refreshOnlineState rejects a missing $other.ms without replacing the prior
     nowMs: LOCAL_EPOCH_MS,
     timeAuthorityNowFn: () => nowMs,
     timeAuthorityMaxAgeMs: 10_000,
-  });
+  }, timeAuthorityState);
 
   nowMs = LOCAL_EPOCH_MS + 800;
   const missing = await refreshOnlineState({
@@ -428,7 +433,7 @@ test("refreshOnlineState rejects a missing $other.ms without replacing the prior
     nowMs,
     timeAuthorityNowFn: () => nowMs,
     timeAuthorityMaxAgeMs: 10_000,
-  });
+  }, timeAuthorityState);
 
   assert.deepEqual(
     missing.$timeAuthority.lastAcceptedSample,
@@ -450,7 +455,7 @@ test("refreshOnlineState records a heartbeat failure without replacing the prior
     nowMs: LOCAL_EPOCH_MS,
     timeAuthorityNowFn: () => nowMs,
     timeAuthorityMaxAgeMs: 10_000,
-  });
+  }, timeAuthorityState);
 
   nowMs = LOCAL_EPOCH_MS + 1_000;
   const failed = await refreshOnlineState({
@@ -462,7 +467,7 @@ test("refreshOnlineState records a heartbeat failure without replacing the prior
     nowMs,
     timeAuthorityNowFn: () => nowMs,
     timeAuthorityMaxAgeMs: 10_000,
-  });
+  }, timeAuthorityState);
 
   assert.deepEqual(
     failed.$timeAuthority.lastAcceptedSample,
@@ -489,7 +494,7 @@ test("status JSON exposes the time authority state without changing Date.now", (
     process.env.STATUS_JSON_PATH = path.join(dir, "garden-status.json");
     process.env.STATUS_HTML_PATH = path.join(dir, "garden-status.html");
     process.env.STATUS_MD_PATH = path.join(dir, "garden-status.md");
-    writeStatusDocuments({ $timeAuthority: state }, { step: "timeAuthorityStatus", log: false });
+    writeStatusDocuments({ $timeAuthority: state }, { step: "timeAuthorityStatus", log: false }, timeAuthorityState);
     const status = JSON.parse(fs.readFileSync(process.env.STATUS_JSON_PATH, "utf8"));
     assert.deepEqual(status.timeAuthority.lastAcceptedSample, state.lastAcceptedSample);
     assert.deepEqual(status.summary.timeAuthority.lastAcceptedSample, state.lastAcceptedSample);
@@ -553,7 +558,7 @@ test("inspect-garden status uses the trusted corrected clock for land, water, an
       step: "trustedCorrectedGardenStatus",
       nowMs: localNowMs + 1_000,
       log: false,
-    });
+    }, timeAuthorityState);
     const status = JSON.parse(fs.readFileSync(process.env.STATUS_JSON_PATH, "utf8"));
 
     assert.equal(status.summary.matureCount, 1);
@@ -618,7 +623,7 @@ test("inspect-garden status falls back to local time after the authority sample 
       step: "expiredAuthorityGardenStatus",
       nowMs: expiredLocalNowMs,
       log: false,
-    });
+    }, timeAuthorityState);
     const status = JSON.parse(fs.readFileSync(process.env.STATUS_JSON_PATH, "utf8"));
 
     assert.equal(status.summary.matureCount, 0);

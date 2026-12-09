@@ -349,3 +349,137 @@ lead 在 DI-3 开工前提醒「五个工厂单例不是 Map 也不是数字，�
 | §B§claimFreeGiftbagsOnce§B§ 局部变量与形参同名会语法错 | §B§node --check§B§（§B§Identifier 'state' has already been declared§B§），写盘前就拦住了 |
 
 ⇒ 与前几批一样：**判定一律交给 tsc / node --check / 源码断言 / 真跑测试**，肉眼复核只用来发现「检查本身没生效」。
+
+## 23. DI-6 侦察（2026-12-10 00:50，HEAD = 0f2760b，主文件 5713 行）
+
+### ① 它依赖谁
+
+| 区段 | 行数 | 主文件顶层函数依赖 | 其它模块 |
+| --- | ---: | --- | --- |
+| `writeStatusDocuments` + 4 个缓存 helper | **1666** | **0 个**（helper 之间互相调用，都在本块内） | 35 模块 / 96 个名字 |
+| `printSummary` | 138 | **1 个**：`writeStatusDocuments` | 8 模块 / 16 名字 |
+| `refreshOnlineState` | 61 | **0 个** | 5 模块 / 7 名字 |
+| `autoHarvestFmlLand` | 134 | **0 个** | 5 模块 / 9 名字 |
+
+⇒ 只有 `printSummary` 要依赖 `writeStatusDocuments`，**单向、无循环**。
+5 个状态里 `lastFmlLandScanAttemptAtMs` 被两个搬家区段共用（`autoHarvestFmlLand` 写、`writeStatusDocuments` 读）。
+
+### ② 调用点清单（含间接点）
+
+| 被搬函数 | 直调点 | 间接点 |
+| --- | ---: | --- |
+| `writeStatusDocuments` | **10**（91 / 1332 / 1854 / 3984 / 5315 / 5326 / 5375 / 5434 / 5614 / 5631） | **1 处**：第 982 行 `options.statusWriter || writeStatusDocuments` 取引用，后面调的是 `statusWriter(...)`（1243/1286/1311 三处）。自维护口径看不见它 |
+| `printSummary` | 1（4889） | 无 |
+| `refreshOnlineState` | 2（1093 / 3818） | 无（第 5666 行是导出表，不是调用） |
+| `autoHarvestFmlLand` | 1（4023） | 无 |
+| `clearStatusDocumentContextCache` | 1（1340） | 无（第 5690 行是导出表） |
+
+### ③ 形参放末尾还是中间
+
+四个函数尾参全是 `options = {}` / `extra = {}` ⇒ **一律放末尾**，自维护 arity 口径自动覆盖。
+唯一例外是 `writeStatusDocuments` 的间接调用点，需按第 12 条硬规矩单独补一条断言并做负向取证。
+
+### ④ 最大的风险
+
+**风险一（本批核心）：状态文档「读上一轮、写本轮」，测试绿了不代表文档一字不差。**
+所以验收必须做**前后逐字节比对**：把 HEAD 版主文件放进 `work/` 当临时副本（这样相对 import 才正确），
+同一份 `syncValue` + 固定 `nowMs` 分别跑新旧两个版本，比对 html / md / json 三个产物。
+
+**风险二：`lastGardenArtifactCompletion` 的读写跨文件**。它由 `writeStatusDocuments` 写、由留下的 `emitAutomationReady` 读，
+必须用 `state.x` 全路径（整体赋值），不能解构。同理 `activeAutomationModuleHealth`（`mainInternal` 写、搬家函数读）。
+
+**风险三：`writeStatusDocuments` 里有 `new Date(localNowMs)` 与 `Date.now()`**，其中 1926 行可被 `context.nowMs` 固定，
+2133 行在 HTML 内的倒计时脚本里（浏览器端跑，不影响产物字节）。**比对时必须传 `nowMs`**。
+
+
+## 24. DI-6 取证细节：状态文档「搬前搬后逐字节比对」
+
+lead 定的本批核心验收是「必须证明生成的文档内容一字不差」。这里记完整做法，便于复核与复用。
+
+### 为什么不能只跑测试
+
+状态文档是本项目唯一把内部状态渲染成**用户可见文件**的出口，一次写三份（HTML / MD / JSON）。
+它的两个特性让「测试绿了」不等于「产物没变」：
+
+1. **读上一轮、写本轮**：`lastActionWaterDropFlow` / `statusMode` 这些字段是从上一轮的 JSON 里读回来的，
+   单轮跑根本走不到那条路径；
+2. **大量条件渲染**：状态文档里有二三十张表格，每张都是「有数据就渲染行、没数据渲染占位」。
+   少渲染一张表、少一列，用例照样绿 —— 没有任何断言在盯着「HTML 里到底有多少个 `<td>`」。
+
+### 做法
+
+**第 1 步：把 HEAD 版主文件导出到 `work/` 下**
+
+`git show HEAD:work/inspect-garden-dryrun.mjs` 导出到 `work/_di6-baseline-dryrun.mjs`。
+必须放在 `work/` 下（不能放 `runtime/tmp/`），否则它里面那几百行 `./xxx.mjs` 相对 import 全部解析不到。跑完即删。
+
+**第 2 步：两步序列，不是一步**
+
+    同一目录里：
+      第一轮：写（此时磁盘上无上一轮文档）→ 落盘 + 回填缓存
+      第二轮：改上下文再写 → 这一次才走「读上一轮」的路径
+
+只做一轮，就只证明了「首次生成」一致，读回路径完全没被覆盖。
+
+**第 3 步：固定两个非确定输入**
+
+| 非确定输入 | 不固定会怎样 | 怎么固定 |
+| --- | --- | --- |
+| 进程启动时间（`runHistory.startedAt / startedAtText` 会写进文档） | 两版各取自己的模块求值时刻，永远差几毫秒 | 先跑搬前版，从产物 JSON 里把那份 `runHistory` 原样读回来，再喂给搬后版的 `state` |
+| 输出目录（文档里会写 `customerOrderFlowerCurrencyHistoryPath` 这类绝对路径） | `mkdtemp` 每次不同 ⇒ 比的是路径不是内容 | 固定成 `runtime/tmp/di6-doc-{old,new}`，比对时只把目录名归一 |
+
+**第 4 步：四个场景**
+
+| 场景 | 覆盖什么 |
+| --- | --- |
+| 普通周期 | 基础渲染路径 |
+| `statusMode: "loop-refresh"` | **读上一轮**路径（`lastActionWaterDropFlow` 从这个分支取） |
+| 停机型（带 `automationStopped` 摘要） | 停机页（HTML 会去掉 refresh/countdown/timer，是完全不同的模板分支） |
+| 无摘要空上下文 | 所有字段走 null / 占位分支 |
+
+### 结果（2026-12-10 01:26）
+
+    普通周期           html 22627B md 8420B json 71898B → 一致
+    loop-refresh 读回  html 22635B md 8428B json 71941B → 一致
+    停机型             html 20355B md 8425B json 71956B → 一致
+    无摘要空上下文     html 22619B md 8412B json 71894B → 一致
+
+**四场景 × 两步 × 三份产物，第二轮产物全部逐字节一致**（仅归一夹具自己的目录名）。
+夹具是一次性脚本，取证完已删除；要复跑，按上面四步重写即可（HEAD 版主文件用 `git show` 取，
+但现在 HEAD 已是 DI-6 之后，需要换成 DI-5 那个提交 `0f2760b`）。
+
+### 复跑命令要点
+
+- `git show 0f2760b:work/inspect-garden-dryrun.mjs` 写入 `work/_di6-baseline-dryrun.mjs` 时，
+  不要用 PowerShell 的 `>` 重定向（会破坏 UTF-8）；在 node 里用 `execFileSync` 取 Buffer 再写。
+- 搬后版取 `work/inspect-garden-dryrun.mjs` 的 `writeStatusDocuments`（主文件仍 re-export 它）
+- 搬后版必须传 `createAutomationState()` 造的 state，两轮传**同一个对象**
+
+## 25. `assert.rejects` 包同步函数 = 假红
+
+本批写「漏传 state 必须 TypeError」用例时踩到：`writeStatusDocuments` 是**同步**函数（返回对象、不是 Promise）。
+用 `await assert.rejects(() => writeStatusDocuments(...))` 时，同步抛出的错误会直接逃出断言函数，
+测试结果红、报错信息也确实是 `TypeError` —— 但红的原因是「断言用错」，不是「代码不符合预期」。
+换成 `assert.throws` 后立刻绿。
+
+**判据**：被断言的函数是不是 `async` / 返回 Promise。是 → `rejects`；不是 → `throws`。
+写反了会得到一个「看起来在验代码、其实在验断言」的假红。
+
+## 26. PowerShell 变量展开失败会让 `node --test` 变成「全项目跑」
+
+本批跑订单线时，先把 35 个路径拼进 PowerShell 变量、再 `node --test $files`。
+拼接那行因为引号嵌套没取到值，变量是空串 ⇒ `node --test` 无参执行 ⇒ **跑了全项目 2545 条用例、172 红**，
+差点当成回归事故报上去。换成「node 脚本里 `spawnSync` 传数组」后立刻正常（224 / 209 / 15）。
+
+**规矩**：跑固定测试清单一律用 node 脚本内 `spawnSync(process.execPath, ["--test", ...files])`，
+不要靠 PowerShell 拼接变量。空变量在 PowerShell 里不报错，只会静默退化成「无参」。
+
+## 27. 历史读数文件的编码：`_base59d.txt` 是 UTF-16LE
+
+PowerShell 的 `Out-String` / `>` 重定向产生的文件可能是 UTF-16LE。
+按 UTF-8 读会得到「每个字符后面跟一个 0x00」，用 `^not ok ` 过滤时**一条都匹配不上** ⇒ 基线红名数算成 0 ⇒
+误判「本次 18 条全是新增」。
+
+探测方法：读前 4000 字节，数 0x00 的个数；超过 200 就是 UTF-16LE，用 `buf.toString("utf16le")` 解。
+
+**规矩**：读历史读数文件先探编码，别默认 UTF-8。

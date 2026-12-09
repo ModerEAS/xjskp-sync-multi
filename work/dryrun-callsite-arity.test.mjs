@@ -121,22 +121,42 @@ test("any function that takes a trailing state parameter must receive it at ever
   assert.deepEqual(wrong, [], `这些调用点漏传或多传了参数（含 state）：${JSON.stringify(wrong)}`);
 });
 
-test("runHistory: only one binding exists, and it points at automationState.runHistory", () => {
+test("runHistory: 只能来自 automationState，主文件里不许再有任何绑定（DI-6 已删过渡别名）", () => {
   const creators = callSites(SOURCE, "createRunHistory");
   assert.equal(creators.length, 1, `闭包里 createRunHistory 必须恰好调用 1 次（在 automation-state 工厂里），实际 ${creators.length} 次`);
   assert.deepEqual(creators[0].args, [], "createRunHistory 不接受任何参数");
+  // 口径变化（DI-6）：DI-4a 时主文件里有一行过渡别名 const runHistory = automationState.runHistory，
+  // 本断言当时要求「恰好 1 处绑定且指向 automationState.runHistory」。
+  // 现在 writeStatusDocuments 已搬出主文件、改为从注入的 state 解构取 runHistory，
+  // 过渡别名已按计划删除，所以这里改成「主文件里 0 处顶层绑定」——
+  // 唯一允许放 runHistory 的地方是 automation-state.mjs 的工厂（由上面那条 createRunHistory 断言守着）。
   const bindings = [...SOURCE.matchAll(/^(?:const|let|var)\s+runHistory\s*=\s*([^;]+);/gm)].map((m) => m[1].trim());
-  assert.equal(bindings.length, 1, `runHistory 的绑定必须恰好 1 处，实际 ${bindings.length} 处：${JSON.stringify(bindings)}`);
-  assert.equal(bindings[0], "automationState.runHistory", "runHistory 必须绑定到 automationState.runHistory，不能另造一份");
+  assert.deepEqual(bindings, [], `主文件里不许再有 runHistory 的顶层绑定，实际 ${bindings.length} 处：${JSON.stringify(bindings)}`);
+  // 搬出去之后，消费者必须从注入的 state 取，不许自己再造。
+  // 目前恰好 3 个消费者：顾客订单线、订单状态日志线、状态文档线（DI-6 新搬的这个）。
+  // 数字变化时先核对是不是又搬了新的消费者进来，不要把这条断言当数字游戏放宽。
+  const destructured = SOURCE.split("const { runHistory } = state;").length - 1;
+  assert.equal(destructured, 3, `应当恰好有 3 处从注入的 state 解构 runHistory，实际 ${destructured} 处`);
 });
 
-test("runHistory: the transition alias carries the marker that DI-6 must delete", () => {
+test("runHistory: 过渡标记必须已归零（DI-6 收尾条件）", () => {
+  // DI-4a 埋这行标记时写死的收尾条件是「DI-6 搬 writeStatusDocuments 时删掉别名」。
+  // 本批搬完、别名已删，所以标记计数从「恰好 1 处」改为「恰好 0 处」。
+  // 这是唯一允许改动这条断言的场景，改的理由就写在这里。
   const markerHits = SOURCE.split("DI-4 过渡").length - 1;
-  assert.equal(markerHits, 1, `过渡标记必须恰好 1 处，实际 ${markerHits} 处`);
-  const aliasIndex = SOURCE.indexOf("const runHistory = automationState.runHistory;");
-  assert.ok(aliasIndex > 0, "找不到过渡别名那一行");
-  const nearby = SOURCE.slice(Math.max(0, aliasIndex - 200), aliasIndex + 60);
-  assert.ok(nearby.includes("DI-4 过渡"), "过渡标记必须紧挨着别名那一行");
+  assert.equal(markerHits, 0, `过渡标记必须已删干净（DI-6 收尾条件），实际还有 ${markerHits} 处`);
+});
+
+test("statusWriter: 间接调用点也必须带 state（自维护口径盖不住函数引用）", () => {
+  // waitWithOnlineHeartTick 里是
+  //   const statusWriter = options.statusWriter || writeStatusDocuments;
+  // 后面调的是 statusWriter(...)，扫描器看到的是 statusWriter(，不是 writeStatusDocuments(，
+  // 所以自维护口径盖不住这三处（第 12 条硬规矩）。DI-6 给 writeStatusDocuments 加了尾参 state，
+  // 这三处必须各补一个实参，漏了会在跑循环刷新时 TypeError。
+  const sites = callSites(SOURCE, "statusWriter");
+  assert.equal(sites.length, 3, `statusWriter 的调用点应当恰好 3 个，实际 ${sites.length} 个；调用点结构变了，先核对`);
+  const wrong = sites.map((site, index) => ({ index, count: site.args.length })).filter((item) => item.count !== 3);
+  assert.deepEqual(wrong, [], `statusWriter 的调用点必须传 3 个实参（syncValue, context, state），不合规的：${JSON.stringify(wrong)}`);
 });
 
 test("customerOrderProcessor: 间接调用点也必须带 state（自维护口径盖不住函数引用）", () => {

@@ -10,6 +10,11 @@ import {
   finalizeUserStopped,
   writeStatusDocuments,
 } from "./inspect-garden-dryrun.mjs";
+import { createAutomationState } from "./automation-state.mjs";
+
+/** DI-6：状态文档线与心跳线的跨轮状态。同一文件内共用一份，模拟真实进程只造一次的行为。 */
+const statusPageState = createAutomationState();
+
 
 test("stopped status HTML does not keep refresh, countdown, or timer subscriptions", async (t) => {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "xjskp-status-page-stop-"));
@@ -107,7 +112,7 @@ test("running status HTML uses compact lifecycle status for its page-local subsc
     $usrTot: { data: { lvl: 40, lvlExp: 1_000_000, nextExp: 10_000_000, bag: { 7: 99, 23001: 0 } } },
     cultivateTot: { cultivateMap: { 23001: { flowerId: 23001, lvl: 2, cTime: "2026-06-16T00:00:00.000Z" } } },
     usrLandTot: { usrLand: { landMap: {} } },
-  }, { step: "startupReady", cycle: "startup", log: false });
+  }, { step: "startupReady", cycle: "startup", log: false }, statusPageState);
 
   const html = await readFile(env.STATUS_HTML_PATH, "utf8");
   assert.match(html, /<meta http-equiv="refresh"/);
@@ -147,7 +152,7 @@ test("loop refresh uses only cached display context while current sync remains a
     AUTO_RECEIVE_CYCLIC_NOTE: "0",
   });
   t.after(async () => {
-    clearStatusDocumentContextCache(paths.json);
+    clearStatusDocumentContextCache(paths.json, statusPageState);
     process.env = oldEnv;
     await rm(statusDir, { recursive: true, force: true });
   });
@@ -180,7 +185,7 @@ test("loop refresh uses only cached display context while current sync remains a
       lastActionWaterDropFlow: actionFlow,
     },
     log: false,
-  });
+  }, statusPageState);
   await writeFile(paths.json, "not-json", "utf8");
 
   writeStatusDocuments(sync(2), {
@@ -188,7 +193,7 @@ test("loop refresh uses only cached display context while current sync remains a
     statusMode: "loop-refresh",
     cycle: 2,
     log: false,
-  });
+  }, statusPageState);
 
   const status = JSON.parse(await readFile(paths.json, "utf8"));
   assert.equal(status.summary.waterDropText, "2/65");
@@ -233,7 +238,7 @@ test("opened running status page clears both timers after compact status reports
     $usrTot: { data: { lvl: 40, lvlExp: 1_000_000, nextExp: 10_000_000, bag: { 7: 99, 23001: 0 } } },
     cultivateTot: { cultivateMap: { 23001: { flowerId: 23001, lvl: 2, cTime: "2026-06-16T00:00:00.000Z" } } },
     usrLandTot: { usrLand: { landMap: { 1: { landId: 1, flowerId: 23001, cTime: "2026-06-16T00:00:00.000Z" } } } },
-  }, { step: "startupReady", cycle: "startup", log: false });
+  }, { step: "startupReady", cycle: "startup", log: false }, statusPageState);
   const html = await readFile(env.STATUS_HTML_PATH, "utf8");
   const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
   assert.ok(script);
