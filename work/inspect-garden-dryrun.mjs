@@ -2935,8 +2935,17 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
     });
   }
   let lastCustomerOrderGenerationAttemptAtMs = 0;
+  // 零延迟兜底（2026-12-09）：记录上一轮循环结束时的时钟，用来识别「这一轮什么都没推进」的空转。
+  let lastLoopObservedMs = null;
   while (nowFn() < endMs) {
     await throwIfAutomationStopped(options);
+    // 上一轮结束后时钟没有前进（waitMs 恰为 0 且没有任何动作推进时间）时，至少让出 1ms，
+    // 否则会无限空转（注入假时钟时是死循环，真实时钟下是白烧 CPU 直到本周期结束）。
+    // 第一轮不等待，所以「到期动作发生在 0ms」这类既有顺序与时间戳保持不变。
+    if (lastLoopObservedMs != null && nowFn() <= lastLoopObservedMs) {
+      await waitForAutomationDelay(1, { ...options, waitFn, delayNowFn: nowFn });
+    }
+    lastLoopObservedMs = nowFn();
     const nowMs = nowFn();
     const remainingMs = Math.max(0, endMs - nowMs);
     const heartDueInMs = scheduler.dueInMs("onlineHeartbeat", {
@@ -2974,17 +2983,13 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
       assetSyncDueInMs,
       customerOrderDueInMs,
     );
-    // 零延迟兜底（2026-12-09）：若某个调度器每轮都报「现在就该跑」（到期时间 0），
-    // 但这一轮实际没执行、也没推进自己的状态，waitMs 就会恒为 0。
-    // 旧写法「waitMs > 0 才等待」在这种情况下既不等待也不推进时间 ⇒ 空转
-    // （注入假时钟时是死循环，真实时钟下是白烧 CPU 直到本周期结束）。
-    // 这里改成「每轮至少让出 1ms」，不改任何调度语义，只消除忙等。
-    const delayMs = waitMs > 0 ? waitMs : Math.min(1, remainingMs);
-    await waitForAutomationDelay(delayMs, {
-      ...options,
-      waitFn,
-      delayNowFn: nowFn,
-    });
+    if (waitMs > 0 || remainingMs <= 0) {
+      await waitForAutomationDelay(waitMs, {
+        ...options,
+        waitFn,
+        delayNowFn: nowFn,
+      });
+    }
     await throwIfAutomationStopped(options);
     const afterWaitMs = nowFn();
     if (afterWaitMs >= endMs) break;
