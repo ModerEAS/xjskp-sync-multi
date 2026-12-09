@@ -92,3 +92,25 @@ lead 在 DI-3 开工前提醒「五个工厂单例不是 Map 也不是数字，�
 - **教训**：模板批量生成的文件，`node --check` 只保证语法，抓不到名字错；必须等类型门禁。
   按 §18.11 的顺序「类型门禁 → node --check → 目标测试」，这类错在第二步之前就暴露了。
 - 反过来说：如果先跑测试，会看到三条用例各自 ReferenceError，要跑三轮才能逐个改完。
+
+## 9. DI-4 只读侦察（2026-12-09，未改代码）
+
+- 完整侦察报告单独成文：**`di-4-recon.md`**（同目录，288 行）。里面有两状态清单、耦合关系、
+  三批切分建议、9 条风险与对应验证手段、要新增的用例清单、行数预估。
+- **纠正一处前提**：lead 交办时说「`runHistory` 有落盘」。实测它**没有落盘读回** ——
+  `createRunHistory()` 只接受 `{ now }`，构造体里只有 `new Date()` 与两个空数组；
+  所谓「落盘」是把它整只**写进状态文档**（`order-status-document.mjs:76` 的 `runHistory: options.runHistory`），
+  启动时不读回。所以「重启后行为」= 每次进程启动都是空历史 + 新的启动时间，搬家不改变这一点。
+- **两个待拍板**：①`runHistory` 进 state 后，仍在主文件的 `writeStatusDocuments`（DI-6 才搬）那 8 处读取怎么办；
+  ②拆两批还是三批。报告 §2.2 与 §3 给了三个方案与推荐（A 方案 = 留一行过渡别名；三批）。
+
+## 10. `automation-state.mjs` 变胖（登记，属阶段三）
+
+- 现状：DI-3 结束 **55 行 / 10 个字段**；DI-4 完成后将到 **12 个字段**；20 个状态全搬完估计 **100+ 行**，
+  并且要 import 六七个 `*-state.mjs` 只为拿工厂（`createSignClaimTracker`、`createLevelRewardClaimTracker`、
+  `createTaskExtraClaimTracker`、`createCollectionClaimTracker`、`createMailFailureCooldown`、`createRunHistory`…）。
+- 判断：「状态宿主」自己会变成新的耦合点。**但按 §18.12b 的阶段划分，这属于阶段三（架构优化）话题**，
+  阶段一（拆完）与阶段二（清欠账）都不该动它。
+- 本轮动作：**只登记，不实现、不提方案**（lead 2026-12-09 明确）。
+- 附：`DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND` / `resolveSignEntryGate` 两个改动前就存在的无用导入，见 §7；
+  已按 lead 指示归入阶段二「拆分欠账」的遗留清理项，本轮不改。
