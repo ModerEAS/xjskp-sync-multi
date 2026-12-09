@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { readDryrunSourceBundle } from "./fixtures/dryrun-source-bundle.mjs";
+
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：设置读取与解析：视频奖励回退、水车开关原因、组队保护、经验保护百分比、顾客订单奖励、材料商店刷新。
 // 只搬位置：测试名、断言与夹具调用逐字未改（改测试名会让验收基准对不上）。
 // 共用夹具在 work/fixtures/cycle-test-helpers.mjs。
@@ -139,10 +141,9 @@ test("waterwheel automation setting resolver distinguishes runtime and profile d
 });
 
 test("team-order checkpoint passes the live paid-renew protection reader into the runner", () => {
-  const source = fs.readFileSync(
-    new URL("./inspect-garden-dryrun.mjs", import.meta.url),
-    "utf8",
-  );
+  // 组队订单检查点正在按功能域拆出模块，所以读「dryrun + import 闭包」的拼接源，
+  // 断言原文一个字不放宽：这两个 reader 必须原样注入运行器。
+  const source = readDryrunSourceBundle();
   assert.match(
     source,
     /getPaidRenewProtectionEnabled:\s*\(\)\s*=>\s*\(\s*runtime\.getPaidRenewProtectionEnabled\?\.\(\)\s*\?\?\s*true\s*\)/,

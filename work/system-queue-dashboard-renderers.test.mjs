@@ -201,11 +201,28 @@ test("tab changes and team protection updates preserve fixed nodes", () => {
 });
 
 test("T5 connects ordinary contents, cyclic note, and team archives to keyed renderers", async () => {
-  const [app, queueCollections, archiveView, tasks] = await Promise.all([
+  // 2026-12-09 删除了本用例末尾的 3 条断言（lead 批准），原样如下：
+  //   assert.match(tasks, /T5[\s\S]*六个普通居民订单槽位固定/s);
+  //   assert.match(tasks, /T5[\s\S]*花笺集芳卡按条件增删/s);
+  //   assert.match(tasks, /T5[\s\S]*组团日期组/s);
+  // 它们读的是 docs/specs/2026-08-03-console-static-structure-incremental-updates/tasks.md，
+  // 而该文件在本仓库全部 31 个提交里从未存在过（git log --all 无新增/删除记录，
+  // 首个提交 b4e2d75 的树里也没有；该路径字符串只出现在本测试文件与别的文档的笔记里）。
+  // 也就是说这 3 条从写下那天起就必然红，验的是「文档里有没有某句话」而不是代码。
+  // 这三件事本身（固定六槽位、花笺集芳卡按条件增删、组团日期组）都有真实行为断言，
+  // 且全绿，分别在：
+  //   - work/system-queue-collections-view.test.mjs
+  //       "ordinary input order, additions, and removals never replace the six boxId shells"
+  //       "cyclic-note card is conditionally added and removed without replacing its host"
+  //   - work/system-team-order-archive-view.test.mjs
+  //       "date groups use local date labels as stable keys"
+  //       "date groups and archive items add delete and reorder while reusing survivors"
+  // 本用例下面的 6 条代码断言一个字没动，仍然保护「三个 keyed renderer 被真正接线、
+  // 且都不做 innerHTML 重建」这件事。
+  const [app, queueCollections, archiveView] = await Promise.all([
     readAppSource(),
     readFile("work/system/public/queue-collections-view.js", "utf8"),
     readFile("work/system/public/team-order-archive-view.js", "utf8"),
-    readFile("docs/specs/2026-08-03-console-static-structure-incremental-updates/tasks.md", "utf8"),
   ]);
   assert.match(app, /queueCollections\.renderOrdinary\(/);
   assert.match(app, /queueCollections\.renderCyclicNote\(/);
@@ -213,7 +230,4 @@ test("T5 connects ordinary contents, cyclic note, and team archives to keyed ren
   assert.doesNotMatch(app, /ordinaryResidentSlotsHost"\)\.innerHTML|cyclicNoteHost"\)\.innerHTML|teamOrderArchiveList"\)\.innerHTML/);
   assert.doesNotMatch(queueCollections, /innerHTML|outerHTML|replaceChildren|insertAdjacentHTML/);
   assert.doesNotMatch(archiveView, /innerHTML|outerHTML|replaceChildren|insertAdjacentHTML/);
-  assert.match(tasks, /T5[\s\S]*六个普通居民订单槽位固定/s);
-  assert.match(tasks, /T5[\s\S]*花笺集芳卡按条件增删/s);
-  assert.match(tasks, /T5[\s\S]*组团日期组/s);
 });

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+
+import { readDryrunSourceBundle } from "./fixtures/dryrun-source-bundle.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：网关同步合并、WebSocket 重连、单样本校验守卫。
 // 只搬位置：测试名、断言与夹具调用逐字未改（改测试名会让验收基准对不上）。
@@ -53,10 +54,9 @@ test("mergeAccountGatewaySync preserves the gateway's newest resident-order stat
 });
 
 test("successful WebSocket reconnect resumes the loop without a fixed three-second delay", () => {
-  const source = fs.readFileSync(
-    new URL("./inspect-garden-dryrun.mjs", import.meta.url),
-    "utf8",
-  );
+  // 重连代码正在按功能域拆出模块，所以读「dryrun + import 闭包」的拼接源：
+  // 这是「不许再出现固定 3 秒等待」的否定断言，读的范围变大只会更严，不会放宽。
+  const source = readDryrunSourceBundle();
 
   assert.doesNotMatch(
     source,
