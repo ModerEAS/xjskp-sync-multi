@@ -35,4 +35,5 @@ T8 依赖全部；T9 需人工与账号，放在最后。
 | T8 回归 | ✅ | 联合回归 **143/143**（9 个进程管理测试文件 + 3 个停止测试文件 + 4 组专项） |
 | T9 9905 实机 | ⛔ 未做 | 需 lead 安排；铁律不连账号 |
 
-补充：界面「正在收尾」提示未做（lead 允许拆后续任务），数据已由 `/api/runtime.stop` / `inflightRecovery` 提供。
+补充：界面「正在收尾」提示原为「未做」，2026-12-09 已由子代理 stop-ui-hint 补做（纯前端显示，
+数据用 `/api/runtime` 的 `stop` / `inflightRecovery` 与 `state.pendingAction`）；详见 progress.md、acceptance.md §5、notes.md §7。

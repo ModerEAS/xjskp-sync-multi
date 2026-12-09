@@ -120,3 +120,17 @@ task-56 的 write_scopes 目前是：`process-manager.mjs`、`server.mjs`、`pro
 - **批量回归复跑**：等他人在 dryrun 的拆分落地后跑
   `node --test work/system-process-manager*.test.mjs work/automation-stop*.test.mjs`。
 - **9905 实机**：lead 安排；需覆盖 spec §5 的人工三条。
+
+## 7. 补做「界面正在收尾提示」时的补充（子代理 stop-ui-hint）
+
+- **提示位置**：放在「任务控制」面板工具栏正下方（和既有的「游戏数据同步反馈」同一块区域），
+  因为它解释的正是那排按钮为什么一直灰着；没有新建面板或弹窗。
+- **文案来源集中在 `app-messages.js`**（本次新增两个纯函数），渲染只在 `upper-dashboard-view.js`
+  的 `renderTask` 里做节点级 patch；以后改文案只改一处。
+- **为什么不加 30 秒定时器**：拆分后的前端模块按 AGENTS §18.12 不允许持有模块级可变状态
+  （`let` 定时器就是），所以「超时翻文案」靠界面本来就有的 5 秒刷新完成，代价是最多晚 5 秒。
+- **归档提示的边界**：`summarizeInflightRecovery()` 读的是 `runtime/system/inflight/recovered/`，
+  归档文件目前没有清理机制，所以这行提示在事件后会一直显示（这是「让用户知道结果未知、不会重发」的
+  刻意选择）；若日后觉得吵，可按归档时间只显示最近 N 天。
+- **没改的东西**：`/api/runtime` 响应结构、停止阶段常量和停止逻辑、`work/inspect-garden-dryrun.mjs`
+  （他人正在拆）、以及既有的两条红测试（`queue-dashboard-renderers` 缺 docs 文件、`ui-copy` 单行写法）。
