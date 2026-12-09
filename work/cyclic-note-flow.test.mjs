@@ -9,6 +9,7 @@ import {
   getCyclicNoteOrdinaryResidentAutoSubmitSetting,
 } from "./inspect-garden-dryrun.mjs";
 import { loadPearlConfig } from "./pearl-state.mjs";
+import { getDryrunSourceFiles } from "./fixtures/dryrun-source-bundle.mjs";
 
 const NOW_MS = Date.now();
 const CONFIG = {
@@ -143,15 +144,29 @@ function extractFunctionSource(source, signature) {
   return extracted;
 }
 
+// 按「声明片段」在 dryrun 的 import 闭包里定位函数所在的**单个模块**，再从该模块源码里截函数体。
+// 为什么不直接对整个拼接源截：拼接源是多个文件首尾相接，函数若是某模块的最后一个顶层声明，
+// 「下一个顶层声明」会越界到下一个模块（把别人的代码算进来），doesNotMatch 会假红。
+// 单文件截取没有这个问题，且函数搬到哪个模块都不会打断断言。
+function readDeclaringModule(fragment) {
+  for (const file of getDryrunSourceFiles()) {
+    const content = fs.readFileSync(path.join("work", file), "utf8");
+    if (content.includes(fragment)) return content;
+  }
+  assert.fail(`dryrun 的 import 闭包里找不到包含「${fragment}」的模块`);
+}
+
 test("cyclic-note routes preserve full flower-rack batches and immediate empty-land planting", () => {
-  const source = fs.readFileSync(new URL("./inspect-garden-dryrun.mjs", import.meta.url), "utf8");
+  // 断言口径不变（仍是 runCyclicNoteTaskHandler 的**函数体**），只是不再死盯 dryrun 单文件：
+  // 这个函数正在随「花笺集芳线」拆分搬出模块，改成「自动定位所在模块 + 单文件截函数体」后，
+  // 无论它留在 dryrun 还是搬进新模块，断言都还在验同一段代码。
   // PLANT_LAND_GROUP_SIZE 随种植分组逻辑搬进了 garden-plant-land-group.mjs。
   const landGroupSource = fs.readFileSync(new URL("./garden-plant-land-group.mjs", import.meta.url), "utf8");
   // autoHandleFlowerRack 随花架线搬进了 garden-flower-rack-line.mjs；断言不变，只改「读哪个文件」。
   const flowerRackSource = fs.readFileSync(new URL("./garden-flower-rack-line.mjs", import.meta.url), "utf8");
-  const routeHandler = source.slice(
-    source.indexOf("async function runCyclicNoteTaskHandler"),
-    source.indexOf("async function autoHandleCyclicNote"),
+  const routeHandler = extractFunctionSource(
+    readDeclaringModule("async function runCyclicNoteTaskHandler"),
+    /async function runCyclicNoteTaskHandler\([^)]*\)\s*\{/,
   );
   const flowerRackHandler = extractFunctionSource(flowerRackSource, /export async function autoHandleFlowerRack\([^)]*\)\s*\{/);
 

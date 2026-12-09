@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import test from "node:test";
 
 import { createAccountScheduler } from "./account-scheduler.mjs";
+import { readDryrunSourceBundle } from "./fixtures/dryrun-source-bundle.mjs";
 
 test("account scheduler runs modules only when nextRunAt is due", async () => {
   let nowMs = Date.parse("2026-08-11T10:00:00.000Z");
@@ -135,10 +135,15 @@ test("failed modules advance nextRunAt so a clock tick cannot busy-loop", async 
 });
 
 test("automation loop wires one account scheduler through cycles and idle waits", () => {
-  const source = fs.readFileSync(new URL("./inspect-garden-dryrun.mjs", import.meta.url), "utf8");
+  // 这些是「自动化主循环接线」断言：主循环正在按业务域拆成多个模块（dryrun 已经不是单文件），
+  // 所以改用 dryrun 源码拼接夹具（自动追 import 闭包）读取，断言原文一个字不放宽：
+  // 只要有人删掉调度器接线，无论代码在 dryrun 本体还是拆出去的模块里，这条都会红。
+  const source = readDryrunSourceBundle();
 
   assert.match(source, /const accountScheduler = options\.accountScheduler \|\| createAccountScheduler\(/);
-  assert.match(source, /runGardenCycle\([^\n]+\{ teamOrderRuntime, accountScheduler \}\)/);
+  // 断言意图不变：runGardenCycle 的选项对象带 teamOrderRuntime 与 accountScheduler（相邻同序）。
+  // 原写法要求整条调用压在一行且对象在 accountScheduler 后闭合，调用点自 b4e2d75 起已扩到四个选项、跨多行。
+  assert.match(source, /runGardenCycle\(ws,\s*gsToken,\s*syncValue,\s*cycle,\s*\{\s*teamOrderRuntime,\s*accountScheduler,/);
   assert.match(source, /waitWithOnlineHeartTick\([\s\S]+?accountScheduler,[\s\S]+?\}\);/);
   for (const moduleName of [
     "flowerUpgrade",

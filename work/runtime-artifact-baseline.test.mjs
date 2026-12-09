@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { AUTOMATION_GAME_CONTRACT } from "./automation-game-contract.mjs";
+import { readDryrunSourceBundle } from "./fixtures/dryrun-source-bundle.mjs";
 import {
   createRuntimeArtifactBaseline,
   runOfflineRuntimeArtifactBaseline,
@@ -36,7 +37,9 @@ test("production game interface references exactly match the frozen automation c
 });
 
 test("production request cadence and system-log tee seams remain guarded", async () => {
-  const source = await readFile("work/inspect-garden-dryrun.mjs", "utf8");
+  // 「自动化主循环源码」现在取 dryrun 本体 + 它的 import 闭包（拼接夹具自动发现，不手写清单）：
+  // 心跳/重连这段正在按功能域拆出模块，断言原文一个字不放宽，只在读的位置上跟着搬。
+  const source = readDryrunSourceBundle();
   // requestSync 的**定义**已搬进 work/game-protocol-gateway.mjs（P1 底座拆分第二批）；
   // 断言原文一个字不放宽，只是改成「定义在新模块 + dryrun 仍在用」的双文件断言，
   // 这样「有人删掉节流/tee」仍会被抓到（本用例的防护意图不变）。
@@ -49,8 +52,11 @@ test("production request cadence and system-log tee seams remain guarded", async
     gatewaySource,
     /ws\.request\(\s*iface,\s*arg,\s*gsToken,\s*options\.requestContext \|\| \{\}/s,
   );
-  // 接缝没被绕过：dryrun 必须仍然通过 requestSync( 发请求。
-  assert.match(source, /requestSync\(/);
+  // 接缝没被绕过：自动化主循环必须仍然通过 requestSync( **调用**发请求。
+  // 注：拼接源里也包含 game-protocol-gateway.mjs 的 `async function requestSync(...)` 定义，
+  // 所以这里用「调用点」写法（await requestSync(）而不是裸的 requestSync(，
+  // 否则断言会被定义本身满足，等于没测。
+  assert.match(source, /await requestSync\(/);
   assert.match(
     source,
     /const tick = await requestSync\(ws, gsToken, "gs\.usr\.heartTick", \{\},/,
