@@ -171,3 +171,34 @@
   **写端**（autoSubmitSpecialOrders 里 3 处失败写 set、1 处成功清 delete）靠订单线 35 文件的既有用例兜底，
   没有专门用例直接断言「失败后表里确实多了这一条」——需要构造完整的订单同步夹具，本批未做，已记 notes §15。
 - 跨进程/多账号共用同一份 automationState 的口径仍未覆盖（与 DI-1 起各批相同）。
+
+## DI-4c（顾客订单线）
+
+### 自动验收（全部实测，时间 2026-12-09 23:36～23:42 Asia/Shanghai，顺序执行不并发）
+
+| 验收项 | 命令 | 结果 |
+| --- | --- | --- |
+| 全量红名零变化 | `node --test work/inspect-garden-cycle.*.test.mjs`（59 文件） | ✅ 225 / 197 / 28 = 基线 27 红 + 水车那条已登记既有红；28 条红名逐条一致、顺序一致 |
+| **订单线红名零变化** | `node --test`（35 文件，清单钉死在 runtime/tmp/_di4a-order-files.txt） | ✅ **224 / 209 / 15**，15 条红名逐条一致、顺序一致 |
+| 验收集红名零变化 | `node --test --test-name-pattern=runGardenCycle`（59 文件） | ✅ 154 / 135 / 19，19 条红名逐条一致、顺序一致 |
+| 调用点实参断言 | `node --test work/dryrun-callsite-arity.test.mjs` | ✅ 5 / 5（新增第 5 条：间接调用点） |
+| **称「已覆盖」的负向取证** | 删直调点实参 → 跑断言；删间接点实参 → 跑断言 | ✅ 直调点红 `[{"name":"autoSubmitCustomerOrders","expected":7,"actual":6}]`；间接点红「实际 6 个」而自维护口径仍绿 ⇒ 两条断言各司其职 |
+| DI 全部专项 | 11 个 DI 测试文件 | ✅ 54 / 54 |
+| 打包 / 基线 / 契约 | 3 个测试文件 | ✅ 17 / 17 |
+| 类型门禁 | `node tools/typecheck.mjs` | ✅ 致命 0 / 基线 0（**期间抓到一处漏 import：requestSync**） |
+| 语法检查 | `node --check` 3 文件 | ✅ 3 / 3 |
+| 反向对照 | 移出 `work/customer-order-line.mjs` 后跑 `customer-order-t4.test.mjs` | ✅ 8 / 8 → 1 / 0 / 1（装载失败）→ 移回 8 / 8 |
+| 对外导出 | `import("work/inspect-garden-dryrun.mjs")` | ✅ 仍 50 个 |
+| 打包清单同步 | `merge-pkg.mjs` | ✅ 首次 +1，收尾复跑 0 新增 |
+| 循环依赖 | 新模块 import 16 个既有模块，无反向 import | ✅ 无 |
+
+### 人工验收（未做）
+
+- ❌ 实机验证未做。本批**不发新请求、不改默认值、不改任何判定阈值**：函数体除「取 `runHistory` 的那一行」与 6 处「第三实参换成 `state`」外逐字未变（806 行里差异 7 行）。
+- 若要实机：在 9905 上跑一次 once，确认顾客订单生成/制作/提交三条动作与改前一致，且 `outputs/order-status.json` 的「本次启动记录」里顾客检查/处理条数与改前同量级。
+
+### 未验证 / 已知缺口
+
+- 新模块 875 行属「单一功能域」（顾客订单一条线），按 §18.13 不做结构性拆分。
+- `runHistory` 的读者仍有一半留在主文件（状态文档渲染，DI-6 才搬），过渡别名照旧保留；**DI-6 搬 `writeStatusDocuments` 时必须删掉别名并让渲染改用 `automationState.runHistory`**（搜索「DI-4 过渡」可定位）。
+- 「全量 27 红」基线仍会在 27/28 之间漂移（水车收桶那条），口径见 DI-4b 一节。

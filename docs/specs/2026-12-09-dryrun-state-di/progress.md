@@ -502,3 +502,94 @@ DI-4a 那次全量跑它是绿的，这次是红的；两次都**没有新增红
    **以后报「全量」必须带上 glob 和文件数。**
 3. **doc 里的行数锚点会随批次漂移**：recon 写的「2146–2501」在本批开工时实际是 1998–2353（DI-4a 搬走 411 行后整体上移）。
    定位一律用唯一字符串锚点 + spanOf 现算，不照抄 recon 的行号。
+
+---
+
+## 第四批（DI-4c）：顾客订单线搬出（2026-12-09）
+
+> lead 授权范围：`autoSubmitCustomerOrders`（806 行）整块搬出，目标主文件约 6665 行。
+> **实际 7460 → 6641 行**（净减 819，比目标少 24 行，原因是同时清掉了 16 个因此变成孤儿的导入）。
+
+### 搬了什么
+
+| 内容 | 类型 | 行数 | 落在哪 | 逐字差异 |
+| --- | --- | ---: | --- | ---: |
+| `autoSubmitCustomerOrders` | 业务函数（本系列最大的一块） | 806 | `work/customer-order-line.mjs`（**875 行**） | **7 行**（1 行签名加 export、+1 行 `state` 形参、+1 行取 `runHistory`、6 行 `automationState`→`state`） |
+
+本批**没有新增状态字段**：它要用的 `runHistory` 在 DI-4a 就已经进了 `automation-state.mjs`（本次该文件未改动，仍 60 行）。
+
+主文件账：删 807 行（806 行函数 + 它前面那个空行）＋ 3 处调用点各补 1 行实参 − 16 个新孤儿导入 ＋ 1 行新模块 import = **−819**。
+
+### 搬之前先列的「它依赖谁」清单（lead 特别要求）
+
+| 类别 | 清单 | 处理 |
+| --- | --- | --- |
+| 主文件里的**函数** | **0 个** | 无需一起搬，也不会形成循环依赖 |
+| 主文件里的**状态** | `runHistory`（5 处：1 次 `recordCustomerOrderCheck` + 4 次 `recordCustomerOrderSubmission`）、`automationState`（6 处，都是 `logOrderStatusParsed` 的第三个实参） | 改由 `state` 注入，见下 |
+| 其它模块的导出 | **16 个模块 / 39 个名字**（见下） | 逐条照抄进新模块 import |
+| 自己的名字 | 体内 0 处递归 | — |
+
+16 个模块：`automation-errors`、`automation-settings-readers`、`automation-sync-refresh`、`customer-order-flower-currency-history`、`customer-order-refresh`、`customer-order-scheduler`（2 名）、`customer-order-state`（12 名）、`game-protocol-gateway`（`requestSync`）、`garden-action-time`、`garden-cyclic-story-line`、`garden-item-utils`（4 名）、`garden-state`（3 名，含 `mergeGameSync as mergeLandSync` 别名）、`order-state`（4 名）、`order-status-log`、`run-history`（3 名）、`status-document-format`、`status-format`。
+
+**结论：它可以干净地整块搬走**，不依赖任何还留在主文件里的函数 —— 这也是 recon 判断「4b 之后才能搬 4c」的依据（它只依赖已搬出的 `logOrderStatusParsed`）。
+
+### 四个调用点（3 个直调 + 1 个「先取引用再调」）
+
+| 位置 | 形态 | 处理 |
+| --- | --- | --- |
+| `runGardenCycle` 里 `runCycleStep("customerOrderSubmitError", …)` 内 | 多行、尾随逗号 | 新增一行 `automationState,` |
+| 特价/居民订单分发壳 `selectedRoute === "customer-order"` | 单行 | 行尾补 `, automationState` |
+| `waitWithOnlineHeartTick` 的顾客订单到期事件 | 多行、尾随逗号 | 新增一行 `automationState,` |
+| `waitWithOnlineHeartTick` 里 `customerOrderProcessor(...)`（**间接**：先 `options.customerOrderProcessor \|\| autoSubmitCustomerOrders` 取引用，再调用） | 多行、尾随逗号 | 新增一行 `automationState,` |
+
+**第 4 个是本批最大的坑**：源码扫描器看到的是 `customerOrderProcessor(` 而不是 `autoSubmitCustomerOrders(`，自维护口径**盖不住它**。
+处理：给 `work/dryrun-callsite-arity.test.mjs` 加了第 5 条断言（140 → 148 行），专门守这个间接调用点必须是 7 个实参。
+
+### 第 9 条硬规矩的负向取证（lead 要求，两个探针都做了）
+
+先写断言、先让它红（改代码前 `实际 6 个`），再改代码变绿；改完再做两个「故意少传」的探针：
+
+| 探针 | 做法 | 结果 |
+| --- | --- | --- |
+| A：直调点少传 | 删掉 `customerOrders = await autoSubmitCustomerOrders(` 那个调用点的 `automationState,` | 第 2 条断言变红：`[{"name":"autoSubmitCustomerOrders","expected":7,"actual":6}]` |
+| B：间接点少传 | 删掉 `customerOrderProcessor(` 那个调用点的 `automationState,` | 第 5 条断言变红：`间接调用点必须传 7 个实参（最后一个是 state），实际 6 个`；**第 2 条仍是绿的** ⇒ 证明第 5 条不是多余的 |
+
+两次都还原并核对行数（主文件 6641、模块 875），还原后 5 / 5 全绿。
+
+### `state` 放在形参末尾（与 DI-4b 的选择相反，理由也相反）
+
+DI-4b 那个 helper 因为尾参有默认值、两个调用点都在被搬函数体内，所以 `state` 插在**中间**。
+本批的 `autoSubmitCustomerOrders` 尾参是 `options = {}`、调用点分散在 4 个地方，所以 `state` 放**末尾**：
+这样自维护口径能自动把它纳入检查（实测形参 7 / 调用点 3 / 实参 [7, 7, 7]），不用再为它单写用例，只需为那个间接调用点补一条。
+
+### 验收读数（时间：2026-12-09 23:36～23:41，Asia/Shanghai，顺序跑、不并发）
+
+| 检查 | 时间 | 结果 |
+| --- | --- | --- |
+| 订单线 35 文件 | 23:36:29–23:37:15 | **224 / 209 / 15**，15 条红名逐条一致、顺序一致 |
+| 全量 59 文件 | 23:37:15–23:39:21 | **225 / 197 / 28** = 基线 27 红 + 水车那条已登记既有红；28 条红名逐条一致、顺序一致 |
+| 验收集 59 文件 | 23:39:21–23:41:26 | **154 / 135 / 19**，19 条红名逐条一致、顺序一致 |
+| 调用点实参断言 | 23:42 前后 | **5 / 5**（含上面两个负向探针） |
+| 反向对照（移出 `customer-order-line.mjs` 跑 `customer-order-t4.test.mjs`） | 23:42:10 → 23:42:24 | **8 / 8** → **1 / 0 / 1**（`ERR_MODULE_NOT_FOUND`）→ 移回 **8 / 8** |
+| DI 全部专项（11 文件） | 23:42 前后 | **54 / 54** |
+| 打包 / 基线 / 契约 | 23:42 前后 | **17 / 17** |
+| 类型门禁 | 收尾 | 致命 **0** / 基线 **0** |
+| `node --check` | 收尾 | 3 / 3 |
+| 对外导出 | 收尾 | 仍 **50 个** |
+| 打包清单 | 收尾 | `merge-pkg` 首次 +1，复跑 0 新增 |
+
+**关于并发**：lead 提醒有 `waterwheel-red-analyst` 在只读研究同一条水车红。本批三组读数是一次性顺序跑完的（不是并发），
+三段起止时间已记在上表；三组红名与 DI-4b 那次逐条对得上，没有出现「单独跑绿、整组跑红」的迹象。
+
+### 本批踩的两个坑（都已被门禁/断言抓住，不是靠肉眼）
+
+1. **单引号 import 骗过了我的依赖扫描器**：`work/inspect-garden-dryrun.mjs:330` 是
+   `import { mergeAccountGatewaySync, requestSync } from './game-protocol-gateway.mjs';` —— **单引号**。
+   我的解析器只认双引号，于是 `requestSync` 没进依赖清单，新模块少了一个 import。
+   `node --check` 全过（语法没问题），**类型门禁一枪打中**：`customer-order-line.mjs:262 Cannot find name 'requestSync'`。
+   ⇒ 又一次印证「§18.11 类型门禁是最快的守门人」，以及「自己写的扫描器不可信」。
+2. **注释里写「函数名＋左括号」会把别人的源码扫描断言弄崩**：我在新模块头注释里写了
+   `扫描器看到的是 customerOrderProcessor(`，而 arity 用例是**对整份源码串做文本扫描**的，
+   它把注释里那个左括号当成真调用去配对括号 ⇒ 直接抛「括号没配对」，第 5 条断言红。
+   改法：注释里不写「标识符紧跟左括号」这种形状（改成「`customerOrderProcessor 的调用处`」）。
+   **教训：源码断言扫描的是字符串，不是 AST；注释也在它的射程内。**
