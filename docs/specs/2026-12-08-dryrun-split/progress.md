@@ -1001,3 +1001,21 @@ DI-4b 已于同日完成，见下方第 21 批。
 累计：dryrun **11245 → 6641**（净减 **4604** 行，**−40.9%**）。
 
 **DI-4 三批（4a / 4b / 4c）全部完成。** 下一步按 spec §5 进 **DI-5**（见 `docs/specs/2026-12-09-dryrun-state-di/spec.md` §5 的分批表）。
+
+### 第 23 批（DI-5）：三个跨轮缓存 + 水车收桶线
+
+细则见 `docs/specs/2026-12-09-dryrun-state-di/progress.md` 的 DI-5 一节。
+
+| 项 | 读数 |
+| --- | --- |
+| dryrun | **6641 → 5713 行**（净减 **928**） |
+| 新模块 | `video-share-line.mjs` 172 / `free-giftbag-line.mjs` 168 / `waterwheel-bucket-line.mjs` 655 |
+| 状态宿主 | `automation-state.mjs` 60 → 66 行（14 个字段） |
+| 新测试 | `video-share-claim-cache.test.mjs` 106 行 / 5 条（A/A+ 共用缓存 + 反证） |
+| 对外导出 | 仍 50 个 |
+| 循环依赖 | 无（waterwheel-bucket-line → video-share-line 单向） |
+
+累计：dryrun **11245 → 5713**（净减 **5532** 行，**−49.2%**）。
+
+**下一批（DI-6）**：`statusDocumentContextCache` 等 5 个状态 + `writeStatusDocuments`(1637) 等 7 个函数，约 2000 行，
+是 DI 系列最后一批，搬完主文件约 **3700 行**、只剩「周期编排 + 状态宿主」。
