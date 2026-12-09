@@ -36,11 +36,18 @@ import {
   withEnvironment,
 } from "./time-authority-order-actions-test-support.mjs";
 
+// 本文件多处内联 sync 只写了「当日计数」`107: { type: 107, tdyCnt: 0 }`，缺 rTime。
+// 缺 rTime 时 work/order-shared.mjs 的 getUsrCountInfo 判不出「这个 tdyCnt 是不是今天的」
+// （countKnown=false）⇒ 顾客订单每日上限闸门直接拦下（daily-generation-state-unknown），
+// 于是「应该发 gs.orderCustomer.genOrder」的用例全部卡在闸门前面。
+// rTime 取同一个本地日（SERVER_NOW - 60s），与 work/time-authority-order-actions-test-support.mjs
+// 的 customerGenerationSync 口径一致；待实机确认的「空当日记录该判 0 还是判未知」记在
+// docs/specs/2026-12-09-project-slim-modules/notes.md。
 test("trusted corrected time controls customer generation cooldown across a one-minute local skew", async () => {
   const sync = {
     $usrTot: {
       cntMap: {
-        107: { type: 107, tdyCnt: 0 },
+        107: { type: 107, tdyCnt: 0, rTime: new Date(SERVER_NOW - 60_000).toISOString() },
       },
     },
     orderCustomerTot: {
@@ -129,11 +136,18 @@ test("trusted corrected time controls resident cooldown and palace double-gold s
         orderSatin: {
           flowers: [[23001, 1]],
           isVideo: 0,
+          // 官方特殊单必带 finishCnt / cTime：summarizeSpecialOrder 走
+          // validateResidentOrderAuthority（不允许缺字段），缺任一项就 known:false ⇒ status "invalid"，
+          // 本用例要验的「冷却中」就永远看不到。补成真实订单形状，断言一个字没改。
+          finishCnt: 0,
+          cTime: new Date(SERVER_NOW - 60_000).toISOString(),
           cdTime: new Date(SERVER_NOW + 30_000).toISOString(),
         },
         orderDecorate: {
           flowers: [[23001, 1]],
           isVideo: 0,
+          finishCnt: 0,
+          cTime: new Date(SERVER_NOW - 60_000).toISOString(),
           cdTime: new Date(SERVER_NOW + 30_000).toISOString(),
         },
         orderMap: {
@@ -174,7 +188,17 @@ test("trusted corrected time controls resident cooldown and palace double-gold s
   });
   assert.equal(trustedNowMs, SERVER_NOW);
 
-  const trustedFlower = summarizeOrderFlowerStatus(sync, { nowMs: trustedNowMs });
+  // 本用例验的是「可信校正时间如何控制居民单冷却 / 宫廷双倍金币边界」。
+  // 但居民板另有「日 200 单封顶」（2026-12-05 加入）：板总数 = cntMap[105] + (109-1) + (116-1)，
+  // 而本夹具把 109/116 设成 120/121（验特殊单各自 120 的日上限）⇒ 板总数必然 238~240 > 200
+  // ⇒ 日目标永远先满，交花动作一律返回 []，本用例的断言就测不到它想测的东西。
+  // 因此这里显式关掉日目标（residentOrderDailyTarget: 0 = 关闭，work/resident-board.mjs），
+  // 让「板日目标」这份正交功能不干扰本用例；断言一个字没改（日目标自己的用例在
+  // work/inspect-garden-cycle.resident-order-daily-target.test.mjs）。
+  const trustedFlower = summarizeOrderFlowerStatus(sync, {
+    nowMs: trustedNowMs,
+    residentOrderDailyTarget: 0,
+  });
   assert.equal(trustedFlower.satin.status, "cooldown");
   assert.equal(trustedFlower.decorate.status, "cooldown");
   assert.equal(trustedFlower.ordinary.orders[0].status, "cooldown");
@@ -183,7 +207,10 @@ test("trusted corrected time controls resident cooldown and palace double-gold s
     [],
   );
 
-  const fastLocalFlower = summarizeOrderFlowerStatus(sync, { nowMs: LOCAL_FAST });
+  const fastLocalFlower = summarizeOrderFlowerStatus(sync, {
+    nowMs: LOCAL_FAST,
+    residentOrderDailyTarget: 0,
+  });
   assert.equal(fastLocalFlower.satin.status, "ready");
   assert.equal(fastLocalFlower.decorate.status, "ready");
   assert.equal(fastLocalFlower.ordinary.orders[0].status, "ready");
@@ -198,10 +225,16 @@ test("trusted corrected time controls resident cooldown and palace double-gold s
       },
     },
   };
-  const ordinaryTrusted = summarizeOrderFlowerStatus(ordinaryActionSync, { nowMs: trustedNowMs });
+  const ordinaryTrusted = summarizeOrderFlowerStatus(ordinaryActionSync, {
+    nowMs: trustedNowMs,
+    residentOrderDailyTarget: 0,
+  });
   assert.equal(ordinaryTrusted.ordinary.orders[0].status, "cooldown");
   assert.deepEqual(getAutoSubmitOrderActions(ordinaryTrusted, { autoSubmitEnabled: true }), []);
-  const ordinaryFast = summarizeOrderFlowerStatus(ordinaryActionSync, { nowMs: LOCAL_FAST });
+  const ordinaryFast = summarizeOrderFlowerStatus(ordinaryActionSync, {
+    nowMs: LOCAL_FAST,
+    residentOrderDailyTarget: 0,
+  });
   assert.equal(ordinaryFast.ordinary.orders[0].status, "ready");
   assert.deepEqual(
     getAutoSubmitOrderActions(ordinaryFast, { autoSubmitEnabled: true }).map((action) => action.boxId),
@@ -275,7 +308,7 @@ test("customer generation uses a legal local fallback when no time authority exi
   const sync = {
     $usrTot: {
       cntMap: {
-        107: { type: 107, tdyCnt: 0 },
+        107: { type: 107, tdyCnt: 0, rTime: new Date(SERVER_NOW - 60_000).toISOString() },
       },
     },
     orderCustomerTot: {
@@ -325,7 +358,7 @@ test("customer genOrder hard-sync samples raw local time instead of corrected ac
   const sync = {
     $usrTot: {
       cntMap: {
-        107: { type: 107, tdyCnt: 0 },
+        107: { type: 107, tdyCnt: 0, rTime: new Date(SERVER_NOW - 60_000).toISOString() },
       },
     },
     $timeAuthority: existingAuthority,
@@ -461,7 +494,7 @@ test("customer generation keeps the local fallback cooldown and fails closed for
   const baseSync = {
     $usrTot: {
       cntMap: {
-        107: { type: 107, tdyCnt: 0 },
+        107: { type: 107, tdyCnt: 0, rTime: new Date(SERVER_NOW - 60_000).toISOString() },
       },
     },
     orderCustomerTot: {
@@ -535,7 +568,7 @@ test("an expired accepted sample falls back to local time instead of blocking a 
   const sync = {
     $usrTot: {
       cntMap: {
-        107: { type: 107, tdyCnt: 0 },
+        107: { type: 107, tdyCnt: 0, rTime: new Date(SERVER_NOW - 60_000).toISOString() },
       },
     },
     orderCustomerTot: {
