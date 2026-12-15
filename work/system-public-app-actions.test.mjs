@@ -300,7 +300,7 @@ test("system UI exposes the experience guard mode radio and saves it through the
   assert.match(guardView, /normalizeExperienceGuardModeInput/);
 });
 
-test("arrival reward switches are wired to canonical settings and default off in the console UI", async () => {
+test("arrival reward switches are wired to canonical settings and default on in the console UI", async () => {
   const [app, queueView] = await Promise.all([
     readAppSource(),
     readQueueDashboardSource(),
@@ -320,10 +320,11 @@ test("arrival reward switches are wired to canonical settings and default off in
     // 3) 视图构建必须把该键放进「默认关闭 → 只有显式 true 才算开」的循环里。
     assert.ok(app.includes(`"${key}",`), key);
   }
-  // 卡片开关从账号设置投影，只有显式 true 才显示为开（与服务端 normalize 同口径）。
-  assert.match(app, /view\[`\$\{settingKey\}Enabled`\] = settings\[settingKey\] === true/);
-  // 卡片 / 状态文案必须写明「默认关闭（待实机验证）」。
-  assert.match(queueView, /到达型奖励领取（默认关闭，待实机验证）/);
+  // 卡片开关从账号设置投影：这 5 项默认开，只有显式 false 才显示为关（与服务端 normalize 同口径）。
+  assert.match(app, /view\[`\$\{settingKey\}Enabled`\] = settings\[settingKey\] !== false/);
+  // 卡片 / 状态文案写明「默认开启」；等级奖励补领仍标注「默认关闭（待实机验证）」。
+  assert.match(queueView, /到达型奖励领取（花艺三线\/签到\/周活跃默认开启）/);
+  assert.match(queueView, /默认开启/);
   assert.match(queueView, /默认关闭（待实机验证）/);
   for (const controlId of switches.map(([, controlId]) => controlId)) {
     assert.ok(queueView.includes(`id: "${controlId}"`), controlId);

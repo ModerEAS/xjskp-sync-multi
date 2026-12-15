@@ -67,20 +67,17 @@ export const DEFAULT_PROFILE_SETTINGS = {
   // （**不要**混进 videoRewardsDefaultOn，那是另一批已验证过的入口）。
   claimLevelSysReward: false,
   claimRoadGrowReward: false,
-  // 邮件（系统/补偿/活动结算邮件）附件自动领取：**默认关闭（待实机验证）**。
-  // 收益依据见 runtime/tmp/module-patch/impl-mail.md §5：附件是已经发给玩家的产出，
-  // 过期（IMail.eTime 或 c_mail.hours，实解主流 168h=7 天，最长 8760h）后
-  // 服务端会连邮件一起删除，未领附件永久不可找回（c_mail 有 52 个模板正文写明"超时邮件将被删除"）。
-  // 领取只发 gs.mail.pick（收附件），不涉及广告/分享/支付，属于白拿。
-  // 但按用户指令「没测试完的功能不要进入生产环境」：gs.mail.pick 的返回体与经验结算语义
-  // 尚未在真实账号验证，故默认关闭 + fail-closed（只有显式 true 才开启）。
-  // 实机验证通过后：改回默认 true + normalize 改 `!== false` + 加独立迁移标记
-  // settingsMigrations.mailRewardsVerified（勿混入 videoRewardsDefaultOn）。
-  claimMailRewards: false,
-  // 为紫打call（tmpType 5801）每日免费道具：**默认关闭（待实机验证）**。
+  // 邮件（系统/补偿/活动结算邮件）附件自动领取：**默认开启**（2026-12-16 用户要求「新功能默认开」，
+  // 随后用 9905 实机验证；控制台开关可关，显式 false 才关闭）。
+  // 附件是已经发给玩家的产出，过期（IMail.eTime 或 c_mail.hours，主流 168h=7 天，最长 8760h）后
+  // 服务端会连邮件一起删除、永久找不回；领取只发 gs.mail.pick（收附件），不涉及广告/分享/支付。
+  // 领前过等级布防（mailClaimRespectExperienceGuard，默认开启）。
+  // 老账号迁移标记：settingsMigrations.newRewardsDefaultOn（见 migrateVideoRewardDefaults）。
+  claimMailRewards: true,
+  // 为紫打call（tmpType 5801）每日免费道具：**默认开启**（2026-12-16 用户要求默认开），显式 false 才关闭。
   // 每天白拿 3 个荧光棒（道具 1034），当天不领作废；同一天最多发一次（本地账本按上海自然日）。
   // 依据 docs/specs/2026-12-09-gameplay-handbook/activities.md §4.3；接口是纯领取。
-  claimYzCallDailyRewards: false,
+  claimYzCallDailyRewards: true,
   // 邮件领取前先过等级布防：邮件附件可能带经验（道具 id 2）。
   // 开启后领前按附件估算经验，超过保护线的邮件延后到下一轮（临期邮件例外，丢不起）。
   mailClaimRespectExperienceGuard: true,
@@ -98,23 +95,20 @@ export const DEFAULT_PROFILE_SETTINGS = {
   // 单轮最多 1 次、每天最多 5 次，两阶段落盘保证崩溃后不重发。
   // 同样绕过分享/广告 SDK，有风控风险，因此在 WebUI 上提供关闭按钮。
   claimFlowerArtFirstShareReward: true,
-  // ── 三批「到达型奖励」新开关：**全部默认关闭（待实机验证）** ──
+  // ── 三批「到达型奖励」新开关：**默认开启**（2026-12-16 用户要求「新功能默认开」）──
   // 收益依据：
   //   · 花艺三线达档（c_flowerCollect type=11/12/13）：实解三线合计 7110 元宝 + 加速卡/金币/水滴/称号；
   //   · 每日签到 + 累计档（c_open.sys_sign，$usrTot.sign）：首周期元宝 300，满 60 天 500；
   //   · 周活跃任务（c_task_week 5 档）：元宝 70/周 + 水滴/雇佣书/加速卡/花坊币；
   //   · 成长之路宝箱（c_task_roadGrow 4 档）：金币/VIP特权卡/花种（0 元宝）。
-  // 四个接口从未在本工程实机跑过（返回体、幂等、账本路径都只有客户端/配置证据），
-  // 按用户 2026-12-09 指令「没测试完的不要进入生产环境」+ AGENTS.md §18.2 默认关闭、fail-closed。
-  // 9905 实机验证通过后逐个改默认 true + normalize 改 `!== false` + 独立迁移标记
-  // （**不要**混进 videoRewardsDefaultOn / levelRewardsVerified）。
-  claimCollectionTierReward: false,
-  claimDailySignReward: false,
+  // 由控制台开关可关；老账号迁移标记：settingsMigrations.newRewardsDefaultOn。
+  claimCollectionTierReward: true,
+  claimDailySignReward: true,
   // 累计档「跟随主开关」：主开关关时强制关；主开关开且本项未显式 false 时跟随开启。
-  // 默认值写 false（未验证一律关），真正的跟随语义在 normalizeProfileSettings 里实现。
-  claimSignGradeReward: false,
-  claimTaskWeekReward: false,
-  claimRoadGrowBoxReward: false,
+  // 默认值写 true（用户要求默认开），真正的跟随语义在 normalizeProfileSettings 里实现。
+  claimSignGradeReward: true,
+  claimTaskWeekReward: true,
+  claimRoadGrowBoxReward: true,
 };
 export const PROFILE_SETTINGS_CANONICAL_KEYS = Object.freeze(
   Object.keys(DEFAULT_PROFILE_SETTINGS),
@@ -275,12 +269,31 @@ export const VIDEO_REWARD_DEFAULT_ON_KEYS = Object.freeze([
   "claimFlowerArtFirstShareReward",
 ]);
 
+// 2026-12-16 用户要求「新功能默认开」：为紫打call、邮件附件自动领取、每日签到+累计档、
+// 花艺三线达档、周活跃任务+成长之路宝箱。此前它们是「默认关 + 待实机验证」；
+// 改默认值后同样需要一次性迁移，把老账号文件里显式存着的 false 纠正为 true
+// （videoRewardsDefaultOn 标记早已写入，不能复用，必须独立标记）。
+export const NEW_REWARD_DEFAULT_ON_MIGRATION = "newRewardsDefaultOn";
+export const NEW_REWARD_DEFAULT_ON_KEYS = Object.freeze([
+  "claimCollectionTierReward",
+  "claimTaskWeekReward",
+  "claimRoadGrowBoxReward",
+  "claimMailRewards",
+  "claimYzCallDailyRewards",
+  "claimDailySignReward",
+  "claimSignGradeReward",
+]);
+
 export function migrateVideoRewardDefaults(record) {
   const currentMigrations = isPlainRecord(record?.settingsMigrations)
     ? record.settingsMigrations
     : null;
   const currentSettings = isPlainRecord(record?.settings) ? record.settings : {};
-  if (currentMigrations && currentMigrations[VIDEO_REWARD_DEFAULT_ON_MIGRATION] === true) {
+  const videoDone = currentMigrations
+    && currentMigrations[VIDEO_REWARD_DEFAULT_ON_MIGRATION] === true;
+  const newRewardsDone = currentMigrations
+    && currentMigrations[NEW_REWARD_DEFAULT_ON_MIGRATION] === true;
+  if (videoDone && newRewardsDone) {
     return {
       changed: false,
       settings: currentSettings,
@@ -288,14 +301,19 @@ export function migrateVideoRewardDefaults(record) {
     };
   }
   const settings = { ...currentSettings };
-  for (const key of VIDEO_REWARD_DEFAULT_ON_KEYS) settings[key] = true;
+  const settingsMigrations = { ...(currentMigrations || {}) };
+  if (!videoDone) {
+    for (const key of VIDEO_REWARD_DEFAULT_ON_KEYS) settings[key] = true;
+    settingsMigrations[VIDEO_REWARD_DEFAULT_ON_MIGRATION] = true;
+  }
+  if (!newRewardsDone) {
+    for (const key of NEW_REWARD_DEFAULT_ON_KEYS) settings[key] = true;
+    settingsMigrations[NEW_REWARD_DEFAULT_ON_MIGRATION] = true;
+  }
   return {
     changed: true,
     settings,
-    settingsMigrations: {
-      ...(currentMigrations || {}),
-      [VIDEO_REWARD_DEFAULT_ON_MIGRATION]: true,
-    },
+    settingsMigrations,
   };
 }
 

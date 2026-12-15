@@ -262,7 +262,9 @@ function buildVideoRewardQueueView() {
 }
 
 // 「到达型奖励领取」卡片视图：7 个开关的 checked 全部来自账号设置。
-// **全部默认 false（待实机验证）**，只有显式 true 才显示为开（fail-closed，与服务端 normalize 同口径）。
+// - 等级奖励补领 2 项（claimLevelSysReward / claimRoadGrowReward）：仍默认关，只有显式 true 才显示为开；
+// - 花艺三线/每日签到+累计档/周活跃+成长之路宝箱：2026-12-16 用户要求「新功能默认开」→
+//   缺省即开，只有显式 false 才显示为关（与服务端 normalize 同口径）。
 // disabled 统一按「是否允许改账号设置」判断（无账号/协议不兼容/设置损坏时禁用）。
 function buildLevelRewardQueueView() {
   const profile = currentProfile();
@@ -273,20 +275,23 @@ function buildLevelRewardQueueView() {
     hasData: true,
     status: disabled
       ? "选择账号并完成设置同步后可开关"
-      : "默认关闭（待实机验证）；开启后下一轮自动化循环生效",
-    rule: "这里都是「已经到达、只是没点领取」的奖励：任务等级奖励、成长之路节点与宝箱、花艺三线达档、每日签到与累计 7/14/21/28 天档、周活跃任务档位。均为白拿、不花资源、不看广告。注意：相关接口尚未实机验证（返回体与幂等语义未知），默认关闭，验证通过前请保持关闭。",
+      : "花艺三线/签到/周活跃默认开启（2026-12-16 起），等级奖励补领仍默认关闭；改动下一轮自动化循环生效",
+    rule: "这里都是「已经到达、只是没点领取」的奖励：任务等级奖励、成长之路节点与宝箱、花艺三线达档、每日签到与累计 7/14/21/28 天档、周活跃任务档位。均为白拿、不花资源、不看广告。花艺三线/签到/周活跃自 2026-12-16 起默认开启（等级奖励补领仍默认关闭）；为紫打call 已实机验证，其余接口正在用 9905 逐项实测。",
     disabled,
   };
+  // 等级奖励补领仍默认关（只有显式 true 才开）。
+  for (const settingKey of ["claimLevelSysReward", "claimRoadGrowReward"]) {
+    view[`${settingKey}Enabled`] = settings[settingKey] === true;
+  }
+  // 花艺三线/签到/周活跃：默认开（显式 false 才关）。
   for (const settingKey of [
-    "claimLevelSysReward",
-    "claimRoadGrowReward",
     "claimCollectionTierReward",
     "claimDailySignReward",
     "claimSignGradeReward",
     "claimTaskWeekReward",
     "claimRoadGrowBoxReward",
   ]) {
-    view[`${settingKey}Enabled`] = settings[settingKey] === true;
+    view[`${settingKey}Enabled`] = settings[settingKey] !== false;
   }
   // 未接线的键（服务端 settingAvailability 判定，前端不猜）：不管存储里是什么值都显示为关闭，
   // 控件由 applyProfileSettingsControlStates 灰显，卡片下方写「尚未接线，暂不可选」。
@@ -299,10 +304,10 @@ function buildLevelRewardQueueView() {
 }
 
 // 「邮件附件自动领取」卡片视图：两个开关的 checked 都来自账号设置。
-// - claimMailRewards：**默认关闭（待实机验证）**，只有显式 true 才显示为开（fail-closed）；
+// - claimMailRewards：**默认开启**（2026-12-16 用户要求「新功能默认开」），显式 false 才显示为关；
 // - mailClaimRespectExperienceGuard：**保护性开关，默认开启**，显式 false 才关闭。
 // 依据见 runtime/tmp/module-patch/impl-mail.md §5：邮件附件过期会被服务端删除、永久找不回，
-// 领取只发 gs.mail.pick（收附件），不涉及广告/分享/支付；但该接口尚未实机验证，故默认关。
+// 领取只发 gs.mail.pick（收附件），不涉及广告/分享/支付。
 function buildMailClaimQueueView() {
   const profile = currentProfile();
   const settings = profile?.settings || {};
@@ -312,12 +317,12 @@ function buildMailClaimQueueView() {
     hasData: true,
     status: disabled
       ? "选择账号并完成设置同步后可开关"
-      : "默认关闭（尚未实机验证）；确认开启后下一轮自动化循环生效，附件到期即被删除、无法找回",
-    rule: "邮件附件是已经发给你的产出，到期后服务端会连邮件一起删除、无法找回。开启后每轮最多自动领取 8 封、临期优先；领前会估算附件经验，超过经验保护线的邮件延后到下一轮，临期邮件仍优先领取。只领取附件，不会点击邮件里的看视频/跳转按钮，也不会删除任何邮件。该功能尚未在真实账号验证，默认保持关闭。",
+      : "默认开启（2026-12-16 起）；关闭后下一轮自动化循环生效，附件到期即被删除、无法找回",
+    rule: "邮件附件是已经发给你的产出，到期后服务端会连邮件一起删除、无法找回。每轮最多自动领取 8 封、临期优先；领前会估算附件经验，超过经验保护线的邮件延后到下一轮，临期邮件仍优先领取。只领取附件，不会点击邮件里的看视频/跳转按钮，也不会删除任何邮件。自 2026-12-16 起默认开启，可用上面的开关关闭。",
     disabled,
   };
-  // 收益开关：默认关闭，只有显式 true 才算开（与服务端 normalizeProfileSettings 一致）。
-  view.claimMailRewardsEnabled = settings.claimMailRewards === true;
+  // 收益开关：默认开启，显式 false 才算关（与服务端 normalizeProfileSettings 一致）。
+  view.claimMailRewardsEnabled = settings.claimMailRewards !== false;
   // 保护性开关：默认开启，显式 false 才关闭（与服务端 normalizeProfileSettings 一致）。
   view.mailClaimRespectExperienceGuardEnabled =
     settings.mailClaimRespectExperienceGuard !== false;
@@ -325,7 +330,7 @@ function buildMailClaimQueueView() {
 }
 
 // 「为紫打call 每日免费道具」卡片视图：开关 checked 来自账号设置。
-// 默认关闭（待实机验证），只有显式 true 才显示为开（fail-closed）。
+// 默认开启（2026-12-16 用户要求默认开，9905 实机验证通过），显式 false 才显示为关。
 function buildYzCallQueueView() {
   const profile = currentProfile();
   const settings = profile?.settings || {};
@@ -335,11 +340,11 @@ function buildYzCallQueueView() {
     hasData: true,
     status: disabled
       ? "选择账号并完成设置同步后可开关"
-      : "默认关闭（尚未实机验证）；开启后每天领一次免费荧光棒，当天不领作废",
-    rule: "为紫打call 每天能免费领 3 个荧光棒，只发「每日领取」这一个纯领取接口，不投棒、不抽奖、不花钱。因为拿不到服务端「今天领没领」的标记，所以用本地账本：同一个活动每天最多发一次请求，失败也当天停，宁可漏一天也不重复发。该功能尚未在真实账号验证，默认保持关闭。",
+      : "默认开启（2026-12-16 起；9905 实机验证通过）；关闭后不再自动领，当天不领作废",
+    rule: "为紫打call 每天能免费领 3 个荧光棒，只发「每日领取」这一个纯领取接口，不投棒、不抽奖、不花钱。因为拿不到服务端「今天领没领」的标记，所以用本地账本：同一个活动每天最多发一次请求，失败也当天停，宁可漏一天也不重复发。2026-12-15/16 已在 9905 实机验证：领到、跨天再领、同日新进程跳过零请求；自 2026-12-16 起默认开启。",
     disabled,
   };
-  view.claimYzCallDailyRewardsEnabled = settings.claimYzCallDailyRewards === true;
+  view.claimYzCallDailyRewardsEnabled = settings.claimYzCallDailyRewards !== false;
   return view;
 }
 

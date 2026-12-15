@@ -130,36 +130,36 @@ const LEVEL_REWARD_SWITCHES = [
     // 花艺三线「达档即领」（c_flowerCollect type=11/12/13，gs.collectRwd.recv {type}）。
     id: "collectionTierRewardToggle",
     settingKey: "claimCollectionTierReward",
-    title: "花艺三线达档（⚠ 待实机验证）",
-    description: "花农/收藏/花艺创作三线各 52 档，按经验门槛领；累计 7110 元宝 + 加速卡/金币/水滴/称号；默认关闭（待实机验证）",
+    title: "花艺三线达档（默认开启）",
+    description: "花农/收藏/花艺创作三线各 52 档，按经验门槛领；累计 7110 元宝 + 加速卡/金币/水滴/称号；默认开启",
   },
   {
     // 每日签到（c_open.sys_sign，gs.sign.sign {patchDay:null}）：付费补签永远不会自动发。
     id: "dailySignRewardToggle",
     settingKey: "claimDailySignReward",
-    title: "每日签到（⚠ 待实机验证）",
-    description: "每天自动签到一次；60 天周期里 20 天给元宝 20；只签今天，不会花钱补签；默认关闭（待实机验证）",
+    title: "每日签到（默认开启）",
+    description: "每天自动签到一次；60 天周期里 20 天给元宝 20；只签今天，不会花钱补签；默认开启",
   },
   {
     // 累计签到档（c_sign.$grade=[7,14,21,28]，gs.sign.recvGradeRwd {gradeIdx}）：跟随每日签到主开关。
     id: "signGradeRewardToggle",
     settingKey: "claimSignGradeReward",
-    title: "累计签到 7/14/21/28 天档（⚠ 待实机验证）",
-    description: "累计签到 7/14/21/28 天各一档（水滴/花坊币/加速卡/元宝 100）；主开关关时跟着关；默认关闭（待实机验证）",
+    title: "累计签到 7/14/21/28 天档（默认开启）",
+    description: "累计签到 7/14/21/28 天各一档（水滴/花坊币/加速卡/元宝 100）；主开关关时跟着关；默认开启",
   },
   {
     // 周活跃任务（c_task_week 5 档，gs.taskWeek.recv {id}）：必领先于成长之路宝箱。
     id: "taskWeekRewardToggle",
     settingKey: "claimTaskWeekReward",
-    title: "周活跃任务档位（⚠ 待实机验证）",
-    description: "每周 5 档（活跃度 100/200/350/500/650），元宝 70/周 + 水滴/雇佣书/加速卡/花坊币；默认关闭（待实机验证）",
+    title: "周活跃任务档位（默认开启）",
+    description: "每周 5 档（活跃度 100/200/350/500/650），元宝 70/周 + 水滴/雇佣书/加速卡/花坊币；默认开启",
   },
   {
     // 成长之路宝箱（c_task_roadGrow 4 档，gs.roadGrow.recvBox {idx}）：看成长积分，排在周活跃之后。
     id: "roadGrowBoxRewardToggle",
     settingKey: "claimRoadGrowBoxReward",
-    title: "成长之路宝箱（⚠ 待实机验证）",
-    description: "成长积分到档领 4 个宝箱（金币 1 万 + 2 张 VIP 特权卡 + 花种，0 元宝）；默认关闭（待实机验证）",
+    title: "成长之路宝箱（默认开启）",
+    description: "成长积分到档领 4 个宝箱（金币 1 万 + 2 张 VIP 特权卡 + 花种，0 元宝）；默认开启",
   },
 ];
 
@@ -168,7 +168,7 @@ function createLevelRewardCard(document, layoutClass) {
   const record = createCardShell(
     document,
     "level-reward",
-    "到达型奖励领取（默认关闭，待实机验证）",
+    "到达型奖励领取（花艺三线/签到/周活跃默认开启）",
     layoutClass,
     { status: true, rule: true },
   );
@@ -234,15 +234,15 @@ function patchLevelRewardCard(record, view) {
 // 收益依据（runtime/tmp/module-patch/impl-mail.md §5）：邮件附件是已经发给玩家的产出，
 // 过期（IMail.eTime 或 c_mail.hours，主流 168h=7 天）会被服务端连邮件一起删除、永久找不回；
 // 领取只发 gs.mail.pick（收附件），不涉及广告/分享/支付。
-// 但该接口尚未实机验证，按用户指令「没测试完的功能不要进入生产环境」：
-//   · claimMailRewards 默认关闭（只有显式 true 才开）；
+// 2026-12-16 用户要求「新功能默认开」，此后默认开启：
+//   · claimMailRewards 默认开启（显式 false 才关）；
 //   · mailClaimRespectExperienceGuard 是保护性开关，默认开启（显式 false 才关）。
 const MAIL_CLAIM_SWITCHES = [
   {
     id: "mailClaimRewardsToggle",
     settingKey: "claimMailRewards",
     title: "邮件附件自动领取",
-    description: "默认关闭（尚未实机验证）；开启后系统/补偿/活动结算邮件的附件自动领取，每轮最多 8 封、临期优先",
+    description: "默认开启；系统/补偿/活动结算邮件的附件自动领取，每轮最多 8 封、临期优先",
   },
   {
     id: "mailClaimRespectExperienceGuardToggle",
@@ -261,7 +261,7 @@ const YZ_CALL_SWITCHES = [
     id: "yzCallDailyRewardsToggle",
     settingKey: "claimYzCallDailyRewards",
     title: "为紫打call 每日免费道具",
-    description: "默认关闭（尚未实机验证）；开启后每天领一次免费荧光棒 ×3，当天不领作废；每天最多发一次请求",
+    description: "默认开启（9905 实机验证通过）；每天领一次免费荧光棒 ×3，当天不领作废；每天最多发一次请求",
   },
 ];
 

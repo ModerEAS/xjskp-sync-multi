@@ -634,18 +634,18 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
       claimGuildVideoReward: true,
       claimLevelSysReward: false,
       claimRoadGrowReward: false,
-      claimMailRewards: false,
-      claimYzCallDailyRewards: false,
+      claimMailRewards: true,
+      claimYzCallDailyRewards: true,
       mailClaimRespectExperienceGuard: true,
       claimLevelUpShareReward: true,
       // 花艺首单分享奖励（其它代理新增）+ 本次新增的 5 个「到达型奖励」开关
       // （默认关闭，待实机验证）：全量快照必须逐字齐全。
       claimFlowerArtFirstShareReward: true,
-      claimCollectionTierReward: false,
-      claimDailySignReward: false,
-      claimSignGradeReward: false,
-      claimTaskWeekReward: false,
-      claimRoadGrowBoxReward: false,
+      claimCollectionTierReward: true,
+      claimDailySignReward: true,
+      claimSignGradeReward: true,
+      claimTaskWeekReward: true,
+      claimRoadGrowBoxReward: true,
     });
     const runtime = await runner.runtime();
     assert.equal(runtime.active.profileId, "main");

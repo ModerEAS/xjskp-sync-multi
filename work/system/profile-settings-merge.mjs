@@ -111,12 +111,12 @@ export function normalizeProfileSettings(settings = {}) {
     // 验证通过后改成 `!== false` 并配合 settingsMigrations.levelRewardsVerified 一次性迁移。
     claimLevelSysReward: settings?.claimLevelSysReward === true,
     claimRoadGrowReward: settings?.claimRoadGrowReward === true,
-    // 邮件附件自动领取：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
+    // 邮件附件自动领取：**默认开启**（2026-12-16 用户要求默认开），只有显式 false 才关闭。
     // 与 work/inspect-garden-dryrun.mjs 的 DEFAULT_PROFILE_SETTINGS/normalizeProfileSettings 保持一致，
     // 否则会出现「控制台显示关、dryrun 实际在发请求」的错位（本项目已踩过三次）。
-    claimMailRewards: settings?.claimMailRewards === true,
-    // 为紫打call 每日免费道具：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
-    claimYzCallDailyRewards: settings?.claimYzCallDailyRewards === true,
+    claimMailRewards: settings?.claimMailRewards !== false,
+    // 为紫打call 每日免费道具：**默认开启**，只有显式 false 才关闭。
+    claimYzCallDailyRewards: settings?.claimYzCallDailyRewards !== false,
     // 邮件领取前的经验布防：缺省即开启（fail-safe），只有显式 false 才关闭。
     mailClaimRespectExperienceGuard:
       settings?.mailClaimRespectExperienceGuard !== false,
@@ -124,18 +124,18 @@ export function normalizeProfileSettings(settings = {}) {
     claimLevelUpShareReward: settings?.claimLevelUpShareReward !== false,
     // 首次制作花艺品分享奖励：缺省即 true（默认开启），只有显式 false 才关闭。
     claimFlowerArtFirstShareReward: settings?.claimFlowerArtFirstShareReward !== false,
-    // 花艺三线达档领取：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
-    claimCollectionTierReward: settings?.claimCollectionTierReward === true,
-    // 每日签到：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
-    claimDailySignReward: settings?.claimDailySignReward === true,
+    // 花艺三线达档领取：**默认开启**（2026-12-16 用户要求默认开），只有显式 false 才关闭。
+    claimCollectionTierReward: settings?.claimCollectionTierReward !== false,
+    // 每日签到：**默认开启**，只有显式 false 才关闭。
+    claimDailySignReward: settings?.claimDailySignReward !== false,
     // 累计档：跟随主开关 —— 主开关关时强制关；主开关开时缺省跟随开，只有显式 false 才单独关。
-    claimSignGradeReward: settings?.claimDailySignReward === true
+    claimSignGradeReward: settings?.claimDailySignReward !== false
       && settings?.claimSignGradeReward !== false,
-    // 周活跃任务 + 成长之路宝箱：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
+    // 周活跃任务 + 成长之路宝箱：**默认开启**，只有显式 false 才关闭。
     // 必须与 work/inspect-garden-dryrun.mjs 的 DEFAULT_PROFILE_SETTINGS / normalizeProfileSettings
     // 两处一致，否则会出现「控制台显示关、dryrun 实际在发请求」（本项目已踩过三次）。
-    claimTaskWeekReward: settings?.claimTaskWeekReward === true,
-    claimRoadGrowBoxReward: settings?.claimRoadGrowBoxReward === true,
+    claimTaskWeekReward: settings?.claimTaskWeekReward !== false,
+    claimRoadGrowBoxReward: settings?.claimRoadGrowBoxReward !== false,
   };
   // 未接线的设置键一律强制为 false（有效值恒为 false）：
   // 登记处见 work/system/setting-availability.mjs（单一事实来源）。

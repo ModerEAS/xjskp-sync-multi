@@ -134,34 +134,34 @@ const LEVEL_REWARD_CONTROL_PROMPTS = Object.freeze({
   // 花艺三线达档（c_flowerCollect type=11/12/13，gs.collectRwd.recv）。
   collectionTierRewardToggle: {
     settingKey: "claimCollectionTierReward",
-    label: "花艺三线达档奖励领取（待实机验证）",
+    label: "花艺三线达档奖励领取",
     offSuffix: "不再自动领取花艺三线达档奖励。",
   },
   // 每日签到 + 累计 7/14/21/28 天档（c_open.sys_sign，gs.sign.sign / gs.sign.recvGradeRwd）。
   dailySignRewardToggle: {
     settingKey: "claimDailySignReward",
-    label: "每日签到（待实机验证）",
+    label: "每日签到",
     offSuffix: "不再自动签到；累计签到档也会一起停止。",
   },
   signGradeRewardToggle: {
     settingKey: "claimSignGradeReward",
-    label: "累计签到 7/14/21/28 天档（待实机验证）",
+    label: "累计签到 7/14/21/28 天档",
     offSuffix: "不再领取累计签到档位。",
   },
   // 周活跃任务 5 档 + 成长之路宝箱 4 档（work/task-extra-state.mjs）。
   taskWeekRewardToggle: {
     settingKey: "claimTaskWeekReward",
-    label: "周活跃任务档位领取（待实机验证）",
+    label: "周活跃任务档位领取",
     offSuffix: "不再自动领取周活跃任务档位。",
   },
   roadGrowBoxRewardToggle: {
     settingKey: "claimRoadGrowBoxReward",
-    label: "成长之路宝箱领取（待实机验证）",
+    label: "成长之路宝箱领取",
     offSuffix: "不再自动领取成长之路宝箱。",
   },
 });
 // 「邮件附件自动领取」开关的中文文案。
-// 收益开关默认关闭（gs.mail.pick 尚未实机验证），保护性开关默认开启。
+// 收益开关默认开启（2026-12-16 用户要求默认开），保护性开关默认开启。
 const MAIL_CLAIM_CONTROL_PROMPTS = Object.freeze({
   mailClaimRewardsToggle: {
     settingKey: "claimMailRewards",
@@ -172,7 +172,7 @@ const MAIL_CLAIM_CONTROL_PROMPTS = Object.freeze({
     label: "领取前检查经验保护",
   },
 });
-// 「为紫打call 每日免费道具」开关的中文文案（默认关闭，待实机验证）。
+// 「为紫打call 每日免费道具」开关的中文文案（默认开启）。
 const YZ_CALL_CONTROL_PROMPTS = Object.freeze({
   yzCallDailyRewardsToggle: {
     settingKey: "claimYzCallDailyRewards",

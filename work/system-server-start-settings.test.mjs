@@ -115,19 +115,19 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
         claimGuildVideoReward: true,
         claimLevelSysReward: false,
         claimRoadGrowReward: false,
-        claimMailRewards: false,
-        claimYzCallDailyRewards: false,
+        claimMailRewards: true,
+        claimYzCallDailyRewards: true,
         mailClaimRespectExperienceGuard: true,
         claimLevelUpShareReward: true,
         // 以下为其它代理已加 / 本次新增的 canonical 键：全量快照必须逐字齐全，
         // 否则 deepEqual 会红（真实服务端始终返回全量键）。
         experienceGuardMode: "protect",
         claimFlowerArtFirstShareReward: true,
-        claimCollectionTierReward: false,
-        claimDailySignReward: false,
-        claimSignGradeReward: false,
-        claimTaskWeekReward: false,
-        claimRoadGrowBoxReward: false,
+        claimCollectionTierReward: true,
+        claimDailySignReward: true,
+        claimSignGradeReward: true,
+        claimTaskWeekReward: true,
+        claimRoadGrowBoxReward: true,
       });
 
       const savedSettings = await postJson(`${base}/api/profiles/2088/settings/`, {
@@ -176,19 +176,19 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
         claimGuildVideoReward: true,
         claimLevelSysReward: false,
         claimRoadGrowReward: false,
-        claimMailRewards: false,
-        claimYzCallDailyRewards: false,
+        claimMailRewards: true,
+        claimYzCallDailyRewards: true,
         mailClaimRespectExperienceGuard: true,
         claimLevelUpShareReward: true,
         // 以下为其它代理已加 / 本次新增的 canonical 键：全量快照必须逐字齐全，
         // 否则 deepEqual 会红（真实服务端始终返回全量键）。
         experienceGuardMode: "protect",
         claimFlowerArtFirstShareReward: true,
-        claimCollectionTierReward: false,
-        claimDailySignReward: false,
-        claimSignGradeReward: false,
-        claimTaskWeekReward: false,
-        claimRoadGrowBoxReward: false,
+        claimCollectionTierReward: true,
+        claimDailySignReward: true,
+        claimSignGradeReward: true,
+        claimTaskWeekReward: true,
+        claimRoadGrowBoxReward: true,
       });
       assert.equal(savedSettings.settings.teamOrderTriggerProtectionEnabled, false);
       assert.equal(savedSettings.settings.experienceGuardThresholdPercent, 0.37);

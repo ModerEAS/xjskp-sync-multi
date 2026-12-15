@@ -67,20 +67,19 @@ export const DEFAULT_PROFILE_SETTINGS = {
   // 尚未实机验证，默认 false + 只有显式 true 才开启（fail-closed）。
   claimLevelSysReward: false,
   claimRoadGrowReward: false,
-  // 花艺三线达档奖励领取（c_flowerCollect type=11/12/13 的 52 档）：**默认关闭（待实机验证）**。
-  // 实解三线合计 7110 元宝 + 加速卡/金币/水滴/称号，且不含经验道具 2（纯白拿），
-  // 但 gs.collectRwd.recv 从未实机跑过（一次发一档还是发全部可领档未验证），
-  // 按用户 2026-12-09 指令「没测试完的不要进入生产环境」默认关闭，由控制台开关控制。
-  claimCollectionTierReward: false,
-  // 周活跃任务 + 成长之路宝箱：**默认关闭**（接口未实机验证，fail-closed）。
-  claimTaskWeekReward: false,
-  claimRoadGrowBoxReward: false,
-  // 邮件附件自动领取：**默认关闭**（同上，gs.mail.pick 未实机验证）。
-  // 风险提示：邮件附件过期会被服务端删除且无法找回，开启后收益明确；验证通过后再默认开。
-  claimMailRewards: false,
-  // 为紫打call（tmpType 5801）每日免费道具：**默认关闭**（接口未实机验证，fail-closed）。
+  // 花艺三线达档奖励领取（c_flowerCollect type=11/12/13 的 52 档）：**默认开启**
+  // （2026-12-16 用户要求「新功能默认开」，随后用 9905 实机验证；控制台开关可关）。
+  // 实解三线合计 7110 元宝 + 加速卡/金币/水滴/称号，且不含经验道具 2（纯白拿）。
+  claimCollectionTierReward: true,
+  // 周活跃任务 + 成长之路宝箱：**默认开启**（2026-12-16 用户要求默认开），显式 false 才关闭。
+  claimTaskWeekReward: true,
+  claimRoadGrowBoxReward: true,
+  // 邮件附件自动领取：**默认开启**（2026-12-16 用户要求默认开），显式 false 才关闭。
+  // 附件过期会被服务端删除且无法找回；领前过等级布防（mailClaimRespectExperienceGuard）。
+  claimMailRewards: true,
+  // 为紫打call（tmpType 5801）每日免费道具：**默认开启**（2026-12-16 用户要求默认开），显式 false 才关闭。
   // 每天白拿 3 个荧光棒（道具 1034），当天不领作废；同一天最多发一次（本地账本按上海自然日）。
-  claimYzCallDailyRewards: false,
+  claimYzCallDailyRewards: true,
   // 领邮件前先过等级布防：这是**保护性**开关（不是收益开关），只在已开启的领取流程里做二次确认，
   // 因此保持默认 true；显式 false 才关闭。
   mailClaimRespectExperienceGuard: true,
@@ -93,10 +92,10 @@ export const DEFAULT_PROFILE_SETTINGS = {
   // 按 artId 一次性发放；候选 = flowerArtTot.flowerArt.makeList − sRecvList − 本地已尝试；
   // 单轮最多 1 次、每天最多 5 次；两阶段落盘（崩溃不重发）。
   claimFlowerArtFirstShareReward: true,
-  // 每日签到 + 累计签到档：**默认关闭（待实机验证）**，只有显式 true 才开启（fail-closed）。
+  // 每日签到 + 累计签到档：**默认开启**（2026-12-16 用户要求默认开），显式 false 才关闭。
   // 与 work/system/profile-store.mjs 同口径（本项目已因两处不一致踩坑三次）。
-  claimDailySignReward: false,
-  claimSignGradeReward: false,
+  claimDailySignReward: true,
+  claimSignGradeReward: true,
 };
 
 export const ACCOUNT_MODULE_INTERVAL_MS = Object.freeze({

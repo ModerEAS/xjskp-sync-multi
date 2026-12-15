@@ -277,19 +277,24 @@ test("runGardenCycle sends no level-reward or mail request while both features s
   }
 });
 
-test("runGardenCycle sends no collection/sign/task-extra request while all five switches stay default-off", async () => {
+test("runGardenCycle sends no collection/sign/task-extra request when the five switches are explicitly off", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-default-off-newfeatures-"));
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
   const settingsPath = cycleTestSettingsPath(outDir);
   Date.now = () => nowMs;
-  // 只关掉 7 项看视频奖励（否则会先发 gs.usr.share）。五个新功能的键**故意不写**：
-  // 它们的产品默认值必须是关闭的（DEFAULT_PROFILE_SETTINGS = false + normalize 用 === true），
-  // 所以这里应当零请求 —— 用户最在意的两条：「没测试完的不要进生产环境」+「发过了就不要再发一次」。
+  // 只关掉 7 项看视频奖励（否则会先发 gs.usr.share）。五个新功能键**显式写 false**：
+  // 2026-12-16 用户要求「新功能默认开」后，默认（不写）会真的发请求；
+  // 这里验的是「用户显式关掉时必须零请求」——发过了就不要再发一次。
   fs.writeFileSync(settingsPath, JSON.stringify({
     ...VIDEO_REWARDS_OFF_FOR_CYCLE_TEST,
     AUTO_HANDLE_WATERWHEEL: "0",
+    claimCollectionTierReward: false,
+    claimDailySignReward: false,
+    claimSignGradeReward: false,
+    claimTaskWeekReward: false,
+    claimRoadGrowBoxReward: false,
   }), "utf8");
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,

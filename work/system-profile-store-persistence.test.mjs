@@ -170,16 +170,16 @@ test("profile store encrypts sensitive fields and lists profiles without secrets
           claimGuildVideoReward: true,
           claimLevelSysReward: false,
           claimRoadGrowReward: false,
-          claimMailRewards: false,
-          claimYzCallDailyRewards: false,
+          claimMailRewards: true,
+          claimYzCallDailyRewards: true,
           mailClaimRespectExperienceGuard: true,
           claimLevelUpShareReward: true,
           claimFlowerArtFirstShareReward: true,
-          claimCollectionTierReward: false,
-          claimDailySignReward: false,
-          claimSignGradeReward: false,
-          claimTaskWeekReward: false,
-          claimRoadGrowBoxReward: false,
+          claimCollectionTierReward: true,
+          claimDailySignReward: true,
+          claimSignGradeReward: true,
+          claimTaskWeekReward: true,
+          claimRoadGrowBoxReward: true,
         },
         createdAt: "2026-06-29T08:00:00.000Z",
         updatedAt: "2026-06-29T08:00:00.000Z",
@@ -296,16 +296,16 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       claimGuildVideoReward: true,
       claimLevelSysReward: false,
       claimRoadGrowReward: false,
-      claimMailRewards: false,
-      claimYzCallDailyRewards: false,
+      claimMailRewards: true,
+      claimYzCallDailyRewards: true,
       mailClaimRespectExperienceGuard: true,
       claimLevelUpShareReward: true,
       claimFlowerArtFirstShareReward: true,
-      claimCollectionTierReward: false,
-      claimDailySignReward: false,
-      claimSignGradeReward: false,
-      claimTaskWeekReward: false,
-      claimRoadGrowBoxReward: false,
+      claimCollectionTierReward: true,
+      claimDailySignReward: true,
+      claimSignGradeReward: true,
+      claimTaskWeekReward: true,
+      claimRoadGrowBoxReward: true,
     });
 
     const updated = await store.updateProfileSettings("main", {
@@ -343,16 +343,16 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       claimGuildVideoReward: true,
       claimLevelSysReward: false,
       claimRoadGrowReward: false,
-      claimMailRewards: false,
-      claimYzCallDailyRewards: false,
+      claimMailRewards: true,
+      claimYzCallDailyRewards: true,
       mailClaimRespectExperienceGuard: true,
       claimLevelUpShareReward: true,
       claimFlowerArtFirstShareReward: true,
-      claimCollectionTierReward: false,
-      claimDailySignReward: false,
-      claimSignGradeReward: false,
-      claimTaskWeekReward: false,
-      claimRoadGrowBoxReward: false,
+      claimCollectionTierReward: true,
+      claimDailySignReward: true,
+      claimSignGradeReward: true,
+      claimTaskWeekReward: true,
+      claimRoadGrowBoxReward: true,
     });
     assert.deepEqual(await store.getProfileSettings("main"), {
       autoReceiveWaterwheelBuckets: true,
@@ -385,16 +385,16 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       claimGuildVideoReward: true,
       claimLevelSysReward: false,
       claimRoadGrowReward: false,
-      claimMailRewards: false,
-      claimYzCallDailyRewards: false,
+      claimMailRewards: true,
+      claimYzCallDailyRewards: true,
       mailClaimRespectExperienceGuard: true,
       claimLevelUpShareReward: true,
       claimFlowerArtFirstShareReward: true,
-      claimCollectionTierReward: false,
-      claimDailySignReward: false,
-      claimSignGradeReward: false,
-      claimTaskWeekReward: false,
-      claimRoadGrowBoxReward: false,
+      claimCollectionTierReward: true,
+      claimDailySignReward: true,
+      claimSignGradeReward: true,
+      claimTaskWeekReward: true,
+      claimRoadGrowBoxReward: true,
     });
     assert.equal((await store.listProfiles())[0].settings.autoSubmitOrdinaryResidentOrdersForLevelUp, true);
 
@@ -432,16 +432,16 @@ test("profile store persists level-up ordinary resident order auto-submit settin
       claimGuildVideoReward: true,
       claimLevelSysReward: false,
       claimRoadGrowReward: false,
-      claimMailRewards: false,
-      claimYzCallDailyRewards: false,
+      claimMailRewards: true,
+      claimYzCallDailyRewards: true,
       mailClaimRespectExperienceGuard: true,
       claimLevelUpShareReward: true,
       claimFlowerArtFirstShareReward: true,
-      claimCollectionTierReward: false,
-      claimDailySignReward: false,
-      claimSignGradeReward: false,
-      claimTaskWeekReward: false,
-      claimRoadGrowBoxReward: false,
+      claimCollectionTierReward: true,
+      claimDailySignReward: true,
+      claimSignGradeReward: true,
+      claimTaskWeekReward: true,
+      claimRoadGrowBoxReward: true,
     });
   }
   finally {
@@ -635,9 +635,8 @@ test("profile store does not serialize writes for different profiles", async () 
 });
 
 // 三批「到达型奖励」新开关（花艺三线 / 每日签到 + 累计档 / 周活跃 + 成长宝箱）：
-// 默认全部关闭 + fail-closed（只有显式 true 才开），写入必须过布尔校验。
-// 用户 2026-12-09 指令「没测试完的不要进入生产环境」+ AGENTS.md §18.2。
-test("new arrival-reward settings stay default-off and fail closed", () => {
+// 2026-12-16 用户要求「新功能默认开」→ 默认开启、显式 false 才关闭；写入仍必须过布尔校验。
+test("new arrival-reward settings default-on and reject non-boolean input", () => {
   const newKeys = [
     "claimCollectionTierReward",
     "claimDailySignReward",
@@ -646,8 +645,9 @@ test("new arrival-reward settings stay default-off and fail closed", () => {
     "claimRoadGrowBoxReward",
   ];
   for (const key of newKeys) {
-    assert.equal(DEFAULT_PROFILE_SETTINGS[key], false, key);
-    assert.equal(normalizeProfileSettings({})[key], false, key);
+    assert.equal(DEFAULT_PROFILE_SETTINGS[key], true, key);
+    assert.equal(normalizeProfileSettings({})[key], true, key);
+    assert.equal(normalizeProfileSettings({ [key]: false })[key], false, key);
     assert.equal(PROFILE_SETTING_INPUT_KEYS.includes(key), true, key);
     // 非布尔 / 字符串 "true" / 1 / null 一律 400（fail-closed，不接受弱类型）。
     for (const invalid of ["true", 1, null, undefined, {}]) {
@@ -675,16 +675,16 @@ test("new arrival-reward settings stay default-off and fail closed", () => {
   );
   assert.equal(
     mergeProfileSettings({}, { claimSignGradeReward: true }).claimSignGradeReward,
-    false,
+    true,
   );
   assert.equal(
     mergeProfileSettings({ claimDailySignReward: true }, { claimSignGradeReward: true })
       .claimSignGradeReward,
     true,
   );
-  // 字符串 "true" 不算开启（normalize 层同样 fail-closed）。
+  // 显式 false 才关闭（与看视频奖励开关同口径：`!== false`）。
   assert.equal(
-    normalizeProfileSettings({ claimTaskWeekReward: "true" }).claimTaskWeekReward,
+    normalizeProfileSettings({ claimTaskWeekReward: false }).claimTaskWeekReward,
     false,
   );
 });

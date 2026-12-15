@@ -94,15 +94,15 @@ export function normalizeProfileSettings(settings = {}) {
     // 等级奖励补领：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
     claimLevelSysReward: settings?.claimLevelSysReward === true,
     claimRoadGrowReward: settings?.claimRoadGrowReward === true,
-    // 花艺三线达档奖励：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
-    claimCollectionTierReward: settings?.claimCollectionTierReward === true,
-    // 周活跃任务 + 成长之路宝箱：默认关闭（待实机验证），只有显式 true 才开启。
-    claimTaskWeekReward: settings?.claimTaskWeekReward === true,
-    claimRoadGrowBoxReward: settings?.claimRoadGrowBoxReward === true,
-    // 邮件附件自动领取：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
-    claimMailRewards: settings?.claimMailRewards === true,
-    // 为紫打call 每日免费道具：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
-    claimYzCallDailyRewards: settings?.claimYzCallDailyRewards === true,
+    // 花艺三线达档奖励：**默认开启**（2026-12-16 用户要求默认开），只有显式 false 才关闭。
+    claimCollectionTierReward: settings?.claimCollectionTierReward !== false,
+    // 周活跃任务 + 成长之路宝箱：**默认开启**，只有显式 false 才关闭。
+    claimTaskWeekReward: settings?.claimTaskWeekReward !== false,
+    claimRoadGrowBoxReward: settings?.claimRoadGrowBoxReward !== false,
+    // 邮件附件自动领取：**默认开启**，只有显式 false 才关闭。
+    claimMailRewards: settings?.claimMailRewards !== false,
+    // 为紫打call 每日免费道具：**默认开启**，只有显式 false 才关闭。
+    claimYzCallDailyRewards: settings?.claimYzCallDailyRewards !== false,
     // 邮件领取前的经验布防：缺省即开启（fail-safe），只有显式 false 才关闭。
     mailClaimRespectExperienceGuard:
       settings?.mailClaimRespectExperienceGuard !== false,
@@ -110,10 +110,10 @@ export function normalizeProfileSettings(settings = {}) {
     claimLevelUpShareReward: settings?.claimLevelUpShareReward !== false,
     // 首次制作花艺品分享奖励：缺省即开启，只有显式 false 才关闭。
     claimFlowerArtFirstShareReward: settings?.claimFlowerArtFirstShareReward !== false,
-    // 每日签到 + 累计档：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
+    // 每日签到 + 累计档：**默认开启**（2026-12-16 用户要求默认开），只有显式 false 才关闭。
     // 累计档跟随主开关：主开关关时强制关。
-    claimDailySignReward: settings?.claimDailySignReward === true,
-    claimSignGradeReward: settings?.claimDailySignReward === true
+    claimDailySignReward: settings?.claimDailySignReward !== false,
+    claimSignGradeReward: settings?.claimDailySignReward !== false
       && settings?.claimSignGradeReward !== false,
     // 花架上架花艺：与 work/system/profile-store.mjs 同口径（normalizeFlowerRackTargetArtId）。
     flowerRackTargetArtId: normalizeFlowerRackTargetArtId(settings?.flowerRackTargetArtId),
