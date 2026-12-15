@@ -81,3 +81,26 @@ node tools/typecheck.mjs --update-baseline
 3. AGENTS.md §18.6 第 5 项 + JSDoc 规范 + 巡检提示词（lead 统一改）。
 4. 决定 `work/sync-latest-static-config.mjs` 的真 bug 什么时候修（建议单独一个小任务，补 import 即可）。
 5. 一周后删掉过渡工具 `runtime/tmp/_missing2.mjs`（原 T7）。
+
+## 2026-12-15 · 第 2 轮：接入 `npm run check` + 基线定稿（阶段二欠账）
+
+对应上面「下一步」的第 1、2 条，本轮都做了。
+
+### 发现并修掉：`npm run check` 原来根本跑不起来
+
+- 原 `check` = 263 条 `node --check …` 拼成的单条命令，**12696 字符** > Windows cmd 8191 上限；
+  实测 `npm run check` 报 **The command line is too long.**（`git show HEAD:package.json` 证明 HEAD 就超长）。
+- 新增 `tools/check-all.mjs`：动态收集 `work/**/*.mjs` + `work/system/public/**/*.js`（排除 `game-pkg*`）共 650 文件，
+  逐个 `node --check`（约 26 秒），再调 `tools/typecheck.mjs`；`package.json` 的 `check` 改为 `node ./tools/check-all.mjs`。
+- 导出 `collectCheckFiles(rootDir)`；`work/system-check-script.test.mjs` 改为断言它（3/3）。
+- 负向取证：语法错 → exit 1（报文件:行）；TS2304 → exit 1（`新增 1 个「找不到名字」条目` + 原始 TS2304）；恢复后 exit 0。
+
+### 基线定稿
+
+- `node tools/typecheck.mjs --update-baseline`：**0 条 / 0 处**，仅 `updatedAt` 变（单独提交 `d51dae4`）。
+  （12-09 那 6 条 / 10 处在拆分收尾时已由其他批次修掉，现为 0。）
+
+### 仍待办
+
+- AGENTS.md §18.6 第 5 项 / JSDoc 规范 / 巡检提示词（lead 统一改）；本轮只更新了 §18.11 里「npm run check 还没接」那一句。
+- `work/sync-latest-static-config.mjs` 的 6 条真 bug：已不在基线（说明已处理），下轮可快速复核。

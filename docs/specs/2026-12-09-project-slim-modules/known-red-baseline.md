@@ -1,8 +1,38 @@
-# 全量测试基线（2026-12-09 17:30 实测）
+# 全量测试基线（2026-12-09 17:30 实测；2026-12-15 阶段二复核）
 
 > 用途：判定「本次改动有没有引入新红」。任何一次改动后跑全量，**只与这份对比红名**。
-> 命令：`bin\node\node.exe --test --test-timeout=120000 <runtime/tmp/_testlist.mjs 列出的 265 个文件>`
+> 命令：`bin\node\node.exe --test --test-timeout=120000 <runtime/tmp/_testlist.mjs 列出的 279 个文件>`
 > （不要直接跑 `node --test work/`，会把大集成测试一并带上）
+
+## 2026-12-15 阶段二复核
+
+| 项 | 值 |
+| --- | ---: |
+| 测试文件 | 279（12-09 是 265，新增 14 个） |
+| tests | **2274** |
+| pass | **2245** |
+| fail | **29**（全部为既有红，逐条一致） |
+
+**红名单就是 12-09 定下的 29 条**：18 条 `runGardenCycle` + 9 条未覆盖集 + 2 条 `system-experience-guard-view`，没有多一条。
+
+### 首跑多出来的 3 条新红（均非代码回归，已修）
+
+| 新红 | 根因 | 修法 |
+| --- | --- | --- |
+| `collection-state.test.mjs:382` | 2026-12-15 10:58 数据版本 899f0（530.0.16）在 `c_flowerCollect` 新增 type 16「珍礼拾光」（5 行 / 4 档） | 期望列表更新为 `[11..16]`；三线 53 行 / 52 档 / 2370 元宝断言不变，15/15 |
+| `account-command-gateway-lifecycle.test.mjs:215`（及同源的 `cyclic-note-flow`） | `extractFunctionSource` 把「下一个顶格声明」当结束边界，但 `runGardenCycle` 之后先是一段优雅停止注释 ⇒ 截出的结尾不是 `}` | 提取后裁掉尾部空行与整行注释再断言 `/\}\s*$/`；17/17 |
+| `level-reward-state.test.mjs:447` | DI-3 把等级奖励轮次与 tracker 搬出主文件 | 按既定口径改盯 `level-reward-line.mjs` + `automation-state.mjs`；18/18 |
+
+### 水车时钟敏感测试已加固（10 文件 / 27 处）
+
+`water-baseline`、`water-lazysync`、`waterwheel-video`、`waterwheel-water-authority`、`water-authority-snapshot`、
+`water-and-wait-errors`、`heartbeat-and-water`、`heartbeat-status-refresh`、`waterwheel-bucket`、`waterwheel-switches`
+的 `assignCycleEnv` 统一补 `WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0"`。
+（`gateway-sync-and-runtime-guards` 只是配置校验、不发请求，不在范围内——原 9 个清单把它的开关参数误算成「开了水车自动领取」。）
+
+**反向取证**（窗口未开的时段）：把 10 个文件窗口全设 `1440`（全天开）→ **41 / 35 / 6**，
+新增 3 条窗口敏感红（`waterwheel-bucket` ×2、`waterwheel-switches` ×1）；加固后 **41 / 38 / 3**（3 条为既有红）。
+⇒ 窗口确实会改变行为；其余 24 处是「用例当前不依赖窗口」的保险。
 
 ## 数字
 

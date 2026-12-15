@@ -82,3 +82,41 @@
 - **注意**：串行全跑（`--test-concurrency=1`）反而更慢（387 秒），因为 59 个进程各自要重新加载被测源码。**要全量就并行跑。**
 - 拆分方式：唯一字符串锚点 + 行区间切片，先把切片按原文拼回去验证 634280 字节逐字节相等，再分发；每段断言「在本文件中恰好出现 1 次」。**全程未数大括号。**
 - 遗留 1 条：`runAutomationSession creates one team runtime and reuses it across cycle calls` 是「读 dryrun 源码做正则断言」，已交 dryrun 负责人按新代码形状更新。
+
+## 2026-12-15 阶段二：清理拆分欠账（goal 第 1 轮）
+
+按 AGENTS.md §18.12b 阶段二清单推进；**发请求收拢（第 7 项）留给阶段二点五**，本批不做。
+
+### 1) 全量回归 + 红名单定性（279 文件 / 2274 用例）
+
+- 首跑 **32 红** = 29 条已知 + 3 条新红（`collection-state` 数据升级、`extractFunctionSource` 尾注释、`level-reward` 接线断言），
+  三条都是测试侧问题、非代码回归，已修（详见 `known-red-baseline.md`「2026-12-15 阶段二复核」）。
+- 修完重启全量：**2245 pass / 29 fail**，红名与 12-09 基线逐条一致。
+- 水车时钟敏感测试加固：**10 文件 / 27 处** `WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0"`；
+  反证：窗口全天开 → 41 / 35 / 6，加固后 41 / 38 / 3。
+
+### 2) 类型门禁接入 `npm run check` + 重新冻结基线
+
+- **发现**：原 `check` 是 263 条 `node --check` 拼成的 12696 字符命令，超过 Windows cmd 的 8191 上限 ⇒
+  `npm run check` 一直报「The command line is too long.」（HEAD 就超了），等于门禁一直没真正跑起来。
+- 新增 `tools/check-all.mjs`：动态收集 work 下全部 .mjs + work/system/public 下 .js（650 文件，约 26 秒）逐个 node --check，
+  再跑 `tools/typecheck.mjs`；`package.json` 的 `check` 改为 `node ./tools/check-all.mjs`。
+- 负向取证：造语法错 → exit 1；造 TS2304 → exit 1（报新增 1 个条目）；恢复后 exit 0。
+- 基线 `--update-baseline` 重新冻结：仍 **0 条 / 0 处**（只改 updatedAt，单独一次提交）。
+- 连带修：`work/system-check-script.test.mjs` 原来解析 package.json 的 `node --check` 列表 → 改为 import
+  `collectCheckFiles()` 断言（3/3）。
+
+### 3) 遗留清理：210 个死导入
+
+- 主文件 3067 → **2784 行**（37 条整句 import 删除 + 25 条删多余绑定，共 210 个绑定）。
+- 含 notes §7 点名的两处（`DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND`、`resolveSignEntryGate`）与 §14 记的「改动前就存在」的死导入。
+- 口径：去掉 import 语句后按词边界统计使用数为 0；排除 spread（`...mergeAuthoritativeWaterDropSync`）；单引号 import 也纳入解析。
+
+### 4) 9905 实机验证（同一天早些时候完成）
+
+见 `docs/specs/2026-12-15-verify-9905-once/report.md`：一次 once 38 秒 exit 0；9905 不是回归玩家、无回归礼包可领。
+
+### 还差（下轮）
+
+- 拆分期间被改写的源码断言逐条审计（确认没被放宽）；
+- 收尾：把本批结论并入 acceptance / notes，再决定阶段二是否收尾。

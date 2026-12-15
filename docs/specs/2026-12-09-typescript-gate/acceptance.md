@@ -95,3 +95,35 @@
 - 前端静态文件 `work/system/public/*.js`：本次**不纳入**（Q2 决定）。
 - `src/*.ts` 口子：**不开放**（Q7 决定）。
 - tsc 全量耗时：**已实测**，约 10–16 秒（540 个 .mjs / 约 17 万行），暂不需要分档方案。
+
+## 2026-12-15 补验：类型门禁接入 `npm run check` + 基线重新冻结（阶段二）
+
+12-09 留下的两条「本轮不做」已补上，并顺带修掉一个让门禁一直没真正跑起来的问题。
+
+### 发现：`npm run check` 原本在 Windows 上根本跑不起来
+
+- 原 `check` 是 263 条 `node --check a.mjs && node --check b.mjs && …` 拼成的单条命令，**12696 字符**，
+  超过 Windows cmd 的 8191 字符上限 ⇒ 实测 `npm run check` 直接报 **The command line is too long.**；
+  `git show HEAD:package.json` 证明 HEAD 上就已经超长。⇒ 语法门禁一直没真正执行过。
+- 解法：新增 `tools/check-all.mjs`（`npm run check` 改为 `node ./tools/check-all.mjs`）：
+  动态收集 `work/**/*.mjs` + `work/system/public/**/*.js`（排除 `game-pkg*` 游戏包目录）共 **650 个文件**，
+  逐个 `node --check`（约 26 秒），最后跑 `tools/typecheck.mjs`。
+  导出 `collectCheckFiles(rootDir)` 供 `work/system-check-script.test.mjs` 断言「绿色包每个模块都被覆盖」。
+
+### 负向取证（补上本文件第 20 条「npm run check 失败」）
+
+| 探针 | 结果 |
+| --- | --- |
+| `work/flower-upgrade-line.mjs` 追加 `const __p2_syntax_probe = ;` → `node tools/check-all.mjs` | exit **1**，`❌ 语法检查未通过：1 个文件` + 文件:行 |
+| 同文件追加 `const __p2_undefined_probe = __P2_UNDEFINED_NAME__;` → `node tools/check-all.mjs` | 语法通过后 exit **1**，`致命：1 处 / 基线 0 个条目` + `[新增] work/flower-upgrade-line.mjs:95` + `error TS2304: Cannot find name '__P2_UNDEFINED_NAME__'` |
+| 恢复后 `node tools/check-all.mjs` | exit **0**（650 文件语法通过 + 类型门禁通过） |
+
+### 基线重新冻结
+
+- `node tools/typecheck.mjs --update-baseline` → `updatedAt` 更新为 2026-12-15T12:33:35Z，仍 **0 条 / 0 处**；单独一次提交。
+
+### 连带修正
+
+- `work/system-check-script.test.mjs`：原来解析 package.json 的 `node --check` 列表 → 改为 `collectCheckFiles()` 断言（3/3 绿）。
+- 本文件 A1 第 15 行「`check` 一个字没动」是 12-09 当时的事实；12-15 起 `check` 改为 `node ./tools/check-all.mjs`。
+- 本文件第 20 行与第 92 行两条「本轮不做」，已由本节补验，**不再是未验证项**。

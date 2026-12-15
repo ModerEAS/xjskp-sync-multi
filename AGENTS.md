@@ -602,7 +602,7 @@ Agent 应主动维护必要文档，但不得为了文档完整而制造大量�
 2. 在 `work/experience-settlement.mjs` 归类（`none` / `conditional` / 估算函数）；
    **漏归类会被经验保护判 unknown → 永久跳过，且把阈值调到 0 也救不回**
 3. 进 `work/system/package-green.mjs` 的 WORK_FILES（可跑 `runtime/tmp/merge-pkg.mjs` 自动补全）
-4. 在 `package.json` 的 `check` 里加 `node --check`
+4. 语法门禁自动覆盖（`npm run check` → `tools/check-all.mjs` 动态扫 `work/**/*.mjs` 与 `work/system/public/*.js`；**不用**再往 package.json 加 `node --check`）
 5. **类型门禁必须绿**：`npm run typecheck`（见 §18.11）
 
 ### 18.7 dryrun 单写权
@@ -667,7 +667,7 @@ Agent 应主动维护必要文档，但不得为了文档完整而制造大量�
    （2026-12-09 实例：某代理第 6~8 批逐批跑过绿，但最后几次改写后没再跑，门禁抓到一处漏 import。）
    每批收尾顺序固定为：**类型门禁 → node --check → 目标测试 → 汇报**。门禁不在最前面不算收尾。
 2. 它已经覆盖了此前两个土办法扫描器（`runtime/tmp/_missing2.mjs`、`check-imports.mjs`）的全部职责，**新代码不要再依赖土扫描器**。
-3. `npm run check` 目前**还没接**类型门禁（避免突然变严打断并行作业）；接入后 §18.6 第 5 项即为强制。
+3. `npm run check` **已接**类型门禁（2026-12-15 起由 `tools/check-all.mjs` 统一执行，650 文件语法检查 + typecheck）；§18.6 第 5 项为强制。
 
 #### JSDoc 写法（不要为了类型而类型）
 - **只补必要的**：函数签名、对外导出的参数/返回值、跨模块共享的数据结构。
@@ -707,7 +707,7 @@ Agent 应主动维护必要文档，但不得为了文档完整而制造大量�
 #### 阶段二「拆分欠账」清单（新增欠账必须记在这里）
 1. 29 条既有红测试逐条定性/清理（`known-red-baseline.md`）；
 2. 「临时超标待拆」清单里的结构性拆分（`docs/specs/2026-12-08-dryrun-split/progress.md`）；
-3. `npm run check` 接入类型门禁（当时为不打断并行作业而推迟）；
+3. `npm run check` 接入类型门禁（当时为不打断并行作业而推迟）；✅ 2026-12-15 已完成（见 §18.11）
 4. 重新冻结类型门禁基线；
 5. 拆分期间被改写的源码断言，逐条确认没被放宽；
 6. 遗留临时文件与一次性脚本清理（含 dryrun 里两处改动前就存在的无用导入：`DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND`、`resolveSignEntryGate`，见 `docs/specs/2026-12-09-dryrun-state-di/notes.md` §7）；
