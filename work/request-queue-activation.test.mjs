@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { requestSync, requestSyncNow } from "./game-protocol-gateway.mjs";
+import { requestSyncNowRaw } from "./game-protocol-gateway.mjs";
 import {
   REQUEST_QUEUE_BUDGET_EXCEEDED,
   createRequestQueue,
@@ -26,7 +27,7 @@ function makeWs() {
 
 function makeQueue(extra = {}) {
   return createRequestQueue({
-    send: (iface, args, meta) => requestSyncNow(
+    send: (iface, args, meta) => (meta?.options?.raw === true ? requestSyncNowRaw : requestSyncNow)(
       meta?.ws,
       meta?.gsToken,
       iface,
@@ -84,4 +85,25 @@ test("业务错误原样穿透队列（调用方的 catch 不用改）", async (
     await assert.rejects(() => requestSync(ws, "tok", "gs.bad.enter", {}), /game rejected/);
   });
   assert.equal(queue.snapshot().lastRecords.at(-1).ok, false, "失败也要记账");
+});
+
+test("raw 模式返回原始回包，不洗不抛（业务点自己判断部分失败）", async () => {
+  const raw = { RAW_MARK: true, v: {}, m: { errMsg: { code: 12 } } };
+  const ws = { async request() { return raw; } };
+  const got = await requestSync(
+    ws, "tok", "gs.usrLand.plantBatch", {}, "gs.usrLand.plantBatch", { raw: true },
+  );
+  assert.equal(got, raw, "raw 模式必须原样返回，不能洗成 { value } 也不能因 errMsg 抛错");
+});
+
+test("raw 模式同样经过激活队列，并被记账", async () => {
+  const raw = { RAW_MARK: true };
+  const ws = { async request() { return raw; } };
+  const queue = makeQueue();
+  let got;
+  await runWithRequestQueue(queue, async () => {
+    got = await requestSync(ws, "tok", "gs.usrLand.water", {}, "gs.usrLand.water", { raw: true });
+  });
+  assert.equal(got, raw);
+  assert.equal(queue.snapshot().cycleSentCount, 1);
 });

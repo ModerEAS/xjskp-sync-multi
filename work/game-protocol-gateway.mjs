@@ -23,7 +23,32 @@ export async function requestSync(ws, gsToken, iface, arg = {}, errorPrefix = if
   if (queue) {
     return queue.send(iface, arg, { ws, gsToken, errorPrefix, options });
   }
-  return requestSyncNow(ws, gsToken, iface, arg, errorPrefix, options);
+  // options.raw：业务点要原始回包自己判断（部分失败回退、失败退避）时走 raw 分支，不洗不抛。
+  return (options?.raw === true ? requestSyncNowRaw : requestSyncNow)(ws, gsToken, iface, arg, errorPrefix, options);
+}
+
+/** 发请求但只返回原始回包（不清洗、不按 errMsg 抛错、不合并同步包）。
+ * 用于「批量里部分失败要回退」「失败要记模块健康并退避」这类不能抛错的业务点。
+ * 行为与直接调 ws.request 完全一致（第 4 参同样给空对象）。
+ */
+export async function requestSyncNowRaw(ws, gsToken, iface, arg = {}, errorPrefix = iface, options = {}) {
+  if (options.signal?.aborted) {
+    throw options.signal.reason instanceof Error
+      ? options.signal.reason
+      : new Error(String(options.signal.reason || "request aborted"));
+  }
+  return ws.request(iface, arg, gsToken, options.requestContext || {});
+}
+
+/** 想自己判断回包的业务点用这个：发请求、只回原始回包，但同样经过当前激活的请求队列。
+ * 等价于原来直接 `await ws.request(iface, arg, gsToken)`，多的只是「过队列」和可选的 requestContext。
+ */
+export async function rawRequest(ws, gsToken, iface, arg = {}, options = {}) {
+  const queue = getActiveRequestQueue();
+  if (queue) {
+    return queue.send(iface, arg, { ws, gsToken, errorPrefix: iface, options: { ...options, raw: true } });
+  }
+  return requestSyncNowRaw(ws, gsToken, iface, arg, iface, { ...options, raw: true });
 }
 
 export async function requestSyncNow(ws, gsToken, iface, arg = {}, errorPrefix = iface, options = {}) {

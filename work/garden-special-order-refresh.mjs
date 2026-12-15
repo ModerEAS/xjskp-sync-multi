@@ -11,11 +11,12 @@ import {
 } from "./automation-errors.mjs";
 import { refreshLazySync } from "./automation-sync-refresh.mjs";
 import { washResponse } from "./game-protocol-codec.mjs";
+import { rawRequest } from "./game-protocol-gateway.mjs";
 import { resolveResourceActionTime } from "./garden-action-time.mjs";
 import { mergeGameSync as mergeLandSync } from "./garden-state.mjs";
 
 export async function refreshSpecialOrders(ws, gsToken, syncValue, label = "orderFlowerEnter") {
-  const orderRaw = await ws.request("gs.orderFlower.enter", {}, gsToken);
+  const orderRaw = await rawRequest(ws, gsToken, "gs.orderFlower.enter");
   const orderRsp = washResponse(orderRaw);
   if (orderRsp.errMsg) throw new Error(`${label} failed: ${JSON.stringify(orderRsp.errMsg)}`);
   const next = orderRsp.value

@@ -16,6 +16,7 @@ import {
 import { loadFlowerLevelConfig } from "./flower-level-config.mjs";
 import { getFlowerUpgradeCandidates } from "./flower-upgrade-state.mjs";
 import { washResponse } from "./game-protocol-codec.mjs";
+import { rawRequest } from "./game-protocol-gateway.mjs";
 import { getFlowerUpgradeFingerprint } from "./garden-land-plant-line.mjs";
 import { mergeGameSync as mergeLandSync } from "./garden-state.mjs";
 
@@ -56,7 +57,7 @@ export async function autoUpgradeFlowers(ws, gsToken, syncValue, options = {}, s
       continue;
     }
     moduleHealth?.begin?.("flowerUpgrade", { cycle });
-    const rawRsp = await ws.request("gs.cultivate.upgrade", { flowerId: candidate.flowerId }, gsToken);
+    const rawRsp = await rawRequest(ws, gsToken, "gs.cultivate.upgrade", { flowerId: candidate.flowerId });
     const rsp = washResponse(rawRsp);
     if (rsp.errMsg) {
       const deterministic = isDeterministicStructuredRejection(rsp.errMsg);

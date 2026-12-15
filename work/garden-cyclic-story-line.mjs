@@ -24,7 +24,7 @@ import {
   summarizeCyclicStoryStatus,
 } from "./cyclic-story-state.mjs";
 import { washResponse } from "./game-protocol-codec.mjs";
-import { requestSync } from "./game-protocol-gateway.mjs";
+import { rawRequest, requestSync } from "./game-protocol-gateway.mjs";
 import { mergeGameSync as mergeLandSync } from "./garden-state.mjs";
 import { summarizeOrderCustomerStatus } from "./order-state.mjs";
 import { loadFlowerNameMap } from "./status-format.mjs";
@@ -135,7 +135,7 @@ export async function refreshFlowerArtActivation(
     ? options.timeAuthorityNowFn
     : Date.now;
   const requestStartedAtMs = timeAuthorityNowFn();
-  const lazyRaw = await ws.request("gs.usr.lazySync", {}, gsToken);
+  const lazyRaw = await rawRequest(ws, gsToken, "gs.usr.lazySync");
   const lazy = washResponse(lazyRaw);
   if (lazy.errMsg) throw new Error(`${label} failed: ${JSON.stringify(lazy.errMsg)}`);
   const hardSyncedValue = lazy.value

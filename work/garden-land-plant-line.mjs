@@ -8,7 +8,7 @@ import { PLANT_SELECTION_RULE_TEXT } from "./automation-settings-defaults.mjs";
 import { getFreeSpeedUpThresholdMs, getImmediateFillPlantBudget } from "./automation-settings-readers.mjs";
 import { unknown } from "./experience-settlement-common.mjs";
 import { washResponse } from "./game-protocol-codec.mjs";
-import { requestSync } from "./game-protocol-gateway.mjs";
+import { rawRequest, requestSync } from "./game-protocol-gateway.mjs";
 import { getResourceActionNowMs, resolveResourceActionTime } from "./garden-action-time.mjs";
 import { refreshLand, refreshLandForPotentialWaterAuthority } from "./garden-land-refresh-line.mjs";
 import {
@@ -121,7 +121,7 @@ export async function plantEmptyLands(ws, gsToken, syncValue, recommendation, op
       next = mergeLandSync(next, one.value);
     }
   } else {
-    let plantRaw = await ws.request("gs.usrLand.plantBatch", { landIds, flowerId }, gsToken);
+    let plantRaw = await rawRequest(ws, gsToken, "gs.usrLand.plantBatch", { landIds, flowerId });
     let plant = washResponse(plantRaw);
     if (plant.errMsg && options.noFallback !== true && process.env.NO_PLANT_FALLBACK !== "1") {
       plantedBy = "plant";
@@ -435,7 +435,7 @@ export async function waterSeededLands(ws, gsToken, syncValue) {
   };
   let next = syncValue;
   let wateredBy = "waterBatch";
-  const raw = await ws.request("gs.usrLand.waterBatch", { landIds: targetLandIds }, gsToken);
+  const raw = await rawRequest(ws, gsToken, "gs.usrLand.waterBatch", { landIds: targetLandIds });
   const rsp = washResponse(raw);
   if (rsp.errMsg && isSessionExpiredPayload(rsp.errMsg)) {
     throw new Error(`Water batch failed: ${JSON.stringify(rsp.errMsg)}`);
@@ -450,7 +450,7 @@ export async function waterSeededLands(ws, gsToken, syncValue) {
     let count = 0;
     let shortage = false;
     for (const landId of targetLandIds) {
-      const oneRaw = await ws.request("gs.usrLand.water", { landId }, gsToken);
+      const oneRaw = await rawRequest(ws, gsToken, "gs.usrLand.water", { landId });
       const one = washResponse(oneRaw);
       if (one.errMsg) {
         if (isSessionExpiredPayload(one.errMsg)) {
@@ -591,7 +591,7 @@ export async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, 
   let lastServerWaterDropCount = null;
   let usedServerWaterDropCount = false;
   for (const landId of targetLandIds) {
-    const oneRaw = await ws.request("gs.usrLand.water", { landId }, gsToken);
+    const oneRaw = await rawRequest(ws, gsToken, "gs.usrLand.water", { landId });
     const one = washResponse(oneRaw);
     if (one.errMsg && isSessionExpiredPayload(one.errMsg)) {
       throw new Error(`Water land ${landId} failed: ${JSON.stringify(one.errMsg)}`);
@@ -702,7 +702,7 @@ export async function waterOneSeededLand(ws, gsToken, syncValue, landId) {
     return { syncValue, wateredCount: 0, waterDropTargetCount: 0, waterDropConsumedAtMs: consumedAtMs, stopped: true };
   }
 
-  const raw = await ws.request("gs.usrLand.water", { landId }, gsToken);
+  const raw = await rawRequest(ws, gsToken, "gs.usrLand.water", { landId });
   const rsp = washResponse(raw);
   if (rsp.errMsg && isSessionExpiredPayload(rsp.errMsg)) {
     throw new Error(`Water land ${landId} failed: ${JSON.stringify(rsp.errMsg)}`);
@@ -800,11 +800,8 @@ export async function harvestMatureLands(ws, gsToken, syncValue, options = {}) {
     const landMap = next?.usrLandTot?.usrLand?.landMap || {};
     const landBefore = landMap[String(landId)] ?? landMap[landId] ?? null;
     try {
-      raw = await ws.request(
-        "gs.usrLand.harvest",
-        { landId },
-        gsToken,
-        {
+      raw = await rawRequest(ws, gsToken, "gs.usrLand.harvest", { landId }, {
+        requestContext: {
           experienceActionEvidence: {
             land: {
               landId,
@@ -814,7 +811,7 @@ export async function harvestMatureLands(ws, gsToken, syncValue, options = {}) {
             },
           },
         },
-      );
+      });
     } catch (err) {
       if (!isExperienceActionBlockedError(err)) throw err;
       experienceBlocked = true;

@@ -78,8 +78,12 @@ import {
   washResponse,
 } from "./game-protocol-codec.mjs";
 // 游戏协议网关（请求 + 回包折回），逐字搬自本文件。
-import { mergeAccountGatewaySync } from "./game-protocol-gateway.mjs";
-import { requestSyncNow } from "./game-protocol-gateway.mjs";
+import {
+  mergeAccountGatewaySync,
+  rawRequest,
+  requestSyncNow,
+  requestSyncNowRaw,
+} from "./game-protocol-gateway.mjs";
 import { createRequestQueue, runWithRequestQueue } from "./request-queue.mjs";
 // 账号设置读取与默认值（阈值/上限/冷却），逐字搬自本文件后按三层再拆。
 import {
@@ -2257,7 +2261,7 @@ async function main(options = {}) {
     // 所有业务模块都通过 requestSync 发请求，激活后自动过队列（调用点零改动）；
     // 默认零间隔、不限预算 ⇒ 不改变现有行为，策略只在这一处调。
     const requestQueue = createRequestQueue({
-      send: (iface, args, meta) => requestSyncNow(
+      send: (iface, args, meta) => (meta?.options?.raw === true ? requestSyncNowRaw : requestSyncNow)(
         meta?.ws,
         meta?.gsToken,
         iface,
@@ -2458,7 +2462,7 @@ async function mainInternal(options = {}) {
   );
   syncValue = { ...syncValue, $loginServerIdx: serverIdx };
   try {
-    const lazyRaw = await ws.request("gs.usr.lazySync", {}, gsToken);
+    const lazyRaw = await rawRequest(ws, gsToken, "gs.usr.lazySync");
     const lazy = washResponse(lazyRaw);
     if (!lazy.errMsg && lazy.value) {
       syncValue = {
@@ -2476,7 +2480,7 @@ async function mainInternal(options = {}) {
   }
 
   try {
-    const refreshRaw = await ws.request("gs.usrLand.refresh", {}, gsToken);
+    const refreshRaw = await rawRequest(ws, gsToken, "gs.usrLand.refresh");
     const refresh = washResponse(refreshRaw);
     if (!refresh.errMsg && refresh.value) {
       syncValue = {

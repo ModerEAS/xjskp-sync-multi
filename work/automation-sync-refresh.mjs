@@ -6,6 +6,7 @@
 // ⚠️ 不含模块级可变状态（见 progress.md 第 3 批）。
 
 import { washResponse } from "./game-protocol-codec.mjs";
+import { rawRequest } from "./game-protocol-gateway.mjs";
 import { mergeAuthoritativeWaterDropSync } from "./garden-waterdrop-authority.mjs";
 import { attachHardSyncState } from "./time-authority.mjs";
 
@@ -19,7 +20,7 @@ export async function refreshLazySync(ws, gsToken, syncValue, label = "lazySyncR
     ? options.timeAuthorityNowFn
     : Date.now;
   const requestStartedAtMs = timeAuthorityNowFn();
-  const lazyRaw = await ws.request("gs.usr.lazySync", {}, gsToken);
+  const lazyRaw = await rawRequest(ws, gsToken, "gs.usr.lazySync");
   if (options.signal?.aborted) {
     throw options.signal.reason instanceof Error
       ? options.signal.reason
