@@ -312,7 +312,7 @@ lead 在 DI-3 开工前提醒「五个工厂单例不是 Map 也不是数字，�
 | R4 | `claimVideoShareWithThrottle` 的「先写缓存再发请求」顺序 | 若把 `set` 挪到 `await` 之后就变成「失败不冷却」⇒ 失败重试风暴 | 逐字搬，**不动语句顺序**；用例断言「失败时也写进了缓存」 |
 | R5 | `FREE_GIFTBAG_CACHE` 的 `set` 在 `await claimFreeGiftbag` **之前** | 同上：失败也得冷却 | 同上，逐字搬 |
 | R6 | 免费礼包 `FREE_GIFTBAG_ENTER_KEYS_LOGGED` 是「全局只打一次」 | 搬错会每轮刷同一条日志 | 用例断言「连调三次只打一行」+「两份 state 各打一行」 |
-| R7 | 区 B 的 `Math.max(getWaterwheelMaxReceivesPerCycle(), 60)` 临期窗口 | 它读的是真实时钟，与刚修的 §18.19b 同源 | 本批**不动**这行；那 9 个测试文件已有 `WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES` 缺口记在阶段二欠账 |
+| R7 | 区 B 的 `Math.max(getWaterwheelMaxReceivesPerCycle(), 60)` 临期窗口 | 它读的是真实时钟，与刚修的附件 §18.19b 同源 | 本批**不动**这行；那 9 个测试文件已有 `WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES` 缺口记在阶段二欠账 |
 | R8 | `autoReceiveWaterwheelBuckets` 602 行整块搬，漏 import | 602 行里 33 个外部名字 | 交给 §18.11 类型门禁；搬完立刻跑一个真正 import 主文件的测试 |
 
 ### 21.6 请求次数不变的证据计划（lead 第三个关心点）

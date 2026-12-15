@@ -212,7 +212,7 @@
 | --- | --- | --- |
 | 全量红名零变化 | `node --test work/inspect-garden-cycle.*.test.mjs`（59 文件） | ✅ 225 / 198 / 27，27 条红名逐条一致、顺序一致 |
 | **订单线红名零变化** | `node --test`（35 文件，清单钉死在 runtime/tmp/_di4a-order-files.txt） | ✅ **224 / 209 / 15**，两次复跑都干净（首次读数多 1 条偶发，已在 progress 取证） |
-| 验收集红名零变化 | `node --test --test-name-pattern=runGardenCycle`（59 文件） | ✅ 154 / 136 / 18（水车红已由 §18.19b 修好，fail 数重新可用） |
+| 验收集红名零变化 | `node --test --test-name-pattern=runGardenCycle`（59 文件） | ✅ 154 / 136 / 18（水车红已由附件 §18.19b 修好，fail 数重新可用） |
 | 视频分享最小间隔缓存 | `node --test work/video-share-claim-cache.test.mjs` | ✅ 5 / 5（含「A/A+ 共用同一份」与反证） |
 | 调用点实参断言 | `node --test work/dryrun-callsite-arity.test.mjs` | ✅ 5 / 5；本批 3 个主函数**全部自动纳入自维护口径** |
 | 三个负向探针 | 分别删掉三个函数的 state 实参 | ✅ 各自变红并报 `expected 6/5/5 actual 5/4/4`；还原 5 / 5 |
@@ -236,7 +236,7 @@
 ### 未验证 / 已知缺口
 
 - **`autoReceiveWaterwheelBuckets` 里 `Math.max(getWaterwheelMaxReceivesPerCycle(), 60)` 那段临期窗口没有固定**：
-  本批原样搬走没动它。与 §18.19b 修掉的那条红同源 —— 另有 9 个测试文件理论上 22:30–24:00 会变红，
+本批原样搬走没动它。与附件 §18.19b 修掉的那条红同源 —— 另有 9 个测试文件理论上 22:30–24:00 会变红，
   已并入阶段二欠账第 1 项。
 - `claimFreeGiftbagsOnce` 的**写端只有既有用例兜底**：本批专项用例覆盖了「A/A+ 共用缓存、失败也写冷却、漏传即抛」，
   但没有直接断言「免费礼包失败后 `freeGiftbagCache` 里确实多了这条」（要造 `gs.shopGiftbag.enter` 的完整夹具）。
