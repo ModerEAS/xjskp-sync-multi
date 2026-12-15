@@ -8,6 +8,10 @@ import {
   autoHandleCyclicNote,
   getCyclicNoteOrdinaryResidentAutoSubmitSetting,
 } from "./inspect-garden-dryrun.mjs";
+import { createAutomationState } from "./automation-state.mjs";
+
+// P2-①：autoHandleCyclicNote 现在从调用方收 state（透传给自然任务路由的下游订单线），不再读模块级 automationState。
+const cyclicNoteState = createAutomationState();
 import { loadPearlConfig } from "./pearl-state.mjs";
 import { getDryrunSourceFiles } from "./fixtures/dryrun-source-bundle.mjs";
 import { cycleTestSettingsPath } from "./fixtures/cycle-test-helpers.mjs";
@@ -243,7 +247,7 @@ test("cyclic-note pearl hire fills every executable free slot despite the normal
         }
         throw new Error(`unexpected request ${iface}`);
       },
-    }, "token", sync, 1, options());
+    }, "token", sync, 1, options(), cyclicNoteState);
 
     const hires = requests.filter(({ iface }) => iface === "gs.pearlPlace.hire");
     assert.equal(hires.length, 3);
@@ -271,7 +275,7 @@ test("disabled cyclic-note parent never enters or receives, even when the child 
         requests.push({ iface, args });
         throw new Error(`unexpected request ${iface}`);
       },
-    }, "token", sync, 1, options());
+    }, "token", sync, 1, options(), cyclicNoteState);
     assert.deepEqual(requests, []);
     assert.equal(result.actionCount, 0);
     assert.equal(result.receivedCount, 0);
@@ -293,7 +297,7 @@ test("AUTO_HANDLE_CYCLIC_NOTE=0 remains a hard stop when the parent is enabled",
         requests.push({ iface, args });
         throw new Error(`unexpected request ${iface}`);
       },
-    }, "token", sync, 1, options());
+    }, "token", sync, 1, options(), cyclicNoteState);
     assert.deepEqual(requests, []);
     assert.equal(result.actionCount, 0);
   } finally {
@@ -325,7 +329,7 @@ test("all-task strategy falls through a blocked candidate to the next supported 
           ? { syncValue: sync, actionCount: 0, reason: "resource-blocked" }
           : { syncValue: sync, actionCount: 1, actions: [{ taskId: target.taskId }] };
       },
-    }));
+    }), cyclicNoteState);
     assert.deepEqual(attempted, [1001, 1005]);
     assert.equal(result.actionCount, 1);
   } finally {
@@ -366,7 +370,7 @@ test("successful receive is closed only after the authoritative enter confirms r
         if (iface === "gs.actCyclicNote.recvTaskRwd") return { v: receivedResponse };
         throw new Error(`unexpected request ${iface}`);
       },
-    }, "token", before, 1, options());
+    }, "token", before, 1, options(), cyclicNoteState);
 
     assert.deepEqual(requests, [
       { iface: "gs.actCyclicNote.enter", args: { batchId: 329 } },
@@ -406,7 +410,7 @@ test("unconfirmed receive is not resent during the same cyclic-note round", asyn
         if (iface === "gs.actCyclicNote.recvTaskRwd") return { v: {} };
         throw new Error(`unexpected request ${iface}`);
       },
-    }, "token", sync, 1, options());
+    }, "token", sync, 1, options(), cyclicNoteState);
 
     assert.equal(requests.filter(({ iface }) => iface === "gs.actCyclicNote.recvTaskRwd").length, 1);
     assert.equal(result.receivedCount, 0);
@@ -445,7 +449,7 @@ test("no cyclic note action still returns the latest partial enter sync", async 
         if (iface === "gs.actCyclicNote.enter") return { v: partialEnter };
         throw new Error(`unexpected request ${iface}`);
       },
-    }, "token", baseline, 1, options());
+    }, "token", baseline, 1, options(), cyclicNoteState);
 
     assert.deepEqual(requests, [
       { iface: "gs.actCyclicNote.enter", args: { batchId: 329 } },
@@ -503,7 +507,7 @@ test("without a completed slot, only the highest reward route handler is called 
         assert.equal(target.route, "water");
         return { syncValue: sync, actionCount: 1, actions: [{ taskId: target.taskId }] };
       },
-    }));
+    }), cyclicNoteState);
 
     assert.equal(handlerCalls, 1);
     assert.equal(result.actionCount, 1);
@@ -542,7 +546,7 @@ test("highest unsupported reward delegates to the next highest supported route h
         assert.equal(target.route, "water");
         return { syncValue: sync, actionCount: 1, actions: [{ taskId: target.taskId }] };
       },
-    }));
+    }), cyclicNoteState);
 
     assert.equal(handlerCalls, 1);
     assert.equal(result.actionCount, 1);

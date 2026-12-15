@@ -1241,3 +1241,44 @@ DI-4a 在主文件留了一行过渡别名 + 一行 `DI-4 过渡` 标记，并�
 
 主文件 **11245 → 3643 行（−67.6%）**。剩下的是「周期编排（`runGardenCycle` 约 1300 行）+ 状态宿主与接线」。
 **改任一业务功能不需要打开主文件** —— 阶段一的目标达成，后续按 §18.12b 进入阶段二（清理拆分欠账）。
+
+## 18.22 P2 补拆：阶段一收尾后补搬 4 项业务（2026-12-15）
+
+阶段一收尾后 lead 巡检发现：主文件里还剩 4 项**业务代码**没搬（不属于「周期编排」也不属于「状态宿主」）。
+本批只搬家 + 按 DI 规矩补 state 实参，不改逻辑、不改默认值、**未改 `automation-state.mjs`、未新增状态字段**。
+
+| 项 | 内容 | 新模块 | 行数 | 逐字差异 |
+| --- | --- | --- | ---: | ---: |
+| ① | `autoHandleCyclicNote` + `runCyclicNoteTaskHandler` | `work/cyclic-note-line.mjs` | 360 | 5 |
+| ② | `autoUpgradeFlowers` | `work/flower-upgrade-line.mjs` | 93 | 2 |
+| ③ | `logPlantSelectionParsed` | `work/plant-selection-log.mjs` | 95 | 1 |
+| ④ | `mainInternal` 三个一次性命令（orders-status / plant-one / plant-empty\|plant-all-empty） | `work/cli-command-line.mjs` | 185 | 2（另 131 行相同） |
+
+主文件 **3643 → 3067 行**（−576）；对外导出仍 **50 个**；`automation-state.mjs` 仍 76 行、未改。
+
+### 新踩的坑
+
+1. **改完逻辑再抄回去会漏改名**：④ 的 `runOrdersStatusCommand` 里 2 处 `automationState` 忘改 `state`，
+   `node --check` 全过，类型门禁一次报 2 处 TS2304。**规矩不变：每批收尾类型门禁排第一个。**
+2. **PowerShell 会把空字符串参数吃掉**：`node runner.mjs list out "" baseline` 里 `""` 被丢弃，
+   位置参数整体左移，pattern 变成基线文件路径 —— 测试照跑、数字全绿，其实跑的是错的东西。
+   **规矩：可选参数用 `-` 这类占位符，不用空串；看到数字先核对口径（文件数、pattern 是否生效）。**
+3. **④ 类「一次性命令」没有既有测试**：不能只靠「测试绿」，必须做「搬前搬后逐行比对 + 假 ws 冒烟」。
+   本批比对：orders 10 行里 8 行逐字相同、仅 2 处 `automationState`→`state`；plant-one 50/50、plant-empty 73/73 逐行相同；
+   再用假 ws 跑 22 项检查（请求序列、参数、报错文案、`plantBatch` 失败逐块 fallback、`NO_PLANT_FALLBACK=1` 直接报错、无空地零请求）全过。
+
+### 读数
+
+- 订单线 35 文件：**224 / 209 / 15**（红名与顺序逐条一致）
+- 验收集 59 文件：**154 / 136 / 18**（同上）
+- 全量 59 文件：**225 / 198 / 27**（同上）
+- 相关专项 18 文件：**114 / 111 / 3**，3 条红均在基线红名单内；打包/源码包 4 文件 **24 / 24**
+- 类型门禁 致命 **0**；`node --check` 9 / 9；导出 **50**；`merge-pkg` 自动补 4 个新模块
+- 反向对照：4 个新模块逐个移出 → 均 `ERR_MODULE_NOT_FOUND` 装载失败 → 复原 **29 / 29**
+- arity 自维护口径自动纳入 `autoHandleCyclicNote`、`runCyclicNoteTaskHandler`、`autoUpgradeFlowers`、`runOrdersStatusCommand`；
+  两个种植命令尾参是 `options`（不自动纳入），调用点 5 实参已人工核对 + 冒烟覆盖
+
+### 无关改动说明
+
+巡检时工作树里混着 530.0.16 游戏包升级 / 空串兼容修复的改动，**不是本批做的**；随后由别的作业以
+`83f4f13`、`4866c4c`、`a72193c` 提交，本批未 revert、未触碰。

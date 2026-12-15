@@ -823,3 +823,91 @@ DI-4a 在主文件留了一行 `const runHistory = automationState.runHistory;` 
    跑出 2545 条用例、172 红，差点误报回归。**规矩：跑固定清单一律用 node 脚本 §B$spawnSync` 传参，别靠 PowerShell 拼。**
 5. **`_base59d.txt` 是 UTF-16LE**（§B$LASTEXITCODE` 重定向的产物），
    按 UTF-8 读会得到一堆 null 字节、基线红名数算成 0。**规矩：读历史读数先用前几千字节里 0x00 的数量探测编码。**
+
+## 18.22 P2 补拆：阶段一收尾后补搬 4 项业务（2026-12-15）
+
+阶段一收尾（18.21）后，lead 巡检发现主文件里还留着 4 项**业务代码** —— 它们既不是「周期编排」也不是「状态宿主」，
+只是阶段一收尾时漏掉了。本批按 lead 的 4 项要求补搬：只搬家 + 按 DI 规矩补 state 实参，
+不改逻辑、不改默认值、不新增状态字段，**`work/automation-state.mjs` 未改（仍 76 行）**。
+
+### 搬了什么
+
+| 项 | 函数 | 新模块 | 模块行数 | 逐字差异 |
+| --- | --- | --- | ---: | ---: |
+| ① | `runCyclicNoteTaskHandler`(67) + `autoHandleCyclicNote`(244) | `work/cyclic-note-line.mjs` | 360 | 3 + 2 = 5 |
+| ② | `autoUpgradeFlowers`(72) | `work/flower-upgrade-line.mjs` | 93 | 2 |
+| ③ | `logPlantSelectionParsed`(73) | `work/plant-selection-log.mjs` | 95 | 1 |
+| ④ | `mainInternal` 三个一次性命令（orders-status / plant-one / plant-empty\|plant-all-empty） | `work/cli-command-line.mjs` | 185 | 2（另 131 行相同） |
+
+主文件 **3643 → 3067 行**（−576）。对外导出仍 **50 个**。
+
+### 逐字差异（每项都能逐行对上）
+
+- ① `runCyclicNoteTaskHandler`：签名尾加 `state` + 体内 2 处 `automationState`→`state` = **3 行**；
+  `autoHandleCyclicNote`：签名尾加 `state` + 调用 `runCyclicNoteTaskHandler` 处补 `state` = **2 行**；
+  主文件 `runGardenCycle` 调用点补 `automationState`。
+- ② `autoUpgradeFlowers`：签名尾加 `state` + 体内 1 处 `automationState.activeAutomationModuleHealth`→`state.activeAutomationModuleHealth` = **2 行**；
+  主文件调用点补 `automationState`。
+- ③ 仅函数签名加 `export`（函数体 73 行一字未改）= **1 行**。
+- ④ 见下节：orders-status 10 行中 8 行逐字相同、仅 2 处 `automationState`→`state`；
+  plant-one 50 / 50、plant-empty 73 / 73 逐行相同（只忽略缩进）。
+
+### 测试调用点改动（3 个既有测试文件）
+
+- `work/cyclic-note-flow.test.mjs`（+13/−9）：加 `createAutomationState` import、造一份 `cyclicNoteState`，9 个调用点末尾补实参。
+- `work/automation-module-health.test.mjs`（+7/−5）：新增 import，5 个 `autoUpgradeFlowers` 调用点补 `createAutomationState()`。
+- `work/inspect-garden-cycle.flower-upgrade-and-order-milestone.test.mjs`（+6/−5）：5 个调用点补 `createAutomationState()`。
+- `work/dryrun-callsite-arity.test.mjs` **未改**：源码断言以主文件 import 闭包为扫描对象，新模块自动纳入。
+
+### ④ 行为一致性的确认方式（lead 要求说明）
+
+一次性命令没有既有测试，不能靠「测试绿」；做了三层取证：
+
+1. **搬前搬后逐行比对**：批④前留了一份 3185 行主文件副本（`runtime/tmp/_p2-pre4-main.mjs`，只读参照，收尾已删），
+   把三段 if 块与 `work/cli-command-line.mjs` 三个函数体做「只忽略缩进」的行级比对：
+   - orders-status：10 行 / 相同 8 / 不同 2（仅 `automationState`→`state` 这两行，DI 规矩所致）
+   - plant-one：50 / 50 相同
+   - plant-empty：73 / 73 相同
+   - 合计 **131 行相同、2 行仅改名**；模块里新增的只有「签名 + 从 context 解包 3 行 + 空行 + return」这套外壳。
+2. **静态清单**：环境变量（`LAND_ID`、`FLOWER_ID`、`LAND_IDS`、`NO_PLANT_FALLBACK`、`ACTION`）、
+   报错文案（7 条）、step 名（`orderFlowerEnter`、`ordersStatus` 上下文、`plantOnePlan`、`plantOneVerify`、`plantOne`、
+   `plantEmptySkip`、`plantEmptyPlan`、`plantEmptyVerify`、`plantEmpty`）在新模块里逐字保留，22 项全在。
+3. **假 ws 冒烟**（临时脚本，不连账号、不跑 once，**22 / 22 通过**）：
+   - orders-status：只发 `gs.orderFlower.enter` 后 `close`；进入失败时报 `Order flower enter failed: ...`；两份状态文档落盘；
+   - plant-one：请求序列 = `lazySync → plant(1001,23001) → refresh`；step 与返回值形状不变；无空地时报原错；
+   - plant-empty 批量成功：`lazySync → plantBatch(1001,1002) → refresh`，`plantedBy=plantBatch`；
+   - plant-empty 批量失败：`lazySync → plantBatch → plant(1001) → plant(1002) → refresh`，`plantedBy=plant`（逐块 fallback 原样保留）；
+   - `NO_PLANT_FALLBACK=1`：不再逐块，直接报 `Plant batch failed: "batch rejected"`；
+   - 无空地：只打 `plantEmptySkip`、**零请求**。
+
+### 读数
+
+| 检查 | 结果 |
+| --- | --- |
+| 订单线 35 文件 | **224 / 209 / 15**，15 条红名与 `_di6-order-reds.txt` 逐条一致、顺序一致 |
+| 验收集 59 文件（`--test-name-pattern=runGardenCycle`） | **154 / 136 / 18**，18 条与 `_di6-verify-reds.txt` 逐条一致、顺序一致 |
+| 全量 59 文件 | **225 / 198 / 27**，27 条与 `_di6-full-reds.txt` 逐条一致、顺序一致 |
+| P2 相关专项 18 文件 | 114 / 111 / 3；3 条红（module health 1 条 + cyclic note 2 条）均在 `_di6-full-reds.txt` 基线内 |
+| 打包 / 源码包 4 文件 | **24 / 24** |
+| 类型门禁 | 致命 **0** / 基线 0 |
+| `node --check` | 9 / 9（主文件、4 新模块、3 改测试、package-green） |
+| 对外导出 | **50 个** |
+| 调用点 arity | 自维护口径自动纳入 `autoHandleCyclicNote`(6/1/[6])、`runCyclicNoteTaskHandler`(8/1/[8])、`autoUpgradeFlowers`(5/1/[5])、`runOrdersStatusCommand`(5/1/[5])；两个种植命令尾参是 `options`，人工核对调用点 5 实参 + 冒烟覆盖 |
+| 打包登记 | `merge-pkg.mjs` closure +4、package.json +4 条 `node --check`；`package-green.mjs` 553 → 557 行 |
+| 反向对照 | 4 个新模块逐个移出 → 均 `ERR_MODULE_NOT_FOUND` 装载失败（16 用例里 10–11 红）→ 复原 **29 / 29** |
+| 无循环依赖 | 新模块只依赖既有底层模块；主文件单向 import 它们 |
+
+### 未做 / 边界
+
+- **未跑真机**、未跑 once、未连账号（lead 明确要求）。
+- 未改 `automation-state.mjs`、未新增状态字段；④ 的 `state` 只透传给 `logOrderStatusParsed` / `writeStatusDocuments`。
+- 未提交（按分工由 lead 统一提交）。
+- 巡检发现工作树混着 530.0.16 游戏包升级等无关改动，**本批未做也未 revert**；之后由别的作业以
+  `83f4f13` / `4866c4c` / `a72193c` 提交，收尾时工作树只剩本批改动。
+
+### 本批踩的坑
+
+1. **`runOrdersStatusCommand` 里 2 处 `automationState` 忘改 `state`**：`node --check` 全过，类型门禁报 2 处 TS2304。又一次证明门禁排第一。
+2. **PowerShell 吃掉空字符串参数**：`node runner.mjs list out "" baseline` 里 `""` 被丢弃 ⇒ `pattern` 变成基线文件路径，
+   跑出「35 tests / 35 pass」的假绿。**可选参数用 `-` 占位，且看到数字先核对口径（文件数、pattern 是否生效）。**
+3. **后台作业里 `| Out-String` 会缓冲输出**：等待时只看到第一行，以为卡住。属显示问题，不是执行问题；最终结果完整。

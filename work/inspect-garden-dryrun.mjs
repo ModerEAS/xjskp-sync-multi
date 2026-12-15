@@ -550,7 +550,6 @@ import { claimVideoOrderRewards } from "./video-order-line.mjs";
 import { claimLevelRewardsOnce } from "./level-reward-line.mjs";
 import { claimTaskExtraRewardsOnce } from "./task-extra-line.mjs";
 import { claimCollectionTiersOnce } from "./collection-line.mjs";
-import { logOrderStatusParsed } from "./order-status-log.mjs";
 import { autoSubmitSpecialOrders } from "./special-order-submit-line.mjs";
 import { autoSubmitCustomerOrders } from "./customer-order-line.mjs";
 import { autoReceiveWaterwheelBuckets } from "./waterwheel-bucket-line.mjs";
@@ -579,6 +578,18 @@ import {
   autoHarvestFmlLand,
   refreshOnlineState,
 } from "./heartbeat-line.mjs";
+// 循环便签线（P2-①）：autoHandleCyclicNote 与它的路由处理器已搬出
+import { autoHandleCyclicNote } from "./cyclic-note-line.mjs";
+// 花朵升级线（P2-②）：autoUpgradeFlowers 已搬出
+import { autoUpgradeFlowers } from "./flower-upgrade-line.mjs";
+// 种植选择日志（P2-③）：logPlantSelectionParsed 已搬出
+import { logPlantSelectionParsed } from "./plant-selection-log.mjs";
+// 一次性命令线（P2-④）：orders-status / plant-one / plant-empty|plant-all-empty 三条命令的实现已搬出
+import {
+  runOrdersStatusCommand,
+  runPlantEmptyCommand,
+  runPlantOneCommand,
+} from "./cli-command-line.mjs";
 import {
   autoReceiveBenefitBox,
 } from "./benefit-box-line.mjs";
@@ -626,82 +637,6 @@ function writeExperienceGuardStopStatus(syncValue, { cycle = null, action = null
   }, automationState);
   return err;
 }
-
-function logPlantSelectionParsed(syncValue, context = {}) {
-  const { flowerNames: providedFlowerNames, ...logContext } = context;
-  const flowerNames = providedFlowerNames || loadFlowerNameMap();
-  const inventory = getCultivatedFlowerInventory(syncValue);
-  const state = getState(syncValue);
-  const selected = state.recommendation.plantFlower;
-  const selectedInventory = selected
-    ? inventory.find((item) => item.flowerId === selected.flowerId)
-    : null;
-  const fullEntry = {
-    step: "plantSelectionParsed",
-    rule: resolvePlantSelectionRuleText(),
-    inventoryScope: "cultivation level > 1 only",
-    inventorySource: "$usrTot.data.bag merged with $usrTot.itemAddChg.itemMap",
-    ...logContext,
-    selected: selected ? {
-      flowerId: selected.flowerId,
-      flowerName: flowerName(selected.flowerId, flowerNames),
-      count: selected.count,
-      lvl: selected.lvl,
-      plantPriorityReason: selected.plantPriorityReason,
-      palaceOrderNeed: selected.palaceOrderNeed,
-      palaceOrderHave: selected.palaceOrderHave,
-      palaceOrderMissing: selected.palaceOrderMissing,
-      maturitySeconds: selectedInventory?.maturitySeconds ?? null,
-      maturityRawCd: selectedInventory?.maturityRawCd ?? null,
-      maturityTimeStep: selectedInventory?.maturityTimeStep ?? null,
-      maturityText: formatMaturitySeconds(selectedInventory?.maturitySeconds),
-      baseMaturityText: formatMaturitySeconds(selectedInventory?.maturityRawCd),
-      advanceHarvestIntervalReductionSeconds: selectedInventory?.advanceHarvestIntervalReductionSeconds ?? 0,
-      advanceHarvestIntervalReductionText: formatPlainSeconds(selectedInventory?.advanceHarvestIntervalReductionSeconds ?? 0),
-      advanceEffects: selectedInventory?.advanceEffects || {},
-      advanceSlots: selectedInventory?.advanceSlots || [],
-      maturitySource: selectedInventory?.maturitySource || "-",
-      cTimeText: formatDateTime(selected.cTime),
-    } : null,
-    inventorySortedTop20: decorateFlowerRows(inventory.slice(0, 20), flowerNames),
-    candidateSortedTop10: state.candidates.slice(0, 10).map((item) => ({
-      flowerId: item.flowerId,
-      flowerName: flowerName(item.flowerId, flowerNames),
-      count: item.count,
-      lvl: item.lvl,
-      plantPriorityReason: item.plantPriorityReason,
-      palaceOrderNeed: item.palaceOrderNeed,
-      palaceOrderHave: item.palaceOrderHave,
-      palaceOrderMissing: item.palaceOrderMissing,
-      cTimeText: formatDateTime(item.cTime),
-    })),
-  };
-  logStructured(fullEntry, {
-    step: "plantSelectionParsed",
-    cycle: context.cycle ?? null,
-    mode: context.mode ?? null,
-    emptyLandCount: context.emptyLandCount ?? null,
-    selected: fullEntry.selected ? {
-      flowerId: fullEntry.selected.flowerId,
-      flowerName: fullEntry.selected.flowerName,
-      count: fullEntry.selected.count,
-      lvl: fullEntry.selected.lvl,
-      plantPriorityReason: fullEntry.selected.plantPriorityReason,
-      palaceOrderMissing: fullEntry.selected.palaceOrderMissing,
-      maturityText: fullEntry.selected.maturityText,
-    } : null,
-    candidateTop3: fullEntry.candidateSortedTop10.slice(0, 3).map((item) => ({
-      flowerId: item.flowerId,
-      flowerName: item.flowerName,
-      count: item.count,
-      lvl: item.lvl,
-      plantPriorityReason: item.plantPriorityReason,
-      palaceOrderMissing: item.palaceOrderMissing,
-    })),
-  });
-}
-
-
 
 async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options = {}) {
   await throwIfAutomationStopped(options);
@@ -1079,394 +1014,6 @@ async function finalizeUserStopped(syncValue, teamOrderRuntime, options = {}) {
   ), automationState);
 }
 
-async function runCyclicNoteTaskHandler(ws, gsToken, syncValue, cycle, target, route, options = {}) {  const selectedRoute = route || target?.route;
-  const targetWithRoute = target?.route === selectedRoute ? target : { ...target, route: selectedRoute };
-  const customHandler = options.cyclicNoteTaskHandlers?.[selectedRoute]
-    || options.cyclicNoteTaskHandler;
-  if (typeof customHandler === "function") {
-    return customHandler({ ws, gsToken, syncValue, cycle, target: targetWithRoute, options });
-  }
-
-  const remainingProgress = target?.target - target?.current;
-  if (!Number.isSafeInteger(remainingProgress) || remainingProgress <= 0) {
-    return { syncValue, actionCount: 0, reason: "invalid-remaining-progress" };
-  }
-  const routePolicy = getCyclicNoteNaturalRoutePolicy(selectedRoute);
-  const handlerOptions = {
-    ...options,
-    ...(routePolicy || {}),
-    cyclicNoteTargetOnly: true,
-  };
-
-  if (selectedRoute === "resident-order") {
-    return autoSubmitOrdinaryResidentOrders(ws, gsToken, syncValue, cycle, null, null, handlerOptions, automationState);
-  }
-  if (selectedRoute === "pearl-hire") {
-    return autoHandlePearl(ws, gsToken, syncValue, cycle, handlerOptions);
-  }
-  if (selectedRoute === "plant") {
-    const water = getPlantWaterRefillContext(syncValue);
-    const authoritativeWater = getAuthoritativeWaterDropCount(water);
-    if (authoritativeWater == null || authoritativeWater < 1) {
-      return { syncValue, actionCount: 0, reason: "plant-target-blocked" };
-    }
-    const plan = planImmediatePlantFill(syncValue, {
-      waterDropCount: authoritativeWater,
-      maxPlantCount: 1,
-    });
-    const assignment = plan.assignments[0];
-    if (!assignment) {
-      return { syncValue, actionCount: 0, reason: "plant-target-blocked" };
-    }
-    return plantEmptyLands(
-      ws,
-      gsToken,
-      syncValue,
-      { emptyLandIds: [assignment.landId], plantFlower: { flowerId: assignment.flowerId } },
-      { maxPlantCount: 1, preferSingle: true, noFallback: true },
-    );
-  }
-  if (selectedRoute === "harvest") {
-    return harvestMatureLands(ws, gsToken, syncValue);
-  }
-  if (selectedRoute === "water") {
-    const seededGroup = getFirstSeededLandGroup(syncValue);
-    if (!seededGroup) {
-      return { syncValue, actionCount: 0, reason: "water-target-blocked" };
-    }
-    return waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, {
-      phase: "cyclicNoteNaturalWater",
-    });
-  }
-  if (selectedRoute === "flower-rack-sell") {
-    return autoHandleFlowerRack(ws, gsToken, syncValue, cycle, handlerOptions);
-  }
-  if (selectedRoute === "customer-order") {
-    return autoSubmitCustomerOrders(ws, gsToken, syncValue, cycle, null, handlerOptions, automationState);
-  }
-  return { syncValue, actionCount: 0, reason: "unsupported-natural-route" };
-}
-
-async function autoHandleCyclicNote(ws, gsToken, syncValue, cycle = null, options = {}) {
-  const naturalCompletion = getCyclicNoteNaturalCompletionSetting();
-  const emptyResult = (status, currentSyncValue = syncValue) => ({
-    syncValue: currentSyncValue,
-    actionCount: 0,
-    receivedCount: 0,
-    failedCount: 0,
-    actions: [],
-    failedActions: [],
-    status,
-  });
-  const initialStatus = summarizeCyclicNoteWithResourceActionTime(syncValue, options);
-  if (!naturalCompletion.enabled) {
-    console.log(JSON.stringify({
-      step: "cyclicNoteSkip",
-      cycle,
-      reason: naturalCompletion.reason,
-      phase: initialStatus.phase,
-      batchId: initialStatus.batchId,
-      timeTrusted: initialStatus.timeTrusted,
-    }));
-    return emptyResult(initialStatus);
-  }
-  const missingAuthoritativeRecord = [
-    "missing-authoritative-task-record",
-    "missing-authoritative-task-progress",
-    "missing-authoritative-task-recv-map",
-  ].includes(initialStatus.snapshotError);
-  const canEnterToReadAuthoritativeRecord = missingAuthoritativeRecord
-    && initialStatus.active === true
-    && initialStatus.timeTrusted === true
-    && isSafePositiveCyclicNoteBatchId(initialStatus.batchId);
-
-  if (
-    !initialStatus.exists
-    || !initialStatus.active
-    || initialStatus.timeTrusted !== true
-    || !isSafePositiveCyclicNoteBatchId(initialStatus.batchId)
-    || (initialStatus.executionSafe !== true && !canEnterToReadAuthoritativeRecord)
-  ) {
-    console.log(JSON.stringify({
-      step: "cyclicNoteSkip",
-      cycle,
-      reason: initialStatus.snapshotError || initialStatus.reason || "cyclic-note-not-ready",
-      reasonText: initialStatus.reasonText,
-      phase: initialStatus.phase,
-      batchId: initialStatus.batchId,
-      timeTrusted: initialStatus.timeTrusted,
-    }));
-    return emptyResult(initialStatus);
-  }
-
-  let refreshed = await refreshCyclicNoteStatus(
-    ws,
-    gsToken,
-    syncValue,
-    initialStatus.batchId,
-    cycle,
-    "cyclicNoteStatusRefresh",
-    options,
-  );
-  let next = refreshed.syncValue;
-  let status = refreshed.status;
-  if (refreshed.skipped) return emptyResult(status, next);
-
-  const plan = planCyclicNoteNaturalCompletion(status, {
-    onlyHighestRewardTask: naturalCompletion.onlyHighestRewardTask,
-  });
-  const plannedReceives = plan.kind === "receive" ? plan.receives : [];
-  const actions = plannedReceives;
-  const sentActions = [];
-  const sentReceiveKeys = new Set();
-  const receivedActions = [];
-  const failedActions = [];
-
-  console.log(JSON.stringify({
-    step: "cyclicNoteActionPlan",
-    cycle,
-    batchId: status.batchId,
-    actionCount: actions.length,
-    taskIds: actions.map((action) => action.taskId),
-    naturalCompletion,
-    naturalPlan: {
-      kind: plan.kind,
-      reason: plan.reason,
-      route: plan.route,
-      targetTaskId: plan.target?.taskId ?? null,
-      targetSlotIndex: plan.target?.slotIndex ?? null,
-      targetTaskIds: plan.targets?.map((target) => target.taskId) || [],
-      receiveTaskIds: plannedReceives.map((action) => action.taskId),
-    },
-  }));
-
-  for (const action of actions) {
-    const receiveKey = `${action.batchId}:${action.taskId}`;
-    if (sentReceiveKeys.has(receiveKey)) continue;
-    sentReceiveKeys.add(receiveKey);
-    sentActions.push(action);
-    try {
-      const rsp = await requestSync(
-        ws,
-        gsToken,
-        CYCLIC_NOTE_IFACES.recvTaskRwd,
-        { batchId: action.batchId, taskId: action.taskId },
-        "Cyclic note task reward failed",
-      );
-      next = rsp.value ? mergeLandSync(next, rsp.value) : next;
-      console.log(JSON.stringify({
-        step: "cyclicNoteRecvTaskRwdSent",
-        cycle,
-        batchId: action.batchId,
-        taskId: action.taskId,
-        slotIndex: action.slotIndex,
-        iface: CYCLIC_NOTE_IFACES.recvTaskRwd,
-        dsName: rsp.dsName,
-        err: null,
-      }));
-      refreshed = await refreshCyclicNoteStatus(
-        ws,
-        gsToken,
-        next,
-        action.batchId,
-        cycle,
-        "cyclicNoteEnterAfterReceive",
-        options,
-      );
-      next = refreshed.syncValue;
-      status = refreshed.status;
-      const receiptConfirmed = status.taskSlots.some((slot) => (
-        Number(slot.taskId) === Number(action.taskId) && slot.received === true
-      ));
-      if (!receiptConfirmed) {
-        failedActions.push({
-          ...action,
-          iface: CYCLIC_NOTE_IFACES.recvTaskRwd,
-          reason: "recv-task-rwd-unconfirmed",
-          message: "authoritative-enter-did-not-confirm-recv-map",
-        });
-        console.log(JSON.stringify({
-          step: "cyclicNoteRecvTaskRwdUnconfirmed",
-          cycle,
-          batchId: action.batchId,
-          taskId: action.taskId,
-          slotIndex: action.slotIndex,
-          iface: CYCLIC_NOTE_IFACES.recvTaskRwd,
-          reason: "authoritative-enter-did-not-confirm-recv-map",
-        }));
-        break;
-      }
-      receivedActions.push(action);
-      console.log(JSON.stringify({
-        step: "cyclicNoteRecvTaskRwdDone",
-        cycle,
-        batchId: action.batchId,
-        taskId: action.taskId,
-        slotIndex: action.slotIndex,
-        iface: CYCLIC_NOTE_IFACES.recvTaskRwd,
-        err: null,
-      }));
-    } catch (err) {
-      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
-      if (isExperienceActionBlockedError(err)) break;
-      failedActions.push({
-        ...action,
-        iface: CYCLIC_NOTE_IFACES.recvTaskRwd,
-        reason: "recv-task-rwd-failed",
-        message: err.message,
-      });
-      console.log(JSON.stringify({
-        step: "cyclicNoteRecvTaskRwdFailed",
-        cycle,
-        batchId: action.batchId,
-        taskId: action.taskId,
-        slotIndex: action.slotIndex,
-        iface: CYCLIC_NOTE_IFACES.recvTaskRwd,
-        reason: "recv-task-rwd-failed",
-        message: err.message,
-      }));
-      break;
-    }
-  }
-
-  if (sentActions.length) {
-    return {
-      ...emptyResult(status),
-      syncValue: next,
-      actionCount: sentActions.length,
-      receivedCount: receivedActions.length,
-      actions: receivedActions,
-      failedCount: failedActions.length,
-      failedActions,
-    };
-  }
-
-  if (plan.kind === "action") {
-    let result = null;
-    for (const target of plan.targets || [plan.target]) {
-      if (!target) continue;
-      result = await runCyclicNoteTaskHandler(
-        ws,
-        gsToken,
-        next,
-        cycle,
-        target,
-        target.route,
-        options,
-      );
-      next = result?.syncValue || next;
-      const actionCount = Number(
-        result?.actionCount
-        || result?.submittedCount
-        || result?.hireCount
-        || result?.plantedCount
-        || result?.harvestedCount
-        || result?.wateredCount
-        || result?.shelvedCount
-        || 0,
-      );
-      if (actionCount > 0 || result?.failedActions?.length) break;
-    }
-    refreshed = await refreshCyclicNoteStatus(
-      ws,
-      gsToken,
-      next,
-      status.batchId,
-      cycle,
-      "cyclicNoteEnterAfterNaturalAction",
-      options,
-    );
-    next = refreshed.syncValue;
-    status = refreshed.status;
-    return {
-      ...emptyResult(status),
-      syncValue: next,
-      actionCount: Number(result?.actionCount || result?.submittedCount || result?.hireCount || result?.plantedCount || result?.harvestedCount || result?.wateredCount || result?.shelvedCount || 0),
-      actions: result?.actions || result?.submittedActions || [],
-      failedCount: result?.failedActions?.length || 0,
-      failedActions: result?.failedActions || [],
-    };
-  }
-
-  return emptyResult(status, next);
-}
-
-async function autoUpgradeFlowers(ws, gsToken, syncValue, options = {}) {
-  const cycle = options.cycle;
-  const moduleHealth = options.moduleHealth || automationState.activeAutomationModuleHealth;
-  const rejectionBackoffMs = Math.max(
-    0,
-    Number(options.rejectionBackoffMs ?? process.env.FLOWER_UPGRADE_REJECTION_BACKOFF_MS ?? 5 * 60 * 1000) || 0,
-  );
-  if (process.env.AUTO_HANDLE_FLOWER_UPGRADE === "0") {
-    console.log(JSON.stringify({ step: "flowerUpgradeSkip", cycle, reason: "disabled" }));
-    return { syncValue, upgradedCount: 0, failedCount: 0, skippedBackoffCount: 0, actions: [], failedActions: [] };
-  }
-  const flowerLevelConfig = options.flowerLevelConfig || loadFlowerLevelConfig();
-  let next = syncValue;
-  let upgradedCount = 0;
-  const actions = [];
-  const failedActions = [];
-  let skippedBackoffCount = 0;
-  const attemptedFlowerIds = new Set();
-  while (true) {
-    const candidates = getFlowerUpgradeCandidates(next, flowerLevelConfig);
-    const candidate = candidates.find((item) => !attemptedFlowerIds.has(item.flowerId));
-    if (!candidate) break;
-    attemptedFlowerIds.add(candidate.flowerId);
-    const fingerprint = getFlowerUpgradeFingerprint(next, candidate);
-    const gate = moduleHealth?.canAttempt?.("flowerUpgrade", fingerprint);
-    if (gate && !gate.allowed) {
-      skippedBackoffCount += 1;
-      console.log(JSON.stringify({
-        step: "flowerUpgradeBackoffSkip",
-        cycle,
-        flowerId: candidate.flowerId,
-        lvl: candidate.lvl,
-        nextRetryAt: gate.nextRetryAt,
-      }));
-      continue;
-    }
-    moduleHealth?.begin?.("flowerUpgrade", { cycle });
-    const rawRsp = await ws.request("gs.cultivate.upgrade", { flowerId: candidate.flowerId }, gsToken);
-    const rsp = washResponse(rawRsp);
-    if (rsp.errMsg) {
-      const deterministic = isDeterministicStructuredRejection(rsp.errMsg);
-      const failedAction = {
-        flowerId: candidate.flowerId,
-        lvl: candidate.lvl,
-        fingerprint,
-        error: rsp.errMsg,
-        message: formatAutomationModuleError(rsp.errMsg),
-      };
-      failedActions.push(failedAction);
-      moduleHealth?.failure?.("flowerUpgrade", rsp.errMsg, {
-        cycle,
-        fingerprint,
-        backoffMs: deterministic ? rejectionBackoffMs : 0,
-      });
-      console.log(JSON.stringify({ step: "flowerUpgradeError", cycle, flowerId: candidate.flowerId, lvl: candidate.lvl, err: rsp.errMsg }));
-      continue;
-    }
-    moduleHealth?.success?.("flowerUpgrade", { cycle, fingerprint });
-    upgradedCount += 1;
-    actions.push({ flowerId: candidate.flowerId, lvl: candidate.lvl });
-    next = mergeLandSync(next, rsp.value);
-  }
-  console.log(JSON.stringify({ step: "flowerUpgrade", cycle, upgradedCount, failedCount: failedActions.length, skippedBackoffCount }));
-  return {
-    syncValue: next,
-    upgradedCount,
-    failedCount: failedActions.length,
-    skippedBackoffCount,
-    actions,
-    failedActions,
-  };
-}
-
-
-
-
 async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   options = {
     ...options,
@@ -1821,7 +1368,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       ACCOUNT_MODULE_INTERVAL_MS.flowerUpgrade,
       "flowerUpgradeError",
       { syncValue, failedActions: [] },
-      () => autoUpgradeFlowers(ws, gsToken, syncValue, { cycle, moduleHealth }),
+      () => autoUpgradeFlowers(ws, gsToken, syncValue, { cycle, moduleHealth }, automationState),
       { manageHealth: false },
     );
     syncValue = flowerUpgrade.syncValue;
@@ -2802,7 +2349,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     "cyclicNoteHandleError",
     cyclicNote,
     async () => {
-    cyclicNote = await autoHandleCyclicNote(ws, gsToken, syncValue, cycle, options);
+    cyclicNote = await autoHandleCyclicNote(ws, gsToken, syncValue, cycle, options, automationState);
     syncValue = cyclicNote.syncValue;
     return cyclicNote;
     },
@@ -3247,15 +2794,7 @@ async function mainInternal(options = {}) {
   }
 
   if (process.env.ACTION === "orders-status") {
-    const orderRaw = await ws.request("gs.orderFlower.enter", {}, gsToken);
-    const orderRsp = washResponse(orderRaw);
-    if (orderRsp.errMsg) throw new Error(`Order flower enter failed: ${JSON.stringify(orderRsp.errMsg)}`);
-    if (orderRsp.value) syncValue = mergeLandSync(syncValue, orderRsp.value);
-    console.log(JSON.stringify({ step: "orderFlowerEnter", dsName: orderRsp.dsName, err: null }));
-    logOrderStatusParsed(syncValue, { iface: "gs.orderFlower.enter" }, automationState);
-    writeStatusDocuments(syncValue, { step: "ordersStatus", cycle: "orders-status" }, automationState);
-    await waitForAutomationDelay(100, options);
-    ws.close();
+    await runOrdersStatusCommand(ws, gsToken, syncValue, options, automationState);
     return;
   }
 
@@ -3412,132 +2951,17 @@ async function mainInternal(options = {}) {
   };
 
   if (process.env.ACTION === "plant-one") {
-    const landId = Number(process.env.LAND_ID || recommendation.emptyLandIds[0]);
-    if (!landId) throw new Error("No empty land available for plant-one");
-
-    syncValue = await refreshInventoryBeforePlant(ws, gsToken, syncValue, "plantOneInventoryRefreshBeforePlant");
-    land = summarizeLand(syncValue);
-    candidates = summarizePlantCandidates(syncValue);
-    recommendation = {
-      harvestLandIds: land.mature.map((item) => item.landId),
-      emptyLandIds: land.empty,
-      plantFlower: candidates[0] || null,
-      candidateTop5: candidates.slice(0, 5),
-    };
-    logPlantSelectionParsed(syncValue, {
-      mode: "plant-one",
-      targetLandId: landId,
-      emptyLandCount: recommendation.emptyLandIds.length,
-    });
-
-    const flowerId = Number(process.env.FLOWER_ID || recommendation.plantFlower?.flowerId);
-    if (!flowerId) throw new Error("No plant candidate available for plant-one");
-
-    console.log(JSON.stringify({ step: "plantOnePlan", landId, flowerId }));
-    const plantRaw = await ws.request("gs.usrLand.plant", { landId, flowerId }, gsToken);
-    const plant = washResponse(plantRaw);
-    debugLandRaw("plantOne", plantRaw, plant.value);
-    if (plant.errMsg) throw new Error(`Plant failed: ${JSON.stringify(plant.errMsg)}`);
-    syncValue = mergeLandSync(syncValue, plant.value);
-    console.log(JSON.stringify({ step: "plantOne", dsName: plant.dsName, err: null }));
-
-    const verifyRaw = await ws.request("gs.usrLand.refresh", {}, gsToken);
-    const verify = washResponse(verifyRaw);
-    if (verify.errMsg) throw new Error(`Verify refresh failed: ${JSON.stringify(verify.errMsg)}`);
-    syncValue = mergeLandSync(syncValue, verify.value);
-    const verifyLand = summarizeLand(syncValue);
-    const planted = verifyLand.rows.find((row) => row.landId === landId);
-    console.log(JSON.stringify({
-      step: "plantOneVerify",
-      planted,
-      emptyCount: verifyLand.empty.length,
-      growingCount: verifyLand.growing.length,
-      matureCount: verifyLand.mature.length,
-    }, null, 2));
-    land = verifyLand;
-    candidates = summarizePlantCandidates(syncValue);
-    recommendation = {
-      harvestLandIds: land.mature.map((item) => item.landId),
-      emptyLandIds: land.empty,
-      plantFlower: candidates[0] || null,
-      candidateTop5: candidates.slice(0, 5),
-    };
+    const plantResult = await runPlantOneCommand(ws, gsToken, syncValue, { land, candidates, recommendation }, options);
+    syncValue = plantResult.syncValue;
+    land = plantResult.land;
+    recommendation = plantResult.recommendation;
   }
 
   if (process.env.ACTION === "plant-empty" || process.env.ACTION === "plant-all-empty") {
-    const landIds = (process.env.LAND_IDS
-      ? process.env.LAND_IDS.split(",").map((item) => Number(item.trim())).filter(Boolean)
-      : recommendation.emptyLandIds
-    );
-    if (!landIds.length) {
-      console.log(JSON.stringify({
-        step: "plantEmptySkip",
-        reason: "no-empty-land",
-        emptyCount: 0,
-        growingCount: land.growing.length,
-        matureCount: land.mature.length,
-      }));
-    } else {
-      syncValue = await refreshInventoryBeforePlant(ws, gsToken, syncValue, "plantEmptyInventoryRefreshBeforePlant");
-      land = summarizeLand(syncValue);
-      candidates = summarizePlantCandidates(syncValue);
-      recommendation = {
-        harvestLandIds: land.mature.map((item) => item.landId),
-        emptyLandIds: land.empty,
-        plantFlower: candidates[0] || null,
-        candidateTop5: candidates.slice(0, 5),
-      };
-      logPlantSelectionParsed(syncValue, {
-        mode: process.env.ACTION,
-        targetLandCount: landIds.length,
-        emptyLandCount: recommendation.emptyLandIds.length,
-      });
-      const flowerId = Number(process.env.FLOWER_ID || recommendation.plantFlower?.flowerId);
-      if (!flowerId) throw new Error("No plant candidate available for plant-empty");
-
-      console.log(JSON.stringify({ step: "plantEmptyPlan", landCount: landIds.length, flowerId, firstLandId: landIds[0], lastLandId: landIds[landIds.length - 1] }));
-      let plantedBy = "plantBatch";
-      let plantRaw = await ws.request("gs.usrLand.plantBatch", { landIds, flowerId }, gsToken);
-      let plant = washResponse(plantRaw);
-      if (plant.errMsg && process.env.NO_PLANT_FALLBACK !== "1") {
-        plantedBy = "plant";
-        for (const landId of landIds) {
-          const oneRaw = await ws.request("gs.usrLand.plant", { landId, flowerId }, gsToken);
-          const one = washResponse(oneRaw);
-          if (one.errMsg) throw new Error(`Plant failed on land ${landId}: ${JSON.stringify(one.errMsg)}`);
-          syncValue = mergeLandSync(syncValue, one.value);
-        }
-      } else {
-        if (plant.errMsg) throw new Error(`Plant batch failed: ${JSON.stringify(plant.errMsg)}`);
-        syncValue = mergeLandSync(syncValue, plant.value);
-      }
-      console.log(JSON.stringify({ step: "plantEmpty", plantedBy, landCount: landIds.length, flowerId }));
-
-      const verifyRaw = await ws.request("gs.usrLand.refresh", {}, gsToken);
-      const verify = washResponse(verifyRaw);
-      if (verify.errMsg) throw new Error(`Verify refresh failed: ${JSON.stringify(verify.errMsg)}`);
-      syncValue = mergeLandSync(syncValue, verify.value);
-      const verifyLand = summarizeLand(syncValue);
-      const plantedRows = verifyLand.rows.filter((row) => landIds.includes(row.landId));
-      console.log(JSON.stringify({
-        step: "plantEmptyVerify",
-        requestedCount: landIds.length,
-        plantedCount: plantedRows.filter((row) => !row.empty && row.flowerId === flowerId).length,
-        emptyCount: verifyLand.empty.length,
-        growingCount: verifyLand.growing.length,
-        matureCount: verifyLand.mature.length,
-        flowerId,
-        sample: plantedRows.slice(0, 5),
-      }, null, 2));
-      land = verifyLand;
-      candidates = summarizePlantCandidates(syncValue);
-      recommendation = {
-        harvestLandIds: land.mature.map((item) => item.landId),
-        emptyLandIds: land.empty,
-        plantFlower: candidates[0] || null,
-        candidateTop5: candidates.slice(0, 5),
-      };
-    }
+    const plantResult = await runPlantEmptyCommand(ws, gsToken, syncValue, { land, candidates, recommendation }, options);
+    syncValue = plantResult.syncValue;
+    land = plantResult.land;
+    recommendation = plantResult.recommendation;
   }
 
   if (process.env.SUMMARY_ONLY === "1") {

@@ -7,7 +7,9 @@ import {
 } from "./automation-module-health.mjs";
 import { createFlowerLevelConfig } from "./flower-level-config.mjs";
 import { autoUpgradeFlowers } from "./inspect-garden-dryrun.mjs";
+import { createAutomationState } from "./automation-state.mjs";
 
+// P2-②：autoUpgradeFlowers 现在从调用方收 state（读 activeAutomationModuleHealth），不再读模块级 automationState。
 test("module health keeps failures until the same module and fingerprint succeeds", () => {
   let nowMs = Date.parse("2026-08-11T00:00:00.000Z");
   const health = createAutomationModuleHealthRegistry({ now: () => nowMs });
@@ -84,25 +86,25 @@ test("deterministic flower upgrade rejection backs off until stable upgrade inpu
     flowerLevelConfig: config,
     moduleHealth: health,
     rejectionBackoffMs: 60_000,
-  });
+  }, createAutomationState());
   const second = await autoUpgradeFlowers(ws, "token", makeSync(1_000), {
     cycle: 2,
     flowerLevelConfig: config,
     moduleHealth: health,
     rejectionBackoffMs: 60_000,
-  });
+  }, createAutomationState());
   const third = await autoUpgradeFlowers(ws, "token", makeSync(1_001), {
     cycle: 3,
     flowerLevelConfig: config,
     moduleHealth: health,
     rejectionBackoffMs: 60_000,
-  });
+  }, createAutomationState());
   const fourth = await autoUpgradeFlowers(ws, "token", makeSync(1_001, 9), {
     cycle: 4,
     flowerLevelConfig: config,
     moduleHealth: health,
     rejectionBackoffMs: 60_000,
-  });
+  }, createAutomationState());
 
   assert.equal(requests, 2);
   assert.equal(first.failedCount, 1);
@@ -153,7 +155,7 @@ test("301 flower upgrade rejection remains a failure while later candidates cont
     }),
     moduleHealth: health,
     rejectionBackoffMs: 60_000,
-  });
+  }, createAutomationState());
 
   assert.deepEqual(attemptedFlowerIds, [23001, 23002]);
   assert.equal(result.failedCount, 1);

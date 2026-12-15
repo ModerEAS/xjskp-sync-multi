@@ -1055,3 +1055,20 @@ DI-4b 已于同日完成，见下方第 21 批。
 剩下的「周期编排」要不要也搬成独立模块，属阶段二的判断（`runGardenCycle` 本身就是「一个功能域：一轮周期的编排」），
 按 §18.13 的判据它不算「混了多个功能域」，可以留。
 
+## 第 25 批：P2 补拆（2026-12-15，阶段一收尾后的补搬）
+
+阶段一收尾后 lead 巡检发现主文件里还剩 4 项业务代码，追加要求补搬：
+
+| 项 | 新模块 | 行数 | 逐字差异 |
+| --- | --- | ---: | ---: |
+| 循环笔记线（`autoHandleCyclicNote` + `runCyclicNoteTaskHandler`） | `work/cyclic-note-line.mjs` | 360 | 5 |
+| 花艺升级线（`autoUpgradeFlowers`） | `work/flower-upgrade-line.mjs` | 93 | 2 |
+| 选花日志（`logPlantSelectionParsed`） | `work/plant-selection-log.mjs` | 95 | 1 |
+| 主入口三个一次性命令（orders-status / plant-one / plant-empty\|plant-all-empty） | `work/cli-command-line.mjs` | 185 | 2（另 131 行相同） |
+
+- 主文件 **3643 → 3067 行**；`automation-state.mjs` 未改、未新增状态字段；导出仍 50 个。
+- 三组读数与 DI-6 逐条一致（224/209/15、154/136/18、225/198/27）；类型门禁致命 0；反向对照 29/29。
+- ④ 一次性命令用「逐行比对 + 静态清单 + 假 ws 冒烟 22/22」确认行为不变（没有既有测试，也未连真机）。
+- 本批同时把 4 个新模块登记进 `package-green.mjs`（`merge-pkg.mjs` closure +4、package.json +4 条 `node --check`）。
+
+详见 `docs/specs/2026-12-09-dryrun-state-di/progress.md` §18.22。

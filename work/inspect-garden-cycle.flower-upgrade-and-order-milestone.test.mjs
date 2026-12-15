@@ -14,6 +14,7 @@ import {
 
 import { createAutomationState } from "./automation-state.mjs";
 
+// P2-②：autoUpgradeFlowers 现在从调用方收 state（读 activeAutomationModuleHealth），不再读模块级 automationState。
 // DI-2 起 autoReceiveOrderMilestones 的状态由调用方注入（见 docs/specs/2026-12-09-dryrun-state-di/spec.md）。
 // 每个用例各自造一份新状态，保证冷却不跨用例串味；断言一律未改。
 
@@ -38,7 +39,7 @@ test("autoUpgradeFlowers requests upgrade for upgradable flowers in level order"
   const result = await autoUpgradeFlowers(ws, "test-token", makeUpgradeSync(), {
     cycle: 1,
     flowerLevelConfig: makeUpgradeLevelConfig(),
-  });
+  }, createAutomationState());
   assert.deepEqual(upgradeLog.map((entry) => entry.args), [
     { flowerId: 23001 },
     { flowerId: 23002 },
@@ -65,7 +66,7 @@ test("autoUpgradeFlowers skips when AUTO_HANDLE_FLOWER_UPGRADE is disabled", asy
     const result = await autoUpgradeFlowers(ws, "test-token", makeUpgradeSync(), {
       cycle: 1,
       flowerLevelConfig: makeUpgradeLevelConfig(),
-    });
+    }, createAutomationState());
     assert.equal(result.upgradedCount, 0);
     const parsedLogs = logs.map((line) => {
       try {
@@ -104,7 +105,7 @@ test("autoUpgradeFlowers logs errMsg and continues with the next candidate", asy
     const result = await autoUpgradeFlowers(ws, "test-token", makeUpgradeSync(), {
       cycle: 1,
       flowerLevelConfig: makeUpgradeLevelConfig(),
-    });
+    }, createAutomationState());
     assert.deepEqual(upgradeLog, [23001, 23002]);
     assert.equal(result.upgradedCount, 1);
     const parsedLogs = logs.map((line) => {
@@ -143,7 +144,7 @@ test("autoUpgradeFlowers tries the same flower only once per cycle", async () =>
   const result = await autoUpgradeFlowers(ws, "test-token", syncValue, {
     cycle: 1,
     flowerLevelConfig: makeUpgradeLevelConfig(),
-  });
+  }, createAutomationState());
   assert.equal(upgradeRequests, 1);
   assert.equal(result.upgradedCount, 1);
 });
@@ -174,7 +175,7 @@ test("autoUpgradeFlowers recomputes candidates after a successful upgrade", asyn
   const result = await autoUpgradeFlowers(ws, "test-token", makeUpgradeSync(), {
     cycle: 1,
     flowerLevelConfig: makeUpgradeLevelConfig(),
-  });
+  }, createAutomationState());
   assert.deepEqual(upgradeLog, [23001, 23002]);
   assert.equal(result.upgradedCount, 2);
   assert.equal(result.syncValue.cultivateTot.cultivateMap["23001"].lvl, 20);
