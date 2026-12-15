@@ -45,6 +45,7 @@ const WORK_FILES = [
   "order-milestone-line.mjs",
   "benefit-box-line.mjs",
   "automation-state.mjs",
+  "act-yz-call-line.mjs",
   "request-queue.mjs",
   "game-ws-session-line.mjs",
   "status-document-format.mjs",

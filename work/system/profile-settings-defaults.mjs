@@ -77,6 +77,10 @@ export const DEFAULT_PROFILE_SETTINGS = {
   // 实机验证通过后：改回默认 true + normalize 改 `!== false` + 加独立迁移标记
   // settingsMigrations.mailRewardsVerified（勿混入 videoRewardsDefaultOn）。
   claimMailRewards: false,
+  // 为紫打call（tmpType 5801）每日免费道具：**默认关闭（待实机验证）**。
+  // 每天白拿 3 个荧光棒（道具 1034），当天不领作废；同一天最多发一次（本地账本按上海自然日）。
+  // 依据 docs/specs/2026-12-09-gameplay-handbook/activities.md §4.3；接口是纯领取。
+  claimYzCallDailyRewards: false,
   // 邮件领取前先过等级布防：邮件附件可能带经验（道具 id 2）。
   // 开启后领前按附件估算经验，超过保护线的邮件延后到下一轮（临期邮件例外，丢不起）。
   mailClaimRespectExperienceGuard: true,
@@ -139,6 +143,7 @@ export const LEVEL_REWARD_SETTING_KEYS = Object.freeze([
 export const MAIL_CLAIM_SETTING_KEYS = Object.freeze([
   "claimMailRewards",
   "mailClaimRespectExperienceGuard",
+  "claimYzCallDailyRewards",
 ]);
 // 花艺三线达档奖励领取 1 项开关：默认 false（待实机验证），只有显式 true 才开启。
 export const COLLECTION_REWARD_SETTING_KEYS = Object.freeze([

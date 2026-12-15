@@ -20,7 +20,8 @@ test("T4 exposes fixed queue cards, controls, and activity slots without queue r
   const fixture = createFixture();
   createRenderer(fixture);
   // 17 张固定卡片 = 原 13 张 + 「看视频奖励」+「等级奖励补领」+「邮件附件自动领取」+ 花笺集芳动态卡
-  assert.equal(findAllByAttribute(fixture.nodes.queueMatrix, "data-queue-card").length, 17);
+  // 18 张固定卡片 = 原 13 张 +「看视频奖励」+「等级奖励补领」+「邮件附件自动领取」+「为紫打call 每日免费道具」+ 花笺集芳动态卡
+  assert.equal(findAllByAttribute(fixture.nodes.queueMatrix, "data-queue-card").length, 18);
   assert.equal(findAllByAttribute(fixture.nodes.queueMatrix, "data-cyclic-story-slot").length, 3);
   for (const id of CONTROL_IDS) assert.ok(findById(fixture.document.body, id), id);
 });
@@ -30,11 +31,12 @@ test("flower rack is the first secondary card and occupies half of the desktop r
   createRenderer(fixture);
   const cards = findAllByAttribute(fixture.nodes.queueMatrix, "data-queue-card");
   // 「看视频奖励」「等级奖励补领」紧跟水车卡片（水车视频奖励开关在水车卡里，其余 6 项在视频卡）。
-  assert.deepEqual(cards.slice(0, 11).map((card) => card.getAttribute("data-queue-card")), [
+  assert.deepEqual(cards.slice(0, 12).map((card) => card.getAttribute("data-queue-card")), [
     "waterwheel",
     "video-reward",
     "level-reward",
     "mail-claim",
+    "yz-call",
     "free-water",
     "ordinary-resident",
     "satin-material",
@@ -43,15 +45,15 @@ test("flower rack is the first secondary card and occupies half of the desktop r
     "main-task",
     "customer-order",
   ]);
-  assert.deepEqual(cards.slice(11, 16).map((card) => card.getAttribute("data-queue-card")), [
+  assert.deepEqual(cards.slice(12, 17).map((card) => card.getAttribute("data-queue-card")), [
     "flower-rack",
     "palace-order",
     "guild-land",
     "pearl",
     "material-shop",
   ]);
-  assert.equal(cards[10].classList.contains("queue-layout-common-8"), true);
-  assert.equal(cards[11].classList.contains("queue-layout-secondary-1"), true);
+  assert.equal(cards[11].classList.contains("queue-layout-common-8"), true);
+  assert.equal(cards[12].classList.contains("queue-layout-secondary-1"), true);
 
   const styles = await readStylesSource();
   assert.match(

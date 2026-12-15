@@ -74,6 +74,7 @@ export const NO_DIRECT_EXPERIENCE_IFACES = new Set([
   "gs.pearlPlace.hire",
   "gs.pearlPlace.recv",
   "gs.pearlPlace.recvOneKey",
+  "gs.actYzCall.dailyRecv",
   "gs.waterwheel.enter",
   "gs.waterwheel.recv",
   "gs.taskDly.enter",
@@ -134,4 +135,3 @@ export function classifyExperienceInterface(iface) {
   if (NO_DIRECT_EXPERIENCE_IFACES.has(key)) return { kind: "none", iface: key };
   return { kind: "unknown", iface: key };
 }
-

@@ -35,6 +35,7 @@ export const PROFILE_SETTINGS_CANONICAL_KEYS = Object.freeze([
   // 邮件附件自动领取 2 项（默认开启）；顺序必须与服务端 DEFAULT_PROFILE_SETTINGS 一致
   // （服务端定义在 claimLevelUpShareReward 之前，本列表必须同序，否则 deepEqual 断言会红）。
   "claimMailRewards",
+  "claimYzCallDailyRewards",
   "mailClaimRespectExperienceGuard",
   // 升级弹窗分享/看视频奖励（默认开启，绕过广告直发）：顺序与服务端一致。
   "claimLevelUpShareReward",

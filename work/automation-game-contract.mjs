@@ -157,6 +157,11 @@ export const AUTOMATION_GAME_CONTRACT = Object.freeze({
     iface("mail", "gs.mail.oper", ["msId", "allId"]),
     iface("mail", "gs.mail.del", ["msId", "allId"]),
     iface("mail", "gs.mail.delOneKey", ["mode"]),
+    // ── 为紫打call（tmpType 5801）每日免费道具，见 docs/specs/2026-12-09-gameplay-handbook/activities.md §4.3 ──
+    // 客户端证据：PActYzCallPanel._dailyRecv@4207059 → gMgr.actYzCallCtrl.dailyRecv(batchId)；
+    //   面板 _initUI 进界面就自动调 ⇒ 等价行为。IArg 未逐字核到，按 { batchId } 登记。
+    // 纯领取：每日免费 3 个荧光棒（道具 1034，不产经验）；档位奖必须先投棒，本工程不做投棒。
+    iface("act-yz-call", "gs.actYzCall.dailyRecv", ["batchId"]),
     // ── 每日签到 + 累计签到档位奖励，见 runtime/tmp/module-patch/impl-signin.md §1 ──
     // 客户端证据：game.js@1081858 G.SignCtrl.sign(patchDay) -> request2("gs.sign.sign",{patchDay})；
     //   recvGradeRwd(i) -> request2("gs.sign.recvGradeRwd",{gradeIdx})；

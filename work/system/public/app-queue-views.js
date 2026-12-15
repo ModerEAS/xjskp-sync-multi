@@ -45,7 +45,8 @@ function buildQueueDashboardView(activeTab, byArea) {
       waterwheel: buildWaterwheelQueueView(waterwheelRow),
       videoReward: buildVideoRewardQueueView(),
       levelReward: buildLevelRewardQueueView(),
-      mailClaim: buildMailClaimQueueView(),
+    mailClaim: buildMailClaimQueueView(),
+    yzCall: buildYzCallQueueView(),
       freeWater: buildGenericQueueView(freeWaterRow),
       ordinary: buildOrdinaryResidentQueueView(ordinaryRow),
       satin: buildSatinMaterialQueueView(satinRow),
@@ -320,6 +321,25 @@ function buildMailClaimQueueView() {
   // 保护性开关：默认开启，显式 false 才关闭（与服务端 normalizeProfileSettings 一致）。
   view.mailClaimRespectExperienceGuardEnabled =
     settings.mailClaimRespectExperienceGuard !== false;
+  return view;
+}
+
+// 「为紫打call 每日免费道具」卡片视图：开关 checked 来自账号设置。
+// 默认关闭（待实机验证），只有显式 true 才显示为开（fail-closed）。
+function buildYzCallQueueView() {
+  const profile = currentProfile();
+  const settings = profile?.settings || {};
+  const disabled = !profile || !canMutateProfileSettings(profile?.id || null);
+  const view = {
+    state: "idle",
+    hasData: true,
+    status: disabled
+      ? "选择账号并完成设置同步后可开关"
+      : "默认关闭（尚未实机验证）；开启后每天领一次免费荧光棒，当天不领作废",
+    rule: "为紫打call 每天能免费领 3 个荧光棒，只发「每日领取」这一个纯领取接口，不投棒、不抽奖、不花钱。因为拿不到服务端「今天领没领」的标记，所以用本地账本：同一个活动每天最多发一次请求，失败也当天停，宁可漏一天也不重复发。该功能尚未在真实账号验证，默认保持关闭。",
+    disabled,
+  };
+  view.claimYzCallDailyRewardsEnabled = settings.claimYzCallDailyRewards === true;
   return view;
 }
 

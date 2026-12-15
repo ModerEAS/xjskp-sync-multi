@@ -104,7 +104,8 @@ test("system UI wires every video reward switch to saved profile settings with a
     assert.match(controlMapping, new RegExp(`${key}:\\s*"${controlId}"`), key);
   }
   // 24 个原有控件 + 1 个升级分享奖励 + 2 个等级奖励补领 = 27（本表不覆盖商城币收益放行等 1 项）
-  assert.equal(new Set(Object.values(canonicalSettingsControls)).size, 30);
+  // 30 个 + 「为紫打call 每日免费道具」1 个 = 31
+  assert.equal(new Set(Object.values(canonicalSettingsControls)).size, 31);
   // 2) 每个开关都有 change 分支，且调用 updateProfileSettings 写对应设置键。
   const prompts = app.slice(
     app.indexOf("const VIDEO_REWARD_CONTROL_PROMPTS"),

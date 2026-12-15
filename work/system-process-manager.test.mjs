@@ -635,6 +635,7 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
       claimLevelSysReward: false,
       claimRoadGrowReward: false,
       claimMailRewards: false,
+      claimYzCallDailyRewards: false,
       mailClaimRespectExperienceGuard: true,
       claimLevelUpShareReward: true,
       // 花艺首单分享奖励（其它代理新增）+ 本次新增的 5 个「到达型奖励」开关

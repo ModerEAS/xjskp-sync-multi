@@ -268,6 +268,7 @@ import {
 } from "./order-milestone-line.mjs";
 import { autoHandleDailyTasks } from "./daily-task-line.mjs";
 import { autoClaimMails } from "./mail-line.mjs";
+import { autoClaimYzCallDaily } from "./act-yz-call-line.mjs";
 import { claimDailySignOnce } from "./sign-line.mjs";
 import { claimVideoOrderRewards } from "./video-order-line.mjs";
 import { claimLevelRewardsOnce } from "./level-reward-line.mjs";
@@ -2032,6 +2033,18 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     if (isSessionExpiredError(error) || isWsRequestTimeoutError(error) || isExperienceGuardError(error)) throw error;
     console.warn(JSON.stringify({
       step: "mailCycleFailed",
+      cycle,
+      message: String(error?.message || error),
+    }));
+  }
+  // 为紫打call（tmpType 5801）每日免费道具：默认关；同一天最多发一次（本地账本）。
+  // 拿不到服务端「今天领没领」的标记（drTime 不在同步包里），所以宁可漏一天也不重撞。
+  try {
+    await autoClaimYzCallDaily(ws, gsToken, syncValue, cycle, {}, automationState);
+  } catch (error) {
+    if (isSessionExpiredError(error) || isWsRequestTimeoutError(error) || isExperienceGuardError(error)) throw error;
+    console.warn(JSON.stringify({
+      step: "yzCallCycleFailed",
       cycle,
       message: String(error?.message || error),
     }));

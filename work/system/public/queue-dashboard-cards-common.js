@@ -20,8 +20,10 @@ import {
   createLevelRewardCard,
   createMailClaimCard,
   createVideoRewardCard,
+  createYzCallCard,
   patchLevelRewardCard,
   patchMailClaimCard,
+  patchYzCallCard,
   patchVideoRewardCard,
 } from "./queue-dashboard-cards-reward.js";
 import {
@@ -47,6 +49,7 @@ function createCommonCards(document, options) {
     levelReward: createLevelRewardCard(document, "queue-layout-common-level-reward"),
     // 「邮件附件自动领取」紧跟等级奖励补领卡片（同样默认开启，且是白拿已发放的产出）。
     mailClaim: createMailClaimCard(document, "queue-layout-common-mail-claim"),
+    yzCall: createYzCallCard(document, "queue-layout-common-mail-claim"),
     freeWater: createGenericCard(document, "free-water", "挑水工水滴", "queue-layout-common-2"),
     ordinary: createOrdinaryCard(document, "queue-layout-common-3"),
     satin: createSatinMaterialCard(document, "queue-layout-common-4"),
@@ -62,6 +65,7 @@ function patchCommon(records, view, document, options) {
   patchVideoRewardCard(records.videoReward, view.videoReward);
   patchLevelRewardCard(records.levelReward, view.levelReward);
   patchMailClaimCard(records.mailClaim, view.mailClaim);
+  patchYzCallCard(records.yzCall, view.yzCall || {});
   patchGenericCard(records.freeWater, view.freeWater);
   patchOrdinaryCard(records.ordinary, view.ordinary, document, options);
   patchGenericCard(records.satin, view.satin);

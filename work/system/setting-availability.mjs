@@ -275,6 +275,14 @@ const AVAILABILITY_ENTRIES = [
     reason: "已接线：邮件领取链路按该设置决定是否做经验保护延后",
   },
   // ── 三批「到达型奖励」新开关：2026-12-09 由 dryrun-integrator **接线完成** ──
+  // ── 为紫打call 每日免费道具：已接线，默认关（待 9905 实机验证）──
+  {
+    key: "claimYzCallDailyRewards",
+    label: "为紫打call 每日免费道具",
+    wired: true,
+    probe: "autoClaimYzCallDaily",
+    reason: "已接线：主循环每轮调用 autoClaimYzCallDaily，按该设置门控；同一天最多发一次",
+  },
   // 接线前的状态（保留说明，便于复核护栏测试确实起过作用）：这 5 项的执行模块
   // （work/collection-state.mjs / work/sign-claim.mjs / work/task-extra-state.mjs）早已写好并有单测，
   // 但 work/inspect-garden-dryrun.mjs 没有 import 它们 ⇒ 用户点开开关也不会发任何请求。

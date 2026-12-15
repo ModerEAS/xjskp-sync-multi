@@ -51,6 +51,7 @@ const PROFILE_SETTINGS_CONTROL_IDS = Object.freeze({
   claimRoadGrowBoxReward: "roadGrowBoxRewardToggle",
   // 「邮件附件自动领取」2 项（收益默认关闭，保护开关默认开启）：附件是已发放产出，过期即删；领前过经验布防。
   claimMailRewards: "mailClaimRewardsToggle",
+  claimYzCallDailyRewards: "yzCallDailyRewardsToggle",
   mailClaimRespectExperienceGuard: "mailClaimRespectExperienceGuardToggle",
   experienceGuardThresholdPercent: "experienceGuardThresholdInput",
   // 等级布防模式是单选（protect / follow），一个设置键对应两个控件 id。
@@ -171,9 +172,16 @@ const MAIL_CLAIM_CONTROL_PROMPTS = Object.freeze({
     label: "领取前检查经验保护",
   },
 });
+// 「为紫打call 每日免费道具」开关的中文文案（默认关闭，待实机验证）。
+const YZ_CALL_CONTROL_PROMPTS = Object.freeze({
+  yzCallDailyRewardsToggle: {
+    settingKey: "claimYzCallDailyRewards",
+    label: "为紫打call 每日免费道具",
+  },
+});
 
 export {
   START_CONFIRM_POLL_ATTEMPTS, START_CONFIRM_POLL_INTERVAL_MS, ORDINARY_RESIDENT_ORDER_SLOT_COUNT, TEAM_ORDER_FETCH_PAGE_SIZE, ACTION_LOG_LIMIT,
   FULL_READ_TRIGGER_LABELS, RESIDENT_ORDER_DAILY_TARGET_MAX, RESIDENT_ORDER_DAILY_TARGET_DEFAULT, QUEUE_VALUE_CONTROL_IDS, PROFILE_SETTINGS_CONTROL_IDS,
-  VIDEO_REWARD_CONTROL_PROMPTS, LEVEL_REWARD_CONTROL_PROMPTS, MAIL_CLAIM_CONTROL_PROMPTS,
+  VIDEO_REWARD_CONTROL_PROMPTS, LEVEL_REWARD_CONTROL_PROMPTS, MAIL_CLAIM_CONTROL_PROMPTS, YZ_CALL_CONTROL_PROMPTS,
 };

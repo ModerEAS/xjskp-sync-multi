@@ -45,6 +45,8 @@ const canonicalSettingsControls = {
   // 「邮件附件自动领取」2 个入口（默认开启）
   claimMailRewards: "mailClaimRewardsToggle",
   mailClaimRespectExperienceGuard: "mailClaimRespectExperienceGuardToggle",
+  // 「为紫打call 每日免费道具」1 个入口（默认关闭）
+  claimYzCallDailyRewards: "yzCallDailyRewardsToggle",
 };
 async function createRefreshRaceHarness(t, options = {}) {
   const originalDocument = globalThis.document;
@@ -450,6 +452,7 @@ function refreshRaceProfile(id, settingOverrides = {}) {
     claimLevelSysReward: false,
     claimRoadGrowReward: false,
     claimMailRewards: false,
+    claimYzCallDailyRewards: false,
     mailClaimRespectExperienceGuard: true,
     claimLevelUpShareReward: true,
     // 三批「到达型奖励」新开关（默认关闭，待实机验证）：canonical 键必须齐全，

@@ -78,6 +78,9 @@ export const DEFAULT_PROFILE_SETTINGS = {
   // 邮件附件自动领取：**默认关闭**（同上，gs.mail.pick 未实机验证）。
   // 风险提示：邮件附件过期会被服务端删除且无法找回，开启后收益明确；验证通过后再默认开。
   claimMailRewards: false,
+  // 为紫打call（tmpType 5801）每日免费道具：**默认关闭**（接口未实机验证，fail-closed）。
+  // 每天白拿 3 个荧光棒（道具 1034），当天不领作废；同一天最多发一次（本地账本按上海自然日）。
+  claimYzCallDailyRewards: false,
   // 领邮件前先过等级布防：这是**保护性**开关（不是收益开关），只在已开启的领取流程里做二次确认，
   // 因此保持默认 true；显式 false 才关闭。
   mailClaimRespectExperienceGuard: true,

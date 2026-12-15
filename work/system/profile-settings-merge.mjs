@@ -115,6 +115,8 @@ export function normalizeProfileSettings(settings = {}) {
     // 与 work/inspect-garden-dryrun.mjs 的 DEFAULT_PROFILE_SETTINGS/normalizeProfileSettings 保持一致，
     // 否则会出现「控制台显示关、dryrun 实际在发请求」的错位（本项目已踩过三次）。
     claimMailRewards: settings?.claimMailRewards === true,
+    // 为紫打call 每日免费道具：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
+    claimYzCallDailyRewards: settings?.claimYzCallDailyRewards === true,
     // 邮件领取前的经验布防：缺省即开启（fail-safe），只有显式 false 才关闭。
     mailClaimRespectExperienceGuard:
       settings?.mailClaimRespectExperienceGuard !== false,
@@ -412,6 +414,16 @@ export function mergeProfileSettings(existing = {}, input = {}) {
       throw err;
     }
     settings.claimFlowerArtFirstShareReward = input.claimFlowerArtFirstShareReward;
+  }
+  // 为紫打call 每日免费道具开关：只接受布尔（fail-closed，不接受 "true"/1 之类）。
+  if (Object.hasOwn(input || {}, "claimYzCallDailyRewards")) {
+    if (typeof input.claimYzCallDailyRewards !== "boolean") {
+      const err = new Error("Invalid claimYzCallDailyRewards");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.claimYzCallDailyRewards = input.claimYzCallDailyRewards;
   }
   // 三批到达型奖励开关：只接受布尔（fail-closed，不接受 "true"/1 之类）。
   for (const key of [

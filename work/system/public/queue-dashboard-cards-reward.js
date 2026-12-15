@@ -252,6 +252,19 @@ const MAIL_CLAIM_SWITCHES = [
   },
 ];
 
+// 「为紫打call 每日免费道具」1 个开关。
+// 依据 docs/specs/2026-12-09-gameplay-handbook/activities.md §4.3：每天白拿荧光棒 ×3（道具 1034），
+// 当天不领作废；只发 gs.actYzCall.dailyRecv（纯领取，面板进界面就自动调）。
+// 接口尚未实机验证 ⇒ 默认关闭（只有显式 true 才开）；同一天最多发一次请求（本地账本）。
+const YZ_CALL_SWITCHES = [
+  {
+    id: "yzCallDailyRewardsToggle",
+    settingKey: "claimYzCallDailyRewards",
+    title: "为紫打call 每日免费道具",
+    description: "默认关闭（尚未实机验证）；开启后每天领一次免费荧光棒 ×3，当天不领作废；每天最多发一次请求",
+  },
+];
+
 function createMailClaimCard(document, layoutClass) {
   // 这张卡没有「待处理」语义（全是账号设置），所以不创建 pending 部件。
   const record = createCardShell(
@@ -297,4 +310,48 @@ function patchMailClaimCard(record, view) {
   }
 }
 
+function createYzCallCard(document, layoutClass) {
+  const record = createCardShell(
+    document,
+    "yz-call",
+    "为紫打call 每日免费道具",
+    layoutClass,
+    { status: true, rule: true },
+  );
+  const switches = YZ_CALL_SWITCHES.map((definition) => {
+    const label = createElement(document, "label", ["queue-switch", "mail-claim-switch"]);
+    setAttributeIfChanged(label, "for", definition.id);
+    const toggle = createControl(document, "input", definition.id, { type: "checkbox" });
+    const text = createElement(document, "span");
+    const description = createTextLeaf(
+      document,
+      "small",
+      definition.description,
+      `${definition.id}-description`,
+    );
+    text.append(createTextLeaf(document, "strong", definition.title), description);
+    label.append(toggle, text);
+    return { ...definition, label, toggle, description };
+  });
+  record.root.append(
+    ...switches.map((item) => item.label),
+    record.status,
+    record.rule,
+  );
+  return { ...record, switches };
+}
+
+function patchYzCallCard(record, view = {}) {
+  patchQueueState(record.root, view.state);
+  setTextIfChanged(record.status, view.status || "-");
+  setTextIfChanged(record.rule, view.rule || "");
+  setBooleanPropertyIfChanged(record.rule, "hidden", !view.rule);
+  for (const item of record.switches) {
+    const name = `${item.settingKey}Enabled`;
+    setBooleanPropertyIfChanged(item.toggle, "checked", view[name] === true);
+    setBooleanPropertyIfChanged(item.toggle, "disabled", view.disabled === true);
+  }
+}
+
 export { createVideoRewardCard, patchVideoRewardCard, createLevelRewardCard, patchLevelRewardCard, createMailClaimCard, patchMailClaimCard };
+export { createYzCallCard, patchYzCallCard };

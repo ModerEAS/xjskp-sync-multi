@@ -101,6 +101,8 @@ export function normalizeProfileSettings(settings = {}) {
     claimRoadGrowBoxReward: settings?.claimRoadGrowBoxReward === true,
     // 邮件附件自动领取：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
     claimMailRewards: settings?.claimMailRewards === true,
+    // 为紫打call 每日免费道具：默认关闭（待实机验证），只有显式 true 才开启（fail-closed）。
+    claimYzCallDailyRewards: settings?.claimYzCallDailyRewards === true,
     // 邮件领取前的经验布防：缺省即开启（fail-safe），只有显式 false 才关闭。
     mailClaimRespectExperienceGuard:
       settings?.mailClaimRespectExperienceGuard !== false,
