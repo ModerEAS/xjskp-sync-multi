@@ -1,0 +1,59 @@
+# 新功能默认开 + 9905 实机验证报告（2026-12-16）
+
+- 用户 2026-12-16 指令：「**默认开**，然后记得用 9905 测试一遍所有功能是否正常」。
+- 9905（`2088000000000001`）实机；**主号文件全程未改**（settings 逐字段一致，revision 9→9）。
+- 控制台：起于 07:45 前（`node work/system/server.mjs --port=43722`）→ 验完已关、lock 已删、无 node 残留、desired-runs 无。
+
+## 1. 改了什么（默认关 → 默认开）
+
+7 个键，**两处默认值 + 两处 normalize** 一起改（避免「控制台显示关、dryrun 实际在发请求」）：
+
+| 功能 | 设置键 | 之前 | 现在 |
+| --- | --- | --- | --- |
+| 为紫打call 每日免费道具 | `claimYzCallDailyRewards` | false | **true** |
+| 邮件附件自动领取 | `claimMailRewards` | false | **true** |
+| 每日签到 | `claimDailySignReward` | false | **true** |
+| 累计签到 7/14/21/28 天档 | `claimSignGradeReward` | false | **true**（仍跟随主开关） |
+| 花艺三线达档 | `claimCollectionTierReward` | false | **true** |
+| 周活跃任务档位 | `claimTaskWeekReward` | false | **true** |
+| 成长之路宝箱 | `claimRoadGrowBoxReward` | false | **true** |
+
+- 语义从「只有显式 `true` 才开（fail-closed）」改为「**显式 `false` 才关**（`!== false`）」，与 9 个看视频/分享开关同口径。
+- **老账号一次性迁移**：新增 `settingsMigrations.newRewardsDefaultOn`（独立于 `videoRewardsDefaultOn`）——
+  老账号文件里显式存的 `false` 会被纠正为 `true`（纯读投影，不写文件；下次真实写入时落盘）。
+- **仍保持默认关**（用户没点名）：`claimLevelSysReward` / `claimRoadGrowReward`（等级奖励补领 2 项）、`flowerRackAutoSelectTargetArt`。
+- 界面同步：`buildLevelRewardQueueView` / `buildMailClaimQueueView` / `buildYzCallQueueView` 的 checked 判定改 `!== false`；
+  卡片标题/描述/状态/规则文案改成「默认开启」；`claimLevelSysReward`/`claimRoadGrowReward` 两项仍标「默认关闭（待实机验证）」。
+
+## 2. 9905 实机（两次 once，07:45 / 07:48）
+
+日志：`runtime/logs/2088000000000001/auto-plant-20261216-074546.log`（第一次）、`auto-plant-20261216-074836.log`（第二次）。
+
+| 功能 | 第一次 once | 第二次 once | 判定 |
+| --- | --- | --- | --- |
+| 每日签到 | `signClaimPlan ready 可领 1 项` → `gs.sign.sign {patchDay:null}` → `signClaimLazySyncAfterClaim err:null` | `signClaimPlan done「今日已签到」`（**不再发请求**） | ✅ 领到 + 幂等 |
+| 花艺三线 | `collectionPlan ready 本轮计划领取 2 档` → `gs.collectRwd.recv {type:12}`（tier 120001/120002）→ `items:元宝×10+金币×500 err:null` | `collectionPlan idle「暂无可领档位」` | ✅ 领到（一次请求领完该 type 可领档）+ 幂等 |
+| 为紫打call | `yzCallSkip already-claimed-today`（12-16 00:00 那次 once 已领） | `yzCallSkip` 同 | ✅ 已领 + 跳过零请求 |
+| 邮件 | `mailPlan ok:false mail-list-unavailable`（同步包无 `mailTot`） | 同 | ⚠️ 无邮件可领，未验到实际领取 |
+| 周活跃 | `taskExtraPlan idle`（`weekActivity:20`，5 档需 100 起） | 同 | ⚠️ 数据不足，未验到实际领取 |
+| 成长之路宝箱 | `boxScoreKnown:false` → 无候选 | 同 | ⚠️ 数据不足，未验到实际领取 |
+| 等级奖励补领 | `levelRewardPlan disabled`（仍默认关） | 同 | ✅ 符合预期 |
+
+**其它**：`cycleErrorCount:1` 仍是既有的 `fmlLandScanError`（gs.fml.enter code 109「未加入公会」）；
+videoShare 的 `shareId=9/14` 拒绝与冷却（已领取/未加入公会）与之前一致；无新增异常。
+
+**结论**：能领的都领到了（签到、花艺三线、为紫打call 此前已领），已领的都不重发（签到/花艺/为紫打call 第二次零请求），
+无可领的明确跳过（周活跃 20/100、成长之路无积分）；邮件因同步包无 `mailTot`（该号当前无邮件）未触发。
+
+## 3. 测试与门禁
+
+- 相关 16 个测试文件 196/196 绿；改动后又跑 2 个被改的测试 12/12 绿。
+- 全量：**2311 用例 / 29 红 = 既有基线，零新增**。
+- 类型门禁：致命 0（基线 0）。
+- 提交：`9ca459d feat(settings): 新功能默认开（为紫打call/邮件/签到/花艺三线/周活跃）+ 老账号一次性迁移`（已 push）。
+
+## 4. 待补（数据到了才能验）
+
+- 邮件：等 9905 有邮件（或某次同步带 `mailTot`）时再跑一次 once，看 `mailPlan` → `gs.mail.pick`。
+- 周活跃 / 成长之路宝箱：等 9905 本周活跃度 ≥100 或成长之路有积分后，再跑一次 once。
+- 为紫打call：次日 00:00 后可再验一次真实领取（今日已领）。
