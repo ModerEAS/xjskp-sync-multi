@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   AUTOMATION_GAME_CONTRACT,
   auditAutomationGameContract,
+  extractComposedInterfaceEvidence,
   extractGameProtocolEvidence,
 } from "./automation-game-contract.mjs";
 
@@ -117,5 +118,65 @@ test("audit rejects missing or changed required argument schema", () => {
   assert.deepEqual(report.reasons, [
     "argument-schema-fields-changed:G.GS.usrLandIface.IArg_plant:expected=flowerId,landId:actual=landId,seedId",
     "missing-response-schema:G.ISyncData",
+  ]);
+});
+
+// 真实案例（530.0.16，为紫打call）：客户端 ActYzCallCtrl.ctor_b 里 this._ifaceName="actYzCall"，
+// dailyRecv 里是 request2("gs."+this._ifaceName+".dailyRecv",{batchId:e},…)。
+// 客户端包里没有连续字面量，也没有 G.GS.actYzCallIface.IArg_dailyRecv 这条 DS schema，
+// 只能靠「_ifaceName 赋值 + 动态拼接口名 + 参数字段」三项一起验证。
+const composedFixture = [
+  'function C(){this._ifaceName="actYzCall"}',
+  'C.prototype.dailyRecv=function(e,r,n){this.request2("gs."+this._ifaceName+".dailyRecv",{batchId:e},r,n)}',
+  'function D(){this._ifaceName="actMamaCall"}',
+  'D.prototype.dailyRecv=function(e,r,n){this.request2("gs."+this._ifaceName+".dailyRecv",{batchId:e},r,n)}',
+].join("\n");
+
+test("contract records actYzCall dailyRecv as dynamically composed evidence", () => {
+  const entry = AUTOMATION_GAME_CONTRACT.interfaces.find(
+    (item) => item.iface === "gs.actYzCall.dailyRecv",
+  );
+  assert.deepEqual(entry, {
+    iface: "gs.actYzCall.dailyRecv",
+    domain: "act-yz-call",
+    evidence: "composed",
+    argKeys: ["batchId"],
+  });
+});
+
+test("extractComposedInterfaceEvidence pairs each _ifaceName with its own composed calls", () => {
+  const composed = extractComposedInterfaceEvidence(composedFixture);
+  assert.deepEqual(composed.get("gs.actYzCall.dailyRecv"), { fields: ["batchId"], occurrences: 1 });
+  assert.deepEqual(composed.get("gs.actMamaCall.dailyRecv"), { fields: ["batchId"], occurrences: 1 });
+});
+
+test("audit accepts composed interface evidence and fails closed on rename or field drift", () => {
+  const contract = {
+    interfaces: [{
+      iface: "gs.actYzCall.dailyRecv",
+      domain: "act-yz-call",
+      evidence: "composed",
+      argKeys: ["batchId"],
+    }],
+    responseSchemaRoots: [],
+  };
+  const ok = auditAutomationGameContract(composedFixture, contract);
+  assert.equal(ok.compatible, true);
+  assert.deepEqual(ok.reasons, []);
+
+  const renamed = auditAutomationGameContract(
+    composedFixture.replace('this._ifaceName="actYzCall"', 'this._ifaceName="actOther"'),
+    contract,
+  );
+  assert.equal(renamed.compatible, false);
+  assert.deepEqual(renamed.reasons, ["missing-composed-interface:gs.actYzCall.dailyRecv"]);
+
+  const drifted = auditAutomationGameContract(
+    composedFixture.replace("{batchId:e},r,n)}", "{batchId:e,count:r},r,n)}"),
+    contract,
+  );
+  assert.equal(drifted.compatible, false);
+  assert.deepEqual(drifted.reasons, [
+    "composed-interface-fields-changed:gs.actYzCall.dailyRecv:expected=batchId:actual=batchId,count",
   ]);
 });

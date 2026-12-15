@@ -35,6 +35,11 @@ export async function syncGameReleaseCandidate(options = {}) {
     referenceInterfaces: AUTOMATION_GAME_CONTRACT.interfaces
       .filter((entry) => entry.evidence === "reference")
       .map((entry) => entry.iface),
+    // evidence==="composed" 的接口（如为紫打call）在客户端是 "gs."+this._ifaceName+".方法"
+    // 动态拼出来的，没有字面量也没有 IArg schema，由 _ifaceName 分段证据验证。
+    composedInterfaces: AUTOMATION_GAME_CONTRACT.interfaces
+      .filter((entry) => entry.evidence === "composed")
+      .map((entry) => entry.iface),
     requiredSchemas: AUTOMATION_GAME_CONTRACT.responseSchemaRoots,
   });
   if (preparedData.status !== "compatible" || codeAudit.status !== "compatible") {

@@ -119,6 +119,45 @@ test("reference-only contract interfaces never count as unverified", () => {
   assert.match(strict.reasons.join("\n"), /unverified-interface:gs\.orderCustomer\.enter/);
 });
 
+// 真实案例（530.0.16，为紫打call）：客户端 ActYzCallCtrl 在 ctor_b 里设 this._ifaceName="actYzCall"，
+// dailyRecv 里用 request2("gs."+this._ifaceName+".dailyRecv",{batchId:e},…) 动态拼接口名，
+// 客户端包里没有连续字面量、也没有同名 IArg schema。契约里标记 evidence==="composed" 的接口
+// 只按「_ifaceName 赋值 + 动态拼接口名」验证；没标记的接口仍按字面量/schema 判定，不能放水。
+test("composed interfaces are verified by controller _ifaceName evidence, not literal or IArg schema", () => {
+  const composed = composedSource("actYzCall");
+  const baseline = gameSource({ interfaces: ["gs.usrLand.plant"], schemas: baseSchemas() }) + composed;
+  const options = {
+    interfaces: ["gs.usrLand.plant", "gs.actYzCall.dailyRecv"],
+    composedInterfaces: ["gs.actYzCall.dailyRecv"],
+    requiredSchemas: ["G.ISyncData"],
+  };
+  const ok = auditGameCodeCompatibility({
+    baselineGameJsSource: baseline,
+    candidateGameJsSource: baseline,
+    ...options,
+  });
+  assert.equal(ok.status, "compatible");
+  assert.deepEqual(ok.reasons, []);
+  assert.deepEqual(ok.interfaces.composed, ["gs.actYzCall.dailyRecv"]);
+
+  const removed = auditGameCodeCompatibility({
+    baselineGameJsSource: baseline,
+    candidateGameJsSource: gameSource({ interfaces: ["gs.usrLand.plant"], schemas: baseSchemas() }),
+    ...options,
+  });
+  assert.equal(removed.status, "incompatible");
+  assert.match(removed.reasons.join("\n"), /removed-interface:gs\.actYzCall\.dailyRecv/);
+
+  const strict = auditGameCodeCompatibility({
+    baselineGameJsSource: baseline,
+    candidateGameJsSource: baseline,
+    interfaces: ["gs.actYzCall.dailyRecv"],
+    requiredSchemas: ["G.ISyncData"],
+  });
+  assert.equal(strict.status, "incompatible");
+  assert.match(strict.reasons.join("\n"), /unverified-interface:gs\.actYzCall\.dailyRecv/);
+});
+
 test("extractGameSchemas fails closed on malformed required schema declarations", () => {
   const source = 'mo.DS.setSingle("G.ISyncData",{usr:"0:G.IUsr"});';
   assert.deepEqual(extractGameSchemas(source)["G.ISyncData"], { usr: "0:G.IUsr" });
@@ -144,4 +183,8 @@ function gameSource({ interfaces = [], schemas = {} } = {}) {
     ...interfaces.map((value) => `register(${JSON.stringify(value)});`),
     ...Object.entries(schemas).map(([name, value]) => `mo.DS.setSingle(${JSON.stringify(name)},${JSON.stringify(value)});`),
   ].join("");
+}
+
+function composedSource(ifaceName) {
+  return `function C(){this._ifaceName=${JSON.stringify(ifaceName)}}C.prototype.dailyRecv=function(e,r,n){this.request2("gs."+this._ifaceName+".dailyRecv",{batchId:e},r,n)};`;
 }

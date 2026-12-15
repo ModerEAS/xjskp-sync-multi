@@ -25,7 +25,12 @@ test("offline compatible code and data activate through one joint release pointe
   const result = await syncGameReleaseCandidate({
     rootDir: fixture.rootDir,
     prepareDataCandidate: async () => fixture.prepared,
-    auditCodeCandidate: () => ({ status: "compatible", reasons: [], schemaAudit: {} }),
+    auditCodeCandidate: (options) => {
+      // 契约里 evidence==="composed" 的接口（为紫打call 是动态拼接口名）必须传给代码审计，
+      // 否则真实包升级门禁会把 gs.actYzCall.dailyRecv 判成 unverified-interface。
+      assert.equal(options.composedInterfaces.includes("gs.actYzCall.dailyRecv"), true);
+      return { status: "compatible", reasons: [], schemaAudit: {} };
+    },
     verifyActivation: async (active) => {
       assert.equal(active.code.appVersion, "401.0.1");
       assert.equal(active.data.dataVersion, "bbb02");

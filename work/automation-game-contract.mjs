@@ -3,23 +3,35 @@ function iface(domain, name, argKeys = [], options = {}) {
   // options.argSchema：客户端方法名被混淆、IArg schema 名与推导规则不一致时显式指定。
   // 例：gs.taskSys.<混淆方法名> 的 schema 是 G.GS.TaskSysIface.IArg_RecvLvlRwd，
   // 按 IArg_<method> 推导会得到不存在的名字。
-  return Object.freeze({
-    iface: name,
-    domain,
-    evidence: options.dynamic
+  // options.composed：客户端用 "gs."+this._ifaceName+".方法名" 动态拼接口名（例如为紫打call），
+  // 客户端包里既没有连续字面量，也没有对应的 IArg schema；改由 extractComposedInterfaceEvidence
+  // 按「_ifaceName 赋值 + 动态拼接口名 + 参数字段」验证，不再按 IArg schema 校验。
+  const evidence = options.composed
+    ? "composed"
+    : options.dynamic
       ? "dynamic-schema"
       : options.reference
         ? "reference"
         : options.literal
           ? "literal"
-          : "schema",
-    ...(options.literal || options.reference ? {} : {
-      argSchema: options.argSchema || `G.GS.${namespace}Iface.IArg_${method}`,
-      argKeys: Object.freeze([...argKeys].sort()),
-      ...(Array.isArray(options.ignoredArgKeys) && options.ignoredArgKeys.length
-        ? { ignoredArgKeys: Object.freeze([...options.ignoredArgKeys].sort()) }
-        : {}),
-    }),
+          : "schema";
+  const sortedArgKeys = Object.freeze([...argKeys].sort());
+  const ignoredArgKeys = Array.isArray(options.ignoredArgKeys) && options.ignoredArgKeys.length
+    ? Object.freeze([...options.ignoredArgKeys].sort())
+    : null;
+  return Object.freeze({
+    iface: name,
+    domain,
+    evidence,
+    ...(options.composed
+      ? { argKeys: sortedArgKeys, ...(ignoredArgKeys ? { ignoredArgKeys } : {}) }
+      : options.literal || options.reference
+        ? {}
+        : {
+          argSchema: options.argSchema || `G.GS.${namespace}Iface.IArg_${method}`,
+          argKeys: sortedArgKeys,
+          ...(ignoredArgKeys ? { ignoredArgKeys } : {}),
+        }),
   });
 }
 
@@ -159,9 +171,13 @@ export const AUTOMATION_GAME_CONTRACT = Object.freeze({
     iface("mail", "gs.mail.delOneKey", ["mode"]),
     // ── 为紫打call（tmpType 5801）每日免费道具，见 docs/specs/2026-12-09-gameplay-handbook/activities.md §4.3 ──
     // 客户端证据：PActYzCallPanel._dailyRecv@4207059 → gMgr.actYzCallCtrl.dailyRecv(batchId)；
-    //   面板 _initUI 进界面就自动调 ⇒ 等价行为。IArg 未逐字核到，按 { batchId } 登记。
+    //   面板 _initUI 进界面就自动调 ⇒ 等价行为。
+    // 接口名来源：ActYzCallCtrl.ctor_b 里 `this._ifaceName="actYzCall"`，dailyRecv 里是
+    //   request2("gs."+this._ifaceName+".dailyRecv",{batchId:e},…)。包里没有连续字面量，
+    //   也没有 G.GS.actYzCallIface.IArg_dailyRecv 这条 DS schema（只有 G.IActYzCallExt），
+    //   所以按 composed 证据登记，由 _ifaceName 分段 + 动态拼接口名 + 参数字段验证。
     // 纯领取：每日免费 3 个荧光棒（道具 1034，不产经验）；档位奖必须先投棒，本工程不做投棒。
-    iface("act-yz-call", "gs.actYzCall.dailyRecv", ["batchId"]),
+    iface("act-yz-call", "gs.actYzCall.dailyRecv", ["batchId"], { composed: true }),
     // ── 每日签到 + 累计签到档位奖励，见 runtime/tmp/module-patch/impl-signin.md §1 ──
     // 客户端证据：game.js@1081858 G.SignCtrl.sign(patchDay) -> request2("gs.sign.sign",{patchDay})；
     //   recvGradeRwd(i) -> request2("gs.sign.recvGradeRwd",{gradeIdx})；
@@ -299,8 +315,46 @@ export function extractGameProtocolEvidence(sourceText) {
   return { literalInterfaces, argSchemas, allSchemas };
 }
 
+// 动态拼接接口名（`"gs."+this._ifaceName+".方法名"`）的提取：
+// 客户端活动控制器在 ctor_b 里给 this._ifaceName 赋值（如 "actYzCall"），方法体里再拼出完整接口名。
+// 做法：按每个 `this._ifaceName="xxx"` 赋值切段（到下一个赋值之前），在本段里找
+// `"gs."+this._ifaceName+".方法"` 紧跟的对象字面量，解析出参数字段。
+// 这样「方法定义在基类、赋值在子类」的写法不会被误配到别的控制器上（段内才算）。
+export function extractComposedInterfaceEvidence(sourceText) {
+  const source = String(sourceText || "");
+  const assignments = [...source.matchAll(/this\._ifaceName\s*=\s*["']([A-Za-z0-9_$]+)["']/g)].map((match) => ({
+    ifaceName: match[1],
+    start: match.index,
+  }));
+  const composed = new Map();
+  for (let index = 0; index < assignments.length; index += 1) {
+    const assignment = assignments[index];
+    const segmentEnd = index + 1 < assignments.length ? assignments[index + 1].start : source.length;
+    const segment = source.slice(assignment.start, segmentEnd);
+    for (const match of segment.matchAll(/"gs\."\s*\+\s*this\._ifaceName\s*\+\s*"\.([A-Za-z0-9_$]+)"\s*,\s*\{/g)) {
+      const method = match[1];
+      const objectStart = assignment.start + match.index + match[0].length - 1;
+      const objectEnd = findObjectEnd(source, objectStart);
+      if (objectEnd < 0) continue;
+      const fields = Object.keys(parseSchemaLiteral(source.slice(objectStart, objectEnd + 1))).sort();
+      const iface = `gs.${assignment.ifaceName}.${method}`;
+      const previous = composed.get(iface);
+      if (!previous) {
+        composed.set(iface, { fields, occurrences: 1 });
+      } else if (Array.isArray(previous.fields) && previous.fields.join("\0") === fields.join("\0")) {
+        previous.occurrences += 1;
+      } else {
+        // 同一接口出现两种参数形状：按「无法确认」处理（fields=null），交给上层判不兼容。
+        composed.set(iface, { fields: null, occurrences: previous.occurrences + 1 });
+      }
+    }
+  }
+  return composed;
+}
+
 export function auditAutomationGameContract(sourceText, contract = AUTOMATION_GAME_CONTRACT) {
   const evidence = extractGameProtocolEvidence(sourceText);
+  const composedEvidence = extractComposedInterfaceEvidence(sourceText);
   const reasons = [];
   const interfaceResults = [];
   for (const entry of contract.interfaces || []) {
@@ -311,6 +365,22 @@ export function auditAutomationGameContract(sourceText, contract = AUTOMATION_GA
     if (entry.evidence === "literal") {
       const present = evidence.literalInterfaces.has(entry.iface);
       if (!present) reasons.push(`missing-interface:${entry.iface}`);
+      interfaceResults.push({ ...entry, present });
+      continue;
+    }
+    if (entry.evidence === "composed") {
+      const found = composedEvidence.get(entry.iface);
+      const present = Boolean(found && Array.isArray(found.fields));
+      if (!present) {
+        reasons.push(`missing-composed-interface:${entry.iface}`);
+      } else {
+        const ignored = new Set(entry.ignoredArgKeys || []);
+        const expected = [...(entry.argKeys || [])].sort();
+        const actual = found.fields.filter((field) => !ignored.has(field));
+        if (expected.join("\0") !== actual.join("\0")) {
+          reasons.push(`composed-interface-fields-changed:${entry.iface}:expected=${expected.join(",")}:actual=${actual.join(",")}`);
+        }
+      }
       interfaceResults.push({ ...entry, present });
       continue;
     }

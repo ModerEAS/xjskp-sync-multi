@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 
+import { extractComposedInterfaceEvidence } from "./automation-game-contract.mjs";
+
 const EXCLUDED_DIRECTORIES = new Set([
   "game-pkg",
   "game-pkg-latest",
@@ -79,6 +81,10 @@ export function auditGameCodeCompatibility(options = {}) {
   // 它们只在本地字符串比较中使用，从不发送请求，官方包里既无字面量也无 IArg schema，
   // 因此不参与"未验证/被移除"判定；否则任何一对新旧包都会恒判 incompatible。
   const referenceInterfaces = new Set(options.referenceInterfaces || []);
+  // composedInterfaces：契约里 evidence==="composed" 的接口（客户端用 "gs."+this._ifaceName+".方法"
+  // 动态拼接口名，如为紫打call），包里没有连续字面量也没有 IArg schema；
+  // 只对显式声明的接口按「_ifaceName 赋值 + 动态拼接口名」验证，未声明的接口仍按字面量/schema 判定。
+  const composedInterfaces = new Set(uniqueSorted(options.composedInterfaces || []));
   const interfaces = uniqueSorted((options.interfaces || (
     options.productionSourceDir
       ? collectProductionInterfaceReferences({ sourceDir: options.productionSourceDir })
@@ -96,9 +102,18 @@ export function auditGameCodeCompatibility(options = {}) {
     referencedCount: interfaces.length,
     preserved: [],
     provenByIArg: [],
+    composed: [],
     removed: [],
     unverified: [],
     reference: uniqueSorted([...referenceInterfaces]),
+  };
+
+  const baselineComposed = composedInterfaces.size > 0 ? extractComposedInterfaceEvidence(baselineSource) : new Map();
+  const candidateComposed = composedInterfaces.size > 0 ? extractComposedInterfaceEvidence(candidateSource) : new Map();
+  const markSupported = (interfaceName, candidateLiteral, candidateSchema, candidateComposedSupported) => {
+    interfaceAudit.preserved.push(interfaceName);
+    if (!candidateLiteral && candidateSchema) interfaceAudit.provenByIArg.push(interfaceName);
+    else if (!candidateLiteral && !candidateSchema && candidateComposedSupported) interfaceAudit.composed.push(interfaceName);
   };
 
   for (const interfaceName of interfaces) {
@@ -107,11 +122,14 @@ export function auditGameCodeCompatibility(options = {}) {
     const candidateLiteral = candidateSource.includes(interfaceName);
     const baselineSchema = Boolean(schemaName && baselineSchemas[schemaName]);
     const candidateSchema = Boolean(schemaName && candidateSchemas[schemaName]);
-    const baselineSupported = baselineLiteral || baselineSchema;
-    const candidateSupported = candidateLiteral || candidateSchema;
+    const baselineComposedSupported = composedInterfaces.has(interfaceName)
+      && Array.isArray(baselineComposed.get(interfaceName)?.fields);
+    const candidateComposedSupported = composedInterfaces.has(interfaceName)
+      && Array.isArray(candidateComposed.get(interfaceName)?.fields);
+    const baselineSupported = baselineLiteral || baselineSchema || baselineComposedSupported;
+    const candidateSupported = candidateLiteral || candidateSchema || candidateComposedSupported;
     if (baselineSupported && candidateSupported) {
-      interfaceAudit.preserved.push(interfaceName);
-      if (!candidateLiteral && candidateSchema) interfaceAudit.provenByIArg.push(interfaceName);
+      markSupported(interfaceName, candidateLiteral, candidateSchema, candidateComposedSupported);
     } else if (baselineSupported) {
       interfaceAudit.removed.push(interfaceName);
       reasons.push(`removed-interface:${interfaceName}`);
@@ -119,8 +137,7 @@ export function auditGameCodeCompatibility(options = {}) {
       interfaceAudit.unverified.push(interfaceName);
       reasons.push(`unverified-interface:${interfaceName}`);
     } else {
-      interfaceAudit.preserved.push(interfaceName);
-      if (!candidateLiteral && candidateSchema) interfaceAudit.provenByIArg.push(interfaceName);
+      markSupported(interfaceName, candidateLiteral, candidateSchema, candidateComposedSupported);
     }
   }
 
