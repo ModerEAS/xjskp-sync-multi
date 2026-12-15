@@ -199,6 +199,10 @@ function auditDependentFieldTypes(tableName, baselineRows, candidateRows, reason
     const candidateRow = candidateById.get(id);
     for (const field of fields) {
       if (baselineRow[field] == null) continue;
+      // 空字符串本来就是"没有值"：候选把空串字段省略掉不算"字段丢失"。
+      // 真实案例：522.0.16 -> 530.0.22 的 c_item 3110，旧数据 name1=""，新数据给物品补了正式 name
+      // 并省略空 name1。非空真值被删仍然会报 missing-field。
+      if (candidateRow[field] == null && baselineRow[field] === "") continue;
       if (candidateRow[field] == null) {
         reasons.push(`missing-field:${tableName}.${field}:${id}`);
         continue;

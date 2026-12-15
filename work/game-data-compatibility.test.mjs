@@ -228,6 +228,35 @@ test("auditGameDataCompatibility preserves explicitly declared source-critical i
   assert.equal(result.reasons.includes("critical-id-removed:c_item:99"), true);
 });
 
+test("auditGameDataCompatibility treats an empty baseline string as absent when the candidate omits the field", async (t) => {
+  // 真实案例（522.0.16 -> 530.0.22）：c_item 3110 在旧数据里 name1 为空串 ""，
+  // 新数据给该物品补了正式 name 并直接省略空 name1。空串本来就等于"没有值"，
+  // 不能因为字段被省略就判成"字段丢失"挡住整次升级。非空真值被删仍然必须报错。
+  const withItemName1 = (name1) => {
+    const baseline = baseConfig();
+    baseline.c_item = table({
+      12001: { name: "红玫瑰种子", bType: 1 },
+      13001: { name: "红玫瑰精华", bType: 1 },
+      23001: { name: "红玫瑰", bType: 2, name1 },
+    });
+    // 候选省略 name1 时，colMap 里仍有该列（真实数据即如此），解码结果里字段为空。
+    return baseline;
+  };
+  const omitted = await writePair(t, withItemName1(""), (candidate) => {
+    delete candidate.c_item.list[0].v[23001].name1;
+  });
+  const omittedResult = audit(omitted);
+  assert.equal(omittedResult.status, "compatible");
+  assert.equal(omittedResult.reasons.includes("missing-field:c_item.name1:23001"), false);
+
+  const lost = await writePair(t, withItemName1("白玫瑰别名"), (candidate) => {
+    delete candidate.c_item.list[0].v[23001].name1;
+  });
+  const lostResult = audit(lost);
+  assert.equal(lostResult.status, "incompatible");
+  assert.equal(lostResult.reasons.includes("missing-field:c_item.name1:23001"), true);
+});
+
 function audit(pair) {
   return auditGameDataCompatibility({
     ...pair,
