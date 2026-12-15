@@ -75,7 +75,7 @@ export function createRequestQueue({
     return result;
   }
 
-  async function execute(iface, args) {
+  async function execute(iface, args, meta) {
     if (maxPerCycle > 0 && cycleSentCount >= maxPerCycle) {
       log({ step: "requestQueueBudgetExceeded", iface, cycleSentCount, maxRequestsPerCycle: maxPerCycle });
       throw budgetError();
@@ -92,7 +92,7 @@ export function createRequestQueue({
     lastSentAtMs = startedAtMs;
     return reentrancyContext.run({ inQueueTask: true }, async () => {
       try {
-        const value = await send(iface, args);
+        const value = await send(iface, args, meta);
         records.push({ iface, startedAtMs, durationMs: now() - startedAtMs, ok: true });
         return value;
       } catch (error) {
@@ -108,10 +108,10 @@ export function createRequestQueue({
     });
   }
 
-  async function sendRequest(iface, args) {
+  async function sendRequest(iface, args, meta) {
     // 重入（回包处理里追加请求）：直接执行，不排到自己后面，否则死锁。
-    if (reentrancyContext.getStore()?.inQueueTask === true) return execute(iface, args);
-    return enqueue(() => execute(iface, args));
+    if (reentrancyContext.getStore()?.inQueueTask === true) return execute(iface, args, meta);
+    return enqueue(() => execute(iface, args, meta));
   }
 
   return {
@@ -133,4 +133,26 @@ export function createRequestQueue({
       };
     },
   };
+}
+
+// ── 运行期激活（RQ-1）──
+// 所有业务模块都通过 requestSync 发请求。主文件 main() 里用 runWithRequestQueue 激活一条队列后，
+// requestSync 会自动把请求交给它（调用点一行不改）。
+// 用 AsyncLocalStorage 而不是模块级 setter：主文件被 ?cache-bust 成多份时每份各自独立，
+// 单元测试默认不激活 ⇒ 行为与接入前完全一致。
+const activeQueueContext = new AsyncLocalStorage();
+
+/** 在本次运行上下文里激活一条请求队列。
+ * @template T
+ * @param {object} queue
+ * @param {() => T} fn
+ * @returns {T}
+ */
+export function runWithRequestQueue(queue, fn) {
+  return activeQueueContext.run(queue, fn);
+}
+
+/** 当前运行上下文里的请求队列；没有激活则返回 null（此时 requestSync 直接发）。 */
+export function getActiveRequestQueue() {
+  return activeQueueContext.getStore() || null;
 }

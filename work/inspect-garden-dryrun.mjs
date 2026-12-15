@@ -79,6 +79,8 @@ import {
 } from "./game-protocol-codec.mjs";
 // 游戏协议网关（请求 + 回包折回），逐字搬自本文件。
 import { mergeAccountGatewaySync } from "./game-protocol-gateway.mjs";
+import { requestSyncNow } from "./game-protocol-gateway.mjs";
+import { createRequestQueue, runWithRequestQueue } from "./request-queue.mjs";
 // 账号设置读取与默认值（阈值/上限/冷却），逐字搬自本文件后按三层再拆。
 import {
   PLANT_SELECTION_RULE_TEXT,
@@ -2251,7 +2253,20 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
 //   - 无论正常结束 / 用户停止 / 异常退出，都在 finally 清掉记录（只有崩溃/强杀才会把它留给下一次启动）。
 async function main(options = {}) {
   try {
-    return await mainInternal(options);
+    // 阶段二点五 RQ-1：一次运行一条请求队列（全局一条，多账号共用）。
+    // 所有业务模块都通过 requestSync 发请求，激活后自动过队列（调用点零改动）；
+    // 默认零间隔、不限预算 ⇒ 不改变现有行为，策略只在这一处调。
+    const requestQueue = createRequestQueue({
+      send: (iface, args, meta) => requestSyncNow(
+        meta?.ws,
+        meta?.gsToken,
+        iface,
+        args,
+        meta?.errorPrefix,
+        meta?.options,
+      ),
+    });
+    return await runWithRequestQueue(requestQueue, () => mainInternal(options));
   } finally {
     await clearInflightForSession(options);
   }

@@ -1,0 +1,87 @@
+// RQ-1 接入专项：requestSync 在「激活队列」与「未激活」两种上下文下的行为。
+//
+// 关键约束（spec §3）：调用方写法零改动 —— 原来 await requestSync(ws, gsToken, iface, args)，
+// 激活队列后同一句调用自动过队列；没激活时（单元测试、一次性命令）行为与接入前完全一致。
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { requestSync, requestSyncNow } from "./game-protocol-gateway.mjs";
+import {
+  REQUEST_QUEUE_BUDGET_EXCEEDED,
+  createRequestQueue,
+  runWithRequestQueue,
+} from "./request-queue.mjs";
+
+function makeWs() {
+  const calls = [];
+  return {
+    calls,
+    async request(iface, args) {
+      calls.push({ iface, args });
+      return { v: { ok: 1 }, m: null };
+    },
+  };
+}
+
+function makeQueue(extra = {}) {
+  return createRequestQueue({
+    send: (iface, args, meta) => requestSyncNow(
+      meta?.ws,
+      meta?.gsToken,
+      iface,
+      args,
+      meta?.errorPrefix,
+      meta?.options,
+    ),
+    ...extra,
+  });
+}
+
+test("未激活队列时 requestSync 直接发（单元测试/一次性命令行为零变化）", async () => {
+  const ws = makeWs();
+  const result = await requestSync(ws, "tok", "gs.test.enter", {});
+  assert.equal(ws.calls.length, 1);
+  assert.equal(ws.calls[0].iface, "gs.test.enter");
+  assert.equal(result.value.ok, 1);
+});
+
+test("激活队列后同一句 requestSync 自动过队列，并被记账", async () => {
+  const ws = makeWs();
+  const queue = makeQueue();
+  await runWithRequestQueue(queue, async () => {
+    await requestSync(ws, "tok", "gs.a.enter", {});
+    await requestSync(ws, "tok", "gs.b.enter", {});
+  });
+  assert.equal(ws.calls.length, 2);
+  const snapshot = queue.snapshot();
+  assert.equal(snapshot.cycleSentCount, 2);
+  assert.deepEqual(snapshot.cycleIfaces, ["gs.a.enter", "gs.b.enter"]);
+});
+
+test("队列预算用尽时 requestSync 抛出同样的错误，且请求没发出去", async () => {
+  const ws = makeWs();
+  const queue = makeQueue({ maxRequestsPerCycle: 1 });
+  queue.beginCycle();
+  await runWithRequestQueue(queue, async () => {
+    await requestSync(ws, "tok", "gs.a.enter", {});
+    await assert.rejects(
+      () => requestSync(ws, "tok", "gs.b.enter", {}),
+      (error) => error.code === REQUEST_QUEUE_BUDGET_EXCEEDED,
+    );
+  });
+  assert.equal(ws.calls.length, 1, "超预算的那条绝不能真的发出去");
+});
+
+test("业务错误原样穿透队列（调用方的 catch 不用改）", async () => {
+  const ws = {
+    async request() {
+      throw new Error("game rejected");
+    },
+  };
+  const queue = makeQueue();
+  await runWithRequestQueue(queue, async () => {
+    await assert.rejects(() => requestSync(ws, "tok", "gs.bad.enter", {}), /game rejected/);
+  });
+  assert.equal(queue.snapshot().lastRecords.at(-1).ok, false, "失败也要记账");
+});

@@ -11,11 +11,22 @@
 //       ./garden-state.mjs（mergeExperienceSync / mergeLandSync）。
 
 import { washResponse } from './game-protocol-codec.mjs';
+import { getActiveRequestQueue } from './request-queue.mjs';
 import { attachHardSyncState } from './time-authority.mjs';
 import { mergeExperienceSync, mergeGameSync as mergeLandSync } from './garden-state.mjs';
 
 // 以下声明逐字搬自 work/inspect-garden-dryrun.mjs（仅补 export 关键字，逻辑零改动）。
 export async function requestSync(ws, gsToken, iface, arg = {}, errorPrefix = iface, options = {}) {
+  // 阶段二点五 RQ-1：本次运行若激活了请求队列，统一交给队列调度；没有激活时直接发。
+  // 激活入口在主文件 main()（runWithRequestQueue），单元测试默认不激活 ⇒ 行为零变化。
+  const queue = getActiveRequestQueue();
+  if (queue) {
+    return queue.send(iface, arg, { ws, gsToken, errorPrefix, options });
+  }
+  return requestSyncNow(ws, gsToken, iface, arg, errorPrefix, options);
+}
+
+export async function requestSyncNow(ws, gsToken, iface, arg = {}, errorPrefix = iface, options = {}) {
   if (options.signal?.aborted) {
     throw options.signal.reason instanceof Error
       ? options.signal.reason
