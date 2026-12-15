@@ -258,6 +258,7 @@ test("waitWithOnlineHeartTick logs waterwheel status refresh with plant refill t
     ONLINE_HEART_TICK_INTERVAL_SECONDS: "60",
     AUTO_HANDLE_FML_LAND: "0",
     AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0", // 关掉 22:30–24:00 临期清桶窗口，与墙上时钟解耦（产品默认 90 分钟）
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_FLOWER_RACK: "0",

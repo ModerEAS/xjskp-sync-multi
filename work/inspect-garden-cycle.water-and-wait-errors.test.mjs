@@ -25,6 +25,7 @@ test("runGardenCycle does not receive waterwheel bucket when water covers final 
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
     AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0", // 关掉 22:30–24:00 临期清桶窗口，与墙上时钟解耦（产品默认 90 分钟）
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_FLOWER_RACK: "0",

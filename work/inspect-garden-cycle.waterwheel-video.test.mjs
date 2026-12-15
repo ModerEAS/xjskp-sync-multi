@@ -34,6 +34,7 @@ test("runGardenCycle does not recv when video bucket skip fails", async () => {
     STATUS_DOC_DIR: outDir,
     PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0", // 关掉 22:30–24:00 临期清桶窗口，与墙上时钟解耦（产品默认 90 分钟）
     WATERWHEEL_MAX_RECEIVES_PER_CYCLE: "8",
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
@@ -116,6 +117,7 @@ test("runGardenCycle stops the cycle action after video bucket recv fails withou
     STATUS_DOC_DIR: outDir,
     PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0", // 关掉 22:30–24:00 临期清桶窗口，与墙上时钟解耦（产品默认 90 分钟）
     WATERWHEEL_MAX_RECEIVES_PER_CYCLE: "8",
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
@@ -180,6 +182,7 @@ test("runGardenCycle rechecks the parent switch after waterwheel enter before se
     STATUS_DOC_DIR: outDir,
     PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0", // 关掉 22:30–24:00 临期清桶窗口，与墙上时钟解耦（产品默认 90 分钟）
     WATERWHEEL_MAX_RECEIVES_PER_CYCLE: "1",
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
@@ -260,6 +263,7 @@ test("runGardenCycle stops after video skip when the parent switch is disabled b
     STATUS_DOC_DIR: outDir,
     PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0", // 关掉 22:30–24:00 临期清桶窗口，与墙上时钟解耦（产品默认 90 分钟）
     WATERWHEEL_MAX_RECEIVES_PER_CYCLE: "8",
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",

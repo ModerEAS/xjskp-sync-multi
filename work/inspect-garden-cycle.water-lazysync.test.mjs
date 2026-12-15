@@ -27,6 +27,7 @@ test("runGardenCycle plants from server snapshot restored water when lazySync is
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
     AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0", // 关掉 22:30–24:00 临期清桶窗口，与墙上时钟解耦（产品默认 90 分钟）
     AUTO_HANDLE_FREE_WATER: "1",
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
@@ -114,6 +115,7 @@ test("runGardenCycle trusts pre-plant lazySync water below group requirement aft
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
     AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0", // 关掉 22:30–24:00 临期清桶窗口，与墙上时钟解耦（产品默认 90 分钟）
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_FLOWER_RACK: "0",
@@ -228,6 +230,7 @@ test("runGardenCycle receives non-video waterwheel bucket item delta when planti
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
     AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0", // 关掉 22:30–24:00 临期清桶窗口，与墙上时钟解耦（产品默认 90 分钟）
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_FLOWER_RACK: "0",
@@ -315,6 +318,7 @@ test("runGardenCycle waits when bucket advances before authoritative water drop 
   assignCycleEnv({
     STATUS_DOC_DIR: outDir,
     AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0", // 关掉 22:30–24:00 临期清桶窗口，与墙上时钟解耦（产品默认 90 分钟）
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_FLOWER_RACK: "0",

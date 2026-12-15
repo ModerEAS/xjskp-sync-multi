@@ -35,6 +35,7 @@ test("runGardenCycle sends no waterwheel recv or skip when the profile parent sw
     STATUS_DOC_DIR: outDir,
     PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0", // 关掉 22:30–24:00 临期清桶窗口，与墙上时钟解耦（产品默认 90 分钟）
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
     AUTO_HANDLE_FLOWER_RACK: "0",
@@ -258,6 +259,7 @@ test("runGardenCycle receives a video bucket base reward in strict skip then rec
     STATUS_DOC_DIR: outDir,
     PROFILE_SETTINGS_PATH: settingsPath,
     AUTO_HANDLE_WATERWHEEL: "1",
+    WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0", // 关掉 22:30–24:00 临期清桶窗口，与墙上时钟解耦（产品默认 90 分钟）
     WATERWHEEL_MAX_RECEIVES_PER_CYCLE: "1",
     AUTO_SUBMIT_SPECIAL_ORDERS: "0",
     AUTO_SUBMIT_CUSTOMER_ORDERS: "0",
