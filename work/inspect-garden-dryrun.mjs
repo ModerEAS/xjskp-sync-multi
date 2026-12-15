@@ -1,22 +1,12 @@
-import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertGameDataSyncStartAllowed } from "./system/game-data-sync-lock.mjs";
-import { loadAccountLevelConfig } from "./account-level-config.mjs";
 import { writeStatusArtifacts } from "./status-artifact-writer.mjs";
-import {
-  decodeConfigRows,
-  findConfigTable,
-  loadFlowerLevelConfig,
-} from "./flower-level-config.mjs";
-import { getFlowerUpgradeCandidates } from "./flower-upgrade-state.mjs";
 import {
   createAutomationModuleHealthRegistry,
 } from "./automation-module-health.mjs";
 import { createAccountScheduler } from "./account-scheduler.mjs";
 import {
-  CUSTOMER_ORDER_GENERATION_DELAY_MS,
   CUSTOMER_ORDER_HEALTH_CHECK_INTERVAL_MS,
   createCustomerOrderScheduler,
 } from "./customer-order-scheduler.mjs";
@@ -25,247 +15,70 @@ import {
   getLoopSleepSeconds,
 } from "./loop-interval.mjs";
 import {
-  flowerName,
-  formatAccountLevelProgress,
   formatDateTime,
-  formatDuration,
-  formatWanNumber,
   loadFlowerNameMap,
 } from "./status-format.mjs";
-import {
-  formatMaturitySeconds,
-  formatPlainSeconds,
-} from "./status-format-html.mjs";
 import {
   buildWaterDropFlow,
   decorateWaterDropStatus,
 } from "./water-drop-status.mjs";
 import {
-  clampWaterDropCount,
-  getCultivatedFlowerInventory,
-  getDoubleGoldStatus as getBaseDoubleGoldStatus,
-  ITEM_IDS,
-  getState as getBaseState,
-  getWaterDropStatus as getBaseWaterDropStatus,
-  mergeExperienceSync,
   mergeGameSync as mergeLandSync,
-  parseExperienceSettlementEvidence,
   setWaterDropCount,
-  summarizeLand as summarizeBaseLand,
   summarizePlantCandidates,
 } from "./garden-state.mjs";
 // 花园资源状态投影（土地/水滴/双倍金币/账号资料），逐字搬自本文件。
 import {
   buildWaterDecision,
-  getAccountUserData,
   getAuthoritativeWaterDropCount,
   getState,
   getWaterDropStatus,
-  isActionablePlantWaterRefill,
-  isActionableWaterDropAuthority,
-  isClientComputedServerBaselineSourcePath,
-  isRawServerWaterDropSourcePath,
-  normalizeWaterDropAuthority,
-  WATER_DROP_AUTHORITY_FIELD,
 } from "./garden-resource-status.mjs";
 // 花园种植上下文（该不该种 / 浇哪组 / 缺多少水），逐字搬自本文件。
 import {
-  chooseExistingGroupFlowerId,
   getFirstSeededLandGroup,
-  getFlowerMaturityMs,
-  getPlantGroupEmptyLandIds,
-  getPlantLandGroup,
   getPlantLandGroupCandidates,
-  getPlantLandGroupSortIndex,
   getPlantLandGroupWindowDecision,
-  getPlantSeedCandidatesByInventory,
   getPlantWaterRefillContext,
-  getPlantWaterRefillThreshold,
   getSeededLandGroup,
-  getSortedPlantLandGroups,
-  groupNextTimeStats,
   isImmediateFillPlantingEnabled,
   nonEmptyGroupFlowerIds,
-  PLANT_FILL_EMPTY_IMMEDIATE_DEFAULT,
   PLANT_FILL_SELECTION_RULE_TEXT,
-  PLANT_LAND_GROUP_BASE_ID,
   PLANT_LAND_GROUP_SIZE,
-  PLANT_LAND_GROUP_WINDOW_BLOCK_REASONS,
-  PLANT_LAND_GROUP_WINDOW_MS,
   PLANT_LAND_GROUP_WINDOW_SECONDS,
   planImmediatePlantFill,
   plantingBlockerReasonText,
-  resolvePlantLandGroupFlower,
 } from "./garden-plant-context.mjs";
-// 物品增减/影子账本（纯计算），逐字搬自本文件（P1 底座拆分）。
-import {
-  extractResponseItemDelta,
-  getStructuredRequestError,
-  isItemShortageError,
-  parseItemShortageError,
-  parseJsonFromErrorMessage,
-  setLocalBagItemCount,
-  toFiniteNumber,
-} from "./garden-item-utils.mjs";
 // 本地道具增量（回包没体现时补影子账本）。
 import {
   applyLocalItemDeltaPatchesForUnchanged,
 } from "./garden-item-utils.mjs";
-import {
-  attachHardSyncState,
-} from "./time-authority.mjs";
 // 花园动作时钟（服务器时间快照 → 本地动作时间 / 每日重置窗口），逐字搬自本文件。
 import {
   getResourceActionNowMs,
-  getTrustedResourceActionNowMs,
-  resolveGardenNowMs,
   resolveResourceActionTime,
 } from "./garden-action-time.mjs";
 import {
-  ORDER_FLOWER_IFACES,
-  ORDER_PALACE_IFACES,
-  ORDER_VIDEO_MAX_PER_CYCLE_DEFAULT,
-  RESIDENT_ORDER_DAILY_TARGET_DEFAULT,
-  RESIDENT_ORDER_DAILY_TARGET_MAX,
-  DEFAULT_CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_RELEASE_MASK,
-  getCustomerOrderFlowerCurrencyRewardReleaseRewards,
-  loadItemNameMap,
-  loadOrderCustomerNpcConfig,
-  normalizeCustomerOrderFlowerCurrencyRewardReleaseMask,
-} from "./order-state.mjs";
-import {
-  describeCustomerOrderAction,
-} from "./run-history.mjs";
-import {
-  getAccountCustomerOrderFlowerCurrencyHistory,
-  loadCustomerOrderFlowerCurrencyHistory,
-  resolveCustomerOrderFlowerCurrencyHistoryPath,
-} from "./customer-order-flower-currency-history.mjs";
-import {
-  PEARL_IFACES,
-} from "./pearl-state.mjs";
-import {
   attachFlowerRackRecommendations,
-  normalizeFlowerRackTargetArtId,
 } from "./flower-rack-state.mjs";
-import {
-  DEFAULT_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO,
-  DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_END,
-  DEFAULT_MATERIAL_SHOP_REFRESH_WINDOW_START,
-  HARD_MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO,
-  MATERIAL_SHOP_REFRESH_MAX_COST_YUANBAO_OPTIONS,
-  MATERIAL_SHOP_IFACES,
-  getMaterialShopMidnightRefreshPlan,
-  verifyMaterialShopRefreshOutcome,
-} from "./material-shop-state.mjs";
-import {
-  DEFAULT_FREE_WATER_THRESHOLD,
-  FREE_WATER_IFACES,
-} from "./free-water-state.mjs";
-import {
-  summarizeWaterwheelStatus,
-} from "./waterwheel-state.mjs";
 // 视频/分享奖励（gs.usr.share / gs.shopGiftbag.enter）—— 纯函数 + 注入式 request，
 // 证据与风险说明见 work/video-reward.mjs 头部。所有开关默认关闭。
 import {
-  buildShareExt,
   isVideoOrderRewardEnabled,
   isVideoShareEnabled,
-  parseShareIdList,
-  resolveVideoRewardSettings,
 } from "./video-reward.mjs";
-// 每日额度门控：c_share.limit + 同步包 shareTot.recvCnt（见 work/video-reward.mjs 该段头注释）。
-import {
-  isShareQuotaExhausted,
-  parseShareTot,
-  readShareDailyLimit,
-} from "./video-reward.mjs";
-// 每日签到 + 累计签到档（c_open.sys_sign，账本 $usrTot.sign）。
-// 判定在 sign-state.mjs，编排在 sign-claim.mjs（开关 / 主线门槛 / 白名单 / 上限 / 冷却）。
-// 取证与收益依据：runtime/tmp/shared-patch/sign-impl.md §2。
-import {
-  DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND,
-  resolveSignEntryGate,
-} from "./sign-claim.mjs";
-// 首次制作花艺品「分享/看视频」奖励（c_share[6]）：按 artId 一次性发放。
-// 证据/风控/四道闸见 work/flower-art-first-share-reward.mjs 头部注释。
-import {
-  FLOWER_ART_FIRST_SHARE_DAILY_LIMIT,
-  FLOWER_ART_FIRST_SHARE_SETTING_KEY,
-  maybeClaimFlowerArtFirstShareReward,
-  resolveFlowerArtFirstShareRewardStatePath,
-} from "./flower-art-first-share-reward.mjs";
-// 邮件（系统/补偿/活动结算邮件）附件自动领取：纯函数 + 注入式 request。
-// 取证 / 经验归类 / "不领就永久丢" 推导见 runtime/tmp/module-patch/impl-mail.md。
-// 只发 gs.mail.pick（列表来自 lazySync 的 mailTot），永不发 del / delOneKey。
-import {
-  DEFAULT_MAX_ACTIONS_PER_CYCLE as DEFAULT_MAIL_ACTIONS_PER_CYCLE,
-  extractMailList,
-} from "./mail-state.mjs";
-// 升级弹窗分享奖励（c_share[4]）：事件驱动，只在观察到等级真的上涨时发 1 次。
-// 证据/铁律见 work/level-up-share-reward.mjs 头部；**默认开启**（用户要求升级时一并领取
-// 升级弹窗的视频/分享奖励），可在控制台逐项关闭（claimLevelUpShareReward=false）。
-import {
-  LEVEL_UP_SHARE_SETTING_KEY,
-  buildLevelUpShareRewardReminder,
-  maybeClaimLevelUpShareReward,
-  resolveLevelUpShareRewardStatePath,
-} from "./level-up-share-reward.mjs";
 import {
 } from "./waterwheel-bucket-state.mjs";
-import {
-  getFlowerAcquisitionInfo,
-  getFlowerCultivationCostInfo,
-} from "./flower-source-state.mjs";
-import {
-  MAIN_TASK_IFACES,
-} from "./main-task-state.mjs";
-import {
-  DAILY_TASK_IFACES,
-  getDailyTaskEnterAction,
-} from "./daily-task-state.mjs";
-import {
-  BENEFIT_BOX_IFACES,
-} from "./benefit-box-state.mjs";
-import {
-  CYCLIC_NOTE_IFACES,
-  summarizeCyclicNoteStatus,
-} from "./cyclic-note-state.mjs";
-import {
-  getCyclicNoteNaturalRoutePolicy,
-  planCyclicNoteNaturalCompletion,
-} from "./cyclic-note-natural-completion.mjs";
-import {
-  CYCLIC_STORY_IFACES,
-} from "./cyclic-story-state.mjs";
-import { readActiveGameRelease } from "./game-release-version.mjs";
 // 游戏协议编解码（签名/schema 反解/响应清洗），逐字搬自本文件。
 import {
-  CRYPTO_KEY,
-  DEFAULT_APP_VERSION,
-  DEFAULT_PACKAGE_ID,
-  decodeValue,
-  de,
-  en,
-  extractSchemas,
-  findExistingPackageFile,
-  GAME_JS_CANDIDATES,
-  gameParam,
   getLoginPackageInfo,
-  getRuntimeGameJsPath,
-  md5,
-  PACKAGE_MANIFEST_CANDIDATES,
-  parseField,
   readPackageAppVersionFromManifest,
-  resolveType,
   schemaGameJsPath,
   schemas,
   washResponse,
-  xorAll,
-  xorRev,
 } from "./game-protocol-codec.mjs";
 // 游戏协议网关（请求 + 回包折回），逐字搬自本文件。
-import { mergeAccountGatewaySync, requestSync } from './game-protocol-gateway.mjs';
+import { mergeAccountGatewaySync } from "./game-protocol-gateway.mjs";
 // 账号设置读取与默认值（阈值/上限/冷却），逐字搬自本文件后按三层再拆。
 import {
   PLANT_SELECTION_RULE_TEXT,
@@ -275,34 +88,21 @@ import {
 } from "./automation-settings-defaults.mjs";
 import {
   normalizeProfileSettings,
-  readProfileAutomationSettings,
 } from "./automation-settings-normalize.mjs";
 import {
   getCyclicStoryAutoSubmitSetting,
   getCyclicNoteOrdinaryResidentAutoSubmitSetting,
-  getCyclicNoteNaturalCompletionSetting,
   getResidentOrderDailyTarget,
-  getExperienceGuardMode,
-  getExperienceGuardThresholdPercent,
   getCyclicStoryOnlyHighestExperienceSetting,
   getWaterwheelAutomationSetting,
   resolveOrdinaryResidentSingleSampleValidation,
   readVideoRewardAutomationSettings,
-  getTeamOrderTriggerProtectionEnabled,
-  getTeamOrderPaidRenewProtectionEnabled,
-  getTeamOrderGuardMultiplier,
-  getFlowerArtFirstShareDailyLimit,
-  getMailMaxActionsPerCycle,
-  getOrderMilestoneMaxActionsPerCycle,
-  getImmediateFillPlantBudget,
-  getFreeSpeedUpThresholdMs,
   getCustomerOrderGenerationDuringWaitRetryIntervalMs,
   isCustomerOrderGenerationDuringWaitEnabled,
 } from "./automation-settings-readers.mjs";
 // 静态配置表读取（c_shop_giftbag / c_share / c_lvl），逐字搬自本文件。
 import {
   summarizeAccountLevel,
-  roundPercent,
 } from "./automation-config-cache.mjs";
 // HTTP 请求原语（webgw / GW POST 封装 + env 配置），逐字搬自本文件。
 import {
@@ -322,45 +122,27 @@ import {
   MDCL,
   MDGID,
   DEFAULT_SERVER_IDX,
-  CYCLIC_NOTE_ENTER_IFACE,
-  CYCLIC_STORY_ENTER_IFACE,
   resolveGatewayServerIndex,
   createClientSession1,
   readPackUuid,
   readLoginQueryParam,
   waitForAutomationDelay,
-  createStopGuardedWs,
   recoverInflightOnStartup,
   clearInflightForSession,
   rethrowGlobalAutomationError,
-  sampleObjectMap,
   getOnlineHeartTickIntervalMs,
   getAccountSnapshotIntervalMs,
   getAssetSyncIntervalMs,
   GameWs,
-  logStructured,
-  durationTextOrNull,
-  isDeterministicStructuredRejection,
-  formatAutomationModuleError,
   remainingMs,
-  CLIENT_GAME_WS_RECONNECT_DELAYS_MS,
-  getWsReconnectDelayMs,
 } from "./automation-session-ws.mjs";
 // 订单动作权威刷新与提交校验，逐字搬自本文件。
 import {
-  parseTimeMs,
   requestResidentOrderAction,
 } from "./automation-order-authority.mjs";
-// 水车状态刷新，逐字搬自本文件。
-import {
-  refreshWaterwheelStatusSnapshot,
-  getFreeWaterReceiveSyncState,
-} from "./garden-waterwheel-state.mjs";
 // 水滴权威判定，逐字搬自本文件。
 import {
   mergeAuthoritativeWaterDropSync,
-  hasOwnItemValue,
-  readOwnItemValue,
 } from "./garden-waterdrop-authority.mjs";
 // 同步包增量刷新，逐字搬自本文件。
 import {
@@ -369,7 +151,6 @@ import {
 // 珍珠线，逐字搬自本文件。
 import {
   autoHandlePearl,
-  serializePearlStatus,
 } from "./garden-pearl-line.mjs";
 // 材料商店线，逐字搬自本文件。
 import {
@@ -384,38 +165,22 @@ import {
 import {
   createExperienceGuardedWs,
   createAutomationAccountCommandGateway,
-  stableSettlementSnapshot,
   createAutomationExperienceLevelGuard,
 } from "./automation-experience-guard-ws.mjs";
 // 经验保护线（判定层），逐字搬自本文件。
 import {
   summarizeLand,
-  summarizeCyclicNoteWithResourceActionTime,
   summarizeExperienceGuard,
   isExperienceRewardIface,
   logExperienceGuardActionSkip,
   refreshExperienceGuardSync,
   createExperienceGuardStopSummary,
 } from "./automation-experience-guard-line.mjs";
-import {
-  evaluateTeamOrderCapability,
-  getTeamOrderNobleExpAdd,
-  loadTeamOrderConfig,
-  selectEarliestStoredOrder,
-  summarizeTeamOrder,
-} from "./team-order-state.mjs";
-import { createTeamOrderRunner } from "./team-order-runner.mjs";
-import {
-  createTeamOrderArchive,
-  createTeamOrderRunId,
-} from "./team-order-archive.mjs";
-import { readAutomationStopRequest } from "./automation-stop.mjs";
 // 自动化错误分类与请求边界（会话过期/经验保护/用户停止/超时），逐字搬自本文件。
 import {
   buildAutomationStoppedSummary,
   classifyAutomationError,
   createUserStoppedError,
-  hasStructuredSessionExpiredType,
   isExperienceActionBlockedError,
   isExperienceGuardError,
   isSessionExpiredError,
@@ -423,58 +188,23 @@ import {
   isUserStoppedError,
   isWsRequestTimeoutError,
   runAtAutomationRequestBoundary,
-  SESSION_EXPIRED_STOP_MESSAGE,
   throwIfAutomationStopped,
   wait,
   EXPERIENCE_GUARD_EXIT_CODE,
   SESSION_EXPIRED_EXIT_CODE,
-  ExperienceActionBlockedError,
-  ExperienceGuardStopError,
 } from "./automation-errors.mjs";
 import {
-  createAccountCommandGateway,
-  createExperienceCommandClient,
   isAccountCommandGateway,
 } from "./account-command-gateway.mjs";
-import {
-  createPersistentExperienceLevelGuard,
-  resolveExperienceGuardStatePath,
-} from "./experience-guard-state.mjs";
-import {
-  DEFAULT_EXPERIENCE_GUARD_MODE,
-  DEFAULT_EXPERIENCE_GUARD_THRESHOLD_PERCENT,
-  DEFAULT_TEAM_ORDER_GUARD_MULTIPLIER,
-  calculateExperienceGuardThreshold,
-  classifyExperienceInterface,
-  estimateExperienceAction,
-  evaluateExperienceAction,
-  isExperienceGuardActive,
-  isValidExperienceGuardThresholdPercent,
-  isValidTeamOrderGuardMultiplier,
-  loadExperienceSettlementConfig,
-  markNobleSessionState,
-  normalizeExperienceGuardMode,
-  NOBLE_SESSION_STATE_FIELD,
-  resolveExperienceGuardThresholdPercent,
-} from "./experience-settlement.mjs";
-import {
-  evaluateTeamOrderTrigger,
-  getAccountTeamOrderExperienceHistory,
-  loadTeamOrderExperienceHistory,
-  recordCompletedTeamOrderExperience,
-  saveTeamOrderExperienceHistory,
-} from "./team-order-experience-history.mjs";
 // 土地种植线（播种/浇水/催熟/收获），逐字搬自本文件。
 import {
   plantEmptyLands,
-  resolvePlantSelectionRuleText,
   plantEmptyLandsImmediateFill,
   decoratePlantingBlocker,
   waterSeededLandGroup,
   shouldRunFinalGrowthCheck,
   speedUpNearMature,
   harvestMatureLands,
-  getFlowerUpgradeFingerprint,
   handleTimeCriticalGrowth,
   isPlantWaterEnoughForRefill,
   logWaterRefillSkip,
@@ -487,7 +217,6 @@ import {
 // 顾客订单状态/纯函数，逐字搬自本文件。
 import {
   getCustomerOrderFlowerCurrencyRewardReleaseSetting,
-  getTeamOrderUserId,
   loadCustomerOrderFlowerCurrencyHistoryContext,
   getCustomerOrderNextGenTimeMs,
   getCustomerOrderTimeContext,
@@ -501,15 +230,12 @@ import {
   refreshLand,
   refreshLandForPotentialWaterAuthority,
   refreshInventoryBeforePlant,
-  buildMissingCultivationCostInfo,
   refreshStatusSnapshot,
   refreshAssetSync,
   preserveWaterDropCountAfterRefillSync,
 } from "./garden-land-refresh-line.mjs";
 import {
   autoSubmitCyclicStoryOrders,
-  isSafePositiveCyclicNoteBatchId,
-  refreshCyclicNoteStatus,
 } from "./garden-cyclic-story-line.mjs";
 import {
   buildTeamOrderRunnerContext,
@@ -531,15 +257,6 @@ import {
 import {
   autoReceiveFreeWaterDrops,
 } from "./garden-free-water-receive-line.mjs";
-import {
-  decorateFlowerRows,
-  formatCompletedCount,
-  formatCustomerCheckOrders,
-  formatCustomerRequirements,
-  formatHistoryCustomerRequirement,
-  formatOrderRequirements,
-  orderAutoSubmitText,
-} from "./status-document-format.mjs";
 import {
   autoReceiveOrderMilestones,
 } from "./order-milestone-line.mjs";
