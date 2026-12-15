@@ -25,6 +25,17 @@
 
 ### 水车时钟敏感测试已加固（10 文件 / 27 处）
 
+### 偶发红（全量并发跑时出现，串行重跑绿 —— 不当回归）
+
+2026-12-15 两次全量读数里出现过下列 2 条，单独串行跑 `--test` 两个文件 **27/27 全绿**：
+
+| 用例 | 偶发表现 | 判断 |
+| --- | --- | --- |
+| `system-process-manager.test.mjs`「createAutomationRunner can explicitly use process fallback mode」 | Windows `ENOTEMPTY: directory not empty, rmdir ...\Temp\xjskp-process-runner-*\runtime` | 临时目录清理竞态，与业务代码无关 |
+| `system-server-api-runtime.test.mjs`「system API supports selected-profile bulk start and stop with multi-account runtime shape」 | `3 !== 4`（bulk 启停计数） | 并发时序敏感 |
+
+⇒ 全量读数若多出这 2 条，先串行重跑这两个文件确认，**不要当成本次回归**。
+
 `water-baseline`、`water-lazysync`、`waterwheel-video`、`waterwheel-water-authority`、`water-authority-snapshot`、
 `water-and-wait-errors`、`heartbeat-and-water`、`heartbeat-status-refresh`、`waterwheel-bucket`、`waterwheel-switches`
 的 `assignCycleEnv` 统一补 `WATERWHEEL_FLUSH_BEFORE_RESET_MINUTES: "0"`。
