@@ -8,6 +8,7 @@
 //   等于这道门禁一直没真正跑起来。改成脚本后还能顺手覆盖测试文件与 public 下的 .js。
 //
 // 用法：node tools/check-all.mjs（npm run check 调它）
+// 导出：collectCheckFiles(rootDir) —— 供 work/system-check-script.test.mjs 断言「绿色包模块被覆盖」。
 // 退出码：0 通过；1 有语法错或类型门禁失败。
 
 import fs from "node:fs";
@@ -19,7 +20,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // 游戏包解包目录不是项目源码，不参与语法检查。
 const SKIP_DIRS = new Set(["game-pkg", "game-pkg-latest"]);
 
-function collectFiles() {
+/**
+ * 收集要语法检查的文件（相对 rootDir 的 posix 路径，已排序）。
+ * 范围：work 下全部 .mjs + work/system/public 下的 .js（浏览器脚本）。
+ * @param {string} [rootDir]
+ * @returns {string[]}
+ */
+export function collectCheckFiles(rootDir = ROOT) {
   const files = [];
   const walk = (dir, inPublicDir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -30,39 +37,43 @@ function collectFiles() {
         continue;
       }
       if (entry.name.endsWith(".mjs") || (inPublicDir && entry.name.endsWith(".js"))) {
-        files.push(full);
+        files.push(path.relative(rootDir, full).split(path.sep).join("/"));
       }
     }
   };
-  walk(path.join(ROOT, "work"), false);
+  walk(path.join(rootDir, "work"), false);
   return files.sort();
 }
 
-const files = collectFiles();
-console.log(`语法检查：${files.length} 个文件（node --check）…`);
-const syntaxErrors = [];
-for (const file of files) {
-  const result = spawnSync(process.execPath, ["--check", file], { encoding: "utf8" });
-  if (result.status !== 0) {
-    syntaxErrors.push({
-      file: path.relative(ROOT, file).replace(/\\/g, "/"),
-      detail: String(result.stderr || result.error || "").trim(),
-    });
+function runSyntaxCheck(files) {
+  console.log(`语法检查：${files.length} 个文件（node --check）…`);
+  const syntaxErrors = [];
+  for (const file of files) {
+    const result = spawnSync(process.execPath, ["--check", path.join(ROOT, file)], { encoding: "utf8" });
+    if (result.status !== 0) {
+      syntaxErrors.push({ file, detail: String(result.stderr || result.error || "").trim() });
+    }
   }
-}
-if (syntaxErrors.length > 0) {
-  console.error(`❌ 语法检查未通过：${syntaxErrors.length} 个文件`);
-  for (const item of syntaxErrors) {
-    const detail = item.detail.split(/\r?\n/).slice(0, 5).join("\n    ");
-    console.error(`\n  ${item.file}\n    ${detail}`);
+  if (syntaxErrors.length > 0) {
+    console.error(`❌ 语法检查未通过：${syntaxErrors.length} 个文件`);
+    for (const item of syntaxErrors) {
+      const detail = item.detail.split(/\r?\n/).slice(0, 5).join("\n    ");
+      console.error(`\n  ${item.file}\n    ${detail}`);
+    }
+    process.exit(1);
   }
-  process.exit(1);
+  console.log(`✅ 语法检查通过：${files.length} 个文件`);
 }
-console.log(`✅ 语法检查通过：${files.length} 个文件`);
 
-// 类型门禁（§18.11）：只守「找不到名字 / 模块 / 导出」六类错误码，基线在 tools/typecheck-baseline.json。
-const typecheck = spawnSync(process.execPath, [path.join(ROOT, "tools", "typecheck.mjs")], {
-  cwd: ROOT,
-  stdio: "inherit",
-});
-process.exit(typecheck.status ?? 1);
+function main() {
+  runSyntaxCheck(collectCheckFiles(ROOT));
+  // 类型门禁（§18.11）：只守「找不到名字 / 模块 / 导出」六类错误码，基线在 tools/typecheck-baseline.json。
+  const typecheck = spawnSync(process.execPath, [path.join(ROOT, "tools", "typecheck.mjs")], {
+    cwd: ROOT,
+    stdio: "inherit",
+  });
+  process.exit(typecheck.status ?? 1);
+}
+
+const invokedDirectly = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedDirectly) main();
