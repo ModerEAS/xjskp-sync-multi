@@ -12,6 +12,7 @@
 //   账号可能被风控或封禁。默认关闭、低频、仅自有账号；不要批量/多账号使用。
 
 import { loadShareConfigRows } from "./automation-config-cache.mjs";
+import { getMinutesUntilDailyReset } from "./garden-action-time.mjs";
 import { remainingMs } from "./automation-session-ws.mjs";
 import { DOUBLE_GOLD_RENEW_LEAD_MS } from "./automation-settings-defaults.mjs";
 import {
@@ -53,9 +54,53 @@ export function isWaterwheelVideoRewardEnabledForCycle() {
  * 因此同一 shareId 在间隔内只会真正发一次请求，不会因两条路径同时开启而重复扣额度。
  * @returns {Promise<{ok:boolean, skipped:boolean, args?:object}>}
  */
+// 服务端拒绝后的冷却：2026-12-15 9905 十五轮 loop 实测 shareId 9/10/13/14 共 39 次被拒
+// （已领取 / 额度用尽 / 未加入公会），而最小间隔只有 60 秒 ⇒ 每轮都再撞一次。
+// 用户铁律「发过了就不要再发一次」⇒ 按拒绝原因记长冷却，冷却内直接跳过且不发请求。
+export const VIDEO_SHARE_UNKNOWN_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
+const CLAIMED_FAILURE_PATTERN = /freeWater_tips1|freeWater_tips2|已领取|不可补领|"code"\s*:\s*12/;
+const GUILD_NOT_JOINED_PATTERN = /\$fml_notJoined|未加入任何公会/;
+
+/**
+ * 把一次 share 领奖失败分类：当天不再试（已领取 / 未加入公会）还是短冷却（未知错误）。
+ * @param {unknown} error claimShareReward 返回的 error（message 里带服务端 code/msg）
+ * @param {number} [nowMs]
+ * @returns {{kind: "claimed"|"guild-not-joined"|"unknown", untilMs: number, cooldownMs: number, reason: string}}
+ */
+export function classifyVideoShareFailure(error, nowMs = Date.now()) {
+  const text = String(error?.message || error || "");
+  const untilMidnight = () => nowMs + Math.max(1, Math.ceil(getMinutesUntilDailyReset(nowMs))) * 60 * 1000;
+  if (CLAIMED_FAILURE_PATTERN.test(text)) {
+    const untilMs = untilMidnight();
+    return { kind: "claimed", untilMs, cooldownMs: untilMs - nowMs, reason: text.slice(0, 160) };
+  }
+  if (GUILD_NOT_JOINED_PATTERN.test(text)) {
+    const untilMs = untilMidnight();
+    return { kind: "guild-not-joined", untilMs, cooldownMs: untilMs - nowMs, reason: text.slice(0, 160) };
+  }
+  return {
+    kind: "unknown",
+    untilMs: nowMs + VIDEO_SHARE_UNKNOWN_FAILURE_COOLDOWN_MS,
+    cooldownMs: VIDEO_SHARE_UNKNOWN_FAILURE_COOLDOWN_MS,
+    reason: text.slice(0, 160),
+  };
+}
+
 export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, state, extra = {}, { id } = {}) {
-  const { videoShareClaimCache } = state;
+  const { videoShareClaimCache, videoShareClaimCooldownUntil } = state;
   const nowMs = Date.now();
+  // 服务端拒绝冷却优先于最小间隔：冷却内既不发请求，也不刷新最小间隔时间戳。
+  const cooldownUntil = Number(videoShareClaimCooldownUntil.get(shareId) || 0);
+  if (nowMs < cooldownUntil) {
+    console.log(JSON.stringify({
+      step: "videoShareCooldownSkip",
+      shareId,
+      cycle,
+      cooldownUntil,
+      remainingMs: cooldownUntil - nowMs,
+    }));
+    return { ok: false, skipped: true, cooldown: true, cooldownUntil };
+  }
   const lastClaimedAt = videoShareClaimCache.get(shareId) || 0;
   if (nowMs - lastClaimedAt < getVideoShareMinIntervalMs()) {
     return { ok: false, skipped: true };
@@ -65,6 +110,7 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
   // 导致同一轮后面的花架读到的是「本轮开始时的旧快照」——金币金额由服务端结算不受影响，
   // 但状态页/日志会把倍率显示成 1 倍。这里把响应体带出去，由调用方决定合并哪些字段。
   const values = [];
+  let failure = null;
   for (const { ext, idSource } of buildShareExtVariants(shareId, { id })) {
     const claim = await claimShareReward({
       shareId,
@@ -73,8 +119,22 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
       log: (entry) => console.log(JSON.stringify({ ...entry, idSource, cycle, ...extra })),
     });
     if (claim?.ok && claim.result?.value) values.push(claim.result.value);
+    else if (!claim?.ok) failure = claim?.error || new Error("share-claim-failed-unknown");
   }
-  return { ok: true, skipped: false, values };
+  if (failure) {
+    const classified = classifyVideoShareFailure(failure);
+    videoShareClaimCooldownUntil.set(shareId, classified.untilMs);
+    console.log(JSON.stringify({
+      step: "videoShareClaimCooldown",
+      shareId,
+      cycle,
+      kind: classified.kind,
+      cooldownMs: classified.cooldownMs,
+      untilMs: classified.untilMs,
+      reason: classified.reason,
+    }));
+  }
+  return { ok: true, skipped: false, values, failure };
 }
 
 /**
