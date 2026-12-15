@@ -150,4 +150,5 @@
 ## 9. 提交与推送
 
 - 代码修复提交：`63a5a0d` `fix(compat): 审计识别动态拼接接口名，修复为紫打call 导致真实包门禁误判`
-- 本报告随后的 `docs(spec)` 提交一起推送；推送后 `git ls-remote origin main` 与本地 `HEAD` 一致。
+- 报告提交：`7631133` `docs(spec): 记录 12-16 巡检（官方 530.0.16 未变，修复动态接口审计）`；已推送，`git ls-remote origin main` 当时确认远端为 `7631133…`。
+- 说明：01:23 起访问 GitHub 时断时续（`Recv failure: Connection was reset` / 443 连不上）。上面两次提交已确认推上远端；后续仅改本报告 §9 的文档提交若推送失败，会保留在本地，网络恢复后 `git push origin main` 即可，不影响代码、基线与界面状态。
