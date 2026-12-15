@@ -382,7 +382,9 @@ test("the interface is registered in the frozen contract and classified as a no-
 test("the real active config decodes 3 lines x 52 exp tiers with 2370 yuanbao each", () => {
   const config = loadCollectionConfig();
   assert.equal(config.available, true);
-  assert.deepEqual(config.types.map((entry) => entry.type), [11, 12, 13, 14, 15]);
+  // 2026-12-15 数据版本 899f0（530.0.16）在 c_flowerCollect 新增 type 16「珍礼拾光」（5 行 / 4 档，活动收集类）；
+  // 三线（11/12/13）仍是 53 行 / 52 档。14/15/16 是活动型小表，不在 DEFAULT_COLLECTION_TYPES 内，自动化不领。
+  assert.deepEqual(config.types.map((entry) => entry.type), [11, 12, 13, 14, 15, 16]);
   const byType = new Map(config.types.map((entry) => [entry.type, entry]));
   for (const type of DEFAULT_COLLECTION_TYPES) {
     const entry = byType.get(type);

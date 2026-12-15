@@ -25,7 +25,13 @@ function extractFunctionSource(source, signature) {
   const rest = source.slice(declarationEnd + 1);
   const nextDeclaration = /\n(?=(?:export\s+)?(?:async\s+)?(?:function|const|let|var|class)\b)/.exec(rest);
   const bodyEnd = nextDeclaration ? nextDeclaration.index : rest.length;
-  const extracted = source.slice(start, declarationEnd + 1 + bodyEnd);
+  let extracted = source.slice(start, declarationEnd + 1 + bodyEnd);
+  // 结束边界是「下一个顶格声明」，但两者之间可能夹着空行/注释（2026-12-15：runGardenCycle 之后
+  // 先是一段「优雅停止」说明注释，再到 async function main ⇒ 不裁尾部注释就会带着注释去匹配 /}$/ 而假红）。
+  // 裁掉尾部空行与整行注释，剩下的必须正好以函数体的右花括号收尾。
+  const lines = extracted.split("\n");
+  while (lines.length && /^\s*(\/\/.*)?$/.test(lines[lines.length - 1])) lines.pop();
+  extracted = lines.join("\n");
   assert.match(extracted, /\}\s*$/);
   return extracted;
 }

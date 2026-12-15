@@ -448,21 +448,37 @@ test("dryrun wiring keeps the module imported, defaults off (pending verificatio
   // 这条用例必须同时证明两件事，缺一条就白测：
   //   A. 等级奖励的两个开关默认关闭（fail-closed，只有显式 true 才开）；
   //   B. 主循环真的接线了等级奖励轮次，且两个接口被显式判为「无经验」。
-  // 2026-12 拆分把这些内容分散到了多个模块，而 dryrun 还在继续拆，所以：
-  //   「接线」用 dryrun 源码拼接夹具（自动追 import 闭包）断言 —— 代码搬家不再打碎测试；
+  // 2026-12 拆分把这些内容分散到了多个模块（DI-3 把等级奖励轮次整体搬到 level-reward-line.mjs，
+  // tracker 搬进 automation-state.mjs），所以「接线」按拆分后的真实落点分模块断言：
+  //   · 主文件：import 轮次入口 + 每轮调用（带注入 state）；
+  //   · level-reward-line.mjs：调 runLevelRewardClaimRound + 请求走 requestSync 网关；
+  //   · automation-state.mjs：创建并持有 tracker（注入给上面那条线，进程内唯一一份）；
   //   「各层默认值」仍按具体模块精确读取 —— 不退化成「整包里出现过某字符串就算过」。
   const dryrunSource = readDryrunSourceBundle();
-  const [settingsDefaults, settingsNormalize, guardLine, guardWs] = await Promise.all([
+  const [
+    settingsDefaults,
+    settingsNormalize,
+    guardLine,
+    guardWs,
+    levelRewardLine,
+    automationStateSource,
+  ] = await Promise.all([
     readFile("work/automation-settings-defaults.mjs", "utf8"),
     readFile("work/automation-settings-normalize.mjs", "utf8"),
     readFile("work/automation-experience-guard-line.mjs", "utf8"),
     readFile("work/automation-experience-guard-ws.mjs", "utf8"),
+    readFile("work/level-reward-line.mjs", "utf8"),
+    readFile("work/automation-state.mjs", "utf8"),
   ]);
   // 1) 接线：建了 tracker、每轮调等级奖励轮次、结果并入 sync，并且请求确实走经验保护包装。
-  assert.match(dryrunSource, /import \{\n  DEFAULT_MAX_CLAIMS_PER_ROUND,\n  LEVEL_REWARD_IFACES,\n  createLevelRewardClaimTracker,\n  runLevelRewardClaimRound,\n\} from "\.\/level-reward-state\.mjs";/);
-  assert.match(dryrunSource, /const LEVEL_REWARD_CLAIM_TRACKER = createLevelRewardClaimTracker\(\);/);
-  assert.match(dryrunSource, /return await runLevelRewardClaimRound\(\{/);
-  assert.match(dryrunSource, /const levelRewardResult = await claimLevelRewardsOnce\(ws, gsToken, syncValue, cycle\);/);
+  assert.match(dryrunSource, /import \{ claimLevelRewardsOnce \} from "\.\/level-reward-line\.mjs";/);
+  assert.match(dryrunSource, /const levelRewardResult = await claimLevelRewardsOnce\(ws, gsToken, syncValue, cycle, automationState\);/);
+  assert.match(levelRewardLine, /import \{ runLevelRewardClaimRound \} from "\.\/level-reward-state\.mjs";/);
+  assert.match(levelRewardLine, /return await runLevelRewardClaimRound\(\{/);
+  assert.match(levelRewardLine, /import \{ requestSync \} from "\.\/game-protocol-gateway\.mjs";/);
+  assert.match(levelRewardLine, /request: \(iface, args, message\) => requestSync\(ws, gsToken, iface, args, message\),/);
+  assert.match(automationStateSource, /import \{ createLevelRewardClaimTracker \} from "\.\/level-reward-state\.mjs";/);
+  assert.match(automationStateSource, /levelRewardClaimTracker: createLevelRewardClaimTracker\(\),/);
   assert.match(dryrunSource, /createExperienceGuardedWs,/);
   assert.match(dryrunSource, /\} from "\.\/automation-settings-defaults\.mjs";/);
   assert.match(dryrunSource, /\} from "\.\/automation-settings-normalize\.mjs";/);

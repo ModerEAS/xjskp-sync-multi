@@ -143,7 +143,12 @@ function extractFunctionSource(source, signature) {
   // 目标函数可能是所在文件的最后一个顶层声明（搬进独立模块后很常见），
   // 此时以「文件结尾」为边界；下面的右花括号守卫仍然生效，截短照样会报错。
   const bodyEnd = nextDeclaration ? nextDeclaration.index : rest.length;
-  const extracted = source.slice(start, declarationEnd + 1 + bodyEnd);
+  let extracted = source.slice(start, declarationEnd + 1 + bodyEnd);
+  // 结束边界与下一个声明之间可能夹着空行/注释（同 account-command-gateway-lifecycle.test.mjs）；
+  // 先裁掉尾部空行与整行注释，剩下的必须正好以函数体的右花括号收尾。
+  const lines = extracted.split("\n");
+  while (lines.length && /^\s*(\/\/.*)?$/.test(lines[lines.length - 1])) lines.pop();
+  extracted = lines.join("\n");
   // 守卫：截出来的必须真的以函数体的右花括号收尾，防止边界退化时静默截短。
   assert.match(extracted, /\}\s*$/);
   return extracted;
