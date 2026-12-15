@@ -146,3 +146,8 @@
 - `runtime/tmp/daily-20261216/`：`recheck.mjs`（拉包+审计）、`console-session.mjs`、`stop-console.mjs`、`before-console.json`、`audit-before-after.txt`、`extract/`、`resource-config/`
 - `runtime/status/game-version-status.json`、`runtime/status/game-data-status.json`、`runtime/status/game-release-active.json`
 - `runtime/game-data/candidates/mxoyzv9i-419e96a9-ecdd-4160-b6bd-765f87ee9249/compatibility-report.json`
+
+## 9. 提交与推送
+
+- 代码修复提交：`63a5a0d` `fix(compat): 审计识别动态拼接接口名，修复为紫打call 导致真实包门禁误判`
+- 本报告随后的 `docs(spec)` 提交一起推送；推送后 `git ls-remote origin main` 与本地 `HEAD` 一致。
