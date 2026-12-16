@@ -57,3 +57,26 @@ videoShare 的 `shareId=9/14` 拒绝与冷却（已领取/未加入公会）与�
 - 邮件：等 9905 有邮件（或某次同步带 `mailTot`）时再跑一次 once，看 `mailPlan` → `gs.mail.pick`。
 - 周活跃 / 成长之路宝箱：等 9905 本周活跃度 ≥100 或成长之路有积分后，再跑一次 once。
 - 为紫打call：次日 00:00 后可再验一次真实领取（今日已领）。
+## 5. 等级奖励补领 2 项实机验证（20:41~20:48，9905）
+
+用户 20:27 已在 9905 设置里打开 `claimLevelSysReward` / `claimRoadGrowReward`；循环日志 `levelRewardPlan` 一直显示「进度未知，保守不领」。20:40 停循环，做了 3 次 once（其中 2 次带临时诊断/试探，跑完已 `git checkout` 还原源码，未提交临时改动）。
+
+| 项 | 实机结果 |
+| --- | --- |
+| 登录同步包 `taskTot` | keys 只有 `main/dly/ach/inv/week`，**没有 `sysMap`** → 任务系统等级进度永远 unknown |
+| `gs.taskSys.recvLvlRwd({classify:1,lvl:1})` | **失败**：`{"code":"$act_unOpen","msg":"活动未开启"}` → 当前服务端活动未开启，本期不可用 |
+| 登录同步包 `roadGrow` | keys 只有 `progress/recordMap/uTime`，**没有 `recvMap`**；`recordMap` 是 `{id:{ms}}` 时间戳，不是已领记录 |
+| `gs.roadGrow.recv({id:20001})`（6 级，元宝×10） | **成功**：响应带 `roadGrow.recvMap:{"20001":1}`、`$usrTot.oi.bi:{"1":10}` |
+| `gs.roadGrow.recv({id:20003})`（12 级，元宝×10） | **成功**：`recvMap:{"20001":1,"20003":1}` |
+| 正式代码路径（还原后 once） | `levelRewardPlan ready 可补领 1 项` → 自动领 `20002`（9 级，随机土壤×2）→ `levelRewardClaim err:null` |
+
+**结论**：
+1. `gs.roadGrow.recv` 接口实机可用、会发奖；但**登录包不带 `recvMap`**，代码「未知不领」⇒ `claimRoadGrowReward` 开着也永远不会发请求（首次必须外部触发一次，之后 `recvMap` 才进 sync）。**已知缺陷**，修法需决策：unknown 时单次乐观试领最小节点（失败冷却）或接受人工触发。
+2. `gs.taskSys.recvLvlRwd` 当前 `$act_unOpen`（活动未开启）→ 本期不可用，`claimLevelSysReward` 保持默认关合理。
+3. 9905 本次实领：元宝 +20（20001/20003）+ 随机土壤×2（20002）；请求：3 个试探 + 3 次 once 常规轮。
+4. 现场：20:40 停循环 → 20:48 恢复启动（loop 继续运行）；调试改动已还原，未提交。
+
+**另（同轮发现）**：
+- 双倍金币：第 1 轮日志有 `videoShareClaim shareId:11 ok:true`（`responseKeys: taskTot/shareTot/videoDouble`）→ **实际已领**（buff 剩余 4 小时）；动作日志规则没有映射 `videoShareClaim`，所以操作日志面板不显示，看着像没领。
+- 顾客订单拒单：20:21 第 1 轮 npcId 1「收益 2 不在放行列表」→ 拒；npcId 6「花艺未激活且制作所需花朵库存不足」→ 拒；npcId 4（300107，已激活+材料够）→ 先 `gs.flowerArt.makeFlowerArt` 再提交成功（经验 +339）。缺花朵/未激活时当前代码不先去种花/合成材料，而是直接按官方按钮拒单。
+- 顾客订单「未激活」= 该花艺品不在 `flowerArtTot.flowerArt.makeList`（从未制作过）；`canMakeArt` 要求已激活，且 `gs.flowerArt.makeFlowerArt` 只在订单线调用 → 未激活的花艺品当前没有首次制作路径（死锁）。
