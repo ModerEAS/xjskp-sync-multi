@@ -41,7 +41,7 @@ export const PROFILE_SETTINGS_CANONICAL_KEYS = Object.freeze([
   "claimLevelUpShareReward",
   // 首次制作花艺品分享/看视频奖励（默认开启，绕过广告直发）：顺序与服务端一致。
   "claimFlowerArtFirstShareReward",
-  // 三批「到达型奖励」新开关（默认关闭，待实机验证）：顺序必须与服务端
+  // 三批「到达型奖励」新开关（已验证，等级奖励 2 项默认关、其余默认开）：顺序必须与服务端
   // DEFAULT_PROFILE_SETTINGS 末尾追加顺序逐字一致，否则 protocol 测试的 deepEqual 会红。
   "claimCollectionTierReward",
   "claimDailySignReward",

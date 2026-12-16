@@ -70,7 +70,7 @@ const COMMON_CARDS = Object.freeze([
   defineQueueCard({ key: "waterwheel", data: "waterwheel", title: "水车水滴", tab: "common", size: "lg", build: createWaterwheelCard, patch: patchWaterwheelCard }),
   // 「看视频奖励」紧跟水车卡片（水车视频奖励开关在水车卡片里，其余 6 项在此卡片）。
   defineQueueCard({ key: "video-reward", data: "videoReward", title: "看视频奖励", tab: "common", size: "lg", build: createVideoRewardCard, patch: patchVideoRewardCard }),
-  // 「到达型奖励领取」紧跟看视频奖励卡片（开关默认关闭、待实机验证，和看视频奖励相反）。
+  // 「到达型奖励领取」紧跟看视频奖励卡片（等级奖励 2 项默认关、其余默认开，与看视频奖励的默认开不同）。
   defineQueueCard({ key: "level-reward", data: "levelReward", title: "到达型奖励领取（花艺三线/签到/周活跃默认开启）", tab: "common", size: "lg", build: createLevelRewardCard, patch: patchLevelRewardCard }),
   // 「邮件附件自动领取」紧跟等级奖励补领卡片（同样默认开启，且是白拿已发放的产出）。
   defineQueueCard({ key: "mail-claim", data: "mailClaim", title: "邮件附件自动领取", tab: "common", size: "md", build: createMailClaimCard, patch: patchMailClaimCard }),

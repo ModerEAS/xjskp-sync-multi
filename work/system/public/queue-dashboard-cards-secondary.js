@@ -75,7 +75,7 @@ function patchFlowerRackCard(record, view, document, options) {
       ? `自动选择中：${view.autoSelectReason || "按净收益自动挑选"}`
       : (view.autoSelectEnabled === true
         ? "未自动选择（已手动指定，或当前花材做不出一组）"
-        : "已关闭自动选择（默认关闭，未实机验证）"),
+        : "已关闭自动选择（默认关闭）"),
   );
   setTextIfChanged(record.description, view.description);
   patchPending(record, view.hasData, view.pending);

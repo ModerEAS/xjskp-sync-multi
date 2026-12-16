@@ -323,10 +323,13 @@ test("arrival reward switches are wired to canonical settings and default on in 
   }
   // 卡片开关从账号设置投影：这 5 项默认开，只有显式 false 才显示为关（与服务端 normalize 同口径）。
   assert.match(app, /view\[`\$\{settingKey\}Enabled`\] = settings\[settingKey\] !== false/);
-  // 卡片 / 状态文案写明「默认开启」；等级奖励补领仍标注「默认关闭（待实机验证）」。
+  // 卡片 / 状态文案写明「默认开启」；等级奖励补领仍默认关，但 9905 已验证、不再标「待实机验证」。
   assert.match(queueView, /到达型奖励领取（花艺三线\/签到\/周活跃默认开启）/);
   assert.match(queueView, /默认开启/);
-  assert.match(queueView, /默认关闭（待实机验证）/);
+  assert.match(queueView, /默认关闭（显式开启才领）/);
+  assert.match(app, /等级奖励补领仍默认关闭（已用 9905 验证）/);
+  assert.equal(queueView.includes("（待实机验证）"), false, "卡片文案里不能再出现「（待实机验证）」");
+  assert.equal(app.includes("（待实机验证）"), false, "设置文案里不能再出现「（待实机验证）」");
   for (const controlId of switches.map(([, controlId]) => controlId)) {
     assert.ok(queueView.includes(`id: "${controlId}"`), controlId);
   }

@@ -39,11 +39,11 @@ const PROFILE_SETTINGS_CONTROL_IDS = Object.freeze({
   claimLevelUpShareReward: "videoRewardLevelUpShareToggle",
   // 首次制作花艺品「分享/看视频」奖励（默认开启；绕过广告直发，风险见文案）。
   claimFlowerArtFirstShareReward: "videoRewardFlowerArtFirstShareToggle",
-  // 到达型等级奖励补领 2 项（默认关闭，待实机验证）：补领已获得、只是没领的一次性奖励，不绕过广告。
+  // 到达型等级奖励补领 2 项（默认关闭，9905 已实机验证）：补领已获得、只是没领的一次性奖励，不绕过广告。
   claimLevelSysReward: "levelRewardSysToggle",
   claimRoadGrowReward: "levelRewardRoadGrowToggle",
-  // 三批「到达型奖励」新开关（默认关闭，待实机验证）：花艺三线达档 / 每日签到+累计档 /
-  // 周活跃任务+成长之路宝箱。接口均未实机验证，按 AGENTS.md §18.2 一律默认关 + fail-closed。
+  // 三批「到达型奖励」新开关（默认开启，9905 已实机验证）：花艺三线达档 / 每日签到+累计档 /
+  // 周活跃任务+成长之路宝箱。默认开、显式 false 才关。
   claimCollectionTierReward: "collectionTierRewardToggle",
   claimDailySignReward: "dailySignRewardToggle",
   claimSignGradeReward: "signGradeRewardToggle",
@@ -120,16 +120,16 @@ const VIDEO_REWARD_CONTROL_PROMPTS = Object.freeze({
     warning: "注意：这是绕过广告/分享 SDK 直接发请求，违反平台规则，账号存在风控或封禁风险；按花艺品一次性发放，单轮最多 1 次、每天最多 5 次。",
   },
 });
-// 「到达型奖励领取」开关的中文文案（**全部默认关闭，待实机验证**，与上面「看视频奖励」相反）。
-// 这些入口都是「已经到达、只是没点领取」的白拿收益，但相关协议请求尚未实机验证。
+// 「到达型奖励领取」开关的中文文案：等级奖励 2 项默认关，其余默认开；两批均已用 9905 实机验证。
+// 这些入口都是「已经到达、只是没点领取」的白拿收益，不绕过广告、不产生新收益。
 const LEVEL_REWARD_CONTROL_PROMPTS = Object.freeze({
   levelRewardSysToggle: {
     settingKey: "claimLevelSysReward",
-    label: "任务等级奖励补领（待实机验证）",
+    label: "任务等级奖励补领",
   },
   levelRewardRoadGrowToggle: {
     settingKey: "claimRoadGrowReward",
-    label: "成长之路等级节点补领（待实机验证）",
+    label: "成长之路等级节点补领",
   },
   // 花艺三线达档（c_flowerCollect type=11/12/13，gs.collectRwd.recv）。
   collectionTierRewardToggle: {

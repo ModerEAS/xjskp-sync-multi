@@ -207,7 +207,7 @@ function buildFlowerRackQueueView(row) {
     targetArtSource,
     autoSelectReason,
     // 账号设置：未选择花艺时是否允许自动挑一个上架（默认开）。
-    // 默认关闭（未实机验证）：只有显式 true 才算开启，缺键按关闭处理。
+    // 默认关闭：只有显式 true 才算开启，缺键按关闭处理。
     autoSelectEnabled: profile?.settings?.flowerRackAutoSelectTargetArt === true,
     pendingGoldText: batch.pendingGoldText,
     pendingGoldVisible: batch.pendingGoldVisible,

@@ -124,7 +124,7 @@ document.addEventListener("change", (event) => {
     ));
     return;
   }
-  // 「到达型奖励领取」7 个开关：默认关闭（待实机验证），成功文案写清「下一轮循环生效」。
+  // 「到达型奖励领取」7 个开关：等级奖励 2 项默认关、其余默认开（均已用 9905 验证），成功文案写清「下一轮循环生效」。
   const levelRewardControl = LEVEL_REWARD_CONTROL_PROMPTS[event.target?.id];
   if (levelRewardControl) {
     // 累计签到档「跟随主开关」：主开关关着时不允许单独打开，否则写入会被合并层强制回 false，
@@ -148,7 +148,7 @@ document.addEventListener("change", (event) => {
     ));
     return;
   }
-  // 「邮件附件自动领取」2 个开关：收益开关默认关闭（待实机验证），保护开关默认开启；
+  // 「邮件附件自动领取」2 个开关：收益开关默认开启（9905 已验证），保护开关默认开启；
   // 成功文案统一写清「下一轮循环生效」，并区分「关掉领取」与「关掉经验保护」两种后果。
   const mailClaimControl = MAIL_CLAIM_CONTROL_PROMPTS[event.target?.id];
   if (mailClaimControl) {

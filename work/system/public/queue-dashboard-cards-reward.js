@@ -101,20 +101,20 @@ function patchVideoRewardCard(record, view) {
 }
 
 // 「到达型奖励领取」7 个开关：都是「已经到达、只是没点领取」的白拿奖励（不绕过广告、不产生新收益）。
-// **全部默认关闭、标注「待实机验证」**：相关接口只有客户端与配置证据，返回体/幂等语义未在实机确认，
-// 按「没验证完不进生产」的约束默认关。奖励道具按激活配置表发放，文案不写死元宝或金币。
+// 等级奖励 2 项默认关（只有显式 true 才开），其余 5 项默认开；两批都已用 9905 逐项实机验证，
+// 2026-12-16 起界面文案不再带未验证标记。奖励道具按激活配置表发放，文案不写死元宝或金币。
 const LEVEL_REWARD_SWITCHES = [
   {
     id: "levelRewardSysToggle",
     settingKey: "claimLevelSysReward",
-    title: "任务等级奖励（⚠ 待实机验证）",
-    description: "c_task_sys_lvl：补领已到达未领的 1/4/5/10 级档位，按当前表发元宝或金币；默认关闭（待实机验证）",
+    title: "任务等级奖励",
+    description: "c_task_sys_lvl：补领已到达未领的 1/4/5/10 级档位，按当前表发元宝或金币；默认关闭（显式开启才领）；9905 实测活动未开启时接口返回 $act_unOpen，会自动跳过",
   },
   {
     id: "levelRewardRoadGrowToggle",
     settingKey: "claimRoadGrowReward",
-    title: "成长之路等级节点（⚠ 待实机验证）",
-    description: "c_task_roadGrow：补领已到达未领的 6/9/12/14/16/18/20 级节点，元宝或随机土壤；默认关闭（待实机验证）",
+    title: "成长之路等级节点",
+    description: "c_task_roadGrow：补领已到达未领的 6/9/12/14/16/18/20 级节点，元宝或随机土壤；默认关闭（显式开启才领）；9905 已实机领到 6/9/12 级三档；登录包不带已领记录时保守不领",
   },
   {
     // 花艺三线「达档即领」（c_flowerCollect type=11/12/13，gs.collectRwd.recv {type}）。
@@ -235,7 +235,7 @@ const MAIL_CLAIM_SWITCHES = [
 // 「为紫打call 每日免费道具」1 个开关。
 // 依据 docs/specs/2026-12-09-gameplay-handbook/activities.md §4.3：每天白拿荧光棒 ×3（道具 1034），
 // 当天不领作废；只发 gs.actYzCall.dailyRecv（纯领取，面板进界面就自动调）。
-// 接口尚未实机验证 ⇒ 默认关闭（只有显式 true 才开）；同一天最多发一次请求（本地账本）。
+// 9905 已实机验证（领到、跨天再领、同日新进程跳过）；同一天最多发一次请求（本地账本）。
 const YZ_CALL_SWITCHES = [
   {
     id: "yzCallDailyRewardsToggle",
