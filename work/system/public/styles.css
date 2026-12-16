@@ -1,5 +1,6 @@
-/* 样式按功能拆分：主文件只保留 @import，加载顺序与原 styles.css 段落顺序一致，层叠结果不变。 */
+/* 样式按功能拆分：主文件只保留 @import。加载顺序：令牌 → 基础 → 各功能 → 响应式收尾。 */
 
+@import url("./styles-tokens.css");
 @import url("./styles-base.css");
 @import url("./styles-account-layout.css");
 @import url("./styles-guard-summary.css");

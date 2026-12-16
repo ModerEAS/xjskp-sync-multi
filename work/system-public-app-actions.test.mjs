@@ -174,8 +174,9 @@ test("console stacks the wizard, task workspace, and operation log into three co
     styles,
     /\.dashboard-grid\s*{[^}]*grid-template-columns:\s*minmax\(280px,\s*clamp\(300px,\s*22vw,\s*360px\)\)\s+minmax\(0,\s*1fr\)\s+minmax\(320px,\s*clamp\(340px,\s*26vw,\s*480px\)\)/s,
   );
-  assert.match(styles, /\.dashboard-grid\s*{[^}]*gap:\s*16px/s);
-  assert.match(styles, /\.console-column\s*{[^}]*display:\s*grid[^}]*gap:\s*16px/s);
+  // 栏间与栏内留白改用间距令牌（16px = --space-4）。
+  assert.match(styles, /\.dashboard-grid\s*{[^}]*gap:\s*var\(--space-4\)/s);
+  assert.match(styles, /\.console-column\s*{[^}]*display:\s*grid[^}]*gap:\s*var\(--space-4\)/s);
 
   // 操作日志栏限高并在面板内部滚动，避免整页被日志条数拉长
   assert.match(styles, /\.action-log-panel\s*{[^}]*max-height:\s*min\(760px,\s*calc\(100vh - 96px\)\)/s);

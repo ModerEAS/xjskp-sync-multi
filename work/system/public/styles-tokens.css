@@ -1,0 +1,92 @@
+/* 设计令牌：全站唯一的颜色、间距、圆角、阴影、字号来源。
+   规则：其它样式文件不许再写 #hex / rgb() / rgba() / hsl()，一律 var(--令牌)。
+   想加浅色主题时，只需要在这里补一组 [data-theme="light"] 的颜色值。 */
+
+:root {
+  color-scheme: dark;
+
+  /* 底与面 */
+  --bg: #0b0f14;
+  --surface: #121820;
+  --surface-2: #171e28;
+  --surface-3: #1e2632;
+  --surface-sunken: #0d1218;
+
+  /* 线 */
+  --border: rgba(148, 163, 184, 0.16);
+  --border-strong: rgba(148, 163, 184, 0.3);
+
+  /* 字 */
+  --text: #e6edf3;
+  --text-2: #b6c2cf;
+  --text-3: #8b98a7;
+
+  /* 强调色 */
+  --accent: #2dd4bf;
+  --accent-hover: #5eead4;
+  --accent-ink: #04201d;
+  --accent-soft: rgba(45, 212, 191, 0.12);
+  --accent-border: rgba(45, 212, 191, 0.4);
+
+  /* 状态色 */
+  --ok: #4ade80;
+  --ok-soft: rgba(74, 222, 128, 0.12);
+  --ok-border: rgba(74, 222, 128, 0.4);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.12);
+  --warn-border: rgba(251, 191, 36, 0.45);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.12);
+  --danger-border: rgba(248, 113, 113, 0.45);
+  --info: #7dd3fc;
+  --info-soft: rgba(125, 211, 252, 0.12);
+  --info-border: rgba(125, 211, 252, 0.45);
+
+  /* 间距 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
+  /* 圆角 */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+
+  /* 阴影 */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 16px 42px rgba(0, 0, 0, 0.45);
+
+  /* 字号 */
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 18px;
+  --text-2xl: 22px;
+
+  /* 焦点环 */
+  --ring: 0 0 0 3px rgba(45, 212, 191, 0.28);
+
+  /* 字体 */
+  --font-sans: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, "Courier New", monospace;
+
+  /* 二维码衬底：必须是纯白，扫码才稳 */
+  --qr-paper: #ffffff;
+
+  /* 对话框遮罩 */
+  --backdrop: rgba(0, 0, 0, 0.58);
+
+  /* 旧变量名：还没迁移的样式文件继续用，指向新令牌；全部迁移后删掉这一段。 */
+  --line: var(--border);
+  --line-strong: var(--border-strong);
+  --muted: var(--text-3);
+  --accent-2: #38bdf8;
+  --shadow: var(--shadow-md);
+}

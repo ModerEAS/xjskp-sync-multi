@@ -1,4 +1,5 @@
-// 队列看板「常用」页卡片：水车、普通居民订单、顾客订单、主线任务、丝绸建材与经验保护卡片的装配与补丁。
+// 队列看板「常用」页卡片：水车、普通居民订单、顾客订单、主线任务、丝绸建材与经验保护卡片各自的 build / patch。
+// 卡片清单（顺序、标题、尺寸）在 queue-card-registry.js。
 import {
   setAttributeIfChanged,
   setBooleanPropertyIfChanged,
@@ -40,55 +41,8 @@ import {
   wrappedMetric,
 } from "./queue-dashboard-dom.js";
 
-function createCommonCards(document, options) {
-  return {
-    waterwheel: createWaterwheelCard(document, "queue-layout-common-1"),
-    // 「看视频奖励」紧跟水车卡片（水车视频奖励开关在水车卡片里，其余 6 项在此卡片）。
-    videoReward: createVideoRewardCard(document, "queue-layout-common-video-reward"),
-    // 「到达型奖励领取」紧跟看视频奖励卡片（7 项开关默认关闭、待实机验证，和看视频奖励相反）。
-    levelReward: createLevelRewardCard(document, "queue-layout-common-level-reward"),
-    // 「邮件附件自动领取」紧跟等级奖励补领卡片（同样默认开启，且是白拿已发放的产出）。
-    mailClaim: createMailClaimCard(document, "queue-layout-common-mail-claim"),
-    yzCall: createYzCallCard(document, "queue-layout-common-mail-claim"),
-    freeWater: createGenericCard(document, "free-water", "挑水工水滴", "queue-layout-common-2"),
-    ordinary: createOrdinaryCard(document, "queue-layout-common-3"),
-    satin: createSatinMaterialCard(document, "queue-layout-common-4"),
-    experienceGuard: createExperienceGuardCard(document, "queue-layout-common-5", options),
-    land: createGenericCard(document, "land-replant", "土地补种", "queue-layout-common-6"),
-    mainTask: createMainTaskCard(document, "queue-layout-common-7"),
-    customer: createCustomerOrderCard(document, "queue-layout-common-8"),
-  };
-}
-
-function patchCommon(records, view, document, options) {
-  patchWaterwheelCard(records.waterwheel, view.waterwheel);
-  patchVideoRewardCard(records.videoReward, view.videoReward);
-  patchLevelRewardCard(records.levelReward, view.levelReward);
-  patchMailClaimCard(records.mailClaim, view.mailClaim);
-  patchYzCallCard(records.yzCall, view.yzCall || {});
-  patchGenericCard(records.freeWater, view.freeWater);
-  patchOrdinaryCard(records.ordinary, view.ordinary, document, options);
-  patchGenericCard(records.satin, view.satin);
-  for (const [field, value] of [
-    ["satin-value", view.satin.satin],
-    ["material-value", view.satin.material],
-    ["satin-completed", view.satin.satinCompleted],
-    ["satin-limit", view.satin.satinLimit],
-    ["satin-cooldown", view.satin.satinCooldown],
-    ["satin-missing", view.satin.satinMissing],
-    ["material-completed", view.satin.materialCompleted],
-    ["material-limit", view.satin.materialLimit],
-    ["material-cooldown", view.satin.materialCooldown],
-    ["material-missing", view.satin.materialMissing],
-  ]) patchMetric(records.satin.metrics, field, value);
-  patchExperienceGuardCard(records.experienceGuard, view.experienceGuard, document, options);
-  patchGenericCard(records.land, view.land);
-  patchMainTaskCard(records.mainTask, view.mainTask);
-  patchCustomerOrderCard(records.customer, view.customer);
-}
-
-function createSatinMaterialCard(document, layoutClass) {
-  const record = createGenericCard(document, "satin-material", "丝绸建材", layoutClass, [
+function createSatinMaterialCard(document, card) {
+  const record = createGenericCard(document, card, [
     metric("丝绸", "satin-value"),
     metric("建材", "material-value"),
     pairMetric("丝绸完成", "satin-completed", "satin-limit"),
@@ -102,19 +56,29 @@ function createSatinMaterialCard(document, layoutClass) {
   return record;
 }
 
+function patchSatinMaterialCard(record, view) {
+  patchGenericCard(record, view);
+  for (const [field, value] of [
+    ["satin-value", view.satin],
+    ["material-value", view.material],
+    ["satin-completed", view.satinCompleted],
+    ["satin-limit", view.satinLimit],
+    ["satin-cooldown", view.satinCooldown],
+    ["satin-missing", view.satinMissing],
+    ["material-completed", view.materialCompleted],
+    ["material-limit", view.materialLimit],
+    ["material-cooldown", view.materialCooldown],
+    ["material-missing", view.materialMissing],
+  ]) patchMetric(record.metrics, field, value);
+}
+
 // 「看视频奖励」6 个开关（水车视频奖励单独放在水车卡片里）。
 // 每个开关都配一行中文小字说明「每日次数 + 奖励」，用户不需要知道内部 env 名。
 // 2026-12-08 用户决定：7 项默认全部开启，控制台逐项关闭。卡片上的 rule 会写明风险
 // （绕过广告直发，账号可能被风控），关闭后下一轮自动化循环生效。
 
-function createWaterwheelCard(document, layoutClass) {
-  const record = createCardShell(
-    document,
-    "waterwheel",
-    "水车水滴",
-    layoutClass,
-    { pending: true, status: true, rule: true },
-  );
+function createWaterwheelCard(document, card) {
+  const record = createCardShell(document, card, { pending: true, status: true, rule: true });
   const bucketReceiveLabel = createElement(document, "label", ["queue-switch"]);
   setAttributeIfChanged(bucketReceiveLabel, "for", "waterwheelBucketReceiveToggle");
   const bucketReceiveToggle = createControl(
@@ -196,13 +160,11 @@ function createWaterwheelCard(document, layoutClass) {
     metric("下一桶生成", "waterwheel-next-generation"),
     videoMetric("下一桶", "waterwheel-next-bucket", "waterwheel-next-video"),
   ]);
-  record.root.append(
+  record.body.append(
     bucketReceiveLabel,
     videoBucketSkipLabel,
     videoRewardLabel,
     metrics.root,
-    record.status,
-    record.rule,
   );
   return {
     ...record,
@@ -245,8 +207,8 @@ function patchWaterwheelCard(record, view) {
   );
 }
 
-function createOrdinaryCard(document, layoutClass) {
-  const record = createCardShell(document, "ordinary-resident", "普通居民订单", layoutClass);
+function createOrdinaryCard(document, card) {
+  const record = createCardShell(document, card);
   const control = createElement(document, "label", ["queue-switch"]);
   setAttributeIfChanged(control, "for", "ordinaryAutoSubmitToggle");
   const input = createControl(document, "input", "ordinaryAutoSubmitToggle", { type: "checkbox" });
@@ -273,7 +235,7 @@ function createOrdinaryCard(document, layoutClass) {
   ]);
   const slotsHost = createElement(document, "div");
   slotsHost.id = "ordinaryResidentSlotsHost";
-  record.root.append(control, dailyTargetLabel, metrics.root, slotsHost);
+  record.body.append(control, dailyTargetLabel, metrics.root, slotsHost);
   return { ...record, input, enabledText, metrics, slotsHost, dailyTargetInput };
 }
 
@@ -294,14 +256,8 @@ function patchOrdinaryCard(record, view, document, options) {
   patchMetric(record.metrics, "ordinary-gate", view.gateReason);
 }
 
-function createCustomerOrderCard(document, layoutClass) {
-  const record = createCardShell(
-    document,
-    "customer-order",
-    "顾客订单",
-    layoutClass,
-    { pending: true, status: true, rule: true },
-  );
+function createCustomerOrderCard(document, card) {
+  const record = createCardShell(document, card, { pending: true, status: true, rule: true });
   const metrics = createMetrics(document, [
     pairMetric("今日完成", "customer-order-daily-completed", "customer-order-daily-limit"),
   ]);
@@ -329,14 +285,12 @@ function createCustomerOrderCard(document, layoutClass) {
     "customer-order-unknown-reward-skip",
   );
   unknownRewardSkip.hidden = true;
-  record.root.append(
+  record.body.append(
     metrics.root,
     releasePanel,
     releaseSummary,
     settingsStatus,
     unknownRewardSkip,
-    record.status,
-    record.rule,
   );
   return { ...record, metrics, releasePanel, controls, releaseSummary, settingsStatus, unknownRewardSkip };
 }
@@ -371,8 +325,8 @@ function patchCustomerOrderCard(record, view) {
   setBooleanPropertyIfChanged(record.rule, "hidden", !view.rule);
 }
 
-function createMainTaskCard(document, layoutClass) {
-  const record = createCardShell(document, "main-task", "主线任务", layoutClass, { rule: true });
+function createMainTaskCard(document, card) {
+  const record = createCardShell(document, card, { rule: true });
   const metrics = createMetrics(document, [
     metric("任务", "main-task-id"),
     prefixedMetric("类型", "type=", "main-task-type"),
@@ -396,7 +350,7 @@ function createMainTaskCard(document, layoutClass) {
     createTextLeaf(document, "span", "；"),
     createTextLeaf(document, "span", "", "main-task-receive-state"),
   );
-  record.root.append(metrics.root, status, detail, record.rule);
+  record.body.append(metrics.root, status, detail);
   return { ...record, metrics, status, detail, detailTask, detailEmpty };
 }
 
@@ -418,4 +372,15 @@ function patchMainTaskCard(record, view) {
   setBooleanPropertyIfChanged(record.rule, "hidden", !view.rule);
 }
 
-export { createCommonCards, patchCommon };
+export {
+  createCustomerOrderCard,
+  createMainTaskCard,
+  createOrdinaryCard,
+  createSatinMaterialCard,
+  createWaterwheelCard,
+  patchCustomerOrderCard,
+  patchMainTaskCard,
+  patchOrdinaryCard,
+  patchSatinMaterialCard,
+  patchWaterwheelCard,
+};

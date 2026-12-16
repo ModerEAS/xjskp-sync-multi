@@ -12,12 +12,12 @@
   gap: 2px;
   min-width: 0;
   min-height: 46px;
-  border: 1px solid rgba(121, 230, 214, 0.16);
-  border-radius: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   padding: 6px;
-  background: rgba(255, 255, 255, 0.035);
-  color: #d8efec;
-  font-size: 11px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--text-xs);
   line-height: 1.3;
   text-align: center;
 }
@@ -27,30 +27,31 @@
 }
 
 .ordinary-resident-order-slot.ready {
-  border-color: rgba(100, 244, 180, 0.5);
-  color: #86f6bd;
+  border-color: var(--ok-border);
+  color: var(--ok);
 }
 
 .ordinary-resident-order-slot.video {
-  color: #ffd98f;
+  color: var(--warn);
 }
 
 .ordinary-resident-order-slot.empty {
-  color: var(--muted);
+  color: var(--text-3);
 }
 
 .ordinary-resident-order-slot.refill {
   color: var(--warn);
 }
 
+/* 卡片尾部的规则说明：最多 3 行，超出截断（宽屏 4 行）。 */
 .queue-card em {
   display: -webkit-box;
   max-height: 4.1em;
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
-  color: var(--muted);
-  font-size: 11px;
+  color: var(--text-3);
+  font-size: var(--text-xs);
   font-style: normal;
   line-height: 1.35;
 }
@@ -58,13 +59,13 @@
 .cyclic-note-task-list.cyclic-note-task-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: var(--space-3);
 }
 
 .cyclic-story-order-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: var(--space-3);
 }
 
 .cyclic-story-order-panel {
@@ -72,10 +73,10 @@
   align-content: start;
   gap: 9px;
   min-width: 0;
-  border: 1px solid rgba(121, 230, 214, 0.18);
-  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   padding: 10px;
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--surface);
 }
 
 .cyclic-story-order-content {
@@ -88,44 +89,44 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .cyclic-story-order-panel > header > strong {
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .cyclic-story-order-panel > header > span {
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   padding: 3px 7px;
-  background: rgba(121, 230, 214, 0.09);
-  color: #b7d8d3;
+  background: var(--surface-3);
+  color: var(--text-2);
   font-size: 10px;
   line-height: 1.25;
   text-align: right;
 }
 
 .cyclic-story-order-panel.ready {
-  border-color: rgba(100, 244, 180, 0.52);
+  border-color: var(--ok-border);
 }
 
 .cyclic-story-order-panel.ready > header > span {
-  background: rgba(100, 244, 180, 0.13);
-  color: #86f6bd;
+  background: var(--ok-soft);
+  color: var(--ok);
 }
 
 .cyclic-story-order-panel.waiting > header > span {
-  background: rgba(121, 230, 214, 0.08);
-  color: #9fc7c1;
+  background: var(--surface-3);
+  color: var(--text-3);
 }
 
 .cyclic-story-order-panel.shortage > header > span {
-  background: rgba(225, 170, 69, 0.12);
-  color: #ffd98f;
+  background: var(--warn-soft);
+  color: var(--warn);
 }
 
 .cyclic-story-order-panel.empty {
-  color: var(--muted);
+  color: var(--text-3);
 }
 
 .cyclic-story-flower > strong,
@@ -134,7 +135,7 @@
 }
 
 .cyclic-story-flower > small {
-  color: var(--muted);
+  color: var(--text-3);
   font-size: 10px;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -151,37 +152,36 @@
   gap: 2px;
   min-width: 0;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 6px 7px;
-  background: rgba(3, 17, 22, 0.42);
+  background: var(--surface-sunken);
 }
 
 .cyclic-story-order-metric.shortage {
-  border-color: rgba(225, 170, 69, 0.72);
-  background: rgba(225, 170, 69, 0.12);
-  box-shadow: 0 0 0 1px rgba(225, 170, 69, 0.15);
+  border-color: var(--warn);
+  background: var(--warn-soft);
 }
 
 .cyclic-story-order-metric.shortage span,
 .cyclic-story-order-metric.shortage strong {
-  color: #ffd98f;
+  color: var(--warn);
 }
 
 .cyclic-story-order-metrics span {
-  color: var(--muted);
+  color: var(--text-3);
   font-size: 10px;
 }
 
 .cyclic-story-order-metrics strong {
-  color: #e8f5f2;
-  font-size: 11px;
+  color: var(--text);
+  font-size: var(--text-xs);
   overflow-wrap: anywhere;
 }
 
 .cyclic-story-order-panel > p {
   margin: 0;
-  color: #9fc7c1;
-  font-size: 11px;
+  color: var(--text-3);
+  font-size: var(--text-xs);
   line-height: 1.35;
 }
 
@@ -189,12 +189,12 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-content: start;
-  gap: 6px 8px;
+  gap: 6px var(--space-2);
   min-width: 0;
-  border: 1px solid rgba(121, 230, 214, 0.18);
-  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   padding: 10px;
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--surface);
 }
 
 .cyclic-note-task-list.cyclic-note-task-grid > .cyclic-note-task-line:only-child {
@@ -209,22 +209,22 @@
 }
 
 .cyclic-note-task-line strong {
-  color: #e8f5f2;
-  font-size: 12px;
+  color: var(--text);
+  font-size: var(--text-sm);
 }
 
 .cyclic-note-task-line > span {
   grid-column: 1 / -1;
-  color: #b7d8d3;
-  font-size: 12px;
+  color: var(--text-2);
+  font-size: var(--text-sm);
   line-height: 1.35;
 }
 
 .cyclic-note-task-line em {
   display: block;
   max-height: none;
-  color: #79e6d6;
-  font-size: 11px;
+  color: var(--accent);
+  font-size: var(--text-xs);
   font-style: normal;
   line-height: 1.35;
   -webkit-line-clamp: unset;
@@ -234,12 +234,13 @@
   grid-column: 1 / -1;
   display: flex;
   justify-content: space-between;
-  gap: 8px;
-  color: var(--muted);
-  font-size: 11px;
+  gap: var(--space-2);
+  color: var(--text-3);
+  font-size: var(--text-xs);
   text-align: left;
 }
 
+/* 指标块：标签在上、数值在下。 */
 .queue-stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
@@ -263,15 +264,15 @@
   display: grid;
   gap: 1px;
   min-width: 0;
-  border: 1px solid rgba(121, 230, 214, 0.14);
-  border-radius: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
   padding: 5px 7px;
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--surface);
 }
 
 .queue-stat span {
   overflow: hidden;
-  color: var(--muted);
+  color: var(--text-3);
   font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -279,8 +280,9 @@
 
 .queue-stat strong {
   overflow-wrap: anywhere;
-  color: #e8f5f2;
-  font-size: 12px;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
   line-height: 1.25;
   white-space: normal;
 }
@@ -296,17 +298,18 @@
   white-space: nowrap;
 }
 
+/* 卡片状态：待处理只描边；被拦住时描边加左侧色条，状态行加粗。 */
 .queue-card.pending {
-  border-color: rgba(225, 170, 69, 0.45);
+  border-color: var(--warn-border);
 }
 
 .queue-card.blocked {
-  border-color: rgba(225, 170, 69, 0.68);
-  background: rgba(225, 170, 69, 0.055);
+  border-color: var(--warn);
+  box-shadow: inset 3px 0 0 var(--warn);
 }
 
-.queue-card.blocked small {
-  color: #ffd98f;
+.queue-card.blocked .queue-card-foot small {
+  color: var(--warn);
   font-weight: 700;
 }
 
@@ -315,12 +318,12 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  margin: 10px 0 12px;
-  border: 1px solid rgba(255, 92, 122, 0.38);
-  border-radius: 6px;
-  padding: 9px 12px;
-  background: rgba(255, 92, 122, 0.08);
-  color: #ffdce4;
+  margin: 10px 0 var(--space-3);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
+  padding: 9px var(--space-3);
+  background: var(--danger-soft);
+  color: var(--text);
 }
 
 .automation-stop-banner.visible {
@@ -328,11 +331,11 @@
 }
 
 .automation-stop-banner strong {
-  color: #ff8da1;
+  color: var(--danger);
   white-space: nowrap;
 }
 
 .automation-stop-banner span {
-  color: #f2c4cd;
+  color: var(--text-2);
   line-height: 1.45;
 }

@@ -4,48 +4,48 @@
 .action-log-panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-3);
   align-self: start;
   min-height: 0;
   /* 右栏限高，日志在面板内部滚动，避免整页被日志条数拉长 */
   max-height: min(760px, calc(100vh - 96px));
   margin-top: 0;
-  padding: 16px 18px 18px;
+  padding: var(--space-4) 18px 18px;
   overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  background: linear-gradient(180deg, var(--surface-2), var(--surface));
-  box-shadow: var(--shadow);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
 }
 
 .action-log-header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--space-4);
   flex-wrap: wrap;
 }
 
 .action-log-heading h2 {
-  margin: 0 0 4px;
-  font-size: 16px;
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-lg);
 }
 
 .action-log-hint {
   margin: 0;
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--text-3);
+  font-size: var(--text-sm);
   line-height: 1.5;
 }
 
 .action-log-meta {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   flex: 0 0 auto;
   flex-wrap: wrap;
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--text-3);
+  font-size: var(--text-sm);
 }
 
 .action-log-toggle {
@@ -68,19 +68,19 @@
 }
 
 .action-log-error {
-  padding: 8px 10px;
-  border: 1px solid rgba(240, 108, 108, 0.42);
-  border-radius: 10px;
-  background: rgba(240, 108, 108, 0.12);
+  padding: var(--space-2) 10px;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
+  background: var(--danger-soft);
   color: var(--danger);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .action-log-loading,
 .action-log-empty {
   padding: 6px 2px;
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--text-3);
+  font-size: var(--text-sm);
 }
 
 .action-log-list {
@@ -90,23 +90,23 @@
   gap: 6px;
   min-height: 140px;
   max-height: none;
-  padding-right: 4px;
+  padding-right: var(--space-1);
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
 
 .action-log-row {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: rgba(16, 37, 40, 0.62);
-  font-size: 12.5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  font-size: var(--text-base);
 }
 
 .action-log-row > summary {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 4px 8px;
+  gap: var(--space-1) var(--space-2);
   padding: 7px 10px;
   list-style: none;
   cursor: pointer;
@@ -117,11 +117,11 @@
 }
 
 .action-log-row > summary:hover {
-  background: rgba(24, 185, 160, 0.08);
+  background: var(--accent-soft);
 }
 
 .action-log-row[open] > summary {
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--border);
 }
 
 .action-log-row.is-new {
@@ -130,30 +130,30 @@
 
 @keyframes action-log-fresh {
   from {
-    background: rgba(24, 185, 160, 0.26);
+    background: var(--accent-soft);
   }
   to {
-    background: rgba(16, 37, 40, 0.62);
+    background: var(--surface-2);
   }
 }
 
 .action-log-time {
-  color: var(--muted);
+  color: var(--text-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .action-log-cycle {
-  color: var(--accent-2);
+  color: var(--accent);
   white-space: nowrap;
 }
 
 .action-log-kind {
   padding: 0 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  color: var(--muted);
-  font-size: 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  color: var(--text-3);
+  font-size: var(--text-xs);
   white-space: nowrap;
 }
 
@@ -170,24 +170,24 @@
 }
 
 .action-log-status {
-  padding: 0 8px;
-  border-radius: 999px;
-  font-size: 11px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
   white-space: nowrap;
 }
 
 .action-log-row[data-status="ok"] .action-log-status {
-  border: 1px solid rgba(87, 216, 139, 0.45);
+  border: 1px solid var(--ok-border);
   color: var(--ok);
 }
 
 .action-log-row[data-status="error"] .action-log-status {
-  border: 1px solid rgba(240, 108, 108, 0.5);
+  border: 1px solid var(--danger-border);
   color: var(--danger);
 }
 
 .action-log-row[data-status="skipped"] .action-log-status {
-  border: 1px solid rgba(225, 170, 69, 0.45);
+  border: 1px solid var(--warn-border);
   color: var(--warn);
 }
 
@@ -198,11 +198,11 @@
 .action-log-raw {
   max-height: 240px;
   margin: 0;
-  padding: 10px 12px;
-  border-radius: 0 0 10px 10px;
-  background: rgba(7, 17, 19, 0.86);
-  color: var(--muted);
-  font-size: 11.5px;
+  padding: 10px var(--space-3);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  background: var(--surface-sunken);
+  color: var(--text-3);
+  font-size: var(--text-sm);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
@@ -212,7 +212,7 @@
 @media (max-width: 760px) {
   .action-log-header {
     flex-direction: column;
-    gap: 8px;
+    gap: var(--space-2);
   }
 
   .action-log-row > summary {
@@ -224,11 +224,11 @@
 @media (max-width: 1399px) {
   .dashboard-grid {
     grid-template-columns: minmax(280px, clamp(300px, 30vw, 360px)) minmax(0, 1fr);
-    gap: 14px;
+    gap: var(--space-4);
   }
 
   .console-column {
-    gap: 14px;
+    gap: var(--space-4);
   }
 
   .console-column-log {
@@ -239,11 +239,11 @@
 @media (max-width: 899px) {
   .dashboard-grid {
     grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
+    gap: var(--space-3);
   }
 
   .console-column {
-    gap: 12px;
+    gap: var(--space-3);
   }
 
   .action-log-panel {

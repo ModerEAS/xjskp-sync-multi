@@ -26,7 +26,7 @@ test("T4 exposes fixed queue cards, controls, and activity slots without queue r
   for (const id of CONTROL_IDS) assert.ok(findById(fixture.document.body, id), id);
 });
 
-test("flower rack is the first secondary card and occupies half of the desktop row", async () => {
+test("flower rack is the first secondary card and is registered as a two-cell card", async () => {
   const fixture = createFixture();
   createRenderer(fixture);
   const cards = findAllByAttribute(fixture.nodes.queueMatrix, "data-queue-card");
@@ -52,13 +52,14 @@ test("flower rack is the first secondary card and occupies half of the desktop r
     "pearl",
     "material-shop",
   ]);
-  assert.equal(cards[11].classList.contains("queue-layout-common-8"), true);
-  assert.equal(cards[12].classList.contains("queue-layout-secondary-1"), true);
+  // 占格由注册表登记的尺寸决定：顾客订单 md（1 格），花架金币 lg（容器够宽时 2 格）。
+  assert.equal(cards[11].getAttribute("data-card-size"), "md");
+  assert.equal(cards[12].getAttribute("data-card-size"), "lg");
 
   const styles = await readStylesSource();
   assert.match(
     styles,
-    /\.queue-matrix-secondary \.queue-layout-secondary-1\s*\{\s*grid-column:\s*span 6;/,
+    /@container\s+cards\s*\(min-width:\s*612px\)[\s\S]*?\.queue-card\[data-card-size="lg"\]\s*\{\s*grid-column:\s*span 2;/,
   );
 });
 
@@ -185,7 +186,8 @@ test("customer order card renders daily count and exact reward release controls"
   assert.equal(findById(fixture.document.body, "customerOrderReward2Toggle").checked, false);
   assert.equal(findById(fixture.document.body, "customerOrderReward3Toggle").checked, true);
   const customerCard = findByAttribute(fixture.document.body, "data-queue-card", "customer-order");
-  const dailyMetrics = customerCard.children.find((child) => child.classList.contains("customer-order-daily-metrics"));
+  const customerBody = findByAttribute(customerCard, "data-card-part", "body");
+  const dailyMetrics = customerBody.children.find((child) => child.classList.contains("customer-order-daily-metrics"));
   assert.ok(dailyMetrics);
   assert.equal(dailyMetrics.children.length, 1);
   assert.equal(dailyMetrics.children[0].children[0].textContent, "今日完成");
@@ -193,7 +195,7 @@ test("customer order card renders daily count and exact reward release controls"
     Array.from(dailyMetrics.children[0].children[1].children).map((child) => child.textContent),
     ["61", "/", "350"],
   );
-  const releasePanel = customerCard.children.find((child) => child.classList.contains("customer-order-reward-switches"));
+  const releasePanel = customerBody.children.find((child) => child.classList.contains("customer-order-reward-switches"));
   assert.ok(releasePanel);
   assert.equal(releasePanel.children[0].textContent, "花坊币收益放行");
   for (const reward of [1, 2, 3]) {
@@ -262,7 +264,7 @@ test("satin material metrics use the stock row followed by silk and material row
   renderer.render(queueView());
 
   const card = findByAttribute(fixture.nodes.queueMatrix, "data-queue-card", "satin-material");
-  const metrics = card.children.find((child) => child.classList.contains("satin-material-metrics"));
+  const metrics = findByAttribute(card, "data-card-part", "body").children.find((child) => child.classList.contains("satin-material-metrics"));
   assert.ok(metrics);
   assert.deepEqual(
     Array.from(metrics.children).map((metricRoot) => metricRoot.children[0].textContent),

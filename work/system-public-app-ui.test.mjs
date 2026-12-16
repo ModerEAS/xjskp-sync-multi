@@ -32,7 +32,7 @@ test("system UI renders and queues the account experience guard percentage throu
   assert.match(app, /\{ label: "经验保护"/);
   assert.match(app, /experienceGuard:\s*buildExperienceGuardQueueView\(/);
   assert.match(queueView, /patchVisibility\(common, activeTab === "common"\)/);
-  assert.match(queueView, /patchCommon\(common, view\.common, document, renderOptions\)/);
+  assert.match(queueView, /patchQueueCards\(COMMON_CARDS, common, view\.common, document, renderOptions\)/);
   assert.match(app, /parseExperienceGuardThresholdPercentInput/);
   assert.match(app, /formatExperienceGuardThresholdPercent/);
   assert.match(

@@ -1,10 +1,10 @@
-/* 布局与账号：三栏网格、账号启动向导、账号卡片列表。 */
+/* 布局与账号：三栏容器、账号启动向导、账号卡片列表、任务控制。 */
 
 /* 三栏容器：左栏账号向导、中栏任务控制+状态摘要+自动化监控、右栏操作日志 */
 .console-column {
   display: grid;
   align-content: start;
-  gap: 16px;
+  gap: var(--space-4);
   min-width: 0;
   min-height: 0;
 }
@@ -13,70 +13,73 @@
   display: grid;
   grid-template-rows: auto auto auto minmax(0, 1fr) auto;
   align-self: stretch;
-  gap: 10px;
+  gap: var(--space-3);
   max-height: calc(100vh - 104px);
   overflow: hidden;
-  padding: 14px;
+  padding: var(--space-4);
 }
 
 .wizard-panel {
   display: grid;
-  gap: 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  padding: 10px 12px;
-  background: linear-gradient(180deg, rgba(28, 85, 80, 0.22), rgba(255, 255, 255, 0.025));
+  gap: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-3);
+  background: var(--surface-2);
 }
 
 .wizard-panel[data-state="ready"] {
-  border-color: rgba(87, 216, 139, 0.45);
+  border-color: var(--ok-border);
 }
 
 .wizard-panel[data-state="legacy-found"] {
-  border-color: rgba(225, 170, 69, 0.52);
+  border-color: var(--warn-border);
 }
 
 .wizard-panel[data-state="invalid"],
 .wizard-panel[data-state="missing"] {
-  border-color: rgba(240, 108, 108, 0.38);
+  border-color: var(--danger-border);
 }
 
 .wizard-heading {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: 10px;
+  gap: var(--space-3);
   align-items: start;
 }
 
 .wizard-heading p {
   margin-top: 5px;
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--text-2);
+  font-size: var(--text-sm);
   line-height: 1.45;
 }
 
 .status-badge.ready,
 .status-badge.ok {
-  border-color: rgba(87, 216, 139, 0.5);
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
   color: var(--ok);
 }
 
 .status-badge.legacy-found,
 .status-badge.warn {
-  border-color: rgba(225, 170, 69, 0.5);
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
   color: var(--warn);
 }
 
 .status-badge.invalid,
 .status-badge.missing,
 .status-badge.danger {
-  border-color: rgba(240, 108, 108, 0.48);
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
   color: var(--danger);
 }
 
 .wizard-actions {
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .wizard-actions button {
@@ -86,18 +89,18 @@
 .missing-fields {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: center;
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--text-3);
+  font-size: var(--text-sm);
 }
 
 .missing-fields span {
-  border: 1px solid rgba(240, 108, 108, 0.34);
-  border-radius: 999px;
-  padding: 4px 8px;
-  color: #ffd9d9;
-  background: rgba(240, 108, 108, 0.08);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-pill);
+  padding: var(--space-1) var(--space-2);
+  color: var(--danger);
+  background: var(--danger-soft);
 }
 
 .missing-field-items,
@@ -109,20 +112,19 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--text-3);
+  font-size: var(--text-sm);
 }
 
 .profile-list {
   display: grid;
   align-content: start;
   grid-auto-rows: max-content;
-  gap: 8px;
+  gap: var(--space-2);
   min-height: 0;
   max-height: none;
   overflow-y: auto;
   padding-right: 2px;
-  scrollbar-color: rgba(121, 230, 214, 0.34) transparent;
 }
 
 .profile-card {
@@ -131,39 +133,39 @@
   width: 100%;
   min-height: 58px;
   grid-template-columns: minmax(0, 1fr);
-  gap: 5px 8px;
+  gap: 5px var(--space-2);
   align-items: center;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 8px 10px;
-  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) 10px;
+  background: var(--surface-2);
   text-align: left;
   overflow-wrap: anywhere;
   white-space: normal;
 }
 
 .profile-card:hover {
-  border-color: rgba(66, 199, 231, 0.42);
-  background: rgba(66, 199, 231, 0.08);
+  border-color: var(--border-strong);
+  background: var(--surface-3);
 }
 
 .profile-card.active {
-  border-color: rgba(32, 191, 166, 0.86);
-  background: rgba(22, 184, 158, 0.13);
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .profile-card.running {
-  border-color: rgba(87, 216, 139, 0.52);
+  border-color: var(--ok-border);
 }
 
 .profile-card.expired,
 .profile-card.error {
-  border-color: rgba(240, 108, 108, 0.44);
+  border-color: var(--danger-border);
 }
 
 .profile-card.missing,
 .profile-card.unverified {
-  border-color: rgba(225, 170, 69, 0.34);
+  border-color: var(--warn-border);
 }
 
 .profile-main {
@@ -173,7 +175,7 @@
   min-width: 0;
   min-height: 38px;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 3px 8px;
+  gap: 3px var(--space-2);
   align-items: center;
   border: 0;
   padding: 0;
@@ -194,7 +196,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text);
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 700;
   line-height: 1.2;
 }
@@ -206,14 +208,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #b7d8d3;
-  font-size: 11px;
+  color: var(--text-3);
+  font-size: var(--text-xs);
   line-height: 1.25;
 }
 
 .profile-meta {
-  color: var(--muted);
-  font-size: 11px;
+  color: var(--text-3);
+  font-size: var(--text-xs);
   line-height: 1.25;
   justify-self: end;
   max-width: 96px;
@@ -247,26 +249,26 @@
   min-width: 0;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  border: 1px solid rgba(121, 230, 214, 0.13);
-  border-radius: 6px;
+  gap: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   padding: 5px 7px;
-  background: rgba(0, 0, 0, 0.13);
+  background: var(--surface-sunken);
   overflow: hidden;
 }
 
 .profile-run-badge strong {
   flex: 0 0 auto;
-  color: #d6f2ed;
-  font-size: 12px;
+  color: var(--text-2);
+  font-size: var(--text-sm);
   line-height: 1.2;
 }
 
 .profile-run-badge span {
   min-width: 0;
   overflow: hidden;
-  color: var(--muted);
-  font-size: 11px;
+  color: var(--text-3);
+  font-size: var(--text-xs);
   line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -292,7 +294,7 @@
 
 .task-panel {
   display: grid;
-  gap: 10px;
+  gap: var(--space-3);
 }
 
 .task-panel .profile-chip {
@@ -305,37 +307,39 @@
 .task-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
-  gap: 10px;
+  gap: var(--space-3);
 }
 
 .task-grid > div,
 .metric,
+.summary-panel .metric-grid > div,
 .queue-card {
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
 }
 
 .task-grid > div {
   display: grid;
-  gap: 7px;
+  gap: 6px;
   min-height: 74px;
-  padding: 12px;
+  padding: var(--space-3);
 }
 
 .label,
 .metric span,
 .queue-card span,
 .queue-card small {
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--text-3);
+  font-size: var(--text-sm);
 }
 
 .task-grid strong {
   min-width: 0;
   overflow-wrap: anywhere;
   color: var(--text);
-  font-size: 18px;
+  font-size: var(--text-xl);
+  font-variant-numeric: tabular-nums;
 }
 
 .toolbar {
@@ -345,19 +349,19 @@
 .account-level-summary {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .account-summary-chip,
 .experience-guard-panel {
   min-width: 0;
   min-height: 30px;
-  border: 1px solid rgba(45, 212, 191, 0.3);
-  border-radius: 6px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
   padding: 6px 10px;
-  background: rgba(20, 184, 166, 0.08);
+  background: var(--accent-soft);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--text-base);
   font-weight: 700;
   overflow-wrap: anywhere;
 }
@@ -367,16 +371,16 @@
   grid-template-columns: minmax(180px, 0.9fr) minmax(230px, 1.4fr) minmax(150px, 0.8fr) minmax(180px, 1fr);
   flex: 1 1 760px;
   align-items: center;
-  gap: 8px 14px;
-  border-color: rgba(250, 204, 21, 0.45);
-  background: rgba(250, 204, 21, 0.08);
-  color: #fef3c7;
+  gap: var(--space-2) 14px;
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
 }
 
 .experience-guard-panel.blocked {
-  border-color: rgba(248, 113, 113, 0.7);
-  background: rgba(127, 29, 29, 0.32);
-  color: #fecaca;
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .experience-guard-panel.pending {

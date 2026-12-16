@@ -18,14 +18,8 @@ import {
   createTextLeaf,
 } from "./queue-dashboard-dom.js";
 
-function createExperienceGuardCard(document, layoutClass, options = {}) {
-  const record = createCardShell(
-    document,
-    "experience-guard",
-    "经验保护",
-    layoutClass,
-    { pending: true, rule: true },
-  );
+function createExperienceGuardCard(document, card, options = {}) {
+  const record = createCardShell(document, card, { pending: true, rule: true });
   record.root.classList.add("experience-guard-queue-card");
   const panel = createElement(document, "section", ["experience-guard-panel"]);
   setAttributeIfChanged(panel, "aria-label", "经验保护设置与状态");
@@ -125,7 +119,7 @@ function createExperienceGuardCard(document, layoutClass, options = {}) {
     levelUpShareTip,
     rearm,
   );
-  record.root.append(panel, record.rule);
+  record.body.append(panel);
   return {
     ...record,
     panel,

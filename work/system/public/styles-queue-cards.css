@@ -1,14 +1,16 @@
-/* 队列卡片基础：卡片外壳、开关控件、水车、顾客订单与普通居民订单卡片。 */
+/* 队列卡片：外壳三段（头/身/尾）、开关控件、水车、顾客订单与普通居民订单卡片。 */
 
 .queue-dynamic-items {
   display: contents;
 }
 
+/* 卡片外壳：头（标题 + 待处理数）/ 身（指标、开关等内容）/ 尾（状态 + 规则）。 */
 .queue-card {
-  display: grid;
-  gap: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
   min-height: 82px;
-  padding: 11px;
+  padding: var(--space-3);
   overflow-wrap: anywhere;
 }
 
@@ -20,10 +22,15 @@
   background: transparent;
 }
 
+/* 莳花纪闻页只有一张大卡：通栏。 */
+#queueMatrix.queue-matrix-activities .queue-card {
+  grid-column: 1 / -1;
+}
+
 #queueMatrix.queue-matrix-cyclic-note .queue-card.cyclic-note-queue-card {
   grid-column: 1 / -1;
   min-height: 0;
-  gap: 10px;
+  gap: var(--space-3);
   border: 0;
   border-radius: 0;
   padding: 0;
@@ -34,19 +41,19 @@
   display: grid;
   grid-template-columns: auto auto minmax(0, 1fr);
   align-items: center;
-  gap: 10px;
+  gap: var(--space-3);
   min-width: 0;
 }
 
 .cyclic-note-card-header > strong {
-  color: #e8f5f2;
-  font-size: 14px;
+  color: var(--text);
+  font-size: var(--text-md);
   white-space: nowrap;
 }
 
 .cyclic-note-card-header > span {
-  color: #b7d8d3;
-  font-size: 12px;
+  color: var(--text-2);
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
 
@@ -56,10 +63,10 @@
 
 .cyclic-note-queue-card > small[data-cyclic-note-field="status"] {
   grid-column: 1 / -1;
-  border: 1px solid rgba(121, 230, 214, 0.14);
-  border-radius: 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   padding: 7px 9px;
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--surface);
 }
 
 .cyclic-note-queue-card > .queue-switch,
@@ -76,65 +83,88 @@
   min-width: 0;
 }
 
-.queue-matrix .queue-card {
-  grid-column: span 3;
+.queue-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
 }
 
-.queue-matrix-secondary .queue-layout-secondary-1 {
-  grid-column: span 6;
+.queue-card-head > strong {
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1.35;
 }
 
-#queueMatrix.queue-matrix-activities .queue-card {
+.queue-card-pending {
+  flex: 0 0 auto;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.queue-card-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  align-content: start;
+  gap: var(--space-2);
+}
+
+/* 开关行在宽卡片里并排成两列；其它内容块（指标、说明、收益开关组）通栏。 */
+.queue-card-body > * {
   grid-column: 1 / -1;
 }
 
-.queue-card strong {
-  font-size: 14px;
-  overflow-wrap: anywhere;
+.queue-card-body > .queue-switch {
+  grid-column: auto;
+}
+
+.queue-card-foot {
+  display: grid;
+  gap: var(--space-1);
+  margin-top: auto;
 }
 
 .queue-card small {
-  color: #b7d8d3;
-  font-size: 12px;
+  color: var(--text-2);
+  font-size: var(--text-sm);
   line-height: 1.35;
-  overflow-wrap: anywhere;
 }
 
 .queue-note {
   margin: 0;
-  color: #9fc7c1;
-  font-size: 11px;
+  color: var(--text-3);
+  font-size: var(--text-xs);
   line-height: 1.35;
-  overflow-wrap: anywhere;
 }
 
+/* 开关行：勾选框 + 说明文字 + 状态字。 */
 .queue-switch {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
-  border: 1px solid rgba(121, 230, 214, 0.14);
-  border-radius: 6px;
-  padding: 6px 8px;
-  background: rgba(14, 200, 178, 0.055);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 6px var(--space-2);
+  background: var(--surface-3);
 }
 
 .queue-switch input {
   width: 16px;
   height: 16px;
   margin: 0;
-  accent-color: #13c8b0;
+  accent-color: var(--accent);
 }
 
 .queue-switch input[type="number"] {
   width: 96px;
   height: 32px;
   margin: 0;
-  border: 1px solid rgba(121, 230, 214, 0.28);
-  border-radius: 6px;
-  padding: 4px 8px;
-  background: rgba(3, 17, 22, 0.72);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface-sunken);
   color: var(--text);
   accent-color: auto;
 }
@@ -144,42 +174,59 @@
   width: 112px;
   height: 32px;
   margin: 0;
-  border: 1px solid rgba(121, 230, 214, 0.28);
-  border-radius: 6px;
-  padding: 4px 8px;
-  background: rgba(3, 17, 22, 0.72);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface-sunken);
   color: var(--text);
   color-scheme: dark;
   accent-color: auto;
 }
 
 .queue-switch span {
+  display: grid;
+  gap: 2px;
   flex: 1;
   flex-basis: min(220px, 100%);
   min-width: 0;
   overflow-wrap: anywhere;
-  color: #c9ebe7;
-  font-size: 12px;
+  color: var(--text-2);
+  font-size: var(--text-sm);
   white-space: normal;
 }
 
+/* 开关说明：标题一行（加粗），说明小字在下面一行。 */
+.queue-switch span > strong {
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.queue-switch span > small {
+  color: var(--text-3);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
 .queue-switch b {
-  color: #64f4b4;
-  font-size: 12px;
+  color: var(--text-3);
+  font-weight: 500;
+  font-size: var(--text-sm);
 }
 
 .customer-order-reward-switches {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) repeat(3, minmax(0, 1fr));
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   min-width: 0;
 }
 
 .customer-order-reward-switches > strong {
   min-width: 0;
-  color: #d9efeb;
-  font-size: 11px;
+  color: var(--text-2);
+  font-size: var(--text-xs);
   line-height: 1.2;
   overflow-wrap: anywhere;
 }
@@ -190,8 +237,8 @@
   flex-wrap: nowrap;
   gap: 3px;
   min-width: 0;
-  border-radius: 4px;
-  padding: 3px 4px;
+  border-radius: var(--radius-sm);
+  padding: 3px var(--space-1);
 }
 
 .customer-order-reward-switches > .queue-switch input[type="checkbox"] {
@@ -205,12 +252,13 @@
   flex-basis: auto;
   min-width: 0;
   overflow-wrap: anywhere;
-  color: #c9ebe7;
-  font-size: 11px;
+  color: var(--text-2);
+  font-size: var(--text-xs);
   line-height: 1.2;
   white-space: normal;
 }
 
+/* 水车卡片里两个子开关缩进一档，表示它们从属于「领取水车水桶」。 */
 .waterwheel-video-bucket-skip-switch {
   min-width: 0;
   margin-left: 16px;
@@ -250,6 +298,11 @@
 .flower-rack-target-switch {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(280px, 2fr);
+}
+
+/* 下拉要 280px 才放得下完整选项名：这一行在卡片里通栏，不和别的开关并排。 */
+.queue-card-body > .flower-rack-target-switch {
+  grid-column: 1 / -1;
 }
 
 .flower-rack-target-switch select {

@@ -26,7 +26,8 @@ test("video reward card renders six default-on switches with Chinese frequency c
     assert.equal(toggle.checked, true, id);
     assert.equal(toggle.disabled, false, id);
     const label = findByAttribute(card, "for", id);
-    assert.equal(label.parentNode, card, id);
+    // 开关行放在卡片外壳的「身」里（头/身/尾三段结构）。
+    assert.equal(label.parentNode, findByAttribute(card, "data-card-part", "body"), id);
     assert.equal(label.classList.contains("queue-switch"), true, id);
     const text = label.children[1];
     assert.equal(text.children[0].textContent, title, id);

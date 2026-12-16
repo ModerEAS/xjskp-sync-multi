@@ -64,15 +64,9 @@ const VIDEO_REWARD_SWITCHES = [
   },
 ];
 
-function createVideoRewardCard(document, layoutClass) {
+function createVideoRewardCard(document, card) {
   // 这张卡没有「待处理」概念（开关全是账号设置），所以不创建 pending 部件。
-  const record = createCardShell(
-    document,
-    "video-reward",
-    "看视频奖励",
-    layoutClass,
-    { status: true, rule: true },
-  );
+  const record = createCardShell(document, card, { status: true, rule: true });
   // 水车视频奖励的开关放在水车卡片里，这里只放其余 6 个。
   const switches = VIDEO_REWARD_SWITCHES.map((definition) => {
     const label = createElement(document, "label", ["queue-switch", "video-reward-switch"]);
@@ -89,11 +83,7 @@ function createVideoRewardCard(document, layoutClass) {
     label.append(toggle, text);
     return { ...definition, label, toggle, description };
   });
-  record.root.append(
-    ...switches.map((item) => item.label),
-    record.status,
-    record.rule,
-  );
+  record.body.append(...switches.map((item) => item.label));
   return { ...record, switches };
 }
 
@@ -163,15 +153,9 @@ const LEVEL_REWARD_SWITCHES = [
   },
 ];
 
-function createLevelRewardCard(document, layoutClass) {
+function createLevelRewardCard(document, card) {
   // 这张卡没有「待处理」语义（全是账号设置），所以不创建 pending 部件。
-  const record = createCardShell(
-    document,
-    "level-reward",
-    "到达型奖励领取（花艺三线/签到/周活跃默认开启）",
-    layoutClass,
-    { status: true, rule: true },
-  );
+  const record = createCardShell(document, card, { status: true, rule: true });
   const switches = LEVEL_REWARD_SWITCHES.map((definition) => {
     const label = createElement(document, "label", ["queue-switch", "level-reward-switch"]);
     setAttributeIfChanged(label, "for", definition.id);
@@ -200,11 +184,7 @@ function createLevelRewardCard(document, layoutClass) {
     label.append(toggle, text);
     return { ...definition, label, toggle, description, unwiredNotice };
   });
-  record.root.append(
-    ...switches.map((item) => item.label),
-    record.status,
-    record.rule,
-  );
+  record.body.append(...switches.map((item) => item.label));
   return { ...record, switches };
 }
 
@@ -265,15 +245,9 @@ const YZ_CALL_SWITCHES = [
   },
 ];
 
-function createMailClaimCard(document, layoutClass) {
+function createMailClaimCard(document, card) {
   // 这张卡没有「待处理」语义（全是账号设置），所以不创建 pending 部件。
-  const record = createCardShell(
-    document,
-    "mail-claim",
-    "邮件附件自动领取",
-    layoutClass,
-    { status: true, rule: true },
-  );
+  const record = createCardShell(document, card, { status: true, rule: true });
   const switches = MAIL_CLAIM_SWITCHES.map((definition) => {
     const label = createElement(document, "label", ["queue-switch", "mail-claim-switch"]);
     setAttributeIfChanged(label, "for", definition.id);
@@ -289,11 +263,7 @@ function createMailClaimCard(document, layoutClass) {
     label.append(toggle, text);
     return { ...definition, label, toggle, description };
   });
-  record.root.append(
-    ...switches.map((item) => item.label),
-    record.status,
-    record.rule,
-  );
+  record.body.append(...switches.map((item) => item.label));
   return { ...record, switches };
 }
 
@@ -310,14 +280,8 @@ function patchMailClaimCard(record, view) {
   }
 }
 
-function createYzCallCard(document, layoutClass) {
-  const record = createCardShell(
-    document,
-    "yz-call",
-    "为紫打call 每日免费道具",
-    layoutClass,
-    { status: true, rule: true },
-  );
+function createYzCallCard(document, card) {
+  const record = createCardShell(document, card, { status: true, rule: true });
   const switches = YZ_CALL_SWITCHES.map((definition) => {
     const label = createElement(document, "label", ["queue-switch", "mail-claim-switch"]);
     setAttributeIfChanged(label, "for", definition.id);
@@ -333,11 +297,7 @@ function createYzCallCard(document, layoutClass) {
     label.append(toggle, text);
     return { ...definition, label, toggle, description };
   });
-  record.root.append(
-    ...switches.map((item) => item.label),
-    record.status,
-    record.rule,
-  );
+  record.body.append(...switches.map((item) => item.label));
   return { ...record, switches };
 }
 

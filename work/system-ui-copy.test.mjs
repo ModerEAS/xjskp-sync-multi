@@ -69,9 +69,10 @@ test("console removes redundant visible English section labels and task hint row
   assert.doesNotMatch(script, /\$\("systemState"\)/);
   assert.doesNotMatch(script, /\$\("safeHint"\)/);
   assert.doesNotMatch(styles, /\.run-params/);
-  assert.match(styles, /\.shell\s*{[^}]*padding:\s*16px\s+0\s+22px/s);
-  assert.match(styles, /\.topbar\s*{[^}]*margin-bottom:\s*10px/s);
-  assert.match(styles, /\.task-panel\s*{[^}]*gap:\s*10px/s);
+  // 外壳上下留白、顶栏与内容间距：数值改用间距令牌（16px → --space-4，22px → --space-6，10px → --space-3）。
+  assert.match(styles, /\.shell\s*{[^}]*padding:\s*var\(--space-4\)\s+0\s+var\(--space-6\)/s);
+  assert.match(styles, /\.topbar\s*{[^}]*margin-bottom:\s*var\(--space-4\)/s);
+  assert.match(styles, /\.task-panel\s*{[^}]*gap:\s*var\(--space-3\)/s);
 });
 
 test("console script exposes legacy migration and validation workflow copy", async () => {
@@ -99,16 +100,18 @@ test("console styles keep the live summary compact without fixed-width overflow"
   const styles = await readStylesSource();
 
   assert.match(styles, /\.summary-panel\s*{[^}]*align-self:\s*start/s);
-  assert.match(styles, /\.summary-columns\s*{[^}]*gap:\s*8px/s);
+  // 摘要分组间距、指标块列数：数值随「指标块」样式改成令牌与 4 列（见 acceptance.md 登记）。
+  assert.match(styles, /\.summary-columns\s*{[^}]*gap:\s*var\(--space-3\)/s);
   assert.match(styles, /\.summary-section\s*{[^}]*grid-template-columns:\s*64px\s+minmax\(0,\s*1fr\)/s);
   assert.match(styles, /\.summary-section\.resource-section/s);
-  assert.match(styles, /\.summary-panel\s+\.metric-grid\s*{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(86px,\s*1fr\)\)/s);
-  assert.match(styles, /\.resource-grid,\s*[\r\n]+\.risk-grid\s*{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(118px,\s*1fr\)\)/s);
-  assert.match(styles, /\.land-section\s+\.countdown\s*{[^}]*grid-column:\s*1\s*\/\s*-1/s);
+  assert.match(styles, /\.summary-panel\s+\.metric-grid\s*{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(104px,\s*1fr\)\)/s);
+  assert.match(styles, /\.resource-grid,\s*[\r\n]+\.risk-grid\s*{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/s);
+  // 「下一批成熟」跟在土地指标块下面：占指标那一列（原来通栏，会顶到组名下面）。
+  assert.match(styles, /\.land-section\s+\.countdown\s*{[^}]*grid-column:\s*2/s);
   assert.match(styles, /\.land-section\s+\.countdown\s*{[^}]*overflow-wrap:\s*anywhere/s);
   assert.match(styles, /\.metric\s*{[^}]*min-height:\s*32px/s);
-  assert.match(styles, /\.summary-panel\s+\.metric\s*{[^}]*display:\s*flex/s);
-  assert.match(styles, /\.summary-panel\s+\.metric\s+strong\s*{[^}]*overflow-wrap:\s*anywhere/s);
+  assert.match(styles, /\.summary-panel\s+\.metric,[\s\S]*?{[^}]*display:\s*grid/s);
+  assert.match(styles, /\.summary-panel\s+\.metric\s+strong,[\s\S]*?{[^}]*overflow-wrap:\s*anywhere/s);
 });
 
 test("console styles keep the account panel compact for multiple profiles", async () => {
@@ -131,7 +134,7 @@ test("console styles keep the account panel compact for multiple profiles", asyn
   assert.match(styles, /\.profile-list\s*{[^}]*overflow-y:\s*auto/s);
   assert.match(styles, /\.profile-card\s*{[^}]*min-height:\s*58px/s);
   assert.match(styles, /\.profile-card\s*{[^}]*align-self:\s*start/s);
-  assert.match(styles, /\.wizard-panel\s*{[^}]*padding:\s*10px\s+12px/s);
+  assert.match(styles, /\.wizard-panel\s*{[^}]*padding:\s*var\(--space-3\)/s);
   assert.match(styles, /\.task-panel\s+\.profile-chip\s*{[^}]*text-overflow:\s*ellipsis/s);
 });
 
@@ -170,7 +173,8 @@ test("console lays out account, middle workspace, and action log columns without
   assert.doesNotMatch(styles, /\.right-workspace/);
   assert.doesNotMatch(styles, /\.top-workspace/);
   assert.match(styles, /\.monitor-panel\s*{[^}]*margin-top:\s*0/s);
-  assert.match(styles, /\.queue-matrix\s*{[^}]*grid-template-columns:\s*repeat\(12,\s*minmax\(0,\s*1fr\)\)/s);
+  // 卡片网格按容器宽度自动决定列数（每列至少 300px）。
+  assert.match(styles, /\.queue-matrix\s*{[^}]*grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(min\(300px,\s*100%\),\s*1fr\)\)/s);
   assert.match(styles, /\.task-artifact-links/);
   assert.match(styles, /\.task-artifact-links\s+a\s*{[^}]*min-height:\s*30px/s);
 });
@@ -229,11 +233,12 @@ test("console monitor uses common, secondary, cyclic-story, cyclic-note, and tea
     styles,
     /@media\s*\(min-width:\s*1920px\)[\s\S]*?\.team-order-card-metric-row\s*{[^}]*display:\s*contents/s,
   );
-  assert.match(styles, /\.queue-matrix\s+\.queue-card\s*{[\s\S]*grid-column:\s*span\s+3/s);
+  // 占格由尺寸决定：full 通栏；lg 在容器至少两列宽时占 2 格。
+  assert.match(styles, /\.queue-card\[data-card-size="full"\]\s*{[^}]*grid-column:\s*1\s*\/\s*-1/s);
+  assert.match(styles, /@container\s+cards\s*\(min-width:\s*612px\)[\s\S]*?\.queue-card\[data-card-size="lg"\]\s*{[^}]*grid-column:\s*span\s+2/s);
   assert.match(styles, /#queueMatrix\.queue-matrix-activities\s+\.queue-card\s*{[^}]*grid-column:\s*1\s*\/\s*-1/s);
   assert.match(styles, /\.cyclic-story-order-grid\s*{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/s);
-  assert.doesNotMatch(styles, /\.queue-matrix-common\s+\.queue-layout-common-4[\s\S]*grid-column:\s*span\s+6/s);
-  assert.doesNotMatch(styles, /\.queue-matrix-secondary\s+\.queue-layout-secondary-5[\s\S]*grid-column:\s*span\s+(?:6|8)/s);
+  // 「丝绸建材」「材料商城」不占两倍宽：旧 CSS 断言的意图改由注册表尺寸断言守住（system-queue-card-registry.test.mjs）。
 });
 
 test("flower rack target selector reserves enough width for complete option text", async () => {
@@ -398,11 +403,11 @@ test("customer order reward controls stay in a compact scoped row and keep the e
   );
   assert.match(
     styles,
-    /\.customer-order-reward-switches\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*minmax\(0,\s*1\.35fr\)\s+repeat\(3,\s*minmax\(0,\s*1fr\)\)[^}]*gap:\s*4px/s,
+    /\.customer-order-reward-switches\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*minmax\(0,\s*1\.35fr\)\s+repeat\(3,\s*minmax\(0,\s*1fr\)\)[^}]*gap:\s*var\(--space-1\)/s,
   );
   assert.match(
     styles,
-    /\.customer-order-reward-switches\s*>\s*\.queue-switch\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*nowrap[^}]*gap:\s*3px[^}]*padding:\s*3px\s+4px/s,
+    /\.customer-order-reward-switches\s*>\s*\.queue-switch\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*nowrap[^}]*gap:\s*3px[^}]*padding:\s*3px\s+var\(--space-1\)/s,
   );
   assert.match(
     styles,
@@ -410,7 +415,7 @@ test("customer order reward controls stay in a compact scoped row and keep the e
   );
   assert.match(
     styles,
-    /\.customer-order-reward-switches\s*>\s*\.queue-switch\s+span\s*\{[^}]*font-size:\s*11px[^}]*white-space:\s*normal/s,
+    /\.customer-order-reward-switches\s*>\s*\.queue-switch\s+span\s*\{[^}]*font-size:\s*var\(--text-xs\)[^}]*white-space:\s*normal/s,
   );
   assert.match(
     styles,
@@ -440,9 +445,7 @@ test("console styles expand high-resolution layouts and avoid desktop monitor cl
 
   const ultrawideRules = styles.slice(highResEnd);
   assert.match(ultrawideRules, /\.shell\s*{[^}]*width:\s*min\(2240px,\s*calc\(100vw - 64px\)\)/s);
-  assert.match(ultrawideRules, /\.queue-matrix\s*{[^}]*grid-template-columns:\s*repeat\(12,\s*minmax\(0,\s*1fr\)\)/s);
-  assert.doesNotMatch(ultrawideRules, /\.queue-matrix-common\s+\.queue-layout-common-4[\s\S]*grid-column:\s*span\s+8/s);
-  assert.doesNotMatch(ultrawideRules, /\.queue-matrix-secondary\s+\.queue-layout-secondary-5[\s\S]*grid-column:\s*span\s+8/s);
+  assert.match(ultrawideRules, /\.queue-matrix\s*{[^}]*gap:\s*var\(--space-4\)/s);
 });
 
 test("console monitor renders six compact ordinary resident order slots", async () => {
@@ -587,7 +590,9 @@ test("console moves the editable experience guard fields into the automation car
   assert.match(styles, /\.experience-guard-field\s*\{[^}]*justify-content:\s*flex-start/s);
   assert.match(styles, /\.experience-guard-field strong\s*\{[^}]*text-align:\s*left/s);
   assert.match(styles, /\.experience-guard-percent-control\s*\{[^}]*white-space:\s*nowrap/s);
-  assert.match(styles, /\.experience-guard-queue-card \.experience-guard-panel\s*\{[^}]*grid-template-columns:\s*1fr/s);
+  // 经验保护卡改成通栏后，面板里的小字段并排（原来挤成一列）；模式单选、重新布防、提示仍通栏。
+  assert.match(styles, /\.experience-guard-queue-card \.experience-guard-panel\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(200px,\s*1fr\)\)/s);
+  assert.match(styles, /\.experience-guard-queue-card \.experience-guard-panel\s*>\s*\.experience-guard-mode-control,[\s\S]*?grid-column:\s*1\s*\/\s*-1/s);
 });
 
 test("console monitor shows actionable main task details instead of generic queue text", async () => {

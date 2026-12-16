@@ -1,4 +1,5 @@
-// 队列看板「次要」页卡片：花架金币、珍珠采集、材料商城，以及第二页团队订单保护设置。
+// 队列看板「次要」页卡片：花架金币、珍珠采集、材料商城各自的 build / patch，以及团队订单保护设置。
+// 卡片清单（顺序、标题、尺寸）在 queue-card-registry.js。
 import {
   setAttributeIfChanged,
   setBooleanPropertyIfChanged,
@@ -7,9 +8,7 @@ import {
 } from "./dom-patch.js";
 import {
   createCardShell,
-  createGenericCard,
   patchDraftValue,
-  patchGenericCard,
   patchPending,
   patchQueueState,
   shouldPreserveDraft,
@@ -24,30 +23,8 @@ import {
   patchMetric,
 } from "./queue-dashboard-dom.js";
 
-function createSecondaryCards(document, options) {
-  return {
-    flowerRack: createFlowerRackCard(document, "queue-layout-secondary-1"),
-    palace: createGenericCard(document, "palace-order", "宫廷订单", "queue-layout-secondary-2"),
-    guild: createGenericCard(document, "guild-land", "公会土地", "queue-layout-secondary-3"),
-    pearl: createPearlCard(document, "queue-layout-secondary-4"),
-    materialShop: createMaterialShopCard(
-      document,
-      "queue-layout-secondary-5",
-      options.materialShopCostOptions || [],
-    ),
-  };
-}
-
-function patchSecondary(records, view, document, options) {
-  patchGenericCard(records.palace, view.palace);
-  patchGenericCard(records.guild, view.guild);
-  patchFlowerRackCard(records.flowerRack, view.flowerRack, document, options);
-  patchPearlCard(records.pearl, view.pearl, document, options);
-  patchMaterialShopCard(records.materialShop, view.materialShop, document, options);
-}
-
-function createFlowerRackCard(document, layoutClass) {
-  const record = createCardShell(document, "flower-rack", "花架金币", layoutClass, { pending: true, status: true, rule: "note" });
+function createFlowerRackCard(document, card) {
+  const record = createCardShell(document, card, { pending: true, status: true, rule: "note" });
   const control = createElement(document, "label", ["queue-switch", "flower-rack-target-switch"]);
   setAttributeIfChanged(control, "for", "flowerRackTargetSelect");
   const select = createControl(document, "select", "flowerRackTargetSelect");
@@ -79,7 +56,7 @@ function createFlowerRackCard(document, layoutClass) {
     metric("本批待收", "flower-rack-pending-gold"),
     metric("挂售时长", "flower-rack-elapsed"),
   ]);
-  record.root.append(control, autoControl, record.pending, metrics.root, record.status, record.rule);
+  record.body.append(control, autoControl, metrics.root);
   return { ...record, select, description, autoControl, autoToggle, autoDescription, metrics };
 }
 
@@ -156,8 +133,8 @@ function patchFlowerRackOptions(select, options, document) {
   for (const node of nextNodes) select.append(node);
 }
 
-function createPearlCard(document, layoutClass) {
-  const record = createCardShell(document, "pearl", "珍珠采集", layoutClass, { pending: true, status: true });
+function createPearlCard(document, card) {
+  const record = createCardShell(document, card, { pending: true, status: true });
   const control = createElement(document, "label", ["queue-switch"]);
   setAttributeIfChanged(control, "for", "pearlHireItemReserveInput");
   const input = createControl(document, "input", "pearlHireItemReserveInput", {
@@ -180,7 +157,8 @@ function createPearlCard(document, layoutClass) {
     createTextLeaf(document, "span", " 张珍珠雇佣卡"),
   );
   rule.append(serverRule, fallbackRule);
-  record.root.append(control, record.pending, record.status, rule);
+  record.body.append(control);
+  record.footer.append(rule);
   return { ...record, input, rule, serverRule, fallbackRule, fallbackReserve };
 }
 
@@ -196,8 +174,8 @@ function patchPearlCard(record, view, document, options) {
   setTextIfChanged(record.fallbackReserve, view.reserve);
 }
 
-function createMaterialShopCard(document, layoutClass, costOptions) {
-  const record = createCardShell(document, "material-shop", "材料商城", layoutClass, { pending: true, status: true });
+function createMaterialShopCard(document, card, costOptions) {
+  const record = createCardShell(document, card, { pending: true, status: true });
   const enabledLabel = createElement(document, "label", ["queue-switch"]);
   setAttributeIfChanged(enabledLabel, "for", "materialShopMidnightRefreshToggle");
   const enabled = createControl(document, "input", "materialShopMidnightRefreshToggle", { type: "checkbox" });
@@ -227,7 +205,8 @@ function createMaterialShopCard(document, layoutClass, costOptions) {
     createTextLeaf(document, "span", " 元宝"),
   );
   rule.append(serverRule, fallbackRule);
-  record.root.append(enabledLabel, timeLabel, costLabel, record.pending, record.status, rule);
+  record.body.append(enabledLabel, timeLabel, costLabel);
+  record.footer.append(rule);
   return { ...record, enabled, enabledText, time, cost, rule, serverRule, fallbackRule };
 }
 
@@ -346,4 +325,13 @@ function patchTeamOrderSettings(record, view, document, options) {
   setTextIfChanged(record.guardFormula, view.guardFormulaText);
 }
 
-export { createSecondaryCards, patchSecondary, createTeamOrderSettings, patchTeamOrderSettings };
+export {
+  createFlowerRackCard,
+  createMaterialShopCard,
+  createPearlCard,
+  createTeamOrderSettings,
+  patchFlowerRackCard,
+  patchMaterialShopCard,
+  patchPearlCard,
+  patchTeamOrderSettings,
+};

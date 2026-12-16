@@ -177,9 +177,9 @@ test("system UI wires every video reward switch to saved profile settings with a
   // 6) 卡片顺序：水车之后、丝绸之前。
   assert.match(
     queueView,
-    /waterwheel: createWaterwheelCard\([\s\S]*?videoReward: createVideoRewardCard\([\s\S]*?satin: createSatinMaterialCard\(/,
+    /key: "waterwheel"[\s\S]*?build: createWaterwheelCard[\s\S]*?key: "video-reward"[\s\S]*?build: createVideoRewardCard[\s\S]*?key: "satin-material"[\s\S]*?build: createSatinMaterialCard/,
   );
-  assert.match(queueView, /patchVideoRewardCard\(records\.videoReward, view\.videoReward\)/);
+  assert.match(queueView, /key: "video-reward"[\s\S]*?patch: patchVideoRewardCard/);
 });
 
 test("system UI wires waterwheel parent and child switches to saved profile settings", async () => {
@@ -533,10 +533,12 @@ test("system UI keeps all common automation monitor cards in the desktop grid", 
     assert.match(app, new RegExp(`common:[\\s\\S]*\\{ label: "${label}"`));
     assert.match(queueView, new RegExp(label));
   }
-  assert.match(queueView, /function createCommonCards\(/);
-  assert.match(styles, /\.queue-matrix \.queue-card\s*\{\s*grid-column:\s*span 3;/);
-  assert.doesNotMatch(styles, /\.queue-matrix-common \.queue-layout-common-4,[\s\S]*?grid-column:\s*span 6;/);
-  assert.doesNotMatch(styles, /\.queue-matrix-secondary \.queue-layout-secondary-5\s*\{[\s\S]*?grid-column:\s*span (?:6|8);/);
+  // 卡片清单改由注册表驱动：统一的装配函数是 createQueueCards（见 queue-card-registry.js）。
+  assert.match(queueView, /function createQueueCards\(/);
+  // 卡片不再固定占 3 列：full 通栏，lg 在容器至少两列宽时占 2 格。
+  assert.match(styles, /\.queue-card\[data-card-size="full"\]\s*\{\s*grid-column:\s*1 \/ -1;/);
+  assert.match(styles, /@container cards \(min-width: 612px\)[\s\S]*?\.queue-card\[data-card-size="lg"\]\s*\{\s*grid-column:\s*span 2;/);
+  // 「丝绸建材」「材料商城」不占两倍宽：由注册表尺寸断言守住（system-queue-card-registry.test.mjs）。
 });
 
 test("customer order monitor is a common-page dedicated card with account-scoped exact release controls", async () => {

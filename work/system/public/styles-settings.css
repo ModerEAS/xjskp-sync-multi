@@ -8,40 +8,40 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
-  margin: 10px 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 9px 12px;
-  background: rgba(255, 255, 255, 0.035);
-  color: var(--muted);
+  margin: 10px 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 9px var(--space-3);
+  background: var(--surface-2);
+  color: var(--text-2);
 }
 
 .settings-transaction-panel[data-state="conflict"],
 .settings-transaction-panel[data-state="protocol-incompatible"],
 .settings-transaction-panel[data-state="blocked-settings-state-invalid"] {
-  border-color: rgba(255, 92, 122, 0.55);
-  color: #ffb3c1;
+  border-color: var(--danger-border);
+  color: var(--danger);
 }
 
 .settings-transaction-panel[data-state="confirming"],
 .settings-transaction-panel[data-state="blocked-runtime-degraded"],
 .settings-transaction-panel[data-state="profile-committed-runtime-degraded"] {
-  border-color: rgba(255, 205, 112, 0.55);
-  color: #ffd98f;
+  border-color: var(--warn-border);
+  color: var(--warn);
 }
 
 .settings-transaction-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .queue-empty {
-  border: 1px dashed var(--line);
-  border-radius: 6px;
-  padding: 16px;
-  color: var(--muted);
-  background: rgba(255, 255, 255, 0.025);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  color: var(--text-3);
+  background: var(--surface-2);
   line-height: 1.55;
 }
 
@@ -52,19 +52,19 @@
 .tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
   margin-top: 14px;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--border);
   padding-top: 14px;
 }
 
 .tabs button.active {
-  border-color: rgba(32, 191, 166, 0.75);
-  background: rgba(22, 184, 158, 0.16);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
 }
 
 .tab-content {
-  margin-top: 12px;
+  margin-top: var(--space-3);
   overflow-x: auto;
 }
 
@@ -72,14 +72,14 @@ table {
   width: 100%;
   border-collapse: collapse;
   overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  font-size: 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-size: var(--text-base);
 }
 
 th,
 td {
-  border-bottom: 1px solid rgba(121, 230, 214, 0.1);
+  border-bottom: 1px solid var(--border);
   padding: 10px;
   text-align: left;
   vertical-align: top;
@@ -87,21 +87,21 @@ td {
 }
 
 th {
-  background: rgba(32, 191, 166, 0.12);
-  color: #d8f2ee;
+  background: var(--surface-3);
+  color: var(--text);
   font-weight: 700;
 }
 
 .json-block {
   max-height: 420px;
   overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   margin: 10px 0 0;
-  padding: 12px;
-  background: rgba(0, 0, 0, 0.2);
-  color: #d8eee9;
-  font-size: 12px;
+  padding: var(--space-3);
+  background: var(--surface-sunken);
+  color: var(--text-2);
+  font-size: var(--text-sm);
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -109,44 +109,44 @@ th {
 
 .log-list {
   display: grid;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .log-list a,
 .artifact-links a {
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
   color: var(--text);
   text-decoration: none;
 }
 
 .log-list a {
   display: grid;
-  gap: 4px;
+  gap: var(--space-1);
   padding: 10px;
   overflow-wrap: anywhere;
 }
 
 .log-list small {
-  color: var(--muted);
+  color: var(--text-3);
 }
 
 .artifact-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
 }
 
 .artifact-links a {
-  padding: 8px 11px;
-  color: #c9f2ec;
+  padding: var(--space-2) 11px;
+  color: var(--text-2);
 }
 
 .task-artifact-links {
   margin-top: 0;
-  border-top: 1px solid rgba(121, 230, 214, 0.1);
+  border-top: 1px solid var(--border);
   padding-top: 10px;
 }
 
@@ -155,5 +155,5 @@ th {
   display: inline-flex;
   align-items: center;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }

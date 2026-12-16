@@ -33,7 +33,9 @@ export const APP_SOURCE_FILES = [
 ];
 
 // queue-dashboard-view.js 及其拆分模块（原文件顺序，本体在最后）。
+// 注册表排在最前：它登记了每张卡的 key / 标题 / 尺寸，卡片各自的 build / patch 在后面的模块里。
 export const QUEUE_DASHBOARD_SOURCE_FILES = [
+  "work/system/public/queue-card-registry.js",
   "work/system/public/queue-dashboard-cards-reward.js",
   "work/system/public/queue-dashboard-cards-common.js",
   "work/system/public/queue-dashboard-card-experience-guard.js",
@@ -45,6 +47,7 @@ export const QUEUE_DASHBOARD_SOURCE_FILES = [
 
 // styles.css 及其拆分出的分段文件（按 @import 的加载顺序，主文件在最后）。
 export const STYLES_SOURCE_FILES = [
+  "work/system/public/styles-tokens.css",
   "work/system/public/styles-base.css",
   "work/system/public/styles-account-layout.css",
   "work/system/public/styles-guard-summary.css",

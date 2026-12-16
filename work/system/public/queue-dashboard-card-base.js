@@ -18,32 +18,51 @@ function patchGenericCard(record, view) {
   setBooleanPropertyIfChanged(record.rule, "hidden", !view.rule);
 }
 
-function createCardShell(document, key, title, layoutClass, parts = {}) {
-  const root = createElement(document, "div", ["queue-card", layoutClass]);
-  setAttributeIfChanged(root, "data-queue-card", key);
-  const heading = createTextLeaf(document, "strong", title);
-  root.append(heading);
-  const record = { root, heading };
+// 卡片外壳：头（标题 + 待处理数）/ 身（指标、开关等内容，卡片自己往 record.body 里放）/ 尾（状态 + 规则）。
+// key、标题、尺寸都来自注册表登记（见 queue-card-registry.js），外壳自己不关心布局。
+function createCardShell(document, card, parts = {}) {
+  const root = createElement(document, "div", ["queue-card"]);
+  setAttributeIfChanged(root, "data-queue-card", card.key);
+  setAttributeIfChanged(root, "data-card-size", card.size);
+  const header = createElement(document, "header", ["queue-card-head"]);
+  setAttributeIfChanged(header, "data-card-part", "head");
+  const heading = createTextLeaf(document, "strong", card.title);
+  header.append(heading);
+  const record = { root, header, heading };
   if (parts.pending) {
-    const pending = createElement(document, "span");
+    const pending = createElement(document, "span", ["queue-card-pending"]);
     const pendingData = createElement(document, "span");
-    const pendingValue = createTextLeaf(document, "span", "", `${key}-pending`);
+    const pendingValue = createTextLeaf(document, "span", "", `${card.key}-pending`);
     pendingData.append(pendingValue, createTextLeaf(document, "span", " 项待处理"));
     const noData = createTextLeaf(document, "span", "暂无数据");
     pending.append(pendingData, noData);
-    root.append(pending);
+    header.append(pending);
     Object.assign(record, { pending, pendingData, pendingValue, noData });
   }
-  if (parts.status) record.status = createTextLeaf(document, "small", "", `${key}-status`);
+  const body = createElement(document, "div", ["queue-card-body"]);
+  setAttributeIfChanged(body, "data-card-part", "body");
+  root.append(header, body);
+  record.body = body;
+  const footer = createElement(document, "footer", ["queue-card-foot"]);
+  setAttributeIfChanged(footer, "data-card-part", "foot");
+  if (parts.status) {
+    record.status = createTextLeaf(document, "small", "", `${card.key}-status`);
+    footer.append(record.status);
+  }
   if (parts.rule) {
     const noteStyle = parts.rule === "note";
     record.rule = createTextLeaf(
       document,
       noteStyle ? "p" : "em",
       "",
-      `${key}-rule`,
+      `${card.key}-rule`,
       noteStyle ? ["queue-note"] : [],
     );
+    footer.append(record.rule);
+  }
+  if (footer.children.length) {
+    root.append(footer);
+    record.footer = footer;
   }
   return record;
 }
@@ -54,11 +73,10 @@ function patchPending(record, hasData, pending) {
   setTextIfChanged(record.pendingValue, pending);
 }
 
-function createGenericCard(document, key, title, layoutClass, metricDefinitions = []) {
-  const record = createCardShell(document, key, title, layoutClass, { pending: true, status: true, rule: true });
+function createGenericCard(document, card, metricDefinitions = []) {
+  const record = createCardShell(document, card, { pending: true, status: true, rule: true });
   record.metrics = createMetrics(document, metricDefinitions);
-  if (record.metrics.root) record.root.append(record.metrics.root);
-  record.root.append(record.status, record.rule);
+  if (record.metrics.root) record.body.append(record.metrics.root);
   return record;
 }
 

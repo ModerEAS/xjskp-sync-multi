@@ -8,13 +8,7 @@ import {
 import { createCyclicStoryRenderer } from "./cyclic-story-view.js";
 import { createElement, createTextLeaf } from "./queue-dashboard-dom.js";
 import {
-  createCommonCards,
-  patchCommon,
-} from "./queue-dashboard-cards-common.js";
-import {
-  createSecondaryCards,
   createTeamOrderSettings,
-  patchSecondary,
   patchTeamOrderSettings,
 } from "./queue-dashboard-cards-secondary.js";
 import {
@@ -22,6 +16,12 @@ import {
   patchTabs,
   patchVisibility,
 } from "./queue-dashboard-card-base.js";
+import {
+  COMMON_CARDS,
+  SECONDARY_CARDS,
+  createQueueCards,
+  patchQueueCards,
+} from "./queue-card-registry.js";
 
 const TAB_KEYS = ["common", "secondary", "activities", "cyclic-note", "team-orders"];
 
@@ -46,8 +46,8 @@ export function createQueueDashboardRenderer(getNode, options = {}) {
   setAttributeIfChanged(shell.cycle, "data-queue-field", "cycle");
   setAttributeIfChanged(shell.step, "data-queue-field", "step");
 
-  const common = createCommonCards(document, options);
-  const secondary = createSecondaryCards(document, options);
+  const common = createQueueCards(COMMON_CARDS, document, options);
+  const secondary = createQueueCards(SECONDARY_CARDS, document, options);
   const cyclicStory = createCyclicStoryRenderer(document, "queue-layout-activities-1");
   setAttributeIfChanged(cyclicStory.root, "data-queue-card", "cyclic-story");
   const cyclicNoteHost = createElement(document, "div", ["queue-dynamic-items"]);
@@ -92,8 +92,8 @@ export function createQueueDashboardRenderer(getNode, options = {}) {
       );
       setBooleanPropertyIfChanged(empty, "hidden", activeTab === "team-orders" || view.statusOk);
 
-      patchCommon(common, view.common, document, renderOptions);
-      patchSecondary(secondary, view.secondary, document, renderOptions);
+      patchQueueCards(COMMON_CARDS, common, view.common, document, renderOptions);
+      patchQueueCards(SECONDARY_CARDS, secondary, view.secondary, document, renderOptions);
       cyclicStory.render(view.cyclicStory);
       patchTeamOrderSettings(teamOrderSettings, view.teamOrderSettings, document, renderOptions);
     },

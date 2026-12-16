@@ -1,4 +1,61 @@
-/* 对话框与提示：支付宝扫码登录对话框、全局 toast 提示。 */
+/* 对话框与提示：表单控件、支付宝扫码登录对话框、全局 toast。 */
+
+label {
+  display: grid;
+  gap: var(--space-1);
+  color: var(--text-3);
+  font-size: var(--text-base);
+}
+
+/* 勾选框和单选框不走这套输入框外观：它们有各自的尺寸与强调色。 */
+/* 用 :where() 把这条基础规则的选择器权重压到 0，任何带类名的输入框规则都能盖住它。 */
+:where(input:not([type="checkbox"]):not([type="radio"])),
+textarea,
+select {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) 10px;
+  background: var(--surface-sunken);
+  color: var(--text);
+  font-size: var(--text-base);
+  outline: none;
+}
+
+:where(input:not([type="checkbox"]):not([type="radio"]))::placeholder,
+textarea::placeholder {
+  color: var(--text-3);
+  opacity: 0.7;
+}
+
+:where(input:not([type="checkbox"]):not([type="radio"])):focus,
+textarea:focus,
+select:focus {
+  border-color: var(--accent);
+  box-shadow: var(--ring);
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--accent);
+}
+
+textarea {
+  min-height: 150px;
+  resize: vertical;
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.hint {
+  color: var(--text-3);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
 
 .alipay-login-dialog {
   width: min(540px, calc(100vw - 28px));
@@ -6,7 +63,7 @@
 
 .alipay-login-body {
   display: grid;
-  gap: 12px;
+  gap: var(--space-3);
   margin-top: 14px;
   justify-items: center;
 }
@@ -23,31 +80,31 @@
   justify-content: center;
   width: 100%;
   min-height: 320px;
-  padding: 12px;
-  border: 1px dashed var(--line-strong);
-  border-radius: 10px;
-  background: rgba(0, 0, 0, 0.28);
+  padding: var(--space-3);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-sunken);
 }
 
 .alipay-qr-frame img {
   max-width: min(100%, 360px);
   max-height: 360px;
   padding: 10px;
-  border-radius: 8px;
-  background: #ffffff;
+  border-radius: var(--radius-md);
+  background: var(--qr-paper);
 }
 
 .alipay-qr-placeholder {
-  color: var(--muted);
-  font-size: 13px;
+  color: var(--text-3);
+  font-size: var(--text-base);
   text-align: center;
   line-height: 1.7;
 }
 
 .alipay-login-status {
   margin: 0;
-  font-size: 13px;
-  color: var(--muted);
+  font-size: var(--text-base);
+  color: var(--text-2);
 }
 
 .alipay-login-status[data-state="ok"] {
@@ -61,49 +118,8 @@
 .alipay-login-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
+  gap: var(--space-2);
   width: 100%;
-}
-
-
-label {
-  display: grid;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-input,
-textarea {
-  width: 100%;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 10px;
-  background: rgba(0, 0, 0, 0.2);
-  color: var(--text);
-  outline: none;
-}
-
-textarea {
-  min-height: 150px;
-  resize: vertical;
-}
-
-input:focus,
-textarea:focus {
-  border-color: var(--accent-2);
-}
-
-.field-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.hint {
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.6;
 }
 
 .toast {
@@ -112,11 +128,12 @@ textarea:focus {
   bottom: 18px;
   z-index: 10;
   max-width: min(460px, calc(100vw - 36px));
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  padding: 12px 14px;
-  background: #10282b;
-  box-shadow: var(--shadow);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) 14px;
+  background: var(--surface-3);
+  box-shadow: var(--shadow-md);
   color: var(--text);
+  font-size: var(--text-base);
   overflow-wrap: anywhere;
 }

@@ -64,18 +64,13 @@
   }
 
   .queue-matrix {
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    gap: 12px;
+    gap: var(--space-4);
   }
 }
 
 @media (max-width: 1500px) {
   .monitor-panel {
     max-height: min(620px, calc(100vh - 300px));
-  }
-
-  .queue-matrix .queue-card {
-    grid-column: span 6;
   }
 }
 
@@ -96,14 +91,6 @@
 
   .profile-list {
     max-height: 260px;
-  }
-
-  .queue-matrix {
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-  }
-
-  .queue-matrix .queue-card {
-    grid-column: span 6;
   }
 }
 
@@ -163,7 +150,7 @@
   }
 
   h1 {
-    font-size: 22px;
+    font-size: var(--text-2xl);
   }
 
   .panel,
@@ -247,10 +234,6 @@
 
   .queue-stats.satin-material-metrics {
     grid-template-columns: repeat(6, minmax(0, 1fr));
-  }
-
-  .queue-matrix .queue-card {
-    grid-column: 1 / -1;
   }
 
   .customer-order-reward-switches {
