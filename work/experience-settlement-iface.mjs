@@ -74,6 +74,8 @@ export const NO_DIRECT_EXPERIENCE_IFACES = new Set([
   "gs.pearlPlace.hire",
   "gs.pearlPlace.recv",
   "gs.pearlPlace.recvOneKey",
+  // 邮件列表（gs.mail.getList）：登录包没有 mailTot 时补拉一次；只读列表、不发放奖励。
+  "gs.mail.getList",
   "gs.actYzCall.dailyRecv",
   "gs.waterwheel.enter",
   "gs.waterwheel.recv",

@@ -245,6 +245,8 @@ test("邮件：兼容 map / list / 数组三种列表形态", () => {
   assert.equal(extractMailList({ mailTot: { list: [imail()] } }).mails.length, 1);
   assert.equal(extractMailList({ mailTot: [imail()] }).mails.length, 1);
   assert.equal(extractMailList({ mailTot: { map: {} } }).ok, true);
+  // 全服邮件（mailAll）也要算进列表：9905 实机上它们只出现在这里。
+  assert.equal(extractMailList({ mailTot: { mailAll: [imail()] } }).mails.length, 1);
 });
 
 // 18. 经验归类 + 经验上界端到端（这一步做不对，整个邮件功能会被经验保护永久跳过）

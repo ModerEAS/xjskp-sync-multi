@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createAutomationState } from "./automation-state.mjs";
-import { autoClaimMails } from "./mail-line.mjs";
+import { autoClaimMails, ensureMailList } from "./mail-line.mjs";
 import { MAIL_IFACES, getMailClaimActions, planMailClaims } from "./mail-state.mjs";
 import { MAIL_FAILURE_COOLDOWN_MS } from "./automation-settings-defaults.mjs";
 
@@ -152,4 +152,57 @@ test("mail: a missing state throws before any request is sent", async () => {
   );
   // 关键：抛错必须发生在发请求之前，否则就成了「请求已发出、冷却没记上」。
   assert.equal(ws.calls.length, 0);
+});
+
+/** 邮件列表不在登录包时的替身：getList 返回带一封可领邮件的同步包。 */
+function makeGetListWs({ listFails = false, listSync = makeSync() } = {}) {
+  const calls = [];
+  return {
+    calls,
+    async request(iface, args) {
+      calls.push({ iface, args });
+      if (iface === MAIL_IFACES.getList) {
+        if (listFails) throw new Error("Mail getList failed: 服务端拒绝");
+        return { v: listSync };
+      }
+      if (iface === "gs.usr.lazySync") return { v: listSync };
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  };
+}
+
+test("mail list: 登录包没有 mailTot 时补拉一次 getList 并合并进同步包", async () => {
+  const state = createAutomationState();
+  const ws = makeGetListWs();
+  const next = await ensureMailList(ws, TOKEN, {}, 1, { nowMs: NOW }, state);
+  assert.deepEqual(ws.calls.map((call) => call.iface), [MAIL_IFACES.getList]);
+  assert.ok(next.mailTot, "补拉后同步包必须带上 mailTot");
+  assert.equal(state.mailListAttemptAtMs, NOW);
+});
+
+test("mail list: 同步包已有 mailTot 时不发请求", async () => {
+  const state = createAutomationState();
+  const ws = makeGetListWs();
+  const sync = makeSync();
+  const next = await ensureMailList(ws, TOKEN, sync, 1, { nowMs: NOW }, state);
+  assert.deepEqual(ws.calls, []);
+  assert.equal(next, sync);
+});
+
+test("mail list: 10 分钟内不重复补拉", async () => {
+  const state = createAutomationState();
+  const firstWs = makeGetListWs();
+  await ensureMailList(firstWs, TOKEN, {}, 1, { nowMs: NOW }, state);
+  const secondWs = makeGetListWs();
+  const second = await ensureMailList(secondWs, TOKEN, {}, 2, { nowMs: NOW + 1000 }, state);
+  assert.deepEqual(secondWs.calls, []);
+  assert.deepEqual(second, {});
+});
+
+test("mail list: 补拉失败时原样返回、不抛", async () => {
+  const state = createAutomationState();
+  const ws = makeGetListWs({ listFails: true });
+  const next = await ensureMailList(ws, TOKEN, {}, 1, { nowMs: NOW }, state);
+  assert.deepEqual(ws.calls.map((call) => call.iface), [MAIL_IFACES.getList]);
+  assert.deepEqual(next, {});
 });

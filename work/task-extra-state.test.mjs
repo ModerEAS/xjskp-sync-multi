@@ -239,25 +239,24 @@ test("boxes recorded in gradeRecord are skipped", () => {
   assert.equal(status.roadGrowBox.find((box) => box.boxIdx === 1).reason, "already-claimed");
 });
 
-test("unknown box score blocks every box", () => {
+test("missing box score counts as zero (server omits zero fields)", () => {
   const status = summarizeTaskExtraStatus(
     makeSync({ roadGrow: { gradeRecord: [] } }),
     { config: makeConfig(), settings: BOTH_ON, nowMs: NOW },
   );
-  assert.equal(status.boxScoreKnown, false);
+  assert.equal(status.boxScoreKnown, true);
+  assert.equal(status.boxScore, 0);
   assert.equal(status.boxActions.length, 0);
-  assert.equal(status.roadGrowBox[0].reason, "score-unknown");
-  assert.equal(status.status, "unknown");
+  assert.equal(status.roadGrowBox[0].reason, "score-not-reached");
 });
 
-test("unknown gradeRecord blocks every box", () => {
+test("missing gradeRecord counts as nothing claimed (server omits empty arrays)", () => {
   const status = summarizeTaskExtraStatus(
     makeSync({ roadGrow: { score: 100 } }),
     { config: makeConfig(), settings: BOTH_ON, nowMs: NOW },
   );
-  assert.equal(status.boxRecordKnown, false);
-  assert.equal(status.boxActions.length, 0);
-  assert.equal(status.roadGrowBox[0].reason, "record-unknown");
+  assert.equal(status.boxRecordKnown, true);
+  assert.equal(status.boxActions.length, 4);
 });
 
 test("missing road grow ledger is unknown", () => {

@@ -30,6 +30,7 @@ import { createActionLedger } from "./action-executor.mjs";
  * @property {number} dailyTaskEnterAttemptAtMs 每日任务面板进入重试时间戳(ms)：0 表示本轮还没试过
  * @property {Map<string, number>} dailyTaskFailureUntil 每日任务失败冷却表：动作 key → 解禁时间戳(ms)
  * @property {ReturnType<typeof createMailFailureCooldown>} mailFailureCooldown 邮件领取失败冷却表：mailKey → 解禁时间戳(ms)，带 isBlocked/markFailure/clear 三个方法
+ * @property {number} mailListAttemptAtMs 上一次补拉邮件列表（gs.mail.getList）的时间戳(ms)；列表不在登录包时最多 10 分钟试一次
  * @property {ReturnType<typeof createSignClaimTracker>} signClaimTracker 每日签到领取记账本：{ claimed:Set, cooldownUntil:Map }，整体透传给 runSignClaimRound
  * @property {{ value: boolean }} videoOrderPathBWarned 「订单侧视频奖励 path B 未接线」这次说明已经打过日志没有；只用于避免重复刷屏
  * @property {Map<string, number>} videoOrderFailureUntil 视频订单失败冷却表：key「video:<shareId>:<boxId|kind>」→ 解禁时间戳(ms)，窗口 5 分钟
@@ -62,6 +63,7 @@ export function createAutomationState() {
     dailyTaskEnterAttemptAtMs: 0,
     dailyTaskFailureUntil: new Map(),
     mailFailureCooldown: createMailFailureCooldown({ cooldownMs: MAIL_FAILURE_COOLDOWN_MS }),
+    mailListAttemptAtMs: 0,
     signClaimTracker: createSignClaimTracker(),
     videoOrderPathBWarned: { value: false },
     videoOrderFailureUntil: new Map(),

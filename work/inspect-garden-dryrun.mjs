@@ -269,7 +269,7 @@ import {
   autoReceiveOrderMilestones,
 } from "./order-milestone-line.mjs";
 import { autoHandleDailyTasks } from "./daily-task-line.mjs";
-import { autoClaimMails } from "./mail-line.mjs";
+import { autoClaimMails, ensureMailList } from "./mail-line.mjs";
 import { autoClaimYzCallDaily } from "./act-yz-call-line.mjs";
 import { claimDailySignOnce } from "./sign-line.mjs";
 import { claimVideoOrderRewards } from "./video-order-line.mjs";
@@ -2611,6 +2611,9 @@ async function mainInternal(options = {}) {
         getActiveRequestQueue()?.beginCycle();
         let retryAfterReconnect = false;
         try {
+          // 邮件列表不在登录同步包里：每轮开始前补拉一次（10 分钟最多一次）。
+          // 放在周期外，runGardenCycle 本身不多发请求；拉到 mailTot 后周期内只读账本。
+          syncValue = await ensureMailList(ws, gsToken, syncValue, cycle, {}, automationState);
           syncValue = await runGardenCycle(ws, gsToken, syncValue, cycle, {
             teamOrderRuntime,
             accountScheduler,

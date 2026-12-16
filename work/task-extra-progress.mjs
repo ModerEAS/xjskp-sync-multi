@@ -40,8 +40,12 @@ export function getTaskExtraProgress(sync, options = {}) {
   const rawActivity = progressMap ? toNumber(mapValue(progressMap, progressType), null) : null;
   const roadGrow = firstObject(sync, ["roadGrow", "$roadGrow"]);
   const boxKnown = isPlainObject(roadGrow);
-  const score = toNumber(roadGrow?.score, null);
-  const gradeRecord = Array.isArray(roadGrow?.gradeRecord) ? roadGrow.gradeRecord : null;
+  // 服务端按 schema 省略零值字段：roadGrow 存在但 score 缺失 = 0 分、gradeRecord 缺失 = 一个都没领。
+  // 客户端同样按 (d.score||0)/(d.gradeRecord||[]) 处理；这里对齐，避免把「0 分」误显示成「未知」。
+  const score = boxKnown ? toNumber(roadGrow?.score, 0) : toNumber(roadGrow?.score, null);
+  const gradeRecord = Array.isArray(roadGrow?.gradeRecord)
+    ? roadGrow.gradeRecord
+    : (boxKnown ? [] : null);
   return {
     week: {
       known: weekKnown,

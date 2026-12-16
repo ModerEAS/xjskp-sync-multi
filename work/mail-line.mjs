@@ -8,13 +8,16 @@
 //
 // 原文件注释（原样保留）：
 // 列表来源：登录/心跳同步包里的 mailTot（IMailTot = {red, list:IMail[], tmpMap, mailAll}），
-//   不需要额外发 gs.mail.getList。取不到列表时 fail-closed：一封都不领。
+//   正常不需要额外发 gs.mail.getList。取不到列表时 fail-closed：一封都不领。
+// 2026-12-16 实机补充：9905 的登录同步包不带 mailTot（客户端是打开邮件面板才拉列表），
+//   因此这里补一次 gs.mail.getList；失败/仍读不到列表同样 fail-closed，且 10 分钟内不重试。
 // 领取接口：只发 gs.mail.pick {msId, allId}（二选一非 0，见 impl-mail.md §1.1）。
 // 永不发送：gs.mail.del / gs.mail.delOneKey（删除是破坏性操作）、gs.mail.read / oper（不影响领取）。
 // 每轮上限默认 8 封，按过期时间升序（临期优先）；失败按 mailKey 记 10 分钟冷却。
 
 import {
   MAIL_IFACES,
+  extractMailList,
   getMailClaimActions,
   loadMailConfig,
   planMailClaims,
@@ -33,21 +36,65 @@ import { refreshLazySync } from "./automation-sync-refresh.mjs";
 import { requestSync } from "./game-protocol-gateway.mjs";
 import { mergeGameSync as mergeLandSync } from "./garden-state.mjs";
 
+// 补拉邮件列表的最小重试间隔：列表请求本身不领奖，但也不该每轮都发。
+export const MAIL_LIST_RETRY_MS = 10 * 60 * 1000;
+
+/**
+ * 会话准备：登录同步包不带 mailTot 时补拉一次邮件列表（客户端是打开邮件面板才拉）。
+ * 放在 main() 的每轮开始前调用，**不进 runGardenCycle** —— 周期本身不多发请求，
+ * 拉到的 mailTot 并入 syncValue 后，autoClaimMails 走原来的「读账本、够了才领」逻辑。
+ * @param {object} ws
+ * @param {string} gsToken
+ * @param {object} syncValue
+ * @param {number|null} [cycle]
+ * @param {{nowMs?: number}} [options]
+ * @param {{mailListAttemptAtMs?: number}} state
+ * @returns {Promise<object>} 合并后的同步包（未补拉/失败时原样返回）
+ */
+export async function ensureMailList(ws, gsToken, syncValue, cycle = null, options = {}, state) {
+  if (extractMailList(syncValue).ok) return syncValue;
+  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  const attemptAt = Number(state.mailListAttemptAtMs) || 0;
+  if (nowMs - attemptAt < MAIL_LIST_RETRY_MS) return syncValue;
+  state.mailListAttemptAtMs = nowMs;
+  try {
+    const rsp = await requestSync(ws, gsToken, MAIL_IFACES.getList, {}, "Mail getList failed");
+    const next = rsp.value ? mergeLandSync(syncValue, rsp.value) : syncValue;
+    console.log(JSON.stringify({
+      step: "mailListFetched",
+      cycle,
+      ok: extractMailList(next).ok,
+    }));
+    return next;
+  } catch (err) {
+    // 列表请求失败与领取失败同口径：致命错误上抛，其余只告警（本轮邮件不领）。
+    if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
+    console.warn(JSON.stringify({
+      step: "mailListFetchFailed",
+      cycle,
+      message: String(err?.message || err),
+      retryAfterMs: MAIL_LIST_RETRY_MS,
+    }));
+    return syncValue;
+  }
+}
 export async function autoClaimMails(ws, gsToken, syncValue, cycle = null, options = {}, state) {
   const { mailFailureCooldown } = state;
   const settings = options.settings || readProfileAutomationSettings();
   const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
   const config = loadMailConfig(options.configPath);
-  const plan = planMailClaims(syncValue, {
+  // 经验布防快照：与其它模块同源（summarizeExperienceGuard 的 remainingToProtectionExp）。
+  const planOptions = (sync) => ({
     config,
     nowMs,
     maxActionsPerCycle: getMailMaxActionsPerCycle(),
     respectExperienceGuard: settings.mailClaimRespectExperienceGuard !== false,
-    // 经验布防快照：与其它模块同源（summarizeExperienceGuard 的 remainingToProtectionExp）。
-    experienceGuard: options.experienceGuard ?? summarizeExperienceGuard(syncValue, { nowMs }),
+    experienceGuard: options.experienceGuard ?? summarizeExperienceGuard(sync, { nowMs }),
   });
+  const sync = syncValue;
+  const plan = planMailClaims(sync, planOptions(sync));
   const empty = {
-    syncValue,
+    syncValue: sync,
     claimedCount: 0,
     claimedActions: [],
     failedActions: [],
@@ -94,7 +141,7 @@ export async function autoClaimMails(ws, gsToken, syncValue, cycle = null, optio
   if (!actions.length) {
     return { ...empty, deferredActions: plan.deferred };
   }
-  let next = syncValue;
+  let next = sync;
   const claimedActions = [];
   const failedActions = [];
   for (const action of actions) {

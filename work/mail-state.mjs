@@ -97,13 +97,33 @@ export function extractMailList(sync) {
   for (const name of LIST_PATHS) {
     const tot = sync[name];
     if (tot == null) continue;
-    if (Array.isArray(tot)) return { ok: true, reason: null, mails: tot };
-    if (typeof tot !== "object") continue;
-    if (Array.isArray(tot.list)) return { ok: true, reason: null, mails: tot.list };
-    const map = tot.map;
-    if (map && typeof map === "object" && !Array.isArray(map)) {
-      return { ok: true, reason: null, mails: Object.values(map) };
+    if (typeof tot !== "object" && !Array.isArray(tot)) continue;
+    // IMailTot = { red, list, tmpMap, mailAll }：个人邮件在 list/map，全服邮件在 mailAll。
+    // 2026-12-16 实机：9905 的几种邮件分散在这两处，只读 list/map 会把全服邮件当「找不到」。
+    const mails = [];
+    if (Array.isArray(tot)) {
+      mails.push(...tot);
+    } else {
+      if (Array.isArray(tot.list)) mails.push(...tot.list);
+      if (Array.isArray(tot.mailAll)) mails.push(...tot.mailAll);
+      const map = tot.map;
+      if (map && typeof map === "object" && !Array.isArray(map)) mails.push(...Object.values(map));
     }
+    const hasKnownSource = Array.isArray(tot.list)
+      || Array.isArray(tot.mailAll)
+      || (tot.map && typeof tot.map === "object" && !Array.isArray(tot.map));
+    if (!mails.length && !hasKnownSource) continue;
+    // 同一封邮件可能既是 map 项又在 mailAll 里：按 allId/msId 去重，避免计划出两条同一个动作。
+    const seen = new Set();
+    const unique = [];
+    for (const mail of mails) {
+      if (!mail || typeof mail !== "object") continue;
+      const key = (Number(mail.allId) || 0) + ":" + (Number(mail.msId) || 0);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unique.push(mail);
+    }
+    return { ok: true, reason: null, mails: unique };
   }
   return unavailable;
 }
