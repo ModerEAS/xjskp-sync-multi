@@ -10,6 +10,7 @@ import {
   getAutoReceiveBenefitBoxActions,
   summarizeBenefitBoxStatus,
 } from "./benefit-box-state.mjs";
+import { runActionLoop } from "./action-executor.mjs";
 import { BENEFIT_BOX_FAILURE_COOLDOWN_MS } from "./automation-settings-defaults.mjs";
 import {
   isExperienceActionBlockedError,
@@ -39,18 +40,26 @@ export async function autoReceiveBenefitBox(ws, gsToken, syncValue, cycle = null
   let next = syncValue;
   let status = summarizeBenefitBoxStatus(next, { nowMs });
   const maxActions = Math.max(1, Number(process.env.BENEFIT_BOX_MAX_ACTIONS_PER_CYCLE || 8));
-  const receivedActions = [];
-  const failedActions = [];
-
-  for (let stepIndex = 1; stepIndex <= maxActions; stepIndex += 1) {
-    const nowLimit = Date.now();
-    const action = getAutoReceiveBenefitBoxActions(status)
-      .find((candidate) => {
-        const blockedUntil = benefitBoxFailureUntil.get(candidate.iface);
-        return !(blockedUntil && blockedUntil > nowLimit);
-      });
-    if (!action) break;
-    console.log(JSON.stringify({
+  // 动态循环：每领一个宝箱都要 lazySync 后重算账本，所以动作是「每步现算」而不是一次算好。
+  const loop = await runActionLoop({
+    maxSteps: maxActions,
+    // 冷却按 iface 记：失败的那个口本轮不再出现，其它口不受影响。
+    nextAction: () => getAutoReceiveBenefitBoxActions(status).find((candidate) => {
+      const blockedUntil = benefitBoxFailureUntil.get(candidate.iface);
+      return !(blockedUntil && blockedUntil > Date.now());
+    }) || null,
+    request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+    sync: next,
+    mergeSync: mergeLandSync,
+    cooldownMap: benefitBoxFailureUntil,
+    cooldownMs: BENEFIT_BOX_FAILURE_COOLDOWN_MS,
+    cooldownKey: (action) => action.iface,
+    shouldRethrow: (err) => isSessionExpiredError(err)
+      || isWsRequestTimeoutError(err)
+      || isExperienceGuardError(err),
+    // 经验被拦不是「这个动作坏了」，只是本轮不能再涨经验：中断本轮、不记冷却。
+    isStopError: (err) => isExperienceActionBlockedError(err),
+    onPlan: (action, stepIndex) => console.log(JSON.stringify({
       step: "benefitBoxActionPlan",
       cycle,
       benefitBoxStep: stepIndex,
@@ -58,37 +67,34 @@ export async function autoReceiveBenefitBox(ws, gsToken, syncValue, cycle = null
       args: action.args || {},
       availableText: status.availableText,
       reason: action.reason,
-    }));
-    try {
-      const rsp = await requestSync(ws, gsToken, action.iface, action.args || {}, `${action.iface} failed`);
-      next = mergeLandSync(next, rsp.value);
-      benefitBoxFailureUntil.delete(action.iface);
-      receivedActions.push(action);
+    })),
+    onSuccess: async (action, outcome, stepIndex, mergedSync) => {
       console.log(JSON.stringify({
         step: "benefitBoxReceived",
         cycle,
         benefitBoxStep: stepIndex,
         iface: action.iface,
-        dsName: rsp.dsName,
+        dsName: outcome.result?.dsName,
         err: null,
       }));
-      next = await refreshLazySync(ws, gsToken, next, "benefitBoxLazySyncAfterDraw");
-      status = summarizeBenefitBoxStatus(next, { nowMs });
-    } catch (err) {
-      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
-      if (isExperienceActionBlockedError(err)) break;
-      failedActions.push({ ...action, message: err.message });
-      benefitBoxFailureUntil.set(action.iface, Date.now() + BENEFIT_BOX_FAILURE_COOLDOWN_MS);
-      console.log(JSON.stringify({
-        step: "benefitBoxActionFailed",
-        cycle,
-        benefitBoxStep: stepIndex,
-        iface: action.iface,
-        cooldownMs: BENEFIT_BOX_FAILURE_COOLDOWN_MS,
-        message: err.message,
-      }));
-    }
-  }
+      // 领取后补一次 lazySync，让下一轮循环看到最新账本（宝箱可能解锁下一个）。
+      const refreshed = await refreshLazySync(ws, gsToken, mergedSync, "benefitBoxLazySyncAfterDraw");
+      status = summarizeBenefitBoxStatus(refreshed, { nowMs });
+      return refreshed;
+    },
+    onFailure: (action, error, stepIndex) => console.log(JSON.stringify({
+      step: "benefitBoxActionFailed",
+      cycle,
+      benefitBoxStep: stepIndex,
+      iface: action.iface,
+      cooldownMs: BENEFIT_BOX_FAILURE_COOLDOWN_MS,
+      message: error.message,
+    })),
+    failedEntry: (action, error) => ({ ...action, message: error.message }),
+  });
+  next = loop.syncValue;
+  const receivedActions = loop.received;
+  const failedActions = loop.failed;
 
   if (!receivedActions.length && !failedActions.length) {
     console.log(JSON.stringify({

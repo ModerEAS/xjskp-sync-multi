@@ -111,3 +111,96 @@ export async function runActions(options = {}) {
     skippedCount: skipped.length,
   };
 }
+
+/**
+ * 动态动作循环：每个动作发完都要重新看账本才能决定下一个动作时用它（福利宝箱、每日任务）。
+ *
+ * 与 runActions 的区别只有一个：动作清单不是一次算好的，而是每步现问 nextAction()。
+ * 其余纪律完全相同：失败不抛、失败进冷却、成功清冷却并合并回包、致命错误穿透、
+ * 「经验被拦」这类停止错误只中断本轮、不记失败。
+ *
+ * @param {object} options
+ * @param {() => (object|null)} options.nextAction 现算下一个动作；返回 null 表示本轮结束
+ * @param {(iface: string, args: object, message: string) => Promise<{value?: object, dsName?: string}>} options.request
+ *   直接发请求；失败时抛错（与 requestSync 形状一致）
+ * @param {number} [options.maxSteps] 本轮最多发几个动作（单轮上限，防死循环）
+ * @param {unknown} [options.sync] 起始同步包
+ * @param {((sync: unknown, value: object) => unknown)|null} [options.mergeSync] 成功回包合并函数
+ * @param {Map<string, number>|null} [options.cooldownMap] 失败冷却表（键由 cooldownKey 决定）
+ * @param {number|null} [options.cooldownMs] 失败冷却毫秒数
+ * @param {(action: object) => string} [options.cooldownKey] 冷却键；默认按 iface
+ * @param {((error: unknown) => boolean)|null} [options.shouldRethrow] 致命错误判定
+ * @param {((error: unknown) => boolean)|null} [options.isStopError] 命中则中断本轮且不记失败
+ * @param {((action: object, stepIndex: number) => void)|null} [options.onPlan] 发送前的计划日志
+ * @param {((action: object, outcome: object, stepIndex: number, sync: unknown) => (object|undefined))|null} [options.onSuccess]
+ *   成功钩子；sync 是合并后的同步包。返回一个普通对象则替换同步包（例如 lazySync 之后）；
+ *   返回其它值（例如 Array.push 的长度）一律忽略，避免手滑把同步包换成数字。
+ * @param {((action: object, error: unknown, stepIndex: number) => void)|null} [options.onFailure]
+ *   失败钩子（冷却已记好）
+ * @param {((action: object, error: unknown) => object)|null} [options.failedEntry] 失败记录形状
+ * @param {(iface: string) => string} [options.requestMessage] 请求失败文案
+ * @returns {Promise<{syncValue: unknown, received: Array<object>, failed: Array<object>,
+ *   receivedCount: number, failedCount: number}>}
+ */
+export async function runActionLoop(options = {}) {
+  const nextAction = options.nextAction;
+  const request = options.request;
+  if (typeof nextAction !== "function" || typeof request !== "function") {
+    throw new Error("nextAction and request functions are required");
+  }
+  const maxSteps = Number.isFinite(options.maxSteps) ? Math.max(1, options.maxSteps) : 1;
+  const mergeSync = typeof options.mergeSync === "function" ? options.mergeSync : null;
+  const cooldownMap = options.cooldownMap instanceof Map ? options.cooldownMap : null;
+  const cooldownMs = Number.isFinite(options.cooldownMs) ? options.cooldownMs : null;
+  const cooldownKey = typeof options.cooldownKey === "function" ? options.cooldownKey : (action) => action.iface;
+  const shouldRethrow = typeof options.shouldRethrow === "function" ? options.shouldRethrow : null;
+  const isStopError = typeof options.isStopError === "function" ? options.isStopError : null;
+  const onPlan = typeof options.onPlan === "function" ? options.onPlan : null;
+  const onSuccess = typeof options.onSuccess === "function" ? options.onSuccess : null;
+  const onFailure = typeof options.onFailure === "function" ? options.onFailure : null;
+  const failedEntry = typeof options.failedEntry === "function" ? options.failedEntry : null;
+  const requestMessage = typeof options.requestMessage === "function"
+    ? options.requestMessage
+    : (iface) => `${iface} failed`;
+  let sync = options.sync ?? null;
+  const received = [];
+  const failed = [];
+
+  for (let stepIndex = 1; stepIndex <= maxSteps; stepIndex += 1) {
+    const action = nextAction();
+    if (!action) break;
+    if (onPlan) onPlan(action, stepIndex);
+    const key = cooldownKey(action);
+    let outcome;
+    try {
+      const result = await request(action.iface, action.args || {}, requestMessage(action.iface));
+      outcome = { ok: true, result, value: result?.value ?? null };
+    } catch (error) {
+      if (shouldRethrow && shouldRethrow(error)) throw error;
+      if (isStopError && isStopError(error)) break;
+      outcome = { ok: false, error };
+    }
+    if (outcome.ok) {
+      received.push(action);
+      if (cooldownMap && key != null) cooldownMap.delete(key);
+      if (mergeSync && isPlainObject(outcome.value)) sync = mergeSync(sync, outcome.value);
+      if (onSuccess) {
+        const replaced = await onSuccess(action, outcome, stepIndex, sync);
+        // 只认普通对象：钩子里常见的 `return array.push(x)` 会返回数字，不能拿它替换同步包。
+        if (isPlainObject(replaced)) sync = replaced;
+      }
+      continue;
+    }
+    failed.push(failedEntry ? failedEntry(action, outcome.error) : action);
+    if (cooldownMap && cooldownMs != null && key != null) cooldownMap.set(key, Date.now() + cooldownMs);
+    if (onFailure) onFailure(action, outcome.error, stepIndex);
+  }
+
+  return {
+    syncValue: sync,
+    received,
+    failed,
+    receivedCount: received.length,
+    failedCount: failed.length,
+  };
+}

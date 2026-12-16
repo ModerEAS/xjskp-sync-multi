@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createActionTracker, runActions } from "./action-executor.mjs";
+import { createActionTracker, runActionLoop, runActions } from "./action-executor.mjs";
 
 // 执行器的行为清单：失败不抛、成功记账、失败冷却、回包合并、跳过与致命错误穿透。
 // 这些行为以前在四个领取域里各写一遍；测试集中在这里，业务域测试继续盯各自的判定与日志。
@@ -158,5 +158,93 @@ test("清单非空但没给 claim：当场报错，不静默空跑", async () =>
   await assert.rejects(
     () => runActions({ actions: [action("a")] }),
     /claim function is required/,
+  );
+});
+
+test("动态循环：每步现算下一个动作，返回空即结束，成功按步记日志", async () => {
+  const queue = [{ key: "a", iface: "gs.a.recv" }, { key: "b", iface: "gs.b.recv" }];
+  const plans = [];
+  const successes = [];
+  const result = await runActionLoop({
+    maxSteps: 10,
+    nextAction: () => queue.shift() || null,
+    request: async (iface) => ({ value: { done: iface }, dsName: "G.ISyncData" }),
+    sync: { base: true },
+    mergeSync: (sync, value) => ({ ...sync, ...value }),
+    onPlan: (action, stepIndex) => plans.push([action.key, stepIndex]),
+    onSuccess: (action, outcome, stepIndex, sync) => {
+      successes.push([action.key, stepIndex, sync]);
+    },
+  });
+  assert.deepEqual(plans, [["a", 1], ["b", 2]]);
+  assert.equal(result.receivedCount, 2);
+  assert.equal(result.failedCount, 0);
+  assert.deepEqual(result.syncValue, { base: true, done: "gs.b.recv" });
+  assert.equal(successes[1][2].done, "gs.b.recv");
+});
+
+test("动态循环：成功钩子返回新同步包时替换（lazySync 场景）", async () => {
+  let fired = false;
+  const result = await runActionLoop({
+    maxSteps: 1,
+    nextAction: () => (fired ? null : { iface: "gs.draw" }),
+    request: async () => ({ value: { draw: 1 } }),
+    sync: { base: 1 },
+    mergeSync: (sync, value) => ({ ...sync, ...value }),
+    onSuccess: async (action, outcome, stepIndex, sync) => {
+      fired = true;
+      return { ...sync, lazySynced: true };
+    },
+  });
+  assert.deepEqual(result.syncValue, { base: 1, draw: 1, lazySynced: true });
+});
+
+test("动态循环：失败写入指定冷却键；停止错误只中断、不记失败", async () => {
+  const cooldown = new Map();
+  const failures = [];
+  const actions = [
+    { iface: "gs.a", args: { id: 1 }, target: 1 },
+    { iface: "gs.a", args: { id: 2 }, target: 2 },
+    { iface: "gs.a", args: { id: 3 }, target: 3 },
+  ];
+  const result = await runActionLoop({
+    maxSteps: 10,
+    nextAction: () => actions.shift() || null,
+    request: async (iface, args) => {
+      if (args.id === 1) throw new Error("business reject");
+      if (args.id === 2) {
+        const error = new Error("experience blocked");
+        error.code = "EXPERIENCE_BLOCKED";
+        throw error;
+      }
+      return { value: {} };
+    },
+    cooldownMap: cooldown,
+    cooldownMs: 600000,
+    cooldownKey: (action) => String(action.target),
+    isStopError: (error) => error.code === "EXPERIENCE_BLOCKED",
+    failedEntry: (action, error) => ({ ...action, message: error.message }),
+    onFailure: (action, error, stepIndex) => failures.push([stepIndex, error.message]),
+  });
+  assert.equal(result.failedCount, 1);
+  assert.equal(result.failed[0].target, 1);
+  assert.equal(result.failed[0].message, "business reject");
+  assert.equal(cooldown.size, 1);
+  assert.ok(cooldown.get("1") > Date.now());
+  assert.deepEqual(failures, [[1, "business reject"]]);
+  // 第三个动作根本没发：第二个动作的经验拦截直接中断了本轮。
+  assert.equal(result.receivedCount, 0);
+});
+
+test("动态循环：致命错误按 shouldRethrow 原样上抛", async () => {
+  const fatal = new Error("ws timeout");
+  await assert.rejects(
+    () => runActionLoop({
+      maxSteps: 3,
+      nextAction: () => ({ iface: "gs.a" }),
+      request: async () => { throw fatal; },
+      shouldRethrow: (error) => error === fatal,
+    }),
+    (error) => error === fatal,
   );
 });
