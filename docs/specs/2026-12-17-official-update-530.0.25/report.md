@@ -124,6 +124,8 @@ POST /api/system/game-data/sync     → 200：compatible / latest，codeUpdated 
   数据报告：runtime/game-data/candidates/mxqebwao-b2b61fbf-9856-4b3f-abd6-ad66e2326a57/compatibility-report.json
 ```
 
+> 顺序说明：第一次检查是在同步**之前**做的（当时本地还是 530.0.16，所以返回 `newer`，`runtime/status/game-version-status.json` 也记成 local 530.0.16 / remote 530.0.25）。同步把本地升到 530.0.25 后，又调了一次检查（`lastSuccessfulCheckAt = 2026-12-16T17:28:28.457Z`），接口和状态文件才都变成 `same`。以后手动刷新时建议顺序：**先同步、再检查**（或者同步后再补一次检查）。
+
 刷新后界面状态：
 
 ```json
@@ -131,6 +133,7 @@ POST /api/system/game-data/sync     → 200：compatible / latest，codeUpdated 
   "localVersion": "530.0.25",
   "remoteVersion": "530.0.25",
   "comparison": "same",
+  "lastSuccessfulCheckAt": "2026-12-16T17:28:28.457Z",
   "lastError": null,
   "code": { "comparison": "same", "analyzedVersion": "530.0.25", "reviewStatus": "current" },
   "data": {
