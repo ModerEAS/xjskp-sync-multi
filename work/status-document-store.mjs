@@ -15,6 +15,7 @@
 // 写回型状态用 state.xxx 全路径（不能解构）：lastGardenArtifactCompletion 在函数末尾被整体赋值。
 
 import { serializePearlStatus } from "./garden-pearl-line.mjs";
+import { getActiveRequestQueue } from "./request-queue.mjs";
 import { describeCustomerOrderAction } from "./run-history.mjs";
 import fs from "node:fs";
 
@@ -1452,6 +1453,19 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
 
 `;
 
+  // RQ-3：请求队列快照写进状态文档，刷新页面就能看到「本轮/累计发了多少请求」；
+  // 队列没激活（例如单测直接调写文档）时写 null，不伪造 0。
+  const requestQueueSnapshot = getActiveRequestQueue()?.snapshot() ?? null;
+  const requestQueue = requestQueueSnapshot
+    ? {
+        minIntervalMs: requestQueueSnapshot.minIntervalMs,
+        maxRequestsPerCycle: requestQueueSnapshot.maxRequestsPerCycle,
+        cycleSentCount: requestQueueSnapshot.cycleSentCount,
+        totalSentCount: requestQueueSnapshot.totalSentCount,
+        cycleIfacesCount: requestQueueSnapshot.cycleIfaces.length,
+        lastRecords: requestQueueSnapshot.lastRecords,
+      }
+    : null;
   const statusJson = {
     updatedAt: formatDateTime(now),
     ...(automationRunId ? { automationRunId } : {}),
@@ -1463,6 +1477,7 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
     timeAuthority,
     cycle: context.cycle ?? null,
     step: context.step ?? null,
+    requestQueue,
     selectionRule: resolvePlantSelectionRuleText(),
     plantingRule,
     plantingBlockers,

@@ -4,6 +4,7 @@
 // 激活队列后同一句调用自动过队列；没激活时（单元测试、一次性命令）行为与接入前完全一致。
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import test from "node:test";
 
 import { requestSync, requestSyncNow } from "./game-protocol-gateway.mjs";
@@ -11,6 +12,7 @@ import { requestSyncNowRaw } from "./game-protocol-gateway.mjs";
 import {
   REQUEST_QUEUE_BUDGET_EXCEEDED,
   createRequestQueue,
+  getActiveRequestQueue,
   runWithRequestQueue,
 } from "./request-queue.mjs";
 
@@ -106,4 +108,29 @@ test("raw 模式同样经过激活队列，并被记账", async () => {
   });
   assert.equal(got, raw);
   assert.equal(queue.snapshot().cycleSentCount, 1);
+});
+
+test("RQ-3：每轮开头调 beginCycle 后单轮预算与计数重新从 0 开始", async () => {
+  const ws = makeWs();
+  const queue = makeQueue({ maxRequestsPerCycle: 1 });
+  await runWithRequestQueue(queue, async () => {
+    getActiveRequestQueue().beginCycle();
+    await requestSync(ws, "tok", "gs.a.enter", {});
+    await assert.rejects(
+      () => requestSync(ws, "tok", "gs.b.enter", {}),
+      (error) => error.code === REQUEST_QUEUE_BUDGET_EXCEEDED,
+    );
+    getActiveRequestQueue().beginCycle();
+    await requestSync(ws, "tok", "gs.c.enter", {});
+  });
+  assert.deepEqual(ws.calls.map((call) => call.iface), ["gs.a.enter", "gs.c.enter"]);
+  assert.equal(queue.snapshot().cycleSentCount, 1);
+  assert.equal(queue.snapshot().totalSentCount, 2);
+});
+
+test("RQ-3 接线：main() 读策略环境变量，循环每轮开头 beginCycle", () => {
+  const source = fs.readFileSync(new URL("./inspect-garden-dryrun.mjs", import.meta.url), "utf8");
+  assert.match(source, /const queuePolicy = resolveRequestQueuePolicy\(\);/);
+  assert.match(source, /\.\.\.queuePolicy,/);
+  assert.match(source, /getActiveRequestQueue\(\)\?\.beginCycle\(\);/);
 });

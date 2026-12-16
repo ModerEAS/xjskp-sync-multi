@@ -19,6 +19,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { createAutomationState } from "./automation-state.mjs";
+import { createRequestQueue, runWithRequestQueue } from "./request-queue.mjs";
 import { ITEM_IDS } from "./garden-state.mjs";
 import { makeLandEntries, makeSync } from "./fixtures/cycle-test-helpers.mjs";
 /** 把状态文档输出固定到指定目录：绝不能让测试覆盖 outputs/ 里用户真实的文档。 */
@@ -155,6 +156,39 @@ test("反证：换一份 state 就真的读不到上一轮上下文（证明缓�
     fs.rmSync(path.join(dir, "garden-status.json"), { force: true });
     assert.equal(readStatusDocumentContext(path.join(dir, "garden-status.json"), reader), null, "换一份 state 且盘上无文件时必须是 null");
     assert.equal(reader.statusDocumentContextCache.size, 0, "读端不许偷偷共享写端的缓存");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("RQ-3：状态 JSON 带 requestQueue 快照（未激活队列时为 null）", async () => {
+  const state = createAutomationState();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rq3-status-doc-"));
+  const jsonPath = path.join(dir, "garden-status.json");
+  try {
+    await withFixedStatusDir(dir, () => writeStatusDocuments(buildSync(), {
+      step: "rq3NoQueue", cycle: 1, nowMs: NOW, log: false,
+    }, state));
+    const plain = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+    assert.equal(plain.requestQueue, null);
+
+    const queue = createRequestQueue({ send: async () => ({ ok: true }) });
+    await runWithRequestQueue(queue, async () => {
+      queue.beginCycle();
+      await queue.send("gs.a.enter", {});
+      await queue.send("gs.b.enter", {});
+      await withFixedStatusDir(dir, () => writeStatusDocuments(buildSync(), {
+        step: "rq3WithQueue", cycle: 2, nowMs: NOW + 1000, log: false,
+      }, state));
+    });
+    const withQueue = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+    assert.equal(withQueue.requestQueue.minIntervalMs, 0);
+    assert.equal(withQueue.requestQueue.maxRequestsPerCycle, 0);
+    assert.equal(withQueue.requestQueue.cycleSentCount, 2);
+    assert.equal(withQueue.requestQueue.totalSentCount, 2);
+    assert.equal(withQueue.requestQueue.cycleIfacesCount, 2);
+    assert.equal(withQueue.requestQueue.lastRecords.length, 2);
+    assert.equal(withQueue.requestQueue.lastRecords[0].iface, "gs.a.enter");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

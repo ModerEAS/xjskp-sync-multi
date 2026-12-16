@@ -156,3 +156,25 @@ export function runWithRequestQueue(queue, fn) {
 export function getActiveRequestQueue() {
   return activeQueueContext.getStore() || null;
 }
+
+// ── RQ-3：环境变量策略（默认 0 = 不改变现有行为）──
+export const REQUEST_QUEUE_MIN_INTERVAL_ENV = "AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS";
+export const REQUEST_QUEUE_MAX_PER_CYCLE_ENV = "AUTO_REQUEST_QUEUE_MAX_PER_CYCLE";
+
+function nonNegativePolicyNumber(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return 0;
+  return Math.floor(number);
+}
+
+/**
+ * 读请求队列的策略旋钮（来自环境变量；默认 0 = 不改变现有行为）。
+ * @param {object} [env]
+ * @returns {{minIntervalMs: number, maxRequestsPerCycle: number}}
+ */
+export function resolveRequestQueuePolicy(env = process.env) {
+  return {
+    minIntervalMs: nonNegativePolicyNumber(env?.[REQUEST_QUEUE_MIN_INTERVAL_ENV]),
+    maxRequestsPerCycle: nonNegativePolicyNumber(env?.[REQUEST_QUEUE_MAX_PER_CYCLE_ENV]),
+  };
+}

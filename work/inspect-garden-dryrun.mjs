@@ -84,7 +84,7 @@ import {
   requestSyncNow,
   requestSyncNowRaw,
 } from "./game-protocol-gateway.mjs";
-import { createRequestQueue, runWithRequestQueue } from "./request-queue.mjs";
+import { createRequestQueue, getActiveRequestQueue, resolveRequestQueuePolicy, runWithRequestQueue } from "./request-queue.mjs";
 // 账号设置读取与默认值（阈值/上限/冷却），逐字搬自本文件后按三层再拆。
 import {
   PLANT_SELECTION_RULE_TEXT,
@@ -2273,7 +2273,10 @@ async function main(options = {}) {
     // 阶段二点五 RQ-1：一次运行一条请求队列（全局一条，多账号共用）。
     // 所有业务模块都通过 requestSync 发请求，激活后自动过队列（调用点零改动）；
     // 默认零间隔、不限预算 ⇒ 不改变现有行为，策略只在这一处调。
+    // RQ-3：两个旋钮走环境变量（默认 0 = 不改变现有行为）。
+    const queuePolicy = resolveRequestQueuePolicy();
     const requestQueue = createRequestQueue({
+      ...queuePolicy,
       send: (iface, args, meta) => (meta?.options?.raw === true ? requestSyncNowRaw : requestSyncNow)(
         meta?.ws,
         meta?.gsToken,
@@ -2567,6 +2570,8 @@ async function mainInternal(options = {}) {
     try {
       while (!maxCycles || cycle < maxCycles) {
         cycle++;
+        // RQ-3：每轮开始清零单轮发送计数/预算（否则跨轮累计）；策略本身默认 0 不改行为。
+        getActiveRequestQueue()?.beginCycle();
         let retryAfterReconnect = false;
         try {
           syncValue = await runGardenCycle(ws, gsToken, syncValue, cycle, {

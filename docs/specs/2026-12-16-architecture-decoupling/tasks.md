@@ -5,10 +5,10 @@
 - [x] 更新 `AGENTS.md` §18.12b：阶段三立项、指向本 spec
 
 ## Batch 1 — RQ-3 请求队列收尾
-- [ ] `work/inspect-garden-dryrun.mjs`：`main()` 读 env `AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS` / `AUTO_REQUEST_QUEUE_MAX_PER_CYCLE`（默认 0）；循环每轮开头 `getActiveRequestQueue()?.beginCycle()`
-- [ ] `work/status-document-store.mjs`：状态 JSON 增 `requestQueue`（snapshot：minIntervalMs/maxRequestsPerCycle/cycleSentCount/totalSentCount/lastRecords）
-- [ ] 测试：request-queue（beginCycle/snapshot）、activation（每轮清零）、status-document-state（字段）、resolveRequestQueuePolicy 默认 0
-- 验收：默认 0 下请求序列不变；全量回归红名不变；typecheck/check-all 0
+- [x] `work/inspect-garden-dryrun.mjs`：`main()` 读 env `AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS` / `AUTO_REQUEST_QUEUE_MAX_PER_CYCLE`（默认 0）；循环每轮开头 `getActiveRequestQueue()?.beginCycle()`
+- [x] `work/status-document-store.mjs`：状态 JSON 增 `requestQueue`（snapshot：minIntervalMs/maxRequestsPerCycle/cycleSentCount/totalSentCount/cycleIfacesCount/lastRecords）
+- [x] 测试：request-queue（beginCycle/snapshot）、activation（每轮清零）、status-document-state（字段）、resolveRequestQueuePolicy 默认 0
+- 验收：默认 0 下请求序列不变；全量回归红名不变；typecheck/check-all 0（✅ 已验收：24/24 目标测试、2328/29 全量与基线同名）
 
 ## Batch 2 — 动作执行器 + 4 个领取域 pilot
 - [ ] 新增 `work/action-executor.mjs`（createActionTracker + runActions）与 `work/action-executor.test.mjs`

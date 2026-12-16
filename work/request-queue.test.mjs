@@ -9,6 +9,7 @@ import {
   REQUEST_QUEUE_BUDGET_EXCEEDED,
   REQUEST_QUEUE_STOPPED,
   createRequestQueue,
+  resolveRequestQueuePolicy,
 } from "./request-queue.mjs";
 
 test("默认参数 = 零间隔 + 不限预算：不改变现有行为", async () => {
@@ -162,4 +163,48 @@ test("记账：snapshot 能看到本轮发了哪些接口与次数", async () =>
   assert.equal(snapshot.cycleSentCount, 3);
   assert.deepEqual(snapshot.cycleIfaces.sort(), ["gs.a.enter", "gs.a.enter", "gs.b.enter"]);
   assert.equal(snapshot.totalSentCount, 3);
+});
+
+test("RQ-3 策略旋钮：环境变量默认 0，非法值按 0，合法值原样进队列", async () => {
+  assert.deepEqual(resolveRequestQueuePolicy({}), { minIntervalMs: 0, maxRequestsPerCycle: 0 });
+  assert.deepEqual(resolveRequestQueuePolicy({
+    AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS: "3000",
+    AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "120",
+  }), { minIntervalMs: 3000, maxRequestsPerCycle: 120 });
+  assert.deepEqual(resolveRequestQueuePolicy({
+    AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS: "-5",
+    AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "abc",
+  }), { minIntervalMs: 0, maxRequestsPerCycle: 0 });
+
+  const sent = [];
+  const queue = createRequestQueue({
+    ...resolveRequestQueuePolicy({
+      AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS: "0",
+      AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "2",
+    }),
+    send: async (iface) => { sent.push(iface); return true; },
+  });
+  queue.beginCycle();
+  await queue.send("gs.a.enter", {});
+  await queue.send("gs.b.enter", {});
+  await assert.rejects(
+    () => queue.send("gs.c.enter", {}),
+    (error) => error.code === REQUEST_QUEUE_BUDGET_EXCEEDED,
+  );
+  assert.deepEqual(sent, ["gs.a.enter", "gs.b.enter"]);
+});
+
+test("RQ-3 beginCycle 只清本轮计数，不清累计总数", async () => {
+  const queue = createRequestQueue({ send: async () => true });
+  queue.beginCycle();
+  await queue.send("gs.a.enter", {});
+  await queue.send("gs.b.enter", {});
+  let snapshot = queue.snapshot();
+  assert.equal(snapshot.cycleSentCount, 2);
+  assert.equal(snapshot.totalSentCount, 2);
+  queue.beginCycle();
+  snapshot = queue.snapshot();
+  assert.equal(snapshot.cycleSentCount, 0);
+  assert.equal(snapshot.totalSentCount, 2);
+  assert.deepEqual(snapshot.cycleIfaces, []);
 });
