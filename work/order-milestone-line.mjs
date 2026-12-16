@@ -9,6 +9,7 @@ import {
   summarizeOrderMilestoneStatus,
 } from "./order-state.mjs";
 import { getOrderMilestoneMaxActionsPerCycle } from "./automation-settings-readers.mjs";
+import { runActionLoop } from "./action-executor.mjs";
 import { ORDER_MILESTONE_FAILURE_COOLDOWN_MS } from "./automation-settings-defaults.mjs";
 import {
   isExperienceActionBlockedError,
@@ -58,8 +59,6 @@ export async function autoReceiveOrderMilestones(ws, gsToken, syncValue, cycle =
   let next = syncValue;
   let status = summarizeOrderMilestoneStatus(next, { ...options, nowMs });
   const maxActions = getOrderMilestoneMaxActionsPerCycle();
-  const receivedActions = [];
-  const failedActions = [];
   const attemptedTargets = new Set();
   const locallyClaimedTargets = new Set();
   let entered = false;
@@ -110,15 +109,31 @@ export async function autoReceiveOrderMilestones(ws, gsToken, syncValue, cycle =
     return { ...empty, syncValue: next, entered, orderMilestoneStatus: status };
   }
 
-  for (let stepIndex = 1; stepIndex <= maxActions; stepIndex += 1) {
-    const nowLimit = Date.now();
-    const action = getAutoReceiveOrderMilestoneActions(status).find((candidate) => (
-      !attemptedTargets.has(candidate.target)
-      && !(orderMilestoneFailureUntil.get(candidate.target) > nowLimit)
-    ));
-    if (!action) break;
-    attemptedTargets.add(action.target);
-    console.log(JSON.stringify({
+  // 动态循环：每领一档要按回包重算「还差多少单」，所以动作是每步现算的。
+  const loop = await runActionLoop({
+    maxSteps: maxActions,
+    nextAction: () => {
+      const nowLimit = Date.now();
+      const action = getAutoReceiveOrderMilestoneActions(status).find((candidate) => (
+        !attemptedTargets.has(candidate.target)
+        && !(orderMilestoneFailureUntil.get(candidate.target) > nowLimit)
+      ));
+      if (!action) return null;
+      attemptedTargets.add(action.target);
+      return action;
+    },
+    request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+    sync: next,
+    mergeSync: mergeLandSync,
+    cooldownMap: orderMilestoneFailureUntil,
+    cooldownMs: ORDER_MILESTONE_FAILURE_COOLDOWN_MS,
+    cooldownKey: (action) => action.target,
+    shouldRethrow: (err) => isSessionExpiredError(err)
+      || isWsRequestTimeoutError(err)
+      || isExperienceGuardError(err),
+    // 经验被拦只中断本轮，不记冷却。
+    isStopError: (err) => isExperienceActionBlockedError(err),
+    onPlan: (action, stepIndex) => console.log(JSON.stringify({
       step: "orderMilestoneActionPlan",
       cycle,
       orderMilestoneStep: stepIndex,
@@ -128,12 +143,8 @@ export async function autoReceiveOrderMilestones(ws, gsToken, syncValue, cycle =
       need: action.need,
       todayCount: action.todayCount,
       reason: action.reason,
-    }));
-    try {
-      const rsp = await requestSync(ws, gsToken, action.iface, action.args, `${action.iface} failed`);
-      next = mergeLandSync(next, rsp.value);
-      orderMilestoneFailureUntil.delete(action.target);
-      receivedActions.push(action);
+    })),
+    onSuccess: (action, outcome, stepIndex, mergedSync) => {
       console.log(JSON.stringify({
         step: "orderMilestoneReceived",
         cycle,
@@ -141,29 +152,29 @@ export async function autoReceiveOrderMilestones(ws, gsToken, syncValue, cycle =
         iface: action.iface,
         args: action.args,
         target: action.target,
-        dsName: rsp.dsName,
+        dsName: outcome.result?.dsName,
         err: null,
       }));
-      const refreshed = summarizeOrderMilestoneStatus(next, { ...options, nowMs });
+      // 回包里的 recvIds 未必立刻更新：没进 recvIds 的档位先在本地标成已领，避免同一轮重复发。
+      const refreshed = summarizeOrderMilestoneStatus(mergedSync, { ...options, nowMs });
       if (!refreshed.recvIds.includes(action.target)) locallyClaimedTargets.add(action.target);
       status = applyOrderMilestoneLocalClaims(refreshed, locallyClaimedTargets);
-    } catch (err) {
-      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
-      if (isExperienceActionBlockedError(err)) break;
-      failedActions.push({ ...action, message: err.message });
-      orderMilestoneFailureUntil.set(action.target, Date.now() + ORDER_MILESTONE_FAILURE_COOLDOWN_MS);
-      console.log(JSON.stringify({
-        step: "orderMilestoneActionFailed",
-        cycle,
-        orderMilestoneStep: stepIndex,
-        iface: action.iface,
-        args: action.args,
-        target: action.target,
-        cooldownMs: ORDER_MILESTONE_FAILURE_COOLDOWN_MS,
-        message: err.message,
-      }));
-    }
-  }
+    },
+    failedEntry: (action, error) => ({ ...action, message: error.message }),
+    onFailure: (action, error, stepIndex) => console.log(JSON.stringify({
+      step: "orderMilestoneActionFailed",
+      cycle,
+      orderMilestoneStep: stepIndex,
+      iface: action.iface,
+      args: action.args,
+      target: action.target,
+      cooldownMs: ORDER_MILESTONE_FAILURE_COOLDOWN_MS,
+      message: error.message,
+    })),
+  });
+  next = loop.syncValue;
+  const receivedActions = loop.received;
+  const failedActions = loop.failed;
 
   return {
     syncValue: next,

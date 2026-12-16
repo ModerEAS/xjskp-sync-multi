@@ -17,8 +17,8 @@
 - [x] 新文件进 `work/system/package-green.mjs` WORK_FILES
 
 ## Batch 3 — 扩到自发送域
-- [ ] `benefit-box-line.mjs`（先），再 `daily-task-line.mjs` / `order-milestone-line.mjs` / `act-yz-call-line.mjs` 选 1–2 个
-- [ ] 每域提交 + 原测试断言不改全绿
+- [x] 执行器加动态动作循环 `runActionLoop`（每步现算动作）；迁移 `benefit-box-line.mjs`、`daily-task-line.mjs`、`order-milestone-line.mjs`（`act-yz-call-line.mjs` 是单发请求、无循环，不迁）
+- [x] 每域提交 + 原测试断言不改全绿（执行器 13/13、三域与状态测试 56/56）
 
 ## Batch 4 — 统一动作日志 + 动作记录
 - [ ] `automation-state.mjs` 加 actionLedger/`createActionLedger`；状态文档增 `recentActions`

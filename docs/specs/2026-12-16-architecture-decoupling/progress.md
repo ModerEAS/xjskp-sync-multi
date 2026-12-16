@@ -33,3 +33,11 @@
   - 周活跃+宝箱：两阶段共用 `runPhase`，第二阶段用第一阶段合并后的同步包重算，宝箱严格在任务之后。
 - `work/system/package-green.mjs` WORK_FILES 增 `action-executor.mjs`。
 - 验证：执行器 9/9；四域原测试 36+15+18+32=101 全绿（断言未改）；相关集合 153/153；typecheck 0 致命；check-all 通过；全量回归 2337 tests / pass 2308 / fail 29（红名与既有基线逐条同名）。
+
+## 2026-12-16 · Batch 3：自发送域接入动态循环
+
+- `work/action-executor.mjs` 新增 `runActionLoop`：动作每步现算（nextAction）、请求失败不抛、失败按冷却键记冷却、成功合并回包并可返回新同步包（lazySync）、致命错误穿透、经验被拦只中断本轮不记失败。
+- 迁移 `benefit-box-line.mjs`（冷却键 = iface）、`daily-task-line.mjs`（冷却键 = iface+args，进入步骤保持原样）、`order-milestone-line.mjs`（冷却键 = target，本地已领集合保持原样）。
+- `act-yz-call-line.mjs` 是单发请求 + 磁盘日账本，没有循环，不迁（避免为迁移而迁移）。
+- 执行器测试 9 -> 13 条：动态循环顺序/结束条件、成功钩子替换同步包、失败冷却键与停止错误、致命错误上抛；并加「钩子返回非对象不替换同步包」守卫。
+- 验证：三域与状态测试 56/56；typecheck 0 致命；check-all 通过；全量回归 2341 tests / pass 2312 / fail 29（红名与基线同名）。
