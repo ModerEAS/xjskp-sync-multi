@@ -125,6 +125,8 @@ export async function autoReceiveOrderMilestones(ws, gsToken, syncValue, cycle =
     request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
     sync: next,
     mergeSync: mergeLandSync,
+    ledger: state.actionLedger,
+    ledgerContext: { cycle, feature: "orderMilestone" },
     cooldownMap: orderMilestoneFailureUntil,
     cooldownMs: ORDER_MILESTONE_FAILURE_COOLDOWN_MS,
     cooldownKey: (action) => action.target,

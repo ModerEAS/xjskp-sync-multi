@@ -20,6 +20,7 @@ import { createLevelRewardClaimTracker } from "./level-reward-state.mjs";
 import { createTaskExtraClaimTracker } from "./task-extra-state.mjs";
 import { createCollectionClaimTracker } from "./collection-state.mjs";
 import { createRunHistory } from "./run-history.mjs";
+import { createActionLedger } from "./action-executor.mjs";
 
 /**
  * 自动化运行时状态（逐批扩充）。
@@ -45,6 +46,7 @@ import { createRunHistory } from "./run-history.mjs";
  * @property {Map<number, number>} videoShareClaimCooldownUntil 视频分享「服务端拒绝」冷却表：shareId → 冷却结束时间戳(ms)。收到「已领取/额度用尽/未加入公会」等拒绝后记到当天零点，未知错误记 10 分钟；冷却内不再发请求（2026-12-15 9905 十五轮实测：曾每 60 秒重撞、15 轮白发 39 次）
  * @property {Map<number, { lastAt: number }>} freeGiftbagCache 免费礼包进程内冷却表：shopId → { lastAt }，防止同一进程内重复领同一个礼包直到 cd 过去
  * @property {{ value: boolean }} freeGiftbagEnterKeysLogged 「礼包 enter 结构已经打过一次日志」标志；只用于避免重复刷屏
+ * @property {ReturnType<typeof createActionLedger>} actionLedger 动作流水账：最近 50 条成功/失败动作，状态文档 recentActions 从这里取
  * @property {Map<number, { dayKey: string, ok: boolean, atMs: number }>} yzCallDailyLedger
  *   为紫打call 每日领取账本：batchId → { dayKey（上海自然日）, ok, atMs }。同一天最多发一次申请。
  */
@@ -76,6 +78,7 @@ export function createAutomationState() {
     videoShareClaimCooldownUntil: new Map(),
     freeGiftbagCache: new Map(),
     freeGiftbagEnterKeysLogged: { value: false },
+    actionLedger: createActionLedger(),
     yzCallDailyLedger: new Map(),
   };
 }

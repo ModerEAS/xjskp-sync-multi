@@ -176,6 +176,8 @@ export async function runLevelRewardClaimRound(options = {}) {
     nowMs,
     sync,
     mergeSync,
+    ledger: options.ledger,
+    ledgerContext: options.ledgerContext,
     onSuccess: (action, outcome) => emit({
       step: "levelRewardClaim",
       cycle: options.cycle ?? null,

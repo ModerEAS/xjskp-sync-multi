@@ -31,6 +31,8 @@ export async function claimCollectionTiersOnce(ws, gsToken, syncValue, cycle, st
       maxPerRound: getCollectionClaimMaxPerRound(),
       request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
       mergeSync: mergeLandSync,
+      ledger: state.actionLedger,
+      ledgerContext: { cycle, feature: "collection" },
       log: (entry) => console.log(JSON.stringify(entry)),
     });
   } catch (error) {

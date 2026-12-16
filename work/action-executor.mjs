@@ -18,6 +18,39 @@ function isPlainObject(value) {
   return value != null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** 动作流水账默认保留条数：够状态文档展示最近一轮，又不把状态 JSON 撑大。 */
+export const ACTION_LEDGER_LIMIT = 50;
+
+/**
+ * 动作流水账：只留最近 N 条，给状态文档的 recentActions 用（进程内，不落盘）。
+ * @param {{limit?: number}} [options]
+ * @returns {{record: (entry: object) => object|null, snapshot: (limit?: number) => Array<object>, size: number, clear: () => void}}
+ */
+export function createActionLedger(options = {}) {
+  const limit = Number.isFinite(options.limit) && options.limit > 0
+    ? Math.floor(options.limit)
+    : ACTION_LEDGER_LIMIT;
+  const entries = [];
+  return {
+    record(entry) {
+      if (!entry || typeof entry !== "object") return null;
+      entries.push(entry);
+      while (entries.length > limit) entries.shift();
+      return entry;
+    },
+    snapshot(take = limit) {
+      const count = Number.isFinite(take) && take > 0 ? Math.min(Math.floor(take), limit) : limit;
+      return entries.slice(-count);
+    },
+    get size() {
+      return entries.length;
+    },
+    clear() {
+      entries.length = 0;
+    },
+  };
+}
+
 /**
  * 领取记账本：claimed 记录「已经领过、别再发」，cooldownUntil 记录「失败过、到点再试」。
  * 四个业务域原来的工厂函数都返回这个形状，统一从这里造，避免各写一份。
@@ -25,6 +58,21 @@ function isPlainObject(value) {
  */
 export function createActionTracker() {
   return { claimed: new Set(), cooldownUntil: new Map() };
+}
+
+function recordLedgerAction(ledger, context, action, outcome) {
+  if (!ledger || typeof ledger.record !== "function") return;
+  const entry = {
+    at: Date.now(),
+    ...(context && typeof context === "object" ? context : {}),
+    ok: Boolean(outcome?.ok),
+    kind: action?.kind ?? null,
+    iface: action?.iface ?? null,
+    args: action?.args ?? null,
+    key: action?.key ?? null,
+  };
+  if (!outcome?.ok) entry.message = String(outcome?.error?.message ?? outcome?.error ?? "");
+  ledger.record(entry);
 }
 
 /**
@@ -53,6 +101,8 @@ export function createActionTracker() {
  * @param {((action: object, outcome: object) => void)|null} [options.onFailure] 失败钩子（冷却已记好）
  * @param {((action: object, outcome: object) => object)|null} [options.toFailedEntry]
  *   失败记录形状；签到域要带上 message，其余域直接用原动作，默认不加字段
+ * @param {{record: (entry: object) => unknown}|null} [options.ledger] 动作流水账（createActionLedger 产物）
+ * @param {object} [options.ledgerContext] 每条流水的公共字段，例如 { cycle, feature: "benefitBox" }
  * @returns {Promise<{syncValue: unknown, claimed: Array<object>, failed: Array<object>,
  *   skipped: Array<{action: object, reason: string}>,
  *   claimedCount: number, failedCount: number, skippedCount: number}>}
@@ -72,6 +122,10 @@ export async function runActions(options = {}) {
   const onSuccess = typeof options.onSuccess === "function" ? options.onSuccess : null;
   const onFailure = typeof options.onFailure === "function" ? options.onFailure : null;
   const toFailedEntry = typeof options.toFailedEntry === "function" ? options.toFailedEntry : null;
+  const ledger = options.ledger || null;
+  const ledgerContext = options.ledgerContext && typeof options.ledgerContext === "object"
+    ? options.ledgerContext
+    : null;
   let sync = options.sync ?? null;
   const claimed = [];
   const failed = [];
@@ -90,6 +144,7 @@ export async function runActions(options = {}) {
       tracker?.cooldownUntil?.delete?.(action.key);
       const merged = Boolean(mergeSync) && isPlainObject(outcome.value);
       if (merged) sync = mergeSync(sync, outcome.value);
+      recordLedgerAction(ledger, ledgerContext, action, outcome);
       if (onSuccess) onSuccess(action, outcome, { sync, merged });
       continue;
     }
@@ -98,6 +153,7 @@ export async function runActions(options = {}) {
     if (tracker?.cooldownUntil && cooldownMs != null) {
       tracker.cooldownUntil.set(action.key, nowMs + cooldownMs);
     }
+    recordLedgerAction(ledger, ledgerContext, action, outcome);
     if (onFailure) onFailure(action, outcome);
   }
 
@@ -139,6 +195,8 @@ export async function runActions(options = {}) {
  *   失败钩子（冷却已记好）
  * @param {((action: object, error: unknown) => object)|null} [options.failedEntry] 失败记录形状
  * @param {(iface: string) => string} [options.requestMessage] 请求失败文案
+ * @param {{record: (entry: object) => unknown}|null} [options.ledger] 动作流水账（createActionLedger 产物）
+ * @param {object} [options.ledgerContext] 每条流水的公共字段，例如 { cycle, feature: "dailyTask" }
  * @returns {Promise<{syncValue: unknown, received: Array<object>, failed: Array<object>,
  *   receivedCount: number, failedCount: number}>}
  */
@@ -162,6 +220,10 @@ export async function runActionLoop(options = {}) {
   const requestMessage = typeof options.requestMessage === "function"
     ? options.requestMessage
     : (iface) => `${iface} failed`;
+  const ledger = options.ledger || null;
+  const ledgerContext = options.ledgerContext && typeof options.ledgerContext === "object"
+    ? options.ledgerContext
+    : null;
   let sync = options.sync ?? null;
   const received = [];
   const failed = [];
@@ -184,6 +246,7 @@ export async function runActionLoop(options = {}) {
       received.push(action);
       if (cooldownMap && key != null) cooldownMap.delete(key);
       if (mergeSync && isPlainObject(outcome.value)) sync = mergeSync(sync, outcome.value);
+      recordLedgerAction(ledger, ledgerContext, action, outcome);
       if (onSuccess) {
         const replaced = await onSuccess(action, outcome, stepIndex, sync);
         // 只认普通对象：钩子里常见的 `return array.push(x)` 会返回数字，不能拿它替换同步包。
@@ -193,6 +256,7 @@ export async function runActionLoop(options = {}) {
     }
     failed.push(failedEntry ? failedEntry(action, outcome.error) : action);
     if (cooldownMap && cooldownMs != null && key != null) cooldownMap.set(key, Date.now() + cooldownMs);
+    recordLedgerAction(ledger, ledgerContext, action, outcome);
     if (onFailure) onFailure(action, outcome.error, stepIndex);
   }
 

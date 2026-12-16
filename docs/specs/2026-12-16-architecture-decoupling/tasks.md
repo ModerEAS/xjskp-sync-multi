@@ -21,9 +21,9 @@
 - [x] 每域提交 + 原测试断言不改全绿（执行器 13/13、三域与状态测试 56/56）
 
 ## Batch 4 — 统一动作日志 + 动作记录
-- [ ] `automation-state.mjs` 加 actionLedger/`createActionLedger`；状态文档增 `recentActions`
-- [ ] `action-log-rules.mjs` 加 `actionExecuted` / `actionFailed` 通用规则（老规则优先）
-- [ ] 测试：system-action-log.test.mjs 通用动作+老规则优先；状态文档 recentActions
+- [x] `automation-state.mjs` 加 `actionLedger`（`createActionLedger` 在 action-executor.mjs）；状态文档增 `recentActions`（最近 20 条）
+- [x] `action-log-rules.mjs` 加 `actionExecuted` / `actionFailed` 通用规则（按 step 精确匹配，老规则优先）
+- [x] 测试：system-action-log.test.mjs 通用动作+老规则优先；状态文档 recentActions；执行器流水账 2 条
 
 ## Batch 5 — 奖励段步骤表
 - [ ] 新增 `work/cycle-reward-steps.mjs`（或同文件表）：7 步有序表（mainTask→dailyTask→benefitBox→dailySign→orderMilestone→cyclicStory→cyclicNote）

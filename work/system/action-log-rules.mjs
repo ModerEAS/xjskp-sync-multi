@@ -39,6 +39,28 @@ export const KIND_TEXT = {
 };
 
 const ACTION_RULES = {
+  // Batch 4：统一执行器的通用动作日志。具体业务 step（如 benefitBoxReceived）仍有自己的规则；
+  // 这里只兜底「只带 kind/iface/items 的新式动作」，按 step 精确匹配，不会盖掉老规则。
+  actionExecuted: {
+    kind: "other",
+    describe(block) {
+      const kindText = KIND_TEXT[block.kind] || "动作";
+      const iface = typeof block.iface === "string" && block.iface ? "（" + block.iface + "）" : "";
+      const items = typeof block.items === "string" && block.items.trim() ? "：" + block.items.trim() : "";
+      return { label: "执行" + kindText + iface + items, status: "ok" };
+    },
+  },
+  actionFailed: {
+    kind: "other",
+    describe(block) {
+      const kindText = KIND_TEXT[block.kind] || "动作";
+      const iface = typeof block.iface === "string" && block.iface ? "（" + block.iface + "）" : "";
+      return {
+        label: kindText + iface + "执行失败：" + (humanizeActionError(block.message) || "未知错误"),
+        status: "error",
+      };
+    },
+  },
   harvestMature: {
     kind: "harvest",
     ifaces: ["gs.usrLand.harvest"],

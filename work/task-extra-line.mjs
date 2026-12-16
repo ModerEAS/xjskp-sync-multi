@@ -33,6 +33,8 @@ export async function claimTaskExtraRewardsOnce(ws, gsToken, syncValue, cycle, s
       maxPerRound: getTaskExtraClaimMaxPerRound(),
       request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
       mergeSync: mergeLandSync,
+      ledger: state.actionLedger,
+      ledgerContext: { cycle, feature: "taskExtra" },
       // 会话过期 / 请求超时不能被当成普通失败吞掉（否则主循环不会重连）。
       shouldThrow: (error) => isSessionExpiredError(error) || isWsRequestTimeoutError(error),
       log: (entry) => console.log(JSON.stringify(entry)),

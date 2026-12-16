@@ -193,3 +193,22 @@ test("RQ-3：状态 JSON 带 requestQueue 快照（未激活队列时为 null）
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Batch 4：状态 JSON 带 recentActions（最近动作流水）", async () => {
+  const state = createAutomationState();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "action-ledger-status-"));
+  try {
+    state.actionLedger.record({ at: NOW, ok: true, cycle: 3, feature: "benefitBox", kind: "benefit-box", iface: "gs.benefitBox.draw" });
+    state.actionLedger.record({ at: NOW + 1, ok: false, cycle: 3, feature: "dailyTask", kind: "daily-task", iface: "gs.taskDaily.recv", message: "rejected" });
+    await withFixedStatusDir(dir, () => writeStatusDocuments(buildSync(), {
+      step: "ledger", cycle: 3, nowMs: NOW, log: false,
+    }, state));
+    const status = JSON.parse(fs.readFileSync(path.join(dir, "garden-status.json"), "utf8"));
+    assert.equal(status.recentActions.length, 2);
+    assert.equal(status.recentActions[0].ok, true);
+    assert.equal(status.recentActions[0].feature, "benefitBox");
+    assert.equal(status.recentActions[1].message, "rejected");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

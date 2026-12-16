@@ -549,3 +549,22 @@ test("log service keeps tail of oversized logs and ignores the cut first line", 
     clearActionLogCache();
   }
 });
+
+test("通用动作日志：actionExecuted/actionFailed 走新规则，具体业务 step 仍走老规则", () => {
+  const entries = entriesFor([
+    { step: "actionExecuted", kind: "benefit-box", iface: "gs.benefitBox.draw", items: "元宝 x10" },
+    { step: "actionFailed", kind: "benefit-box", iface: "gs.benefitBox.draw", message: "business reject" },
+    { step: "benefitBoxReceived", iface: "gs.benefitBox.draw", dsName: "G.ISyncData" },
+    { step: "benefitBoxActionFailed", iface: "gs.benefitBox.draw", message: "business reject" },
+  ]);
+  const executed = findEntry(entries, (entry) => entry.label.includes("执行福利宝箱"));
+  assert.ok(executed, "actionExecuted 应翻成「执行福利宝箱」");
+  assert.equal(executed.status, "ok");
+  assert.match(executed.label, /gs\.benefitBox\.draw/);
+  assert.match(executed.label, /元宝 x10/);
+  const failed = findEntry(entries, (entry) => entry.label.includes("执行失败"));
+  assert.ok(failed, "actionFailed 应翻成「…执行失败：…」");
+  assert.equal(failed.status, "error");
+  // 老规则优先：具体的 benefitBoxReceived 仍走各自文案，不被通用规则盖掉。
+  assert.ok(entries.some((entry) => entry.label === "领取福利宝箱"));
+});

@@ -41,3 +41,13 @@
 - `act-yz-call-line.mjs` 是单发请求 + 磁盘日账本，没有循环，不迁（避免为迁移而迁移）。
 - 执行器测试 9 -> 13 条：动态循环顺序/结束条件、成功钩子替换同步包、失败冷却键与停止错误、致命错误上抛；并加「钩子返回非对象不替换同步包」守卫。
 - 验证：三域与状态测试 56/56；typecheck 0 致命；check-all 通过；全量回归 2341 tests / pass 2312 / fail 29（红名与基线同名）。
+
+## 2026-12-16 · Batch 4：动作流水账 + 通用动作日志
+
+- `work/action-executor.mjs`：新增 `createActionLedger`（进程内最多 50 条，`snapshot(n)` 返回副本）与 `recordLedgerAction`；`runActions` / `runActionLoop` 支持 `ledger` + `ledgerContext`，成功与失败各记一条（失败带 message）。
+- `work/automation-state.mjs`：`actionLedger` 字段（每份 state 各一份）。
+- `work/status-document-store.mjs`：状态 JSON 增 `recentActions`（最近 20 条，无流水时为空数组）。
+- `work/system/action-log-rules.mjs`：新增 `actionExecuted` / `actionFailed` 通用规则；按 step 精确匹配，老规则（如 `benefitBoxReceived`）优先不变。
+- 接线 7 个领取域：签到 / 花艺 / 等级奖励 / 周活跃宝箱 / 福利宝箱 / 每日任务 / 订单里程碑，日志文案与冷却行为不变，仅多写流水。
+- 测试：执行器流水账 2 条、状态文档 `recentActions` 1 条、动作日志通用规则 1 条；相关集合 186/186 全绿。
+- 验证：typecheck 0 致命；check-all 通过；全量两次分别 2345 / pass 2315 / fail 30 与 2345 / pass 2314 / fail 31 —— 多出的均为 `system-process-manager` 已知偶发（单文件复跑 15/15 绿），基线 29 条红名两次完整命中。

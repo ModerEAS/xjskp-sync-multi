@@ -40,6 +40,8 @@ export async function claimDailySignOnce(ws, gsToken, syncValue, cycle, state) {
       maxPerRound: getSignClaimMaxPerRound(),
       request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
       mergeSync: mergeLandSync,
+      ledger: state.actionLedger,
+      ledgerContext: { cycle, feature: "dailySign" },
       // 会话过期 / 请求超时 / 经验保护停止必须上抛，不能吞（与其它模块一致）。
       shouldRethrow: (error) => isSessionExpiredError(error)
         || isWsRequestTimeoutError(error)

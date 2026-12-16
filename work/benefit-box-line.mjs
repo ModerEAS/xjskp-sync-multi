@@ -51,6 +51,8 @@ export async function autoReceiveBenefitBox(ws, gsToken, syncValue, cycle = null
     request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
     sync: next,
     mergeSync: mergeLandSync,
+    ledger: state.actionLedger,
+    ledgerContext: { cycle, feature: "benefitBox" },
     cooldownMap: benefitBoxFailureUntil,
     cooldownMs: BENEFIT_BOX_FAILURE_COOLDOWN_MS,
     cooldownKey: (action) => action.iface,

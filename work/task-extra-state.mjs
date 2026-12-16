@@ -233,6 +233,8 @@ export async function runTaskExtraClaimRound(options = {}) {
     sync,
     mergeSync,
     shouldRethrow,
+    ledger: options.ledger,
+    ledgerContext: options.ledgerContext,
     onSuccess: (action, outcome) => emit({
       step: "taskExtraClaim",
       cycle: options.cycle ?? null,

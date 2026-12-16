@@ -321,6 +321,8 @@ export async function runSignClaimRound(options = {}) {
     sync,
     mergeSync,
     shouldRethrow,
+    ledger: options.ledger,
+    ledgerContext: options.ledgerContext,
     // 签到域的失败记录带上错误文案（下游日志与状态文档按这个形状读）。
     toFailedEntry: (action, outcome) => ({
       ...action,

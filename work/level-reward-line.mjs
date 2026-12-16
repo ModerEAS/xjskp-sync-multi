@@ -31,6 +31,8 @@ export async function claimLevelRewardsOnce(ws, gsToken, syncValue, cycle, state
       maxPerRound: getLevelRewardClaimMaxPerRound(),
       request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
       mergeSync: mergeLandSync,
+      ledger: state.actionLedger,
+      ledgerContext: { cycle, feature: "levelReward" },
       log: (entry) => console.log(JSON.stringify(entry)),
     });
   } catch (error) {

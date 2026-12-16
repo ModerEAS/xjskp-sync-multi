@@ -171,6 +171,8 @@ export async function runCollectionClaimRound(options = {}) {
     nowMs,
     sync,
     mergeSync,
+    ledger: options.ledger,
+    ledgerContext: options.ledgerContext,
     skipReason: (action) => {
       const state = stateOf(action.type);
       if (state.failed) return "type-failed-this-round";

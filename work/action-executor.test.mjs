@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createActionTracker, runActionLoop, runActions } from "./action-executor.mjs";
+import { createActionLedger, createActionTracker, runActionLoop, runActions } from "./action-executor.mjs";
 
 // 执行器的行为清单：失败不抛、成功记账、失败冷却、回包合并、跳过与致命错误穿透。
 // 这些行为以前在四个领取域里各写一遍；测试集中在这里，业务域测试继续盯各自的判定与日志。
@@ -247,4 +247,47 @@ test("动态循环：致命错误按 shouldRethrow 原样上抛", async () => {
     }),
     (error) => error === fatal,
   );
+});
+
+test("流水账：成功/失败各记一条，带公共上下文与失败文案，超过上限丢最旧", async () => {
+  const ledger = createActionLedger({ limit: 2 });
+  const { claim } = staticClaim({
+    a: { ok: true },
+    b: { ok: false, error: new Error("boom") },
+  });
+  await runActions({
+    actions: [action("a"), action("b")],
+    claim,
+    ledger,
+    ledgerContext: { cycle: 7, feature: "test" },
+    cooldownMs: 1,
+  });
+  let entries = ledger.snapshot();
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].ok, true);
+  assert.equal(entries[0].cycle, 7);
+  assert.equal(entries[0].feature, "test");
+  assert.equal(entries[0].iface, "gs.test.recv");
+  assert.equal(entries[1].ok, false);
+  assert.equal(entries[1].message, "boom");
+
+  await runActions({ actions: [action("c")], claim: async () => ({ ok: true }), ledger, ledgerContext: { cycle: 8 } });
+  entries = ledger.snapshot();
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].key, "b");
+  assert.equal(entries[1].key, "c");
+  assert.deepEqual(ledger.snapshot(1).map((entry) => entry.key), ["c"]);
+});
+
+test("流水账：默认上限内按时间顺序返回副本，clear 清空", async () => {
+  const ledger = createActionLedger();
+  ledger.record({ ok: true, kind: "a" });
+  ledger.record({ ok: false, kind: "b" });
+  assert.equal(ledger.size, 2);
+  const snapshot = ledger.snapshot();
+  assert.deepEqual(snapshot.map((entry) => entry.kind), ["a", "b"]);
+  snapshot.push({ ok: true, kind: "c" });
+  assert.equal(ledger.size, 2, "snapshot 必须是副本，外部改它不影响流水账");
+  ledger.clear();
+  assert.equal(ledger.size, 0);
 });

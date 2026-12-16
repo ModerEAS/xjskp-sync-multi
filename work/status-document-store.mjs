@@ -1466,6 +1466,10 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
         lastRecords: requestQueueSnapshot.lastRecords,
       }
     : null;
+  // Batch 4：最近动作流水（统一执行器写入 state.actionLedger），只取最近 20 条，避免状态 JSON 变大。
+  const recentActions = typeof state?.actionLedger?.snapshot === "function"
+    ? state.actionLedger.snapshot(20)
+    : [];
   const statusJson = {
     updatedAt: formatDateTime(now),
     ...(automationRunId ? { automationRunId } : {}),
@@ -1478,6 +1482,7 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
     cycle: context.cycle ?? null,
     step: context.step ?? null,
     requestQueue,
+    recentActions,
     selectionRule: resolvePlantSelectionRuleText(),
     plantingRule,
     plantingBlockers,
