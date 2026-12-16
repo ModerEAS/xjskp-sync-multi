@@ -359,12 +359,56 @@ test("noise steps are skipped and unknown steps degrade to a folded check entry"
   const entries = entriesFor([
     { step: "loopSleep", cycle: 1, seconds: 42 },
     { step: "orderStatusParsed", cycle: 1, satin: { completedCount: 1 } },
+    { step: "levelRewardPlan", cycle: 1, status: "unknown" },
     { step: "brandNewStep", cycle: 1, reason: "whatever" },
   ]);
 
   assert.equal(entries.length, 1);
   assert.equal(entries[0].check, true);
   assert.equal(entries[0].label, "其他操作");
+});
+
+test("视频分享与等级奖励领取动作显示为普通人话条目", () => {
+  const entries = entriesFor([
+    {
+      step: "videoShareClaim", shareId: 11, ext: { opType: 1 }, ok: true, dsName: "G.ISyncData",
+      responseKeys: ["taskTot", "shareTot", "videoDouble"], idSource: "none", cycle: 1,
+      settingKey: "claimDoubleGoldVideo", settingSource: "profile-setting",
+    },
+    {
+      step: "levelRewardClaim", cycle: 1, kind: "roadGrow", tier: 9, nodeId: 20002,
+      iface: "gs.roadGrow.recv", args: { id: 20002 }, items: "随机土壤×2", dsName: "G.ISyncData", err: null,
+    },
+    {
+      step: "levelRewardClaim", cycle: 1, kind: "levelTaskSys", tier: 1,
+      iface: "gs.taskSys.recvLvlRwd", args: { classify: 1, lvl: 1 }, items: "金币×10", dsName: "G.ISyncData", err: null,
+    },
+  ]);
+
+  assert.equal(entries.length, 3);
+  assert.deepEqual(entries.map((entry) => [entry.kind, entry.kindText, entry.status, entry.check]), [
+    ["video-share", "看视频/分享", "ok", false],
+    ["level-reward", "等级奖励", "ok", false],
+    ["level-reward", "等级奖励", "ok", false],
+  ]);
+  assert.equal(entries[0].label, "领取双倍金币");
+  assert.equal(entries[1].label, "领取成长之路等级奖励（9 级）：随机土壤×2");
+  assert.equal(entries[2].label, "领取任务等级奖励（1 级）：金币×10");
+});
+
+test("视频分享与等级奖励失败动作显示失败原因，而不是折叠成其他操作", () => {
+  const entries = entriesFor([
+    { step: "videoShareClaimFailed", shareId: 13, ext: { opType: 1, id: 0 }, ok: false, message: "share reward claim failed: $argErr", idSource: "default-candidate", cycle: 1 },
+    { step: "levelRewardClaimFailed", cycle: 1, kind: "roadGrow", tier: 6, nodeId: 20001, iface: "gs.roadGrow.recv", args: { id: 20001 }, cooldownMs: 600000, message: "gs.roadGrow.recv failed: $argErr" },
+  ]);
+
+  assert.equal(entries.length, 2);
+  assert.deepEqual(entries.map((entry) => [entry.kind, entry.status, entry.check]), [
+    ["video-share", "error", false],
+    ["level-reward", "error", false],
+  ]);
+  assert.match(entries[0].label, /领取水滴补领失败/);
+  assert.match(entries[1].label, /领取成长之路等级奖励（6 级）失败/);
 });
 
 test("log service lists newest files first and merges them newest entry first", async () => {

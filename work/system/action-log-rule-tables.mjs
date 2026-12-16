@@ -37,6 +37,7 @@ export const SILENT_STEPS = new Set([
   "customerFlowerArtActivationRefreshBeforeAction", "cycleHeartTickStart",
   "freeWaterAuthoritativeWaterDropBeforeReceive", "mainTaskLazySyncAfterSubmit",
   "customerOrderActionStepDone",
+  "levelRewardPlan",
 ]);
 
 /** 检查类 step：默认折叠，打开“包含检查/跳过”后才显示。 */
@@ -68,4 +69,9 @@ export const CHECK_STEP_LABELS = {
   loopTimeCriticalGrowth: "地块临近成熟，进入关键等待",
   cyclicStorySkip: "莳花纪闻本轮跳过",
   experienceUnexpectedSettlement: "出现意外经验结算，已记录",
+  videoShareDoubleGoldSkipped: "双倍金币 buff 还没到续期时间，本轮跳过",
+  videoShareCooldownSkip: "看视频/分享冷却中，本轮跳过",
+  videoShareClaimCooldown: "看视频/分享被服务端拒绝，进入冷却",
+  videoShareQuotaExhausted: "看视频/分享今日额度已用完",
+  videoShareOrderStateOwnedFiltered: "视频订单入口由订单线负责，已过滤",
 };

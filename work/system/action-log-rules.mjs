@@ -32,6 +32,8 @@ export const KIND_TEXT = {
   "speed-up": "催熟",
   "team-order": "组团订单",
   system: "系统",
+  "video-share": "看视频/分享",
+  "level-reward": "等级奖励",
   check: "检查",
   other: "其他",
 };
@@ -348,6 +350,48 @@ const ACTION_RULES = {
       };
     },
   },
+  videoShareClaim: {
+    kind: "video-share",
+    describe(block) {
+      return { label: "领取" + videoShareRewardName(block), status: "ok" };
+    },
+  },
+  videoShareClaimFailed: {
+    kind: "video-share",
+    describe(block) {
+      return {
+        label: "领取" + videoShareRewardName(block) + "失败：" + humanizeActionError(block.message),
+        status: "error",
+        error: errorFromMessage(block.message),
+      };
+    },
+  },
+  levelRewardClaim: {
+    kind: "level-reward",
+    describe(block) {
+      return { label: levelRewardActionLabel(block, false), status: "ok" };
+    },
+  },
+  levelRewardClaimFailed: {
+    kind: "level-reward",
+    describe(block) {
+      return {
+        label: levelRewardActionLabel(block, true) + "：" + humanizeActionError(block.message),
+        status: "error",
+        error: errorFromMessage(block.message),
+      };
+    },
+  },
+  levelRewardCycleFailed: {
+    kind: "level-reward",
+    describe(block) {
+      return {
+        label: "等级奖励补领出错：" + humanizeActionError(block.message),
+        status: "error",
+        error: errorFromMessage(block.message),
+      };
+    },
+  },
 };
 
 /**
@@ -418,6 +462,52 @@ function orderNoun(kind) {
   if (kind === "decorate") return "装饰订单";
   if (kind === "ordinary") return "普通居民订单";
   return "丝绸订单";
+}
+
+const VIDEO_SHARE_ID_NAMES = {
+  2: "培育加速",
+  3: "岛屿花一键收",
+  4: "升级弹窗分享",
+  5: "居民订单视频奖励",
+  8: "商城礼包元宝",
+  9: "水车视频奖励",
+  10: "珍珠视频奖励",
+  11: "双倍金币",
+  12: "福利箱抽奖",
+  13: "水滴补领",
+  14: "公会视频建设",
+  15: "商城礼包水滴",
+  17: "活动礼包",
+  18: "家族赛",
+  19: "第 7 单视频奖励",
+  24: "活动任务",
+  32: "装饰加速",
+  34: "第 8 单视频奖励",
+};
+
+const VIDEO_SHARE_SETTING_KEY_NAMES = {
+  claimShopGiftbagYuanbaoVideo: "商城礼包元宝",
+  claimShopGiftbagWaterVideo: "商城礼包水滴",
+  claimWaterwheelVideoReward: "水车视频奖励",
+  claimPearlVideoReward: "珍珠视频奖励",
+  claimDoubleGoldVideo: "双倍金币",
+  claimWaterSupplementVideo: "水滴补领",
+  claimGuildVideoReward: "公会视频建设",
+};
+
+function videoShareRewardName(block) {
+  const key = typeof block.settingKey === "string" ? block.settingKey : "";
+  if (key && VIDEO_SHARE_SETTING_KEY_NAMES[key]) return VIDEO_SHARE_SETTING_KEY_NAMES[key];
+  const shareId = numberOrNull(block.shareId);
+  if (shareId != null && VIDEO_SHARE_ID_NAMES[shareId]) return VIDEO_SHARE_ID_NAMES[shareId];
+  return shareId != null ? "视频/分享奖励 #" + shareId : "视频/分享奖励";
+}
+
+function levelRewardActionLabel(block, failed) {
+  const name = block.kind === "roadGrow" ? "成长之路等级奖励" : "任务等级奖励";
+  const tier = block.tier != null ? "（" + block.tier + " 级）" : "";
+  const items = typeof block.items === "string" && block.items.trim() ? "：" + block.items.trim() : "";
+  return failed ? "领取" + name + tier + "失败" : "领取" + name + tier + items;
 }
 
 function blockedReasonText(reason) {
