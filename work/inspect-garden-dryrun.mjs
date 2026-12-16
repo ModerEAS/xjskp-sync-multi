@@ -85,6 +85,8 @@ import {
   requestSyncNowRaw,
 } from "./game-protocol-gateway.mjs";
 import { createRequestQueue, getActiveRequestQueue, resolveRequestQueuePolicy, runWithRequestQueue } from "./request-queue.mjs";
+// 奖励段显式顺序表（Batch 5）：顺序不写在平铺代码里，按表执行并由模块校验。
+import { runRewardStepTable } from "./cycle-reward-steps.mjs";
 // 账号设置读取与默认值（阈值/上限/冷却），逐字搬自本文件后按三层再拆。
 import {
   PLANT_SELECTION_RULE_TEXT,
@@ -1900,13 +1902,10 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     mergePostWaterGrowth(finalGrowth);
   }
 
+  // ── 奖励段：显式顺序表 ─────────────────────────────────────────────
+  // 先声明本轮各步骤的结果容器（后面 printSummary / 状态文档继续读它们），
+  // 再按 rewardStepTable 的顺序执行；顺序由 work/cycle-reward-steps.mjs 的 REWARD_STEP_ORDER 校验。
   let mainTasks = { submittedCount: 0, submittedActions: [], failedActions: [] };
-  mainTasks = await runCycleStep("mainTaskSubmitError", mainTasks, async () => {
-    mainTasks = await autoSubmitMainTasks(ws, gsToken, syncValue, cycle);
-    syncValue = mainTasks.syncValue;
-    return mainTasks;
-  });
-
   let dailyTasks = {
     syncValue: null,
     entered: false,
@@ -1917,18 +1916,6 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     failedActions: [],
     dailyTaskStatus: null,
   };
-  dailyTasks = await runScheduledCycleStep(
-    "dailyTask",
-    ACCOUNT_MODULE_INTERVAL_MS.dailyTask,
-    "dailyTaskReceiveError",
-    dailyTasks,
-    async () => {
-      dailyTasks = await autoHandleDailyTasks(ws, gsToken, syncValue, cycle, {}, automationState);
-      syncValue = dailyTasks.syncValue;
-      return dailyTasks;
-    },
-  );
-
   let benefitBox = {
     syncValue,
     receivedCount: 0,
@@ -1936,19 +1923,6 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     failedActions: [],
     benefitBoxStatus: null,
   };
-  benefitBox = await runScheduledCycleStep(
-    "benefitBox",
-    ACCOUNT_MODULE_INTERVAL_MS.benefitBox,
-    "benefitBoxReceiveError",
-    benefitBox,
-    async () => {
-      benefitBox = await autoReceiveBenefitBox(ws, gsToken, syncValue, cycle, {}, automationState);
-      syncValue = benefitBox.syncValue;
-      return benefitBox;
-    },
-  );
-  // 每日签到 + 累计档差集：开关默认关 -> 零请求；已签 / 已领 -> 零请求（内部早退）。
-  // 挂在 benefitBox 之后：两者都是「日级、纯领取」模块。
   let dailySign = {
     syncValue,
     claimedCount: 0,
@@ -1957,66 +1931,12 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     failed: [],
     signStatus: null,
   };
-  dailySign = await runScheduledCycleStep(
-    "dailySign",
-    ACCOUNT_MODULE_INTERVAL_MS.dailySign,
-    "dailySignClaimError",
-    dailySign,
-    async () => {
-      const result = await claimDailySignOnce(ws, gsToken, syncValue, cycle, automationState);
-      dailySign = {
-        syncValue: result?.syncValue ?? syncValue,
-        claimedCount: result?.claimedCount ?? 0,
-        failedCount: result?.failedCount ?? 0,
-        claimed: result?.claimed ?? [],
-        failed: result?.failed ?? [],
-        signStatus: result?.status ?? null,
-      };
-      syncValue = dailySign.syncValue;
-      return dailySign;
-    },
-  );
-  // 到达型等级奖励补领：任务系统等级档位（c_task_sys_lvl.rwdO）+ 成长之路等级节点
-  // （c_task_roadGrow type=2）。两项账号设置默认开启；没有可领档位时零请求。
-  // 这两个接口已归类为「无经验」（level-reward-no-experience），不受经验布防拦截。
-  const levelRewardResult = await claimLevelRewardsOnce(ws, gsToken, syncValue, cycle, automationState);
-  const levelReward = {
-    syncValue: levelRewardResult?.syncValue ?? syncValue,
-    claimedCount: levelRewardResult?.claimedCount ?? 0,
-    failedCount: levelRewardResult?.failedCount ?? 0,
-    claimedActions: levelRewardResult?.claimed ?? [],
-    failedActions: levelRewardResult?.failed ?? [],
-    levelRewardStatus: levelRewardResult?.status ?? null,
-  };
-  syncValue = levelReward.syncValue;
-  // 花艺三线达档奖励（c_flowerCollect type=11/12/13）：账号设置默认关闭；
-  // 没有可领档位 / 账本未知时零请求。已归类为「无经验」，不受经验布防拦截。
-  const collectionResult = await claimCollectionTiersOnce(ws, gsToken, syncValue, cycle, automationState);
-  const collection = {
-    syncValue: collectionResult?.syncValue ?? syncValue,
-    claimedCount: collectionResult?.claimedCount ?? 0,
-    failedCount: collectionResult?.failedCount ?? 0,
-    claimedActions: collectionResult?.claimed ?? [],
-    collectionStatus: collectionResult?.status ?? null,
-  };
-  syncValue = collection.syncValue;
-  // 周活跃任务档位 + 成长之路宝箱：两项账号设置默认关闭；没有可领项时零请求。
-  // 顺序要求：必须排在等级奖励（节点领取会加成长积分）之后；本模块内部也是先领任务后领宝箱。
-  // 两个接口已归类为「无经验」，不受经验布防拦截。
-  const taskExtraResult = await claimTaskExtraRewardsOnce(ws, gsToken, syncValue, cycle, automationState);
-  const taskExtra = {
-    syncValue: taskExtraResult?.syncValue ?? syncValue,
-    claimedCount: taskExtraResult?.claimedCount ?? 0,
-    failedCount: taskExtraResult?.failedCount ?? 0,
-    weekClaimedCount: taskExtraResult?.weekClaimedCount ?? 0,
-    boxClaimedCount: taskExtraResult?.boxClaimedCount ?? 0,
-    claimedActions: taskExtraResult?.claimed ?? [],
-    failedActions: taskExtraResult?.failed ?? [],
-    taskExtraStatus: taskExtraResult?.status ?? null,
-  };
-  syncValue = taskExtra.syncValue;
-  // 邮件附件自动领取：列表来自 syncValue.mailTot，取不到就 fail-closed 一封不领。
-  // 只发 gs.mail.pick；每轮上限 8 封（临期优先）；失败 10 分钟冷却。
+  let levelRewardResult = null;
+  let levelReward = null;
+  let collectionResult = null;
+  let collection = null;
+  let taskExtraResult = null;
+  let taskExtra = null;
   let mailClaim = {
     syncValue,
     claimedCount: 0,
@@ -2025,30 +1945,6 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     deferredActions: [],
     mailStatus: null,
   };
-  try {
-    mailClaim = await autoClaimMails(ws, gsToken, syncValue, cycle, {}, automationState);
-    syncValue = mailClaim.syncValue;
-  } catch (error) {
-    // 会话过期 / 超时 / 经验保护停止 必须上抛，不能吞（与其它模块一致）。
-    if (isSessionExpiredError(error) || isWsRequestTimeoutError(error) || isExperienceGuardError(error)) throw error;
-    console.warn(JSON.stringify({
-      step: "mailCycleFailed",
-      cycle,
-      message: String(error?.message || error),
-    }));
-  }
-  // 为紫打call（tmpType 5801）每日免费道具：默认关；同一天最多发一次（本地账本）。
-  // 拿不到服务端「今天领没领」的标记（drTime 不在同步包里），所以宁可漏一天也不重撞。
-  try {
-    await autoClaimYzCallDaily(ws, gsToken, syncValue, cycle, {}, automationState);
-  } catch (error) {
-    if (isSessionExpiredError(error) || isWsRequestTimeoutError(error) || isExperienceGuardError(error)) throw error;
-    console.warn(JSON.stringify({
-      step: "yzCallCycleFailed",
-      cycle,
-      message: String(error?.message || error),
-    }));
-  }
   let orderMilestones = {
     syncValue,
     receivedCount: 0,
@@ -2056,41 +1952,182 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     failedActions: [],
     orderMilestoneStatus: null,
   };
-  orderMilestones = await runScheduledCycleStep(
-    "orderMilestone",
-    ACCOUNT_MODULE_INTERVAL_MS.orderMilestone,
-    "orderMilestoneReceiveError",
-    orderMilestones,
-    async () => {
-      orderMilestones = await autoReceiveOrderMilestones(ws, gsToken, syncValue, cycle, {}, automationState);
-      syncValue = orderMilestones.syncValue;
-      return orderMilestones;
-    },
-  );
-  let cyclicStory = { syncValue, actionCount: 0, submittedCount: 0, failedCount: 0, actions: [], failedActions: [] };  cyclicStory = await runScheduledCycleStep(    "cyclicStory",
-    ACCOUNT_MODULE_INTERVAL_MS.cyclicStory,
-    "cyclicStorySubmitError",
-    cyclicStory,
-    async () => {
-    cyclicStory = await autoSubmitCyclicStoryOrders(ws, gsToken, syncValue, cycle);
-    syncValue = cyclicStory.syncValue;
-    return cyclicStory;
-    },
-  );
-  syncValue = cyclicStory.syncValue || syncValue;
-
-  cyclicNote = await runScheduledCycleStep(
-    "cyclicNote",
-    ACCOUNT_MODULE_INTERVAL_MS.cyclicNote,
-    "cyclicNoteHandleError",
-    cyclicNote,
-    async () => {
-    cyclicNote = await autoHandleCyclicNote(ws, gsToken, syncValue, cycle, options, automationState);
-    syncValue = cyclicNote.syncValue;
-    return cyclicNote;
-    },
-  );
-  syncValue = cyclicNote.syncValue || syncValue;
+  let cyclicStory = { syncValue, actionCount: 0, submittedCount: 0, failedCount: 0, actions: [], failedActions: [] };
+  await runRewardStepTable([
+    ["mainTask", async () => {
+      mainTasks = await runCycleStep("mainTaskSubmitError", mainTasks, async () => {
+        mainTasks = await autoSubmitMainTasks(ws, gsToken, syncValue, cycle);
+        syncValue = mainTasks.syncValue;
+        return mainTasks;
+      });
+    }],
+    ["dailyTask", async () => {
+      dailyTasks = await runScheduledCycleStep(
+        "dailyTask",
+        ACCOUNT_MODULE_INTERVAL_MS.dailyTask,
+        "dailyTaskReceiveError",
+        dailyTasks,
+        async () => {
+          dailyTasks = await autoHandleDailyTasks(ws, gsToken, syncValue, cycle, {}, automationState);
+          syncValue = dailyTasks.syncValue;
+          return dailyTasks;
+        },
+      );
+    }],
+    ["benefitBox", async () => {
+      benefitBox = await runScheduledCycleStep(
+        "benefitBox",
+        ACCOUNT_MODULE_INTERVAL_MS.benefitBox,
+        "benefitBoxReceiveError",
+        benefitBox,
+        async () => {
+          benefitBox = await autoReceiveBenefitBox(ws, gsToken, syncValue, cycle, {}, automationState);
+          syncValue = benefitBox.syncValue;
+          return benefitBox;
+        },
+      );
+    }],
+    // 每日签到 + 累计档差集：开关默认关 -> 零请求；已签 / 已领 -> 零请求（内部早退）。
+    // 挂在 benefitBox 之后：两者都是「日级、纯领取」模块。
+    ["dailySign", async () => {
+      dailySign = await runScheduledCycleStep(
+        "dailySign",
+        ACCOUNT_MODULE_INTERVAL_MS.dailySign,
+        "dailySignClaimError",
+        dailySign,
+        async () => {
+          const result = await claimDailySignOnce(ws, gsToken, syncValue, cycle, automationState);
+          dailySign = {
+            syncValue: result?.syncValue ?? syncValue,
+            claimedCount: result?.claimedCount ?? 0,
+            failedCount: result?.failedCount ?? 0,
+            claimed: result?.claimed ?? [],
+            failed: result?.failed ?? [],
+            signStatus: result?.status ?? null,
+          };
+          syncValue = dailySign.syncValue;
+          return dailySign;
+        },
+      );
+    }],
+    // 到达型等级奖励补领：任务系统等级档位（c_task_sys_lvl.rwdO）+ 成长之路等级节点
+    // （c_task_roadGrow type=2）。两项账号设置默认开启；没有可领档位时零请求。
+    // 这两个接口已归类为「无经验」（level-reward-no-experience），不受经验布防拦截。
+    ["levelReward", async () => {
+      levelRewardResult = await claimLevelRewardsOnce(ws, gsToken, syncValue, cycle, automationState);
+      levelReward = {
+        syncValue: levelRewardResult?.syncValue ?? syncValue,
+        claimedCount: levelRewardResult?.claimedCount ?? 0,
+        failedCount: levelRewardResult?.failedCount ?? 0,
+        claimedActions: levelRewardResult?.claimed ?? [],
+        failedActions: levelRewardResult?.failed ?? [],
+        levelRewardStatus: levelRewardResult?.status ?? null,
+      };
+      syncValue = levelReward.syncValue;
+    }],
+    // 花艺三线达档奖励（c_flowerCollect type=11/12/13）：账号设置默认关闭；
+    // 没有可领档位 / 账本未知时零请求。已归类为「无经验」，不受经验布防拦截。
+    ["collection", async () => {
+      collectionResult = await claimCollectionTiersOnce(ws, gsToken, syncValue, cycle, automationState);
+      collection = {
+        syncValue: collectionResult?.syncValue ?? syncValue,
+        claimedCount: collectionResult?.claimedCount ?? 0,
+        failedCount: collectionResult?.failedCount ?? 0,
+        claimedActions: collectionResult?.claimed ?? [],
+        failedActions: collectionResult?.failed ?? [],
+        collectionStatus: collectionResult?.status ?? null,
+      };
+      syncValue = collection.syncValue;
+    }],
+    // 周活跃任务档位 + 成长之路宝箱：两项账号设置默认关闭；没有可领项时零请求。
+    // 顺序要求：必须排在等级奖励（节点领取会加成长积分）之后；本模块内部也是先领任务后领宝箱。
+    // 两个接口已归类为「无经验」，不受经验布防拦截。
+    ["taskExtra", async () => {
+      taskExtraResult = await claimTaskExtraRewardsOnce(ws, gsToken, syncValue, cycle, automationState);
+      taskExtra = {
+        syncValue: taskExtraResult?.syncValue ?? syncValue,
+        claimedCount: taskExtraResult?.claimedCount ?? 0,
+        failedCount: taskExtraResult?.failedCount ?? 0,
+        weekClaimedCount: taskExtraResult?.weekClaimedCount ?? 0,
+        boxClaimedCount: taskExtraResult?.boxClaimedCount ?? 0,
+        claimedActions: taskExtraResult?.claimed ?? [],
+        failedActions: taskExtraResult?.failed ?? [],
+        taskExtraStatus: taskExtraResult?.status ?? null,
+      };
+      syncValue = taskExtra.syncValue;
+    }],
+    // 邮件附件自动领取：列表来自 syncValue.mailTot，取不到就 fail-closed 一封不领。
+    // 只发 gs.mail.pick；每轮上限 8 封（临期优先）；失败 10 分钟冷却。
+    ["mailClaim", async () => {
+      try {
+        mailClaim = await autoClaimMails(ws, gsToken, syncValue, cycle, {}, automationState);
+        syncValue = mailClaim.syncValue;
+      } catch (error) {
+        // 会话过期 / 超时 / 经验保护停止 必须上抛，不能吞（与其它模块一致）。
+        if (isSessionExpiredError(error) || isWsRequestTimeoutError(error) || isExperienceGuardError(error)) throw error;
+        console.warn(JSON.stringify({
+          step: "mailCycleFailed",
+          cycle,
+          message: String(error?.message || error),
+        }));
+      }
+    }],
+    // 为紫打call（tmpType 5801）每日免费道具：默认关；同一天最多发一次（本地账本）。
+    // 拿不到服务端「今天领没领」的标记（drTime 不在同步包里），所以宁可漏一天也不重撞。
+    ["yzCallDaily", async () => {
+      try {
+        await autoClaimYzCallDaily(ws, gsToken, syncValue, cycle, {}, automationState);
+      } catch (error) {
+        if (isSessionExpiredError(error) || isWsRequestTimeoutError(error) || isExperienceGuardError(error)) throw error;
+        console.warn(JSON.stringify({
+          step: "yzCallCycleFailed",
+          cycle,
+          message: String(error?.message || error),
+        }));
+      }
+    }],
+    ["orderMilestone", async () => {
+      orderMilestones = await runScheduledCycleStep(
+        "orderMilestone",
+        ACCOUNT_MODULE_INTERVAL_MS.orderMilestone,
+        "orderMilestoneReceiveError",
+        orderMilestones,
+        async () => {
+          orderMilestones = await autoReceiveOrderMilestones(ws, gsToken, syncValue, cycle, {}, automationState);
+          syncValue = orderMilestones.syncValue;
+          return orderMilestones;
+        },
+      );
+    }],
+    ["cyclicStory", async () => {
+      cyclicStory = await runScheduledCycleStep(
+        "cyclicStory",
+        ACCOUNT_MODULE_INTERVAL_MS.cyclicStory,
+        "cyclicStorySubmitError",
+        cyclicStory,
+        async () => {
+          cyclicStory = await autoSubmitCyclicStoryOrders(ws, gsToken, syncValue, cycle);
+          syncValue = cyclicStory.syncValue;
+          return cyclicStory;
+        },
+      );
+      syncValue = cyclicStory.syncValue || syncValue;
+    }],
+    ["cyclicNote", async () => {
+      cyclicNote = await runScheduledCycleStep(
+        "cyclicNote",
+        ACCOUNT_MODULE_INTERVAL_MS.cyclicNote,
+        "cyclicNoteHandleError",
+        cyclicNote,
+        async () => {
+          cyclicNote = await autoHandleCyclicNote(ws, gsToken, syncValue, cycle, options, automationState);
+          syncValue = cyclicNote.syncValue;
+          return cyclicNote;
+        },
+      );
+      syncValue = cyclicNote.syncValue || syncValue;
+    }],
+  ]);
 
   if (ws.getSyncValue()) syncValue = mergeAccountGatewaySync(syncValue, ws.getSyncValue());
   if (getState(syncValue).land.rows.some((row) => row.state === 1)) {

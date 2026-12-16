@@ -26,8 +26,8 @@
 - [x] 测试：system-action-log.test.mjs 通用动作+老规则优先；状态文档 recentActions；执行器流水账 2 条
 
 ## Batch 5 — 奖励段步骤表
-- [ ] 新增 `work/cycle-reward-steps.mjs`（或同文件表）：7 步有序表（mainTask→dailyTask→benefitBox→dailySign→orderMilestone→cyclicStory→cyclicNote）
-- [ ] runGardenCycle 改为查表按序执行；顺序断言测试；inspect-garden-cycle.* 全绿（154/136/18 红名不变）
+- [x] 新增 `work/cycle-reward-steps.mjs`：`REWARD_STEP_ORDER` 12 步实际执行顺序（含 7 个主奖励步骤）+ `runRewardStepTable` 严格校验；测试 4 条
+- [x] `runGardenCycle` 奖励段改为显式表执行（`indexOf` 顺序断言 + 执行器拒绝乱序）；相关 cycle 测试 39/39 绿
 
 ## 可选（未批准，不默认做）
 - [ ] DBOS Transact（SQLite 模式）隔离 PoC：不接游戏协议、不碰 9905；验证 Windows 安装/无 server/无自动重试/与 JSON 日志共存

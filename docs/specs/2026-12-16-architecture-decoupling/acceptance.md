@@ -16,7 +16,7 @@
 | B2 执行器+4 域 | `work/action-executor.test.mjs`；`sign-claim.test.mjs`(36) / `collection-state.test.mjs`(15) / `level-reward-state.test.mjs`(18) / `task-extra-state.test.mjs`(32) 断言不改全绿；4 个 line 测试；全量红名不变 | ✅ 执行器测试 9/9；4 域 101/101（断言一条没改）；连同 line 测试与动作日志共 153/153；typecheck 0 致命；check-all 通过；全量 2337 tests / pass 2308 / fail 29，红名与基线逐条同名，无新增 |
 | B3 自发送域 | 目标域测试断言不改全绿；全量红名不变 | ✅ 执行器 13/13；三域与状态测试 56/56（断言未改）；typecheck 0 致命；check-all 通过；全量 2341 tests / pass 2312 / fail 29，红名仍全部落在既有 18+9+2 组内，无新增 |
 | B4 日志/动作记录 | `work/system-action-log.test.mjs` 通用规则用例；状态文档 `recentActions`；全量红名不变 | ✅ 执行器流水账与状态文档用例全绿；相关集合 186/186；typecheck 0 致命；check-all 通过；全量两次分别 2345/30 与 2345/31，多出的 1–2 条均为 `system-process-manager` 已知偶发（单文件 15/15 绿），29 条基线红名两次都完整命中，无业务新增红 |
-| B5 步骤表 | 顺序断言测试；`inspect-garden-cycle.*` 基线（154/136/18）；全量红名不变 | 待填 |
+| B5 步骤表 | 顺序断言测试；`inspect-garden-cycle.*` 基线（154/136/18）；全量红名不变 | ✅ `cycle-reward-steps.test.mjs` 4/4（顺序常量、按表执行、乱序/缺步直接拒绝且一个不跑）；相关 cycle 测试 39/39；typecheck 0 致命；check-all 通过；全量 2349 tests / pass 2320 / fail 29，红名与基线逐条同名、无新增 |
 
 ## 人工验收
 - 控制台状态 JSON 可见 `requestQueue`（B1）；`recentActions`（B4）；

@@ -51,3 +51,13 @@
 - 接线 7 个领取域：签到 / 花艺 / 等级奖励 / 周活跃宝箱 / 福利宝箱 / 每日任务 / 订单里程碑，日志文案与冷却行为不变，仅多写流水。
 - 测试：执行器流水账 2 条、状态文档 `recentActions` 1 条、动作日志通用规则 1 条；相关集合 186/186 全绿。
 - 验证：typecheck 0 致命；check-all 通过；全量两次分别 2345 / pass 2315 / fail 30 与 2345 / pass 2314 / fail 31 —— 多出的均为 `system-process-manager` 已知偶发（单文件复跑 15/15 绿），基线 29 条红名两次完整命中。
+
+## 2026-12-16 · Batch 5：奖励段显式步骤表
+
+- 新增 `work/cycle-reward-steps.mjs`：`REWARD_STEP_ORDER`（12 步真实执行顺序：mainTask → dailyTask → benefitBox → dailySign → levelReward → collection → taskExtra → mailClaim → yzCallDaily → orderMilestone → cyclicStory → cyclicNote）+ `runRewardStepTable`（名字/顺序不一致当场抛错，宁可不跑也不乱跑）。
+- 新增 `work/cycle-reward-steps.test.mjs`：4 条（7 个主奖励步骤相对顺序、按表执行、少/多/乱序全部拒绝且零执行、执行函数非法报错）。
+- `work/inspect-garden-dryrun.mjs`：奖励段从「平铺 await」改为「先声明结果容器 + 显式顺序表 + 执行器按表跑」；各步骤内部逻辑、日志、同步包写回与原来逐行一致。
+- `work/system/package-green.mjs`：WORK_FILES 增 `cycle-reward-steps.mjs`。
+- 源码断言口径更新 1 处：`level-reward-state.test.mjs` 原先断言 `const levelRewardResult = await ...`，改为断言 `levelRewardResult = await ...`（同样的实参、同样要求每轮注入 state；只因声明形状改变）。
+- 验证：步骤表测试 4/4；`cyclic-note-flow` 等 cycle 相关 39/39；typecheck 0 致命；check-all 通过；全量回归 2349 tests / pass 2320 / fail 29 —— 29 条红名与基线逐条同名，无新增。
+- 备注：全量回归过程中 `system-process-manager` 的 2 条用例反复偶发失败（单文件复跑 15/15 绿，属既有偶发，未改）。

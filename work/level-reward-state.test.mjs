@@ -472,7 +472,9 @@ test("dryrun wiring keeps the module imported, defaults off (pending verificatio
   ]);
   // 1) 接线：建了 tracker、每轮调等级奖励轮次、结果并入 sync，并且请求确实走经验保护包装。
   assert.match(dryrunSource, /import \{ claimLevelRewardsOnce \} from "\.\/level-reward-line\.mjs";/);
-  assert.match(dryrunSource, /const levelRewardResult = await claimLevelRewardsOnce\(ws, gsToken, syncValue, cycle, automationState\);/);
+  // 2026-12-16 Batch 5：奖励段改成显式步骤表执行，声明由 const 改为作用域外的 let 赋值，
+  // 断言口径同步改为「赋值 + 同样的实参」，仍然要求每轮调用且注入 state。
+  assert.match(dryrunSource, /levelRewardResult = await claimLevelRewardsOnce\(ws, gsToken, syncValue, cycle, automationState\);/);
   assert.match(levelRewardLine, /import \{ runLevelRewardClaimRound \} from "\.\/level-reward-state\.mjs";/);
   assert.match(levelRewardLine, /return await runLevelRewardClaimRound\(\{/);
   assert.match(levelRewardLine, /import \{ requestSync \} from "\.\/game-protocol-gateway\.mjs";/);
