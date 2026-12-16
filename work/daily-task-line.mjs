@@ -10,6 +10,7 @@ import {
   getDailyTaskEnterAction,
   summarizeDailyTaskStatus,
 } from "./daily-task-state.mjs";
+import { runActionLoop } from "./action-executor.mjs";
 import {
   DAILY_TASK_ENTER_RETRY_MS,
   DAILY_TASK_FAILURE_COOLDOWN_MS,
@@ -96,21 +97,37 @@ export async function autoHandleDailyTasks(ws, gsToken, syncValue, cycle = null,
   const boxActions = [];
   const failedActions = [];
   const attempted = new Set();
+  // 动作去重键：同一个「口 + 参数」本轮只试一次（失败冷却按同一把钥匙记）。
+  const actionKeyOf = (action) => `${action.iface}#${JSON.stringify(action.args || {})}`;
 
-  for (let stepIndex = 1; stepIndex <= maxSteps; stepIndex++) {
-    const nowLimit = Date.now();
-    const pending = getAutoSubmitDailyTaskActions(status)
-      .filter((action) => {
-        const key = `${action.iface}#${JSON.stringify(action.args || {})}`;
+  // 动态循环：领一个要 lazySync 重算账本（任务进度、分数都会变），所以每步现算下一个动作。
+  const loop = await runActionLoop({
+    maxSteps,
+    nextAction: () => {
+      const nowLimit = Date.now();
+      const pending = getAutoSubmitDailyTaskActions(status).filter((action) => {
+        const key = actionKeyOf(action);
         if (attempted.has(key)) return false;
         const blockedUntil = dailyTaskFailureUntil.get(key);
         return !(blockedUntil && blockedUntil > nowLimit);
       });
-    const action = pending[0];
-    if (!action) break;
-    const actionKey = `${action.iface}#${JSON.stringify(action.args || {})}`;
-    attempted.add(actionKey);
-    console.log(JSON.stringify({
+      const action = pending[0];
+      if (!action) return null;
+      attempted.add(actionKeyOf(action));
+      return action;
+    },
+    request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+    sync: next,
+    mergeSync: mergeLandSync,
+    cooldownMap: dailyTaskFailureUntil,
+    cooldownMs: DAILY_TASK_FAILURE_COOLDOWN_MS,
+    cooldownKey: (action) => actionKeyOf(action),
+    shouldRethrow: (err) => isSessionExpiredError(err)
+      || isWsRequestTimeoutError(err)
+      || isExperienceGuardError(err),
+    // 经验被拦只中断本轮，不记冷却（不是这个动作坏了）。
+    isStopError: (err) => isExperienceActionBlockedError(err),
+    onPlan: (action, stepIndex) => console.log(JSON.stringify({
       step: "dailyTaskActionPlan",
       cycle,
       dailyTaskStep: stepIndex,
@@ -124,11 +141,8 @@ export async function autoHandleDailyTasks(ws, gsToken, syncValue, cycle = null,
       boxTarget: action.target ?? null,
       score: status.score,
       reason: action.reason,
-    }));
-    try {
-      const rsp = await requestSync(ws, gsToken, action.iface, action.args || {}, `${action.iface} failed`);
-      next = mergeLandSync(next, rsp.value);
-      dailyTaskFailureUntil.delete(actionKey);
+    })),
+    onSuccess: async (action, outcome, stepIndex, mergedSync) => {
       if (action.kind === "dailyTaskBox") boxActions.push(action);
       else receivedActions.push(action);
       console.log(JSON.stringify({
@@ -139,27 +153,30 @@ export async function autoHandleDailyTasks(ws, gsToken, syncValue, cycle = null,
         args: action.args || {},
         taskId: action.taskId ?? null,
         boxIdx: action.boxIdx ?? null,
-        dsName: rsp.dsName,
+        dsName: outcome.result?.dsName,
         err: null,
       }));
-      next = await refreshLazySync(ws, gsToken, next, "dailyTaskLazySyncAfterAction");
-      status = summarizeDailyTaskStatus(next, { nowMs });
-    } catch (err) {
-      if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err)) throw err;
-      if (isExperienceActionBlockedError(err)) break;
-      failedActions.push({ ...action, message: err.message });
-      dailyTaskFailureUntil.set(actionKey, Date.now() + DAILY_TASK_FAILURE_COOLDOWN_MS);
-      console.log(JSON.stringify({
-        step: "dailyTaskActionFailed",
-        cycle,
-        dailyTaskStep: stepIndex,
-        iface: action.iface,
-        args: action.args || {},
-        cooldownMs: DAILY_TASK_FAILURE_COOLDOWN_MS,
-        message: err.message,
-      }));
-    }
-  }
+      // 领完补一次 lazySync，任务进度与分数可能同时变，后续动作要按新账本算。
+      const refreshed = await refreshLazySync(ws, gsToken, mergedSync, "dailyTaskLazySyncAfterAction");
+      status = summarizeDailyTaskStatus(refreshed, { nowMs });
+      return refreshed;
+    },
+    failedEntry: (action, error) => {
+      const entry = { ...action, message: error.message };
+      failedActions.push(entry);
+      return entry;
+    },
+    onFailure: (action, error, stepIndex) => console.log(JSON.stringify({
+      step: "dailyTaskActionFailed",
+      cycle,
+      dailyTaskStep: stepIndex,
+      iface: action.iface,
+      args: action.args || {},
+      cooldownMs: DAILY_TASK_FAILURE_COOLDOWN_MS,
+      message: error.message,
+    })),
+  });
+  next = loop.syncValue;
 
   if (!entered && !receivedActions.length && !boxActions.length && !failedActions.length) {
     console.log(JSON.stringify({
