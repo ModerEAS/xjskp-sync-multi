@@ -21,6 +21,7 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "action-executor.mjs",
   "cli-command-line.mjs",
   "cyclic-note-line.mjs",
   "flower-upgrade-line.mjs",

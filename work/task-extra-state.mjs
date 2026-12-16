@@ -1,3 +1,4 @@
+import { createActionTracker, runActions } from "./action-executor.mjs";
 import { toNumber, isPlainObject, loadTaskExtraConfig } from "./task-extra-config.mjs";
 import { getTaskExtraProgress, buildWeekEntries, buildBoxEntries, toWeekAction, toBoxAction } from "./task-extra-progress.mjs";
 export { TASK_EXTRA_IFACES, TASK_EXTRA_TABLES, DEFAULT_TASK_WEEK_PROGRESS_TYPE, getLocalWeekStartMs, isSameLocalWeek, describeTaskExtraItems, createTaskExtraConfig, loadTaskExtraConfig } from "./task-extra-config.mjs";
@@ -22,7 +23,7 @@ export function resolveTaskExtraSettings(settings = {}) {
 }
 
 export function createTaskExtraClaimTracker() {
-  return { claimed: new Set(), cooldownUntil: new Map() };
+  return createActionTracker();
 }
 
 function isActionBlocked(action, tracker, nowMs) {
@@ -136,36 +137,6 @@ function toActionLog(action, extra = {}) {
   };
 }
 
-async function executeTaskExtraActions(actions, state) {
-  for (const action of actions) {
-    const outcome = await claimTaskExtraAction({ action, request: state.request });
-    if (outcome.ok) {
-      state.claimed.push(action);
-      state.tracker.claimed.add(action.key);
-      state.tracker.cooldownUntil.delete(action.key);
-      if (state.mergeSync && isPlainObject(outcome.value)) {
-        state.sync = state.mergeSync(state.sync, outcome.value);
-      }
-      state.emit({
-        step: "taskExtraClaim",
-        cycle: state.cycle,
-        ...toActionLog(action, { dsName: outcome.result?.dsName ?? null, err: null }),
-      });
-      continue;
-    }
-    if (state.shouldThrow && state.shouldThrow(outcome.error)) throw outcome.error;
-    state.failed.push(action);
-    state.tracker.cooldownUntil.set(action.key, state.nowMs + TASK_EXTRA_FAILURE_COOLDOWN_MS);
-    state.emit({
-      step: "taskExtraClaimFailed",
-      cycle: state.cycle,
-      ...toActionLog(action, {
-        cooldownMs: TASK_EXTRA_FAILURE_COOLDOWN_MS,
-        message: String(outcome.error?.message || outcome.error),
-      }),
-    });
-  }
-}
 
 /**
  * 单轮领取：算计划 -> 领周活跃 -> 重新读账本算宝箱 -> 领宝箱。
@@ -249,26 +220,41 @@ export async function runTaskExtraClaimRound(options = {}) {
       reason: action.reason,
     })),
   });
-  const state = {
-    request: options.request,
+  // 会话过期 / 请求超时这类致命错误不能被当成普通失败吞掉（否则主循环不会重连）。
+  const shouldRethrow = typeof options.shouldThrow === "function" ? options.shouldThrow : null;
+  const mergeSync = typeof options.mergeSync === "function" ? options.mergeSync : null;
+  // 两个阶段共用同一套执行参数：只换动作清单与起始同步包。
+  const runPhase = (actions, sync) => runActions({
+    actions,
+    claim: (action) => claimTaskExtraAction({ action, request: options.request }),
     tracker,
+    cooldownMs: TASK_EXTRA_FAILURE_COOLDOWN_MS,
     nowMs,
-    cycle: options.cycle ?? null,
-    emit,
-    mergeSync: typeof options.mergeSync === "function" ? options.mergeSync : null,
-    shouldThrow: typeof options.shouldThrow === "function" ? options.shouldThrow : null,
-    sync: syncValue,
-    claimed: [],
-    failed: [],
-  };
+    sync,
+    mergeSync,
+    shouldRethrow,
+    onSuccess: (action, outcome) => emit({
+      step: "taskExtraClaim",
+      cycle: options.cycle ?? null,
+      ...toActionLog(action, { dsName: outcome.result?.dsName ?? null, err: null }),
+    }),
+    onFailure: (action, outcome) => emit({
+      step: "taskExtraClaimFailed",
+      cycle: options.cycle ?? null,
+      ...toActionLog(action, {
+        cooldownMs: TASK_EXTRA_FAILURE_COOLDOWN_MS,
+        message: String(outcome.error?.message || outcome.error),
+      }),
+    }),
+  });
   // 第一阶段：周活跃任务（先领任务，后领宝箱 —— 任务奖励可能抬高成长积分）。
-  await executeTaskExtraActions(status.weekActions, state);
-  const weekClaimedCount = state.claimed.length;
+  const weekRun = await runPhase(status.weekActions, syncValue);
+  const weekClaimedCount = weekRun.claimedCount;
   // 第二阶段：重新读账本（含刚合并的回包）后再算宝箱，保证「宝箱严格在任务之后」。
-  const refreshed = summarizeTaskExtraStatus(state.sync, planOptions);
+  const refreshed = summarizeTaskExtraStatus(weekRun.syncValue, planOptions);
   emit({
     step: "taskExtraBoxPlan",
-    cycle: state.cycle,
+    cycle: options.cycle ?? null,
     boxProgressKnown: refreshed.boxProgressKnown,
     boxScoreKnown: refreshed.boxScoreKnown,
     boxRecordKnown: refreshed.boxRecordKnown,
@@ -276,16 +262,18 @@ export async function runTaskExtraClaimRound(options = {}) {
     boxCandidateCount: refreshed.boxCandidateCount,
     planCount: refreshed.boxActions.length,
   });
-  await executeTaskExtraActions(refreshed.boxActions, state);
+  const boxRun = await runPhase(refreshed.boxActions, weekRun.syncValue);
+  const claimed = [...weekRun.claimed, ...boxRun.claimed];
+  const failed = [...weekRun.failed, ...boxRun.failed];
   return {
     status,
-    syncValue: state.sync,
-    claimed: state.claimed,
-    failed: state.failed,
-    claimedCount: state.claimed.length,
-    failedCount: state.failed.length,
+    syncValue: boxRun.syncValue,
+    claimed,
+    failed,
+    claimedCount: claimed.length,
+    failedCount: failed.length,
     weekClaimedCount,
-    boxClaimedCount: state.claimed.length - weekClaimedCount,
+    boxClaimedCount: boxRun.claimedCount,
     disabled: false,
   };
 }

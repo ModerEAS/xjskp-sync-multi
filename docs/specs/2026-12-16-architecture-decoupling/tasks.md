@@ -11,10 +11,10 @@
 - 验收：默认 0 下请求序列不变；全量回归红名不变；typecheck/check-all 0（✅ 已验收：24/24 目标测试、2328/29 全量与基线同名）
 
 ## Batch 2 — 动作执行器 + 4 个领取域 pilot
-- [ ] 新增 `work/action-executor.mjs`（createActionTracker + runActions）与 `work/action-executor.test.mjs`
-- [ ] 迁移 `sign-claim.mjs`、`collection-state.mjs`、`level-reward-state.mjs`、`task-extra-state.mjs`（各自 runXxxRound 内部改 plan→runActions；导出/日志/返回结构不变）
-- [ ] 逐域验证：原测试断言不改全绿（36+15+18+32=101）；4 个 `*-line.test.mjs` 绿；全量回归红名不变
-- [ ] 新文件进 `work/system/package-green.mjs` WORK_FILES
+- [x] 新增 `work/action-executor.mjs`（createActionTracker + runActions）与 `work/action-executor.test.mjs`（9 条）
+- [x] 迁移 `sign-claim.mjs`、`collection-state.mjs`、`level-reward-state.mjs`、`task-extra-state.mjs`（各自 runXxxRound 内部改 plan→runActions；导出/日志/返回结构不变）
+- [x] 逐域验证：原测试断言不改全绿（36+15+18+32=101）；4 个 `*-line.test.mjs` 绿；全量回归红名不变（2337 / 29，红名逐条同名）
+- [x] 新文件进 `work/system/package-green.mjs` WORK_FILES
 
 ## Batch 3 — 扩到自发送域
 - [ ] `benefit-box-line.mjs`（先），再 `daily-task-line.mjs` / `order-milestone-line.mjs` / `act-yz-call-line.mjs` 选 1–2 个

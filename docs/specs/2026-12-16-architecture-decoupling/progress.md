@@ -21,3 +21,15 @@
 - 全量回归：`node runtime/tmp/p2-full-regression.mjs` → 285 文件 / 2328 tests / pass 2299 / fail 29；29 条红名与既有基线逐条相同（18 条 runGardenCycle + 9 条未覆盖集 + 2 条 system-experience-guard-view），无新增红。
 - 注：全量输出里 2 条 `system-experience-guard-view` 的失败细节受另一路未提交 UI 改动影响（多出 `settlementUncertain` 字段），但这两条本来就是既有红，仍计 29。
 - 用户 2026-12-16 追加要求「代码即文档、可读性拉满」，已写入 `notes.md` §6，并回头给新代码补了说明注释。
+
+## 2026-12-16 · Batch 2：动作执行器 + 4 个领取域 pilot
+
+- 新增 `work/action-executor.mjs`：`createActionTracker`（claimed + cooldownUntil）+ `runActions`（顺序执行、成功记账/合并回包、失败冷却、skipReason 跳过、shouldRethrow 致命错误穿透、onSuccess/onFailure 日志钩子）。
+- 新增 `work/action-executor.test.mjs`：9 条（成功记账+合并、非对象回包不合并、失败冷却、失败记录形状、致命错误穿透、跳过、只有 cooldownUntil 的簿记、空清单、缺 claim 报错）。
+- 迁移四域：`sign-claim.mjs` / `collection-state.mjs` / `level-reward-state.mjs` / `task-extra-state.mjs` 的 `runXxxRound` 内层循环改为 `runActions`；判定、白名单、排序、单轮上限、开关 fail-closed、日志文案全部留在原处。
+  - 签到：保留 `shouldRethrow`（会话/超时/经验保护上抛）与失败记录带 `message`。
+  - 花艺：保留同型状态机（失败/账本核对不出/已领光 -> 跳过剩余档位），完成日志保持先写、再核对账本。
+  - 等级奖励：纯循环直接替换。
+  - 周活跃+宝箱：两阶段共用 `runPhase`，第二阶段用第一阶段合并后的同步包重算，宝箱严格在任务之后。
+- `work/system/package-green.mjs` WORK_FILES 增 `action-executor.mjs`。
+- 验证：执行器 9/9；四域原测试 36+15+18+32=101 全绿（断言未改）；相关集合 153/153；typecheck 0 致命；check-all 通过；全量回归 2337 tests / pass 2308 / fail 29（红名与既有基线逐条同名）。

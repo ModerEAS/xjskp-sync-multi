@@ -1,3 +1,4 @@
+import { createActionTracker, runActions } from "./action-executor.mjs";
 import { getSignState, summarizeSignStatus } from "./sign-state.mjs";
 import { summarizeMainTaskStatus } from "./main-task-state.mjs";
 
@@ -128,7 +129,7 @@ export function signActionKey(action, status = {}) {
 }
 
 export function createSignClaimTracker() {
-  return { claimed: new Set(), cooldownUntil: new Map() };
+  return createActionTracker();
 }
 
 function blockedUntilOf(tracker, key) {
@@ -309,33 +310,35 @@ export async function runSignClaimRound(options = {}) {
     throw new Error("request function is required");
   }
   const shouldRethrow = typeof options.shouldRethrow === "function" ? options.shouldRethrow : null;
-  const claimed = [];
-  const failed = [];
-  for (const action of plan.actions) {
-    const outcome = await claimSignAction({ action, request: options.request });
-    if (outcome.ok) {
-      claimed.push(action);
-      tracker.claimed?.add(action.key);
-      tracker.cooldownUntil?.delete(action.key);
-      if (mergeSync && isPlainObject(outcome.value)) sync = mergeSync(sync, outcome.value);
-      emit({
-        step: "signClaim",
-        cycle: options.cycle ?? null,
-        kind: action.kind,
-        key: action.key,
-        iface: action.iface,
-        args: action.args,
-        gradeIdx: action.gradeIdx,
-        reward: action.reward ?? null,
-        dsName: outcome.result?.dsName ?? null,
-        err: null,
-      });
-      continue;
-    }
-    if (shouldRethrow && shouldRethrow(outcome.error)) throw outcome.error;
-    failed.push({ ...action, message: String(outcome.error?.message || outcome.error) });
-    tracker.cooldownUntil?.set(action.key, nowMs + SIGN_CLAIM_FAILURE_COOLDOWN_MS);
-    emit({
+  // 执行段交给统一执行器：成功记账/合并回包、失败进 10 分钟冷却；
+  // 致命错误（会话过期 / 超时 / 经验保护）由 shouldRethrow 判定后原样上抛。
+  const { syncValue, claimed, failed } = await runActions({
+    actions: plan.actions,
+    claim: (action) => claimSignAction({ action, request: options.request }),
+    tracker,
+    cooldownMs: SIGN_CLAIM_FAILURE_COOLDOWN_MS,
+    nowMs,
+    sync,
+    mergeSync,
+    shouldRethrow,
+    // 签到域的失败记录带上错误文案（下游日志与状态文档按这个形状读）。
+    toFailedEntry: (action, outcome) => ({
+      ...action,
+      message: String(outcome.error?.message || outcome.error),
+    }),
+    onSuccess: (action, outcome) => emit({
+      step: "signClaim",
+      cycle: options.cycle ?? null,
+      kind: action.kind,
+      key: action.key,
+      iface: action.iface,
+      args: action.args,
+      gradeIdx: action.gradeIdx,
+      reward: action.reward ?? null,
+      dsName: outcome.result?.dsName ?? null,
+      err: null,
+    }),
+    onFailure: (action, outcome) => emit({
       step: "signClaimFailed",
       cycle: options.cycle ?? null,
       kind: action.kind,
@@ -345,11 +348,11 @@ export async function runSignClaimRound(options = {}) {
       gradeIdx: action.gradeIdx,
       cooldownMs: SIGN_CLAIM_FAILURE_COOLDOWN_MS,
       message: String(outcome.error?.message || outcome.error),
-    });
-  }
+    }),
+  });
   return {
     status,
-    syncValue: sync,
+    syncValue,
     claimed,
     failed,
     claimedCount: claimed.length,

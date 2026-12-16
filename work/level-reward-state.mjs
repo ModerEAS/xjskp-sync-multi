@@ -1,4 +1,5 @@
-import { toNumber, isPlainObject, loadLevelRewardConfig } from "./level-reward-config.mjs";
+import { createActionTracker, runActions } from "./action-executor.mjs";
+import { toNumber, loadLevelRewardConfig } from "./level-reward-config.mjs";
 import { resolveLevelRewardSettings, getLevelRewardProgress, buildSysEntries, buildRoadEntries, toSysAction, toRoadAction } from "./level-reward-progress.mjs";
 export { LEVEL_REWARD_IFACES, LEVEL_REWARD_TABLES, DEFAULT_LEVEL_SYS_CLASSIFY, DEFAULT_LEVEL_SYS_REWARD_COLUMN, DEFAULT_LEVEL_SYS_MAX_LVL, DEFAULT_ROAD_GROW_LEVEL_TYPE, describeLevelRewardItems, createLevelRewardConfig, loadLevelRewardConfig } from "./level-reward-config.mjs";
 export { resolveLevelRewardSettings, getLevelRewardProgress } from "./level-reward-progress.mjs";
@@ -7,7 +8,7 @@ export const DEFAULT_MAX_CLAIMS_PER_ROUND = 5;
 export const LEVEL_REWARD_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
 
 export function createLevelRewardClaimTracker() {
-  return { claimed: new Set(), cooldownUntil: new Map() };
+  return createActionTracker();
 }
 
 function isActionBlocked(action, tracker, nowMs) {
@@ -166,32 +167,28 @@ export async function runLevelRewardClaimRound(options = {}) {
       items: action.itemsText,
     })),
   });
-  const claimed = [];
-  const failed = [];
-  for (const action of status.actions) {
-    const outcome = await claimLevelRewardAction({ action, request });
-    if (outcome.ok) {
-      claimed.push(action);
-      tracker.claimed.add(action.key);
-      tracker.cooldownUntil.delete(action.key);
-      if (mergeSync && isPlainObject(outcome.value)) sync = mergeSync(sync, outcome.value);
-      emit({
-        step: "levelRewardClaim",
-        cycle: options.cycle ?? null,
-        kind: action.kind,
-        tier: action.tier,
-        nodeId: action.nodeId ?? null,
-        iface: action.iface,
-        args: action.args,
-        items: action.itemsText,
-        dsName: outcome.result?.dsName ?? null,
-        err: null,
-      });
-      continue;
-    }
-    failed.push(action);
-    tracker.cooldownUntil.set(action.key, nowMs + LEVEL_REWARD_FAILURE_COOLDOWN_MS);
-    emit({
+  // 执行段交给统一执行器：成功记账/合并回包、失败进 10 分钟冷却，日志文案仍写在这里。
+  const { syncValue, claimed, failed } = await runActions({
+    actions: status.actions,
+    claim: (action) => claimLevelRewardAction({ action, request }),
+    tracker,
+    cooldownMs: LEVEL_REWARD_FAILURE_COOLDOWN_MS,
+    nowMs,
+    sync,
+    mergeSync,
+    onSuccess: (action, outcome) => emit({
+      step: "levelRewardClaim",
+      cycle: options.cycle ?? null,
+      kind: action.kind,
+      tier: action.tier,
+      nodeId: action.nodeId ?? null,
+      iface: action.iface,
+      args: action.args,
+      items: action.itemsText,
+      dsName: outcome.result?.dsName ?? null,
+      err: null,
+    }),
+    onFailure: (action, outcome) => emit({
       step: "levelRewardClaimFailed",
       cycle: options.cycle ?? null,
       kind: action.kind,
@@ -201,11 +198,11 @@ export async function runLevelRewardClaimRound(options = {}) {
       args: action.args,
       cooldownMs: LEVEL_REWARD_FAILURE_COOLDOWN_MS,
       message: String(outcome.error?.message || outcome.error),
-    });
-  }
+    }),
+  });
   return {
     status,
-    syncValue: sync,
+    syncValue,
     claimed,
     failed,
     claimedCount: claimed.length,

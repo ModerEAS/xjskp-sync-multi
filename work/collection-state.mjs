@@ -1,4 +1,5 @@
-import { DEFAULT_COLLECTION_MAX_CLAIMS_PER_ROUND, COLLECTION_CLAIM_FAILURE_COOLDOWN_MS, toNumber, isPlainObject, loadCollectionConfig } from "./collection-config.mjs";
+import { runActions } from "./action-executor.mjs";
+import { DEFAULT_COLLECTION_MAX_CLAIMS_PER_ROUND, COLLECTION_CLAIM_FAILURE_COOLDOWN_MS, toNumber, loadCollectionConfig } from "./collection-config.mjs";
 import { resolveCollectionSettings, getCollectionLedger, isTierClaimable, summarizeCollectionStatus } from "./collection-status.mjs";
 export { COLLECTION_RWD_IFACES, COLLECTION_RWD_TABLE, DEFAULT_COLLECTION_TYPES, DEFAULT_COLLECTION_MAX_CLAIMS_PER_ROUND, COLLECTION_CLAIM_FAILURE_COOLDOWN_MS, describeCollectionItems, sumCollectionItems, createCollectionConfig, loadCollectionConfig } from "./collection-config.mjs";
 export { resolveCollectionSettings, getCollectionLedger, summarizeCollectionStatus } from "./collection-status.mjs";
@@ -151,9 +152,7 @@ export async function runCollectionClaimRound(options = {}) {
     };
   }
   emit(buildPlanLog(plan, options.cycle ?? null, false));
-  const claimed = [];
-  const failed = [];
-  const skipped = [];
+  // 同型判定状态：失败 / 账本核对不出 => 该 type 本轮剩余档位跳过；成功则按新账本重算还能领哪些。
   const typeStates = new Map();
   const stateOf = (type) => {
     if (!typeStates.has(type)) {
@@ -161,55 +160,60 @@ export async function runCollectionClaimRound(options = {}) {
     }
     return typeStates.get(type);
   };
-  for (const action of plan.actions) {
-    const state = stateOf(action.type);
-    const skipReason = state.failed
-      ? "type-failed-this-round"
-      : state.unverified
-        ? "ledger-unverified"
-        : state.stillClaimable && !state.stillClaimable.has(action.tierId)
-          ? "ledger-no-longer-claimable"
-          : null;
-    if (skipReason) {
-      skipped.push({ action, reason: skipReason });
-      continue;
-    }
-    const outcome = await claimCollectionTierAction({ action, request });
-    if (!outcome.ok) {
-      failed.push(action);
-      state.failed = true;
-      tracker.cooldownUntil.set(action.key, nowMs + COLLECTION_CLAIM_FAILURE_COOLDOWN_MS);
+  // 执行段交给统一执行器：发送、记账、冷却都在执行器；这里只给「跳过判定」和两类钩子。
+  const {
+    syncValue, claimed, failed, skipped,
+  } = await runActions({
+    actions: plan.actions,
+    claim: (action) => claimCollectionTierAction({ action, request }),
+    tracker,
+    cooldownMs: COLLECTION_CLAIM_FAILURE_COOLDOWN_MS,
+    nowMs,
+    sync,
+    mergeSync,
+    skipReason: (action) => {
+      const state = stateOf(action.type);
+      if (state.failed) return "type-failed-this-round";
+      if (state.unverified) return "ledger-unverified";
+      if (state.stillClaimable && !state.stillClaimable.has(action.tierId)) {
+        return "ledger-no-longer-claimable";
+      }
+      return null;
+    },
+    onSuccess: (action, outcome, merge) => {
+      emit(buildActionLog("collectionClaim", action, options.cycle ?? null, {
+        items: action.itemsText,
+        dsName: outcome.result?.dsName ?? null,
+        err: null,
+      }));
+      // 每次成功后立刻核对账本：核对不出（没合并 / 回包非对象 / 账本结构不对）=> 该 type 本轮剩余档位停发，
+      // 宁可漏一轮也不重发；核对成功 => 重算「还能领哪些档位」，已领光的档位不会再被计划出来。
+      const state = stateOf(action.type);
+      if (!merge.merged) {
+        state.unverified = true;
+        return;
+      }
+      const ledger = getCollectionLedger(merge.sync, action.type);
+      if (!ledger.known) {
+        state.unverified = true;
+        return;
+      }
+      const tierDefs = config?.tierDefsByType?.get(action.type) || [];
+      state.stillClaimable = new Set(
+        tierDefs.filter((tier) => isTierClaimable(tier, ledger)).map((tier) => tier.id),
+      );
+    },
+    onFailure: (action, outcome) => {
+      stateOf(action.type).failed = true;
       emit(buildActionLog("collectionClaimFailed", action, options.cycle ?? null, {
         cooldownMs: COLLECTION_CLAIM_FAILURE_COOLDOWN_MS,
         message: String(outcome.error?.message || outcome.error),
       }));
-      continue;
-    }
-    claimed.push(action);
-    tracker.cooldownUntil.delete(action.key);
-    emit(buildActionLog("collectionClaim", action, options.cycle ?? null, {
-      items: action.itemsText,
-      dsName: outcome.result?.dsName ?? null,
-      err: null,
-    }));
-    if (!mergeSync || !isPlainObject(outcome.value)) {
-      state.unverified = true;
-      continue;
-    }
-    sync = mergeSync(sync, outcome.value);
-    const ledger = getCollectionLedger(sync, action.type);
-    if (!ledger.known) {
-      state.unverified = true;
-      continue;
-    }
-    const tierDefs = config?.tierDefsByType?.get(action.type) || [];
-    state.stillClaimable = new Set(
-      tierDefs.filter((tier) => isTierClaimable(tier, ledger)).map((tier) => tier.id),
-    );
-  }
+    },
+  });
   return {
     status: plan,
-    syncValue: sync,
+    syncValue,
     claimed,
     failed,
     skipped,
