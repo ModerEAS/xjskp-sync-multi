@@ -1,0 +1,38 @@
+# 阶段三任务清单（2026-12-16）
+
+## Batch 0 — 文档立项（本次）
+- [x] 新建 `docs/specs/2026-12-16-architecture-decoupling/`（spec/tasks/acceptance/notes）
+- [x] 更新 `AGENTS.md` §18.12b：阶段三立项、指向本 spec
+
+## Batch 1 — RQ-3 请求队列收尾
+- [ ] `work/inspect-garden-dryrun.mjs`：`main()` 读 env `AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS` / `AUTO_REQUEST_QUEUE_MAX_PER_CYCLE`（默认 0）；循环每轮开头 `getActiveRequestQueue()?.beginCycle()`
+- [ ] `work/status-document-store.mjs`：状态 JSON 增 `requestQueue`（snapshot：minIntervalMs/maxRequestsPerCycle/cycleSentCount/totalSentCount/lastRecords）
+- [ ] 测试：request-queue（beginCycle/snapshot）、activation（每轮清零）、status-document-state（字段）、resolveRequestQueuePolicy 默认 0
+- 验收：默认 0 下请求序列不变；全量回归红名不变；typecheck/check-all 0
+
+## Batch 2 — 动作执行器 + 4 个领取域 pilot
+- [ ] 新增 `work/action-executor.mjs`（createActionTracker + runActions）与 `work/action-executor.test.mjs`
+- [ ] 迁移 `sign-claim.mjs`、`collection-state.mjs`、`level-reward-state.mjs`、`task-extra-state.mjs`（各自 runXxxRound 内部改 plan→runActions；导出/日志/返回结构不变）
+- [ ] 逐域验证：原测试断言不改全绿（36+15+18+32=101）；4 个 `*-line.test.mjs` 绿；全量回归红名不变
+- [ ] 新文件进 `work/system/package-green.mjs` WORK_FILES
+
+## Batch 3 — 扩到自发送域
+- [ ] `benefit-box-line.mjs`（先），再 `daily-task-line.mjs` / `order-milestone-line.mjs` / `act-yz-call-line.mjs` 选 1–2 个
+- [ ] 每域提交 + 原测试断言不改全绿
+
+## Batch 4 — 统一动作日志 + 动作记录
+- [ ] `automation-state.mjs` 加 actionLedger/`createActionLedger`；状态文档增 `recentActions`
+- [ ] `action-log-rules.mjs` 加 `actionExecuted` / `actionFailed` 通用规则（老规则优先）
+- [ ] 测试：system-action-log.test.mjs 通用动作+老规则优先；状态文档 recentActions
+
+## Batch 5 — 奖励段步骤表
+- [ ] 新增 `work/cycle-reward-steps.mjs`（或同文件表）：7 步有序表（mainTask→dailyTask→benefitBox→dailySign→orderMilestone→cyclicStory→cyclicNote）
+- [ ] runGardenCycle 改为查表按序执行；顺序断言测试；inspect-garden-cycle.* 全绿（154/136/18 红名不变）
+
+## 可选（未批准，不默认做）
+- [ ] DBOS Transact（SQLite 模式）隔离 PoC：不接游戏协议、不碰 9905；验证 Windows 安装/无 server/无自动重试/与 JSON 日志共存
+
+## 后续（登记）
+- 订单段 / 资源段 / 土地水利段步骤表
+- 状态宿主分域（automation-state 23 字段）
+- 29 条既有红修复（等用户拍板）
