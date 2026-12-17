@@ -53,6 +53,120 @@ test("flower rack auto-selects the highest net-gold target art when the account 
   assert.match(status.reasonText, /库存够/);
 });
 
+test("flower rack auto selection reports vase ownership availability for the picked owned-vase recipe", () => {
+  const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
+  const fixture = autoSelectFixture();
+  const sync = autoSelectSync({ nowMs });
+
+  const status = summarizeFlowerRackStatus(sync, {
+    nowMs,
+    ...fixture,
+    settings: { flowerRackTargetArtId: null, flowerRackAutoSelectTargetArt: true },
+  });
+
+  assert.equal(status.targetArt.artId, 301000);
+  assert.equal(status.targetArt.vaseOwned, true);
+  assert.equal(status.targetArt.vaseOwnershipKnown, true);
+  assert.equal(status.targetArt.availability?.vaseOwnershipKnown, true);
+  assert.equal(status.targetArt.availability?.excludedByVaseCount, 0);
+  assert.deepEqual(status.targetArt.excludedReasons, []);
+});
+
+test("flower rack auto selection skips a recipe whose vase is not owned and falls back to an owned one", () => {
+  const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
+  const fixture = autoSelectFixture();
+  // 301000 净收益最高，但配方要求 3008 花瓶（未拥有）；301001 需要 3001（已拥有）。
+  fixture.flowerArtConfig.arts[301000].vaseId = 3008;
+  const sync = autoSelectSync({ nowMs });
+
+  const status = summarizeFlowerRackStatus(sync, {
+    nowMs,
+    ...fixture,
+    settings: { flowerRackTargetArtId: null, flowerRackAutoSelectTargetArt: true },
+  });
+
+  assert.equal(status.targetArt.targetArtSource, "auto");
+  assert.equal(status.targetArt.artId, 301001);
+  assert.equal(status.targetArt.vaseOwned, true);
+  assert.equal(status.targetArt.availability?.vaseOwnershipKnown, true);
+  assert.deepEqual(status.targetArt.availability?.missingVaseIds, [3008]);
+  const excluded = status.targetArt.excludedReasons?.find((row) => row.artId === 301000);
+  assert.equal(excluded?.vaseId, 3008);
+  assert.equal(excluded?.code, "vase-not-owned");
+  assert.match(status.targetArt.autoSelectReason, /花瓶/);
+  assert.match(status.targetArt.autoSelectReason, /3008/);
+});
+
+test("flower rack auto selection picks nothing when every craftable recipe needs an unowned vase", () => {
+  const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
+  const fixture = autoSelectFixture();
+  fixture.flowerArtConfig.arts[301000].vaseId = 3008;
+  fixture.flowerArtConfig.arts[301001].vaseId = 3009;
+  const sync = autoSelectSync({ nowMs });
+
+  const status = summarizeFlowerRackStatus(sync, {
+    nowMs,
+    ...fixture,
+    settings: { flowerRackTargetArtId: null, flowerRackAutoSelectTargetArt: true },
+  });
+
+  assert.equal(status.targetArt.artId, null);
+  assert.equal(status.targetArt.targetArtSource, "none");
+  assert.equal(status.targetArt.enabled, false);
+  assert.equal(status.sellPlanCount, 0);
+  assert.equal(status.targetArt.availability?.vaseOwnershipKnown, true);
+  assert.deepEqual(status.targetArt.availability?.missingVaseIds, [3008, 3009]);
+  assert.deepEqual(
+    status.targetArt.excludedReasons?.map((row) => [row.artId, row.code]),
+    [[301000, "vase-not-owned"], [301001, "vase-not-owned"]],
+  );
+  assert.match(status.targetArt.autoSelectReason, /花瓶/);
+});
+
+test("flower rack auto selection fails closed when vaseTot ownership is missing", () => {
+  const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
+  const fixture = autoSelectFixture();
+  const sync = autoSelectSync({ nowMs, vaseTot: null });
+
+  const status = summarizeFlowerRackStatus(sync, {
+    nowMs,
+    ...fixture,
+    settings: { flowerRackTargetArtId: null, flowerRackAutoSelectTargetArt: true },
+  });
+
+  assert.equal(status.targetArt.artId, null);
+  assert.equal(status.targetArt.targetArtSource, "none");
+  assert.equal(status.targetArt.enabled, false);
+  assert.equal(status.targetArt.availability?.vaseOwnershipKnown, false);
+  assert.equal(status.targetArt.excludedReasons?.[0]?.code, "vase-ownership-unknown");
+  assert.match(status.targetArt.autoSelectReason, /无法确认花瓶/);
+});
+
+test("flower rack explicit target art still tries when its vase is not owned", () => {
+  const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
+  const fixture = autoSelectFixture();
+  // 301001 在真实静态配置里也存在（getShelfConfig 校验显式 id 时用默认配置）；把配方改成未拥有的 3008 花瓶。
+  fixture.flowerArtConfig.arts[301001].vaseId = 3008;
+  const sync = autoSelectSync({ nowMs });
+
+  const status = summarizeFlowerRackStatus(sync, {
+    nowMs,
+    ...fixture,
+    settings: { flowerRackTargetArtId: 301001, flowerRackAutoSelectTargetArt: true },
+  });
+
+  // 显式选择的行为不变：不覆盖、不做花瓶拥有拦截，仍尝试制作与上架。
+  assert.equal(status.targetArt.artId, 301001);
+  assert.equal(status.targetArt.targetArtSource, "profile");
+  assert.equal(status.targetArt.enabled, true);
+  assert.equal(status.targetArt.vaseOwned, false);
+  assert.equal(status.targetArt.vaseOwnershipKnown, true);
+  const make = status.actions.find((action) => action.type === "makeFlowerArt");
+  assert.equal(make?.args?.vaseId, 3008);
+  assert.equal(make?.args?.num, 72);
+  assert.equal(status.sellPlanCount, 6);
+});
+
 test("flower rack stays off and only collects when the auto selection finds nothing craftable", () => {
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
   const fixture = autoSelectFixture();

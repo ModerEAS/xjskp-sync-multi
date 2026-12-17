@@ -90,9 +90,9 @@ export function autoSelectFixture() {
     flowerArtConfig: {
       arts: {
         // 售价 200/件，花材 23001（gld 100 ⇒ 机会成本 45）⇒ 净 (200-45)×15 = 2325/小时
-        301000: { id: 301000, vaseId: 5001, flowerIds: [23001], sPrice: [11, 200] },
+        301000: { id: 301000, vaseId: 3001, flowerIds: [23001], sPrice: [11, 200] },
         // 售价 100/件，花材 23002（gld 20 ⇒ 成本 9）⇒ 净 (100-9)×15 = 1365/小时
-        301001: { id: 301001, vaseId: 5001, flowerIds: [23002], sPrice: [11, 100] },
+        301001: { id: 301001, vaseId: 3001, flowerIds: [23002], sPrice: [11, 100] },
       },
     },
     flowerLevelConfig: {
@@ -106,12 +106,29 @@ export function autoSelectFixture() {
   };
 }
 
-export function autoSelectSync({ nowMs, flowerStock = { 23001: 400, 23002: 400 }, orderMap = {}, customerOrderMap = {} } = {}) {
+export function autoSelectVaseTot() {
+  return {
+    vaseMap: {
+      3001: { vaseId: 3001 },
+      3002: { vaseId: 3002 },
+    },
+  };
+}
+
+export function autoSelectSync({
+  nowMs,
+  flowerStock = { 23001: 400, 23002: 400 },
+  orderMap = {},
+  customerOrderMap = {},
+  vaseTot = autoSelectVaseTot(),
+} = {}) {
   const sync = {
     videoDouble: { eTime: new Date(nowMs + 10 * 60 * 1000).toISOString() },
-    $usrTot: { data: { bag: { 5001: 40, ...flowerStock } } },
+    // 花瓶在 vaseTot.vaseMap（永久拥有），不在 bag；bag 只放花材/成品等数量。
+    $usrTot: { data: { bag: { ...flowerStock } } },
     flowerRackTot: { flowerRackMap: matureRackMap(nowMs, 6) },
   };
+  if (vaseTot !== null) sync.vaseTot = vaseTot;
   if (Object.keys(orderMap).length) sync.orderFlowerTot = { orderFlower: { orderMap } };
   if (Object.keys(customerOrderMap).length) {
     sync.orderCustomerTot = { orderCustomer: { orderMap: customerOrderMap } };

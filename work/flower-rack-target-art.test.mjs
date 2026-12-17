@@ -6,6 +6,10 @@ import {
   buildFlowerRackTargetArtCandidates,
   pickDefaultTargetArtId,
 } from "./flower-rack-target-art.mjs";
+import {
+  buildFlowerRackTargetArtCandidatePool,
+  resolveFlowerRackVaseOwnership,
+} from "./flower-rack-target-art-cycle.mjs";
 
 // 【候选表 / 自动选目标花艺】纯函数测试。
 //
@@ -42,6 +46,8 @@ function makeFixture() {
     flowerLevelConfig,
     sellGldRate: 0.45,
     inventory: { 23001: 400, 23002: 40, 23099: 0 },
+    // 花瓶在同步数据顶层 vaseTot.vaseMap（永久拥有），不在 bag。
+    sync: { vaseTot: { vaseMap: { 5001: { vaseId: 5001 } } } },
     itemNameMap: { 5001: "天青瓶" },
     nameMap: { 23001: "红玫瑰", 23002: "黄百合" },
   };
@@ -271,4 +277,122 @@ test("pickDefaultTargetArtId respects minSustainableGroups and disabled auto sel
   assert.equal(disabled.artId, null);
   assert.equal(disabled.targetArtSource, "none");
   assert.equal(disabled.matchedRule, "disabled");
+});
+
+
+test("resolveFlowerRackVaseOwnership normalizes object, Map, array, and case-insensitive sync shapes", () => {
+  const fromObject = resolveFlowerRackVaseOwnership({
+    sync: { vaseTot: { vaseMap: { "3001": { vaseId: 3001 }, 3002: { vaseId: 3002 } } } },
+  });
+  assert.equal(fromObject.known, true);
+  assert.deepEqual(fromObject.ownedVaseIdList, [3001, 3002]);
+  assert.equal(fromObject.ownedVaseIds.has(3002), true);
+
+  const fromMap = resolveFlowerRackVaseOwnership({
+    sync: { vaseTot: { vaseMap: new Map([["3003", { vaseId: 3003 }], [3004, { VaseId: 3004 }]]) } },
+  });
+  assert.deepEqual(fromMap.ownedVaseIdList, [3003, 3004]);
+
+  const fromArray = resolveFlowerRackVaseOwnership({
+    sync: { vaseTot: { vaseMap: [{ vaseId: 3005 }, { id: 3006 }, 3007] } },
+  });
+  assert.deepEqual(fromArray.ownedVaseIdList, [3005, 3006, 3007]);
+
+  const fromCaseInsensitive = resolveFlowerRackVaseOwnership({
+    sync: { VaseTot: { VaseMap: { "3008": { VASEID: 3008 } } } },
+  });
+  assert.equal(fromCaseInsensitive.known, true);
+  assert.deepEqual(fromCaseInsensitive.ownedVaseIdList, [3008]);
+
+  const fromOwnedIds = resolveFlowerRackVaseOwnership({ ownedVaseIds: new Set([3010]) });
+  assert.deepEqual(fromOwnedIds.ownedVaseIdList, [3010]);
+
+  // 明确标记未拥有 / 空值的不算拥有；只有存在且无否定标记的记录才算拥有。
+  const filtered = resolveFlowerRackVaseOwnership({
+    sync: {
+      vaseTot: {
+        vaseMap: {
+          3011: null,
+          3012: false,
+          3013: { vaseId: 3013, owned: false },
+          3014: { vaseId: 3014 },
+        },
+      },
+    },
+  });
+  assert.deepEqual(filtered.ownedVaseIdList, [3014]);
+});
+
+test("resolveFlowerRackVaseOwnership fails closed when vaseTot or vaseMap is missing", () => {
+  for (const sync of [{}, { $usrTot: { data: { bag: {} } } }, { vaseTot: {} }, { vaseTot: { vaseMap: null } }]) {
+    const ownership = resolveFlowerRackVaseOwnership({ sync });
+    assert.equal(ownership.known, false);
+    assert.deepEqual(ownership.ownedVaseIdList, []);
+  }
+  const empty = resolveFlowerRackVaseOwnership({ sync: { vaseTot: { vaseMap: {} } } });
+  assert.equal(empty.known, true);
+  assert.deepEqual(empty.ownedVaseIdList, []);
+});
+
+test("candidate pool excludes unowned-vase recipes and reports excluded reasons and availability", () => {
+  const fixture = makeFixture();
+  const pool = buildFlowerRackTargetArtCandidatePool({
+    ...fixture,
+    flowerArtConfig: {
+      arts: {
+        301000: { ...fixture.flowerArtConfig.arts[301000], vaseId: 3008 },
+        301001: { ...fixture.flowerArtConfig.arts[301001], vaseId: 5001 },
+      },
+    },
+  });
+
+  assert.deepEqual(pool.candidates.map((row) => row.artId), [301001]);
+  assert.equal(pool.candidates[0].vaseOwned, true);
+  assert.equal(pool.candidates[0].vaseOwnershipKnown, true);
+  assert.deepEqual(pool.excludedReasons, [{
+    artId: 301000,
+    vaseId: 3008,
+    code: "vase-not-owned",
+    reason: "配方所需花瓶 3008 未拥有（vaseTot.vaseMap 无记录）",
+    sustainableGroups: 33,
+  }]);
+  assert.equal(pool.availability.vaseOwnershipKnown, true);
+  assert.equal(pool.availability.excludedByVaseCount, 1);
+  assert.equal(pool.availability.craftableExcludedByVaseCount, 1);
+  assert.deepEqual(pool.availability.missingVaseIds, [3008]);
+});
+
+test("candidate table and pickDefaultTargetArtId fail closed when vase ownership cannot be confirmed", () => {
+  const fixture = makeFixture();
+  assert.deepEqual(
+    buildFlowerRackTargetArtCandidates({ ...fixture, sync: {} }),
+    [],
+  );
+  assert.deepEqual(
+    buildFlowerRackTargetArtCandidates({ ...fixture, sync: { vaseTot: { vaseMap: {} } } }),
+    [],
+  );
+
+  const picked = pickDefaultTargetArtId(
+    [{
+      artId: 301000,
+      vaseId: 3008,
+      salePrice: 100,
+      costPerArt: 45,
+      costUnknown: false,
+      grossGoldPerHour: 1500,
+      netGoldPerHour: 825,
+      flowers: [{ flowerId: 23001, need: 1, stock: 400, sellValue: 45 }],
+      craftableCount: 400,
+      sustainableGroups: 33,
+    }],
+    fixture.inventory,
+    {},
+  );
+
+  assert.equal(picked.artId, null);
+  assert.equal(picked.matchedRule, "none");
+  assert.match(picked.reason, /花瓶/);
+  assert.equal(picked.availability?.vaseOwnershipKnown, false);
+  assert.equal(picked.excludedReasons?.[0]?.code, "vase-ownership-unknown");
 });

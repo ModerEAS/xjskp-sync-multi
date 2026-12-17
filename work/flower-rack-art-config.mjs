@@ -5,11 +5,15 @@ import { flowerName } from "./status-format.mjs";
 import { getFlowerAdvanceSkillExt } from "./flower-level-config.mjs";
 import { summarizeFlowerArtInventory } from "./order-state.mjs";
 import {
-  buildFlowerRackTargetArtCandidates,
   collectFlowerRackOrderPressure,
   loadFlowerRackCycleConfig,
   pickDefaultTargetArtId,
 } from "./flower-rack-target-art.mjs";
+import {
+  assessFlowerRackVaseAvailability,
+  buildFlowerRackTargetArtCandidatePool,
+  resolveFlowerRackVaseOwnership,
+} from "./flower-rack-target-art-cycle.mjs";
 import {
   FLOWER_RACK_ART_PRESETS,
   FLOWER_RACK_GOLD_ITEM_ID,
@@ -269,6 +273,17 @@ function getRecipe(sync, artConfig, options = {}) {
   };
 }
 
+// 自动选艺的花瓶拥有状态：优先用调用方显式传入的 vaseOwnership/ownedVaseIds/vaseTot/vaseMap，
+// 否则读同步数据顶层 vaseTot.vaseMap；缺字段时 fail-closed（known=false ⇒ 候选全部排除）。
+function resolveAutoSelectVaseOwnership(sync, options = {}) {
+  for (const key of ["vaseOwnership", "ownedVaseIds", "vaseTot", "vaseMap"]) {
+    if (Object.hasOwn(options, key)) {
+      return resolveFlowerRackVaseOwnership({ [key]: options[key] });
+    }
+  }
+  return resolveFlowerRackVaseOwnership({ sync });
+}
+
 function getTargetArtAutoSelection(sync, options = {}, shelfConfig = {}) {
   // 与 getShelfConfig 同口径：fail-closed，只有显式 true 才算开启（默认关闭）。
   const autoSelect = shelfConfig.autoSelectTargetArt === true;
@@ -276,12 +291,15 @@ function getTargetArtAutoSelection(sync, options = {}, shelfConfig = {}) {
   const flowerArtConfig = safeLoadFlowerArtConfig(options);
   const flowerLevelConfig = safeLoadFlowerLevelConfig(options);
   const cycleOptions = getAutoSelectCycleOptions(options, shelfConfig);
-  const candidates = buildFlowerRackTargetArtCandidates({
+  const vaseOwnership = resolveAutoSelectVaseOwnership(sync, options);
+  const pool = buildFlowerRackTargetArtCandidatePool({
     flowerArtConfig,
     flowerLevelConfig,
     inventory,
     ...cycleOptions,
+    vaseOwnership,
   });
+  const candidates = pool.candidates;
   const orderPressure = Object.hasOwn(options, "orderPressure")
     ? options.orderPressure || {}
     : collectFlowerRackOrderPressure(sync, { bag: inventory, flowerArtConfig });
@@ -291,11 +309,16 @@ function getTargetArtAutoSelection(sync, options = {}, shelfConfig = {}) {
     orderPressure,
     ...cycleOptions,
     minSustainableGroups: options.minSustainableGroups,
+    vaseOwnership: pool.vaseOwnership,
+    excludedReasons: pool.excludedReasons,
+    availability: pool.availability,
   });
   return {
     ...picked,
     candidates,
     orderPressure,
+    excludedReasons: picked.excludedReasons || pool.excludedReasons,
+    availability: picked.availability || pool.availability,
     targetArtSource: autoSelect ? picked.targetArtSource : "none",
   };
 }
@@ -337,13 +360,25 @@ function safeLoadFlowerRackConfig(options = {}) {
   }
 }
 
-function emptyTargetArt({ groupSize, targetGroups, requiredArtCount, autoSelectReason = "", targetArtSource = "none" }) {
+function emptyTargetArt({
+  groupSize,
+  targetGroups,
+  requiredArtCount,
+  autoSelectReason = "",
+  targetArtSource = "none",
+  excludedReasons = [],
+  availability = null,
+}) {
   return {
     enabled: false,
     artId: null,
     targetArtSource,
     autoSelectReason,
     autoSelectAlternatives: [],
+    excludedReasons,
+    availability,
+    vaseOwned: false,
+    vaseOwnershipKnown: availability?.vaseOwnershipKnown ?? false,
     netGoldPerHour: null,
     sustainableGroups: 0,
     name: "不自动上架",
@@ -386,6 +421,8 @@ export function getTargetArt(sync, options = {}) {
       autoSelectReason: autoSelectTargetArt
         ? (autoSelection?.reason || "现有花材做不出一组，本轮不自动上架")
         : "账号设置已关闭自动选择上架花艺（flowerRackAutoSelectTargetArt=false）",
+      excludedReasons: autoSelection?.excludedReasons || [],
+      availability: autoSelection?.availability || null,
     });
   }
   const have = getItemCount(sync, artId);
@@ -394,6 +431,9 @@ export function getTargetArt(sync, options = {}) {
   const flowerArtConfig = safeLoadFlowerArtConfig(options);
   const artConfig = flowerArtConfig.arts?.[artId] || flowerArtConfig.arts?.[String(artId)] || null;
   const recipe = getRecipe(sync, artConfig, options);
+  // 花瓶拥有状态只用于展示/状态页；显式选择不做拦截（行为不变），自动选择的拦截在候选表阶段完成。
+  const vaseOwnership = resolveAutoSelectVaseOwnership(sync, options);
+  const vaseAvailability = assessFlowerRackVaseAvailability(recipe.vaseId, vaseOwnership);
   const flowerLevelConfig = safeLoadFlowerLevelConfig(options);
   const recommendationGoldAddRate = getRecommendationGoldAddRate(flowerLevelConfig, options);
   const gold = calculateFlowerRackArtGold(sync, artConfig, {
@@ -443,6 +483,10 @@ export function getTargetArt(sync, options = {}) {
       ? "用户已显式设置上架花艺"
       : ""),
     autoSelectAlternatives: autoSelection?.alternatives || [],
+    excludedReasons: autoSelection?.excludedReasons || [],
+    availability: autoSelection?.availability || null,
+    vaseOwned: vaseAvailability.owned,
+    vaseOwnershipKnown: vaseAvailability.known,
     netGoldPerHour: autoSelection?.netGoldPerHour ?? null,
     sustainableGroups: autoSelection?.sustainableGroups ?? 0,
     name,
