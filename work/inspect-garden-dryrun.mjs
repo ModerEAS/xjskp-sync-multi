@@ -297,6 +297,8 @@ import {
   clearStatusDocumentContextCache,
   writeStatusDocuments,
 } from "./status-document-store.mjs";
+// 日常循环实测记账（只本地累计、不发请求；见 docs/specs/2026-12-17-loop-stats/plan.md）
+import { getOrCreateLoopMeasurementsRuntime } from "./loop-measurements-runtime.mjs";
 // 周期汇总线（DI-6）：printSummary 依赖 writeStatusDocuments，单向
 import { printSummary } from "./print-summary-line.mjs";
 // 心跳 + 公会土地线（DI-6）
@@ -375,6 +377,9 @@ async function waitWithOnlineHeartTick(ws, gsToken, syncValue, totalMs, options 
   });
   let next = syncValue;
   const nowFn = options.nowFn || Date.now;
+  // 实测记账：等待期心跳里的收获也要逐次记录；只挂在本地 options 上，不改变任何判定/默认值/请求。
+  const loopMeasurements = getOrCreateLoopMeasurementsRuntime(automationState, { nowMs: nowFn() });
+  options = { ...options, loopMeasurements };
   const waitFn = options.waitFn || wait;
   const statusWriter = options.statusWriter || writeStatusDocuments;
   const statusRefresher = options.statusRefresher || refreshStatusSnapshot;
@@ -749,6 +754,10 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   };
   const flowerNames = options.flowerNames || loadFlowerNameMap();
   await throwIfAutomationStopped(options);
+  // 实测记账（只本地快照/累计，不发请求）：轮初快照从本轮进入时的 syncValue 取，轮末在返回前取。
+  const loopMeasurements = getOrCreateLoopMeasurementsRuntime(automationState, { nowMs: Date.now() });
+  options = { ...options, loopMeasurements };
+  loopMeasurements.beginRound(syncValue, { cycle, nowMs: Date.now() });
   if (!isAccountCommandGateway(ws)) {
     ws = createAutomationAccountCommandGateway(ws, gsToken, syncValue, options);
   }
@@ -881,7 +890,11 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   );
   const adoptCycleStepSync = (result) => {
     const candidate = result?.syncValue || (isCycleSyncValue(result) ? result : null);
-    if (candidate) syncValue = candidate;
+    if (candidate) {
+      syncValue = candidate;
+      // 实测记账：每个步骤采纳新同步后只做本地比较（卡获得/观察日），不发请求。
+      loopMeasurements.observe(candidate, { cycle, source: "cycle-step" });
+    }
     return candidate;
   };
   let customerOrderDueEventInFlight = false;
@@ -973,6 +986,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
             : isCycleSyncValue(result)
               ? syncValue
               : result;
+          loopMeasurements.observe(syncValue, { cycle, source: "cycle-step", step: "customerOrderDueEvent" });
         }
       }
       return result;
@@ -1184,6 +1198,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       cycle,
       ...summary,
     }));
+    loopMeasurements.finishRound(syncValue, { cycle, nowMs: Date.now() });
     writeStatusDocuments(syncValue, {
       step: "ordinaryResidentSingleSampleComplete",
       cycle,
@@ -2136,6 +2151,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       blockedReasonText: waterRefillBlockedReasonText,
     });
   }
+  loopMeasurements.finishRound(syncValue, { cycle, nowMs: Date.now() });
   printSummary("cycleSummary", cycle, syncValue, {
     flowerNames,
     ...(Object.hasOwn(options, "customerOrderFlowerCurrencyRewardReleaseMask")
@@ -2577,6 +2593,9 @@ async function mainInternal(options = {}) {
   syncValue = ws.getSyncValue() || syncValue;
 
   if (process.env.ACTION !== "orders-status") {
+    // 实测记账：启动首屏状态也带累计；同时检测停机期间 bag[1038]/[1001] 是否增加（只读本地比较）。
+    const loopMeasurements = getOrCreateLoopMeasurementsRuntime(automationState, { nowMs: Date.now() });
+    loopMeasurements.observe(syncValue, { cycle: null, source: "startup" });
     const readyContext = { step: "startupReady", cycle: "startup" };
     writeStatusDocuments(syncValue, readyContext, automationState);
     emitAutomationReady(syncValue, readyContext);

@@ -94,7 +94,13 @@ export async function runCyclicNoteTaskHandler(ws, gsToken, syncValue, cycle, ta
     );
   }
   if (selectedRoute === "harvest") {
-    return harvestMatureLands(ws, gsToken, syncValue);
+    // 实测记账（只透传 runtime，不改其它选项/时间口径）：花笺自然完成里的收获也逐次记账。
+    return harvestMatureLands(
+      ws,
+      gsToken,
+      syncValue,
+      options.loopMeasurements ? { loopMeasurements: options.loopMeasurements } : {},
+    );
   }
   if (selectedRoute === "water") {
     const seededGroup = getFirstSeededLandGroup(syncValue);

@@ -169,8 +169,31 @@ export async function autoHarvestFmlLand(ws, gsToken, syncValue, cycle, options 
   }
 
   try {
+    const beforeHarvestSync = next;
+    const requestedLandIds = Array.isArray(action.args?.landIds) ? action.args.landIds.map(Number) : [];
+    const requestedLandIdSet = new Set(requestedLandIds);
+    const harvestTargets = (status.rows || [])
+      .filter((row) => requestedLandIdSet.has(Number(row.landId)))
+      .map((row) => ({ landId: row.landId, flowerId: row.flowerId ?? null, level: row.lvl ?? null }));
+    const targetLandIdSet = new Set(harvestTargets.map((row) => Number(row.landId)));
+    for (const landId of requestedLandIds) {
+      if (!targetLandIdSet.has(Number(landId))) {
+        harvestTargets.push({ landId, flowerId: null, level: null });
+      }
+    }
     const rsp = await requestSync(ws, gsToken, action.iface, action.args, "Guild fml land harvest failed");
     next = rsp.value ? mergeLandSync(next, rsp.value) : next;
+    // 实测记账（只本地累计，不发请求）：公会土地批量收获同样按合并前后快照记录。
+    options.loopMeasurements?.recordHarvestAction?.({
+      source: "fmlLand",
+      iface: action.iface,
+      cycle,
+      landIds: action.args?.landIds || [],
+      targets: harvestTargets,
+      beforeSync: beforeHarvestSync,
+      afterSync: next,
+      observed: Boolean(rsp.value),
+    });
     const recorded = {
       ...action,
       outcome: "harvested",

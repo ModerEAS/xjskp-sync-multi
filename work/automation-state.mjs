@@ -50,6 +50,7 @@ import { createActionLedger } from "./action-executor.mjs";
  * @property {ReturnType<typeof createActionLedger>} actionLedger 动作流水账：最近 50 条成功/失败动作，状态文档 recentActions 从这里取
  * @property {Map<number, { dayKey: string, ok: boolean, atMs: number }>} yzCallDailyLedger
  *   为紫打call 每日领取账本：batchId → { dayKey（上海自然日）, ok, atMs }。同一天最多发一次申请。
+ * @property {object|null} loopMeasurements 日常循环实测记账运行时（loop-measurements-runtime 创建，跨轮/跨日累计，落盘 runtime）；null 表示本进程尚未初始化
  */
 
 /**
@@ -82,5 +83,6 @@ export function createAutomationState() {
     freeGiftbagEnterKeysLogged: { value: false },
     actionLedger: createActionLedger(),
     yzCallDailyLedger: new Map(),
+    loopMeasurements: null,
   };
 }

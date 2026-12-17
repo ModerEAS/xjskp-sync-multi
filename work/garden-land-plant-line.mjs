@@ -799,6 +799,7 @@ export async function harvestMatureLands(ws, gsToken, syncValue, options = {}) {
     let raw;
     const landMap = next?.usrLandTot?.usrLand?.landMap || {};
     const landBefore = landMap[String(landId)] ?? landMap[landId] ?? null;
+    const beforeHarvestSync = next;
     try {
       raw = await rawRequest(ws, gsToken, "gs.usrLand.harvest", { landId }, {
         requestContext: {
@@ -832,6 +833,16 @@ export async function harvestMatureLands(ws, gsToken, syncValue, options = {}) {
     }
     harvestedCount++;
     next = mergeLandSync(next, rsp.value);
+    // 实测记账（只本地累计，不发请求）：成功收获后用合并前后快照记录本次增量；回包无同步数据时只计次数。
+    options.loopMeasurements?.recordHarvestAction?.({
+      source: "land",
+      iface: "gs.usrLand.harvest",
+      cycle: options.cycle ?? options.loopMeasurements?.currentRound?.cycle ?? null,
+      targets: [{ landId, flowerId: landBefore?.flowerId ?? null, level: landBefore?.lvl ?? null }],
+      beforeSync: beforeHarvestSync,
+      afterSync: next,
+      observed: Boolean(rsp.value),
+    });
   }
   console.log(JSON.stringify({
     step: "harvestMature",
@@ -866,6 +877,7 @@ export async function handleTimeCriticalGrowth(
   let harvestedCount = 0;
   const actionTimeOptions = {
     actionTime: resolveResourceActionTime(syncValue, options),
+    ...(options.loopMeasurements ? { loopMeasurements: options.loopMeasurements } : {}),
   };
 
   if (process.env.AUTO_SPEEDUP_FREE !== "0" && getNearMatureLandRows(next, actionTimeOptions.actionTime.nowMs).length) {

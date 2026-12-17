@@ -112,6 +112,7 @@ import {
   getAutoPearlActions,
   summarizePearlStatus,
 } from "./pearl-state.mjs";
+import { buildLoopMeasurementsStatusView } from "./loop-measurements.mjs";
 import { summarizeArtifactSubmission } from "./runtime-artifact-completion.mjs";
 import { buildStatusArtifactFingerprint } from "./status-artifact-fingerprint.mjs";
 import { writeStatusArtifacts } from "./status-artifact-writer.mjs";
@@ -1470,6 +1471,11 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
   const recentActions = typeof state?.actionLedger?.snapshot === "function"
     ? state.actionLedger.snapshot(20)
     : [];
+  // 日常循环实测记账（2026-12-17-loop-stats）：状态文档顶层紧凑视图；完整明细在 runtime 独立统计文件。
+  // 无 runtime 的 state（单测/启动前）也输出占位，不抛错。
+  const loopMeasurements = state?.loopMeasurements && typeof state.loopMeasurements.getStatusView === "function"
+    ? state.loopMeasurements.getStatusView()
+    : buildLoopMeasurementsStatusView(null);
   const statusJson = {
     updatedAt: formatDateTime(now),
     ...(automationRunId ? { automationRunId } : {}),
@@ -1483,6 +1489,7 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
     step: context.step ?? null,
     requestQueue,
     recentActions,
+    measurements: loopMeasurements,
     selectionRule: resolvePlantSelectionRuleText(),
     plantingRule,
     plantingBlockers,
