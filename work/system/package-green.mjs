@@ -21,6 +21,9 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "loop-measurements-runtime.mjs",
+  "loop-measurements-store.mjs",
+  "loop-measurements.mjs",
   "action-executor.mjs",
   "cycle-reward-steps.mjs",
   "cli-command-line.mjs",
