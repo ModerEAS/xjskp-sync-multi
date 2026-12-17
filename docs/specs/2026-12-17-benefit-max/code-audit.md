@@ -12,7 +12,7 @@
 - **C**：账号现状或服务端随机数，客户端代码/配置里本来就没有；只能看同步包或实测。
 - 引用格式：`work/game-pkg-latest/tar/game.js:114 @2583834 (common/game.js, _updateRefreshNum)` 表示第 114 行内的字符偏移；`:149` 为 `src/assets/scripts/game.js`。配置表引用 `runtime/game-data/versions/99ca4/g-data.99ca4.text` 的表名与行 id（单行 JSON，文件行号无意义）。
 - 9905 两个时点，务必分开：
-  - **当前状态**：`runtime/status/2088000000000001/garden-status.json`，`updatedAt: 2026-12-17 01:19:31`（等级 12；主线 340001，3/6；水滴 843/65；金币 75222；元宝 1024；花坊币 393；珍珠 3000；双倍金币剩约 4 小时；花架 2 个且空；材料商店 8 行；顾客订单 0 单；无公会）。
+  - **当前状态**：`runtime/status/测试号/garden-status.json`，`updatedAt: 2026-12-17 01:19:31`（等级 12；主线 340001，3/6；水滴 843/65；金币 75222；元宝 1024；花坊币 393；珍珠 3000；双倍金币剩约 4 小时；花架 2 个且空；材料商店 8 行；顾客订单 0 单；无公会）。
   - **旧原始同步包**：`runtime/tmp/activity-sync-probe/probe-9905-dump.json`，`capturedAt: 2026-12-09T08:02:32.882Z`（北京时间 12-09 16:02:32；等级 8；主线 240001；文件名含 `syncValue` 全量同步）。本文件只在“字段存在性/旧值”处引用它，**不当当前值**。
 
 ## 1. 总表
@@ -61,7 +61,7 @@
 
 **证据**：
 - 文案：`c_msgCode[308].text = "商城未解锁"`；同表 309=“商品未解锁”、310=“商店不存在”。客户端没有 308 的抛错逻辑，是服务端返回 `{code:308,args:[]}`。
-- 日志：`runtime/logs/2088000000000001/auto-plant-20261217-011907.log:1840` 等 149 条 `materialShopHandleError: "Material shop enter failed: {\"code\":308,\"args\":[]}"`（从 12-16 23:01 到 12-17 01:19；均在 `gs.shopCultivate.enter`，未进入 buy）。
+- 日志：`runtime/logs/测试号/auto-plant-20261217-011907.log:1840` 等 149 条 `materialShopHandleError: "Material shop enter failed: {\"code\":308,\"args\":[]}"`（从 12-16 23:01 到 12-17 01:19；均在 `gs.shopCultivate.enter`，未进入 buy）。
 - 开放条件：`c_open` 行 `sys_cultivateShop`（title 材料商店，sysNumber 34）`cnd:[["$mainTask","400001"]]`；`c_task_main` 行 `400001` 是 `index=40, desc:"40.完成5次居民订单", value=5, nextId=410001`。9905 当前 `mainTasks.taskId=340001`、`curValue=3/6`（见 `garden-status.json`）。
 - 对比：`sys_cultivateShop_oneClick`（材料商店一键购买）才是 `lvl:32`；客户端读取点在 `common/game.js @2582074`，不要把它当材料商店开放条件。
 - 商店 tab 自身也用 `sysOpenCtrl.isOpen("sys_cultivateShop",!0)`（`common/game.js @2595236`），所以主线没到 400001 时客户端 tab 也是锁的；自动化直接发 `enter` 才会拿到 308。
@@ -344,7 +344,7 @@
 **结论**：**9905 无公会，公会币/公会商店当前不适用（C）；对已入会账号，来源/价格/每日上限可静态确定，竞赛与副本频率仍是 B。**
 
 **证据**：
-- 9905 无公会：日志 2131 条 `fmlLandScanError ... gs.fml.enter ... {\"code\":109}`（例 `runtime/logs/2088000000000001/auto-plant-20261207-221845.log:...`）；12-09 旧包 `fmlTot` 只有 `fmlFlowerShow/curFmlRaceBatch/fmlForestTask` 等公共结构，没有公会成员/公会信息；12-17 当前 `fmlLand.exists:false`。
+- 9905 无公会：日志 2131 条 `fmlLandScanError ... gs.fml.enter ... {\"code\":109}`（例 `runtime/logs/测试号/auto-plant-20261207-221845.log:...`）；12-09 旧包 `fmlTot` 只有 `fmlFlowerShow/curFmlRaceBatch/fmlForestTask` 等公共结构，没有公会成员/公会信息；12-17 当前 `fmlLand.exists:false`。
 - 来源（有公会时）：
   1. **公会建设** `c_fmlBld`：行 1 视频捐献（`shareId=14`，`dailyCount=1`）→ `ctb=20`（公会币20）+ `wealth=20` + `rwds=[[1,10]]`（元宝10）；行 2 金币捐献（`items=[[11,10000]]`，每日 5 次额度内）→ 公会币10+财富10+score10；行 3 元宝捐献（`items=[[1,10]]`）→ 公会币20+财富20+score20。每日额度：视频 1 次 + 金币/元宝合计 5 次（`$dailyCountMap:{1:1,2:5}`，`bldCountMap[2]+[3] < 5`）→ **最高 20+5×20=120 公会币/日**（全用元宝捐；若全金币捐为 20+5×10=70）；另有元宝 10/日（视频）；重置 0 点。客户端 `common/game.js @2800156 _initData` 显示 `iid:53,count:r.ctb` 可证。
   2. **公会竞赛排名奖** `c_fmlRace.prize`：丁/丙/乙/甲 → `[53,220/260/320/380]` + 元宝35/40/45/50 + 金币328,888/428,888/550,000/666,666 + 花坊币65/85/105/130 + 加速卡100/120/140/160；第三位数字（23/8 等）含义未在客户端用到；发奖条件/周期服务端结算（表有 `$competitionTime` 等调度字段），按赛季/轮次，B。
@@ -420,5 +420,5 @@
 ## 3. 文档引用与可复核度说明
 
 - 本文件所有数值可复算：配置表来自 `runtime/game-data/versions/99ca4/g-data.99ca4.text`；审计脚本与解码表副本在 `runtime/tmp/code-audit/`（`search.mjs`/`slice.mjs`/`tables/*.json`，临时目录、未进版本库）。
-- 9905 当前状态引用 `runtime/status/2088000000000001/garden-status.json`（`updatedAt 2026-12-17 01:19:31`）；旧包引用 `runtime/tmp/activity-sync-probe/probe-9905-dump.json`（`capturedAt 2026-12-09T08:02:32.882Z`）。两者时点差 8 天，不要把旧包数值写成当前值。
+- 9905 当前状态引用 `runtime/status/测试号/garden-status.json`（`updatedAt 2026-12-17 01:19:31`）；旧包引用 `runtime/tmp/activity-sync-probe/probe-9905-dump.json`（`capturedAt 2026-12-09T08:02:32.882Z`）。两者时点差 8 天，不要把旧包数值写成当前值。
 - 本次未做：未发任何游戏请求、未登录账号、未启停控制台、未修改任何受跟踪文件、未 git 提交、未建 worktree。
