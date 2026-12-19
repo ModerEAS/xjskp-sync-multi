@@ -19,7 +19,7 @@
 | 发布指针 | ✅ `540.0.6-01f8a05e0cbf--970f2` | `runtime/status/game-release-active.json` |
 | 实机 once | ✅ 完成，无会话/版本类错误；设置与运行状态不变 | `runtime/logs/<测试号>/auto-plant-20261220-012930.log` |
 | 实机只读探测 | ✅ 8 个登录请求成功；无业务请求 | `runtime/tmp/official-540.0.6/pass-snapshot.json` |
-| 提交与推送 | ❌ **推送失败**：GitHub 连接重置/超时；本地保留 3 个提交，`git ls-remote` 未能复核 | git；见 `report.md` §12、`notes.md` |
+| 提交与推送 | ✅ 推送成功（网络恢复后补推）：`3e74eec..d0e0f72`；`git ls-remote origin main` = `d0e0f72d31478a9a34f94d6dda31baf25be32d4d`；补充推送记录的文档提交再推送一次（最终 sha 见最终回复） | git；`report.md` §12 |
 
 ## 人工验收
 

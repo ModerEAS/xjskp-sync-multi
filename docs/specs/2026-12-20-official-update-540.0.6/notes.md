@@ -27,9 +27,8 @@
 - 12-22 冬至图鉴换季、12-26 花之密令结束，下次巡检留意；
 - 花之密令是否做，等用户确认 12-18 Draft 方案。
 
-## 推送失败
+## 推送（先失败后成功）
 
-- 2026-12-20 01:37–01:42 多次 `git push origin main` 与 `git ls-remote origin main` 均报 `Connection was reset` / `Failed to connect to github.com:443 after 21082 ms`；
-- 本地提交：`e8511cd`（数据审计规则 + 测试）、`164c24a`（基线 540.0.6）、文档提交（`docs(spec): 记录 2026-12-20 巡检…`）；
-- 远端上次已知 `main = 3e74eec`（12-19 推送）；网络恢复后执行 `git push origin main`，再 `git ls-remote origin main` 复核；
-- 控制台与运行状态不受影响（已确认 `/api/health` ready、`/api/runtime` 空闲）。
+- 2026-12-20 01:37–01:42 多次 `git push origin main` 与 `git ls-remote origin main` 均报 `Connection was reset` / `Failed to connect to github.com:443 after 21082 ms`；本地提交 `e8511cd`、`164c24a`、`d0e0f72` 全部保留；
+- 01:43 网络恢复：`git push origin main` 推送 `3e74eec..d0e0f72` 成功；`git ls-remote origin main` = `d0e0f72d31478a9a34f94d6dda31baf25be32d4d`；
+- 随后只补充本段推送记录并再推一次；控制台与运行状态不受影响（`/api/health` ready、`/api/runtime` 空闲）。

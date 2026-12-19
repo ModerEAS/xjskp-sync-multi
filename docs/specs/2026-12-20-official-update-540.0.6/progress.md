@@ -11,7 +11,8 @@
 - 01:29–01:30 测试号 once：36.1 秒空闲；日志 2,062 行、102 种步骤；收获 40 / 种植 20 / 浇水 20；cycleErrorCount=2（公会 109 + 花 23004 升级 301 道具不足）；分享 10/11/8 成功，9/13/14 业务拒绝；签到、为紫打call 成功；设置/状态不变；
 - 01:30–01:36 补全文档（plan/acceptance/progress/notes/report）；
 - 01:36 提交 `e8511cd`（规则+测试）、`164c24a`（基线）、文档提交；
-- 01:37–01:42 多次尝试 `git push origin main` 与 `git ls-remote origin main`，均因 `github.com:443` 连接重置/超时失败 → 保留本地提交，在报告与验收中如实标注；控制台保持运行、空闲。
+- 01:37–01:42 多次尝试 `git push origin main` 与 `git ls-remote origin main`，均因 `github.com:443` 连接重置/超时失败 → 保留本地提交，在报告与验收中如实标注；控制台保持运行、空闲；
+- 01:43 网络恢复：`git ls-remote origin main` 先返回 `3e74eec`；`git push origin main` 推送 `3e74eec..d0e0f72` 成功，`git ls-remote` 确认 `d0e0f72d31478a9a34f94d6dda31baf25be32d4d`；随后补记推送成功并再推一次。
 
 ## 关键结论变化
 

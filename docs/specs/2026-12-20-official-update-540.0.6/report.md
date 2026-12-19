@@ -194,4 +194,4 @@ POST /api/system/game-version/check  → local = remote = 540.0.6，comparison =
 - `runtime/logs/<测试号>/auto-plant-20261220-012930.log`：本次 once 日志；
 - `runtime/game-data/candidates/mxuoxbf0-c41ed8d2-1629-471f-b080-0454fb8bca62/compatibility-report.json`：本次数据兼容报告（status=compatible，reasons=[]）；
 - `runtime/status/game-release-active.json`、`game-version-status.json`、`game-data-status.json`：发布指针与界面状态；
-- 提交：`e8511cd`（数据审计规则 + 测试）、`164c24a`（基线 540.0.6）、文档提交见 `git log`；**推送状态：失败**——本次多次 `git push` / `git ls-remote` 均因 `github.com:443` 连接被重置或 21 秒超时，未能连上远端；本地保留全部提交，远端上次已知为 `3e74eec`（12-19 推送），待网络恢复后补推。
+- 提交：`e8511cd`（数据审计规则 + 测试）、`164c24a`（基线 540.0.6）、`d0e0f72`（文档）；**推送成功**：01:37–01:42 多次尝试因 `github.com:443` 连接重置/超时失败后保留本地提交；01:43 网络恢复，`git push origin main` 推送 `3e74eec..d0e0f72` 成功，`git ls-remote origin main` = `d0e0f72d31478a9a34f94d6dda31baf25be32d4d`；随后仅补充本段推送记录并再次推送（最终远端 sha 见最终回复）。
