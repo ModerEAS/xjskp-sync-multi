@@ -228,6 +228,57 @@ test("auditGameDataCompatibility preserves explicitly declared source-critical i
   assert.equal(result.reasons.includes("critical-id-removed:c_item:99"), true);
 });
 
+test("auditGameDataCompatibility treats unreferenced getWay-only c_item stubs as reviewed safe removals", async (t) => {
+  // 真实案例（1f288 -> 970f2）：c_item 200005~200008 只有获取途径字段、没有名称/类型，
+  // 且全配置没有任何引用；它们是旧活动残留的占位行，移除不影响加载器或奖励。
+  const baseline = baseConfig();
+  baseline.c_item = table({
+    12001: { name: "红玫瑰种子", bType: 1 },
+    13001: { name: "红玫瑰精华", bType: 1 },
+    23001: { name: "红玫瑰", bType: 2 },
+    200005: { getWayText: "流芳花礼", getWays: [224], getWayIcon: [84] },
+  });
+  const pair = await writePair(t, baseline, (candidate) => {
+    delete candidate.c_item.list[0].v[200005];
+  });
+
+  const result = audit(pair);
+  assert.equal(result.status, "compatible");
+  assert.deepEqual(result.diff.tables.c_item.removedIds, [200005]);
+  assert.equal(result.reasons.includes("row-removed:c_item:200005"), false);
+});
+
+test("auditGameDataCompatibility keeps referenced or named c_item removals in manual review", async (t) => {
+  const stubBaseline = baseConfig();
+  stubBaseline.c_item = table({
+    12001: { name: "红玫瑰种子", bType: 1 },
+    13001: { name: "红玫瑰精华", bType: 1 },
+    23001: { name: "红玫瑰", bType: 2 },
+    200006: { getWayText: "时光召回", getWays: [225], getWayIcon: [84] },
+  });
+  stubBaseline.c_share = table({ 1: { award: [[200006, 1]] } });
+  const referenced = await writePair(t, stubBaseline, (candidate) => {
+    delete candidate.c_item.list[0].v[200006];
+  });
+  const referencedResult = audit(referenced);
+  assert.equal(referencedResult.status, "manual-review");
+  assert.equal(referencedResult.reasons.includes("row-removed:c_item:200006"), true);
+
+  const namedBaseline = baseConfig();
+  namedBaseline.c_item = table({
+    12001: { name: "红玫瑰种子", bType: 1 },
+    13001: { name: "红玫瑰精华", bType: 1 },
+    23001: { name: "红玫瑰", bType: 2 },
+    77777: { name: "纪念道具", bType: 0 },
+  });
+  const named = await writePair(t, namedBaseline, (candidate) => {
+    delete candidate.c_item.list[0].v[77777];
+  });
+  const namedResult = audit(named);
+  assert.equal(namedResult.status, "manual-review");
+  assert.equal(namedResult.reasons.includes("row-removed:c_item:77777"), true);
+});
+
 test("auditGameDataCompatibility treats an empty baseline string as absent when the candidate omits the field", async (t) => {
   // 真实案例（522.0.16 -> 530.0.22）：c_item 3110 在旧数据里 name1 为空串 ""，
   // 新数据给该物品补了正式 name 并直接省略空 name1。空串本来就等于"没有值"，

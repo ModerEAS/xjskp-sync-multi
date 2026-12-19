@@ -120,6 +120,13 @@ export function findConfigTable(config, targetName) {
   return findTable(config, targetName);
 }
 
+export function listConfigTables(config) {
+  return Object.entries(config || {}).map(([encryptedName, table]) => ({
+    name: table?.a ? decryptCharCodes(encryptedName, String(table.a)) : encryptedName,
+    table,
+  }));
+}
+
 function decodeFieldMap(table) {
   if (!table?.m) return table?.colMap || {};
   return maybeDecodeJson(table.m, String(table.a)) || {};

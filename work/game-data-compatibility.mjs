@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { buildFlowerNameMap } from "./extract-flower-names.mjs";
-import { decodeConfigRows, findConfigTable } from "./flower-level-config.mjs";
+import { decodeConfigRows, findConfigTable, listConfigTables } from "./flower-level-config.mjs";
 import { auditBusinessConfigLoaders } from "./sync-latest-static-config.mjs";
 
 export const REQUIRED_GAME_DATA_TABLES = Object.freeze([
@@ -52,6 +52,7 @@ export function auditGameDataCompatibility(options = {}) {
   const requiredTables = options.requiredTables || REQUIRED_GAME_DATA_TABLES;
   const reasons = [];
   const manualReviewReasons = [];
+  const orphanItemStubRemovals = [];
   const tables = {};
   if (path.basename(options.candidatePath) !== `g-data.${dataVersion}.text`) {
     reasons.push(`file-version-mismatch:${path.basename(options.candidatePath)}`);
@@ -84,6 +85,7 @@ export function auditGameDataCompatibility(options = {}) {
     auditRowIds(tableName, candidateRows, reasons);
     const tableDiff = diffRows(baselineRows, candidateRows, DIFF_FIELDS[tableName]);
     tables[tableName] = tableDiff;
+    const baselineById = rowMap(baselineRows);
     for (const removedId of tableDiff.removedIds) {
       if (isCodeCriticalId(options.codeCriticalIds, tableName, removedId)) {
         reasons.push(`critical-id-removed:${tableName}:${removedId}`);
@@ -95,7 +97,11 @@ export function auditGameDataCompatibility(options = {}) {
         // The official client supports both unit=20 and the unit=21+22 pair.
         // A fully closed split is a structural migration, not an orphaned deletion.
       } else if (tableName === "c_item") {
-        manualReviewReasons.push(`row-removed:${tableName}:${removedId}`);
+        if (isGetWayOnlyItemStubRow(baselineById.get(comparableId(removedId)))) {
+          orphanItemStubRemovals.push(comparableId(removedId));
+        } else {
+          manualReviewReasons.push(`row-removed:${tableName}:${removedId}`);
+        }
       } else if (DEPENDENT_FIELDS[tableName]) {
         reasons.push(`critical-id-removed:${tableName}:${removedId}`);
       } else {
@@ -106,6 +112,22 @@ export function auditGameDataCompatibility(options = {}) {
       manualReviewReasons.push(`encoding-changed:${tableName}`);
     }
     auditDependentFieldTypes(tableName, baselineRows, candidateRows, reasons);
+  }
+
+  // 仅含获取途径字段、没有名称/类型的 c_item 占位行（例如旧活动残留的 200005~200008）：
+  // 只有在全配置（新旧）都不被任何其他行引用时，才视为已复核的安全移除；
+  // 被引用、带名称/类型或含其它字段的移除仍进入人工复核。
+  if (orphanItemStubRemovals.length > 0) {
+    const referencedIds = collectReferencedItemIds({
+      baseline: baseline.value,
+      candidate: candidate.value,
+      itemIds: orphanItemStubRemovals,
+    });
+    for (const removedId of orphanItemStubRemovals) {
+      if (referencedIds.has(positiveId(removedId))) {
+        manualReviewReasons.push(`row-removed:c_item:${removedId}`);
+      }
+    }
   }
 
   auditCoreReferences(candidate.value, reasons);
@@ -344,6 +366,60 @@ function isClosedFashionSplitMigration({ baseline, candidate, removedItemId }) {
     && units.has(22)
     && replacements.every((id) => afterItems.has(id))
     && replacementUnits.every((row) => positiveId(row.suitId) === suitId);
+}
+
+const GET_WAY_ONLY_ITEM_FIELDS = new Set(["id", "getWayText", "getWays", "getWayIcon"]);
+
+function isGetWayOnlyItemStubRow(row) {
+  if (!row || typeof row !== "object") return false;
+  const keys = Object.keys(row).filter((key) => row[key] !== undefined && row[key] !== null && row[key] !== "");
+  if (!keys.includes("id") || !keys.some((key) => key.startsWith("getWay"))) return false;
+  return keys.every((key) => GET_WAY_ONLY_ITEM_FIELDS.has(key));
+}
+
+function collectReferencedItemIds({ baseline, candidate, itemIds }) {
+  const targets = new Set(itemIds.map(positiveId).filter((id) => id != null));
+  const found = new Set();
+  if (targets.size === 0) return found;
+  for (const config of [baseline, candidate]) {
+    for (const { name, table } of listConfigTables(config)) {
+      let rows = [];
+      try {
+        rows = decodeConfigRows(table, name);
+      } catch {
+        continue;
+      }
+      for (const row of rows) {
+        // 被移除的占位行自身不参与引用判定（它的 id 字段不算引用）。
+        if (name === "c_item" && targets.has(positiveId(row.id))) continue;
+        for (const [field, value] of Object.entries(row)) {
+          if (field === "id") continue;
+          collectTargetIds(value, targets, found);
+        }
+      }
+    }
+  }
+  return found;
+}
+
+function collectTargetIds(value, targets, found) {
+  if (value == null) return;
+  if (typeof value === "number") {
+    if (targets.has(value)) found.add(value);
+    return;
+  }
+  if (typeof value === "string") {
+    const id = positiveId(value);
+    if (id != null && targets.has(id)) found.add(id);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectTargetIds(item, targets, found);
+    return;
+  }
+  if (typeof value === "object") {
+    for (const item of Object.values(value)) collectTargetIds(item, targets, found);
+  }
 }
 
 function decodeRows(config, name) {
