@@ -39,6 +39,8 @@ const PROFILE_SETTINGS_CONTROL_IDS = Object.freeze({
   claimLevelUpShareReward: "videoRewardLevelUpShareToggle",
   // 首次制作花艺品「分享/看视频」奖励（默认开启；绕过广告直发，风险见文案）。
   claimFlowerArtFirstShareReward: "videoRewardFlowerArtFirstShareToggle",
+  // 培育成功分享奖励（2026-12-21 实机验证后默认开启；绕过广告直发，风险见文案）。
+  claimCultivationShareReward: "videoRewardCultivationShareToggle",
   // 到达型等级奖励补领 2 项（默认关闭，9905 已实机验证）：补领已获得、只是没领的一次性奖励，不绕过广告。
   claimLevelSysReward: "levelRewardSysToggle",
   claimRoadGrowReward: "levelRewardRoadGrowToggle",
@@ -118,6 +120,12 @@ const VIDEO_REWARD_CONTROL_PROMPTS = Object.freeze({
     settingKey: "claimFlowerArtFirstShareReward",
     label: "首次制作花艺品分享/看视频奖励",
     warning: "注意：这是绕过广告/分享 SDK 直接发请求，违反平台规则，账号存在风控或封禁风险；按花艺品一次性发放，单轮最多 1 次、每天最多 5 次。",
+  },
+  // 培育成功分享奖励：培育完成弹窗的分享/看视频按钮；每朵花一次，历史已培育未分享的也可补领。
+  videoRewardCultivationShareToggle: {
+    settingKey: "claimCultivationShareReward",
+    label: "培育成功分享/看视频奖励",
+    warning: "注意：这是绕过广告/分享 SDK 直接发请求，违反平台规则，账号存在风控或封禁风险；每朵花一次（花精华×1 + 元宝×5 + 金币×1000），单轮最多 1 次、每天最多 3 次。",
   },
 });
 // 「到达型奖励领取」开关的中文文案：等级奖励 2 项默认关，其余默认开；两批均已用 9905 实机验证。

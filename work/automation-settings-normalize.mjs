@@ -110,6 +110,8 @@ export function normalizeProfileSettings(settings = {}) {
     claimLevelUpShareReward: settings?.claimLevelUpShareReward !== false,
     // 首次制作花艺品分享奖励：缺省即开启，只有显式 false 才关闭。
     claimFlowerArtFirstShareReward: settings?.claimFlowerArtFirstShareReward !== false,
+    // 培育成功分享奖励（c_share[7]）：默认开启（2026-12-21 实机验证通过后），只有显式 false 才关闭。
+    claimCultivationShareReward: settings?.claimCultivationShareReward !== false,
     // 每日签到 + 累计档：**默认开启**（2026-12-16 用户要求默认开），只有显式 false 才关闭。
     // 累计档跟随主开关：主开关关时强制关。
     claimDailySignReward: settings?.claimDailySignReward !== false,

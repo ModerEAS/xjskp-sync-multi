@@ -243,6 +243,13 @@ const AVAILABILITY_ENTRIES = [
     probe: "claimFlowerArtFirstShareReward",
     reason: "已接线：首次制作花艺品事件按该设置执行一次分享奖励领取",
   },
+  {
+    key: "claimCultivationShareReward",
+    label: "培育成功分享/看视频奖励",
+    wired: true,
+    probe: "maybeCultivationShareRewardAction",
+    reason: "已接线：主循环每轮按 cultivateTot.cultivateMap 账本执行一次培育成功分享领取；2026-12-21 实机验证通过后默认开启",
+  },
   // ── 等级奖励补领 2 项：**已接线**（主循环每轮调用 claimLevelRewardsOnce → runLevelRewardClaimRound，
   //    设置键经 readProfileAutomationSettings 传入并门控动作）。仍未实机验证 ⇒ 默认关闭，但不属于「没接线」。
   {

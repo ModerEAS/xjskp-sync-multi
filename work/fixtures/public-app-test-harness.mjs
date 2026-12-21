@@ -39,6 +39,7 @@ const canonicalSettingsControls = {
   claimWaterSupplementVideo: "videoRewardWaterSupplementToggle",
   claimGuildVideoReward: "videoRewardGuildToggle",
   claimLevelUpShareReward: "videoRewardLevelUpShareToggle",
+  claimCultivationShareReward: "videoRewardCultivationShareToggle",
   // 「等级奖励补领」2 个入口（默认开启）
   claimLevelSysReward: "levelRewardSysToggle",
   claimRoadGrowReward: "levelRewardRoadGrowToggle",
@@ -432,6 +433,8 @@ function refreshRaceProfile(id, settingOverrides = {}) {
     experienceGuardMode: "protect",
     // 花艺首单分享奖励开关（另一位子代理的 canonical 键，同一份夹具必须一起齐全）。
     claimFlowerArtFirstShareReward: true,
+    // 培育成功分享奖励开关（2026-12-21 新增 canonical 键；夹具必须齐全，否则整份账号列表被判缺键拒绝）。
+    claimCultivationShareReward: true,
     flowerRackTargetArtId: null,
     flowerRackAutoSelectTargetArt: false,
     materialShopMidnightRefreshEnabled: false,

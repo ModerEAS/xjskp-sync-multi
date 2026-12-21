@@ -258,6 +258,8 @@ function buildVideoRewardQueueView() {
   view.claimLevelUpShareRewardEnabled = settings.claimLevelUpShareReward !== false;
   // 首次制作花艺品分享奖励：同上，缺省即开。
   view.claimFlowerArtFirstShareRewardEnabled = settings.claimFlowerArtFirstShareReward !== false;
+  // 培育成功分享奖励：2026-12-21 实机验证后默认开启，缺省即开，只有显式 false 才关闭。
+  view.claimCultivationShareRewardEnabled = settings.claimCultivationShareReward !== false;
   return view;
 }
 

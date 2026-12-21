@@ -300,7 +300,10 @@ test("getAutoSubmitCustomerOrderActions waits for confirmed customer art sync af
   ]);
 });
 
-test("getAutoSubmitCustomerOrderActions makes flower art when flowers are enough even if vase stock is not visible", () => {
+// 2026-12-21 用户批准口径修正：花瓶是永久解锁、不消耗，看 vaseTot.vaseMap 是否拥有，不看背包 bag[vaseId] 库存。
+// 原用例按旧库存口径断言 hasEnoughVase=false、missingVase=2；现改为同一场景显式给出拥有证据（vaseMap 含 3061，bag[3061] 仍为 0），
+// 断言拥有即足够（not a relaxation：未拥有/未知的 fail-closed 反例见 work/customer-order-vase-ownership.test.mjs）。
+test("getAutoSubmitCustomerOrderActions makes flower art when flowers are enough and vase is owned via vaseTot.vaseMap even if bag stock is 0", () => {
   const sync = {
     $usrTot: {
       data: {
@@ -315,6 +318,11 @@ test("getAutoSubmitCustomerOrderActions makes flower art when flowers are enough
     },
     videoDouble: {
       eTime: "2026-06-16T02:05:00.000Z",
+    },
+    vaseTot: {
+      vaseMap: {
+        3061: { vaseId: 3061 },
+      },
     },
     orderCustomerTot: {
       orderCustomer: {
@@ -338,8 +346,12 @@ test("getAutoSubmitCustomerOrderActions makes flower art when flowers are enough
   assert.equal(status.orders[0].status, "make-art-ready");
   assert.equal(status.orders[0].statusText, "可制作并提交");
   assert.equal(status.orders[0].hasEnoughFlowers, true);
-  assert.equal(status.orders[0].hasEnoughVase, false);
-  assert.equal(status.orders[0].missingVase, 2);
+  assert.equal(status.orders[0].needVase, 1);
+  assert.equal(status.orders[0].haveVase, 1);
+  assert.equal(status.orders[0].hasEnoughVase, true);
+  assert.equal(status.orders[0].missingVase, 0);
+  assert.equal(status.orders[0].vaseOwned, true);
+  assert.equal(status.orders[0].vaseOwnershipKnown, true);
   assert.deepEqual(getAutoSubmitCustomerOrderActions(status), [
     {
       kind: "customer",

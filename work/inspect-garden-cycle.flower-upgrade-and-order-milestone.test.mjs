@@ -309,18 +309,20 @@ test("orderMilestone failure is blocked by the ten-minute cooldown on the next r
   }
 });
 
-test("orderMilestone treats missing cntMap 1/7/8 as unknown and never calls recvOrderRwd", async () => {
+test("orderMilestone reads official cntMap 105/109/116 and claims all four tiers in one cycle", async () => {
   const oldEnv = { ...process.env };
   const oldLog = console.log;
   const logs = [];
   console.log = (line = "") => { logs.push(String(line)); };
   process.env.AUTO_ORDER_MILESTONE = "1";
+  process.env.ORDER_MILESTONE_MAX_ACTIONS_PER_CYCLE = "4";
   try {
     const { autoReceiveOrderMilestones } = await import(
-      `./inspect-garden-dryrun.mjs?order-milestone-count-missing=${Date.now()}`
+      `./inspect-garden-dryrun.mjs?order-milestone-official-count=${Date.now()}`
     );
     const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
-    // 实机口径：居民板已完成 211 单，但服务端今天不下发 cntMap[1]/[7]/[8]。
+    // 2026-12-21 测试号同型数据：204 + max(4-1,0) + max(5-1,0) = 211 单。
+    // 客户端 getOrderTdyNum(1/7/8) 实际读 cntMap 105/109/116。
     const sync = {
       $usrTot: {
         data: { lvl: 40, lvlExp: 1000000, nextExp: 10000000, bag: {} },
@@ -337,6 +339,7 @@ test("orderMilestone treats missing cntMap 1/7/8 as unknown and never calls recv
       async request(iface, args) {
         requestLog.push({ iface, args });
         if (iface === "gs.orderFlower.enter") return raw({});
+        if (iface === "gs.orderFlower.recvOrderRwd") return raw({});
         throw new Error(`unexpected iface ${iface}`);
       },
     };
@@ -346,19 +349,89 @@ test("orderMilestone treats missing cntMap 1/7/8 as unknown and never calls recv
       orderMilestoneConfig: ORDER_MILESTONE_TEST_CONFIG,
     }, createAutomationState());
 
-    assert.equal(result.orderMilestoneStatus.todayCountKnown, false);
-    assert.equal(result.orderMilestoneStatus.todayCount, null);
-    assert.equal(result.orderMilestoneStatus.known, false);
-    assert.deepEqual(result.orderMilestoneStatus.missingCountTypes, [1, 7, 8]);
-    assert.match(result.orderMilestoneStatus.reasonText, /计数缺失/);
-    assert.equal(result.receivedCount, 0);
+    assert.equal(result.orderMilestoneStatus.todayCountKnown, true);
+    assert.equal(result.orderMilestoneStatus.todayCount, 211);
+    assert.equal(result.orderMilestoneStatus.known, true);
+    assert.deepEqual(result.orderMilestoneStatus.missingCountTypes, []);
+    // 四档已在本轮全部领完：本地账本标记 recvIds，claimable 归零。
+    assert.deepEqual(result.orderMilestoneStatus.recvIds, [1, 2, 3, 4]);
+    assert.deepEqual(result.orderMilestoneStatus.claimableTargets, []);
+    assert.deepEqual(
+      result.orderMilestoneStatus.tiers.map((tier) => [tier.target, tier.claimed, tier.claimable]),
+      [[1, true, false], [2, true, false], [3, true, false], [4, true, false]],
+    );
+    assert.equal(result.receivedCount, 4);
     assert.equal(result.failedActions.length, 0);
-    // 计数缺失时只进入面板尝试取数，绝不调用 recvOrderRwd。
-    assert.deepEqual(requestLog.map((entry) => entry.iface), ["gs.orderFlower.enter"]);
+    assert.deepEqual(requestLog.map((entry) => entry.iface), [
+      "gs.orderFlower.enter",
+      "gs.orderFlower.recvOrderRwd",
+      "gs.orderFlower.recvOrderRwd",
+      "gs.orderFlower.recvOrderRwd",
+      "gs.orderFlower.recvOrderRwd",
+    ]);
+    assert.deepEqual(
+      requestLog
+        .filter((entry) => entry.iface === "gs.orderFlower.recvOrderRwd")
+        .map((entry) => entry.args),
+      [{ target: 1 }, { target: 2 }, { target: 3 }, { target: 4 }],
+    );
     assert.equal(
-      logs.some((line) => line.includes('"reason":"milestone-count-missing"')),
+      logs.some((line) => line.includes('"step":"orderMilestoneReceived"')),
       true,
     );
+  } finally {
+    console.log = oldLog;
+    process.env = oldEnv;
+  }
+});
+
+test("orderMilestone fails closed when cntMap is unsynced or count record is malformed", async () => {
+  const oldEnv = { ...process.env };
+  const oldLog = console.log;
+  const logs = [];
+  console.log = (line = "") => { logs.push(String(line)); };
+  process.env.AUTO_ORDER_MILESTONE = "1";
+  try {
+    const { autoReceiveOrderMilestones } = await import(
+      `./inspect-garden-dryrun.mjs?order-milestone-count-unknown=${Date.now()}`
+    );
+    const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.orderFlower.enter") return raw({});
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+    // cntMap 未同步（空对象）：不能当成"今天 0 单"，也不发领取请求。
+    const unsynced = await autoReceiveOrderMilestones(ws, "test-token", {
+      $usrTot: { data: { lvl: 40, lvlExp: 1000000, nextExp: 10000000, bag: {} }, cntMap: {} },
+      orderFlowerTot: { orderFlower: { recvIds: [] } },
+    }, 1, { nowMs, orderMilestoneConfig: ORDER_MILESTONE_TEST_CONFIG }, createAutomationState());
+    assert.equal(unsynced.orderMilestoneStatus.todayCountKnown, false);
+    assert.equal(unsynced.orderMilestoneStatus.todayCount, null);
+    assert.equal(unsynced.orderMilestoneStatus.known, false);
+    assert.equal(unsynced.receivedCount, 0);
+    assert.deepEqual(requestLog.map((entry) => entry.iface), ["gs.orderFlower.enter"]);
+    assert.equal(logs.some((line) => line.includes('"reason":"milestone-count-missing"')), true);
+
+    // 109 记录 rTime 不可解析：无法判断是否当日，判未知并停手。
+    requestLog.length = 0;
+    const malformed = await autoReceiveOrderMilestones(ws, "test-token", {
+      $usrTot: {
+        data: { lvl: 40, lvlExp: 1000000, nextExp: 10000000, bag: {} },
+        cntMap: {
+          105: { type: 105, tdyCnt: 204, rTime: "2026-06-16T01:00:00.000Z" },
+          109: { type: 109, tdyCnt: 4, rTime: "not-a-date" },
+        },
+      },
+      orderFlowerTot: { orderFlower: { recvIds: [] } },
+    }, 2, { nowMs, orderMilestoneConfig: ORDER_MILESTONE_TEST_CONFIG }, createAutomationState());
+    assert.equal(malformed.orderMilestoneStatus.todayCountKnown, false);
+    assert.equal(malformed.orderMilestoneStatus.todayCount, null);
+    assert.equal(malformed.receivedCount, 0);
+    assert.deepEqual(requestLog.map((entry) => entry.iface), ["gs.orderFlower.enter"]);
   } finally {
     console.log = oldLog;
     process.env = oldEnv;

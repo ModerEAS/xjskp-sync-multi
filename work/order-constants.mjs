@@ -34,10 +34,23 @@ export const ORDER_VIDEO_SHARE_IDS = {
   decorate: 34,
 };
 
-// 居民订单里程碑的当日完成数口径：客户端 _init 写死
-// getOrderTdyNum(1) + getOrderTdyNum(7) + getOrderTdyNum(8)。
-// 注意与居民订单板的 105/109/116 口径不同，不能混用。
-export const ORDER_MILESTONE_COUNT_TYPES = Object.freeze([1, 7, 8]);
+// 居民订单里程碑的当日完成数口径。
+// 客户端 540.0.6 的 UT.getOrderTdyNum（game.js 中的 function l(r)）定义：
+//   getOrderTdyNum(1) = getTdyCount(105)
+//   getOrderTdyNum(7) = max(getTdyCount(109) - 1, 0)
+//   getOrderTdyNum(8) = max(getTdyCount(116) - 1, 0)
+// getTdyCount(n) 读 _usrCntMgr.getMb(n)，由同步包 r.cntMap 填充；记录缺失/过期时返回 0。
+// 所以 1/7/8 只是客户端旧编号参数，真实 cntMap key 是 105/109/116；
+// 该式与居民订单板/订单页「今日完成」完全一致（旧包 351.0.2 也是直接读 105/109/116）。
+// 正常：普通 105 不减；丝绸 109 / 建材 116 先减 1 再下限 0。
+export const ORDER_MILESTONE_COUNT_SOURCES = Object.freeze([
+  Object.freeze({ kind: "ordinary", orderType: 1, countType: 105, subtract: 0 }),
+  Object.freeze({ kind: "satin", orderType: 7, countType: 109, subtract: 1 }),
+  Object.freeze({ kind: "decorate", orderType: 8, countType: 116, subtract: 1 }),
+]);
+export const ORDER_MILESTONE_COUNT_TYPES = Object.freeze(
+  ORDER_MILESTONE_COUNT_SOURCES.map((source) => source.countType),
+);
 
 // 每轮默认允许提交的视频单数量；服务端会立刻补新视频单，1 个/轮吞吐过低。
 export const ORDER_VIDEO_MAX_PER_CYCLE_DEFAULT = 3;

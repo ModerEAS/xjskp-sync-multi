@@ -92,6 +92,10 @@ export const DEFAULT_PROFILE_SETTINGS = {
   // 按 artId 一次性发放；候选 = flowerArtTot.flowerArt.makeList − sRecvList − 本地已尝试；
   // 单轮最多 1 次、每天最多 5 次；两阶段落盘（崩溃不重发）。
   claimFlowerArtFirstShareReward: true,
+  // 培育成功分享奖励（c_share[7]）：**默认开启（2026-12-21 实机验证通过后，同其他分享奖励）**，只有显式 false 才关闭。
+  // 候选 = cultivateTot.cultivateMap 中 status=2 且 isRecvShareRwd=0 的已培育花（含历史已培育未分享的）；
+  // 单轮最多 1 次、每天最多 3 次、失败冷却 30 分钟；两阶段落盘，崩溃/失败绝不重发。
+  claimCultivationShareReward: true,
   // 每日签到 + 累计签到档：**默认开启**（2026-12-16 用户要求默认开），显式 false 才关闭。
   // 与 work/system/profile-store.mjs 同口径（本项目已因两处不一致踩坑三次）。
   claimDailySignReward: true,

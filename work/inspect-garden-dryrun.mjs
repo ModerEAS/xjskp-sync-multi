@@ -261,6 +261,7 @@ import {
 import {
   maybeFlowerArtFirstShareRewardAction,
   maybeLevelUpShareRewardAction,
+  maybeCultivationShareRewardAction,
 } from "./garden-share-reward-line.mjs";
 import {
   autoReceiveFreeWaterDrops,
@@ -772,6 +773,11 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   // 单轮最多 1 次、每天最多 5 次；账本未知或已领过一律不发。控制台可关闭
   // （账号设置 claimFlowerArtFirstShareReward=false）。
   await maybeFlowerArtFirstShareRewardAction(ws, gsToken, syncValue, cycle);
+  // 培育成功分享奖励（c_share[7]，奖励在 c_flower[flowerId].shareRwd）：2026-12-21 实机验证通过后默认开启，
+  // 只有账号设置 claimCultivationShareReward 显式 false 才不发。候选 = cultivateTot.cultivateMap 中
+  // status=2 且 isRecvShareRwd=0 的已培育花（含历史已培育未分享的）；单轮最多 1 次、每天最多 3 次、
+  // 失败冷却 30 分钟、两阶段落盘、绝不重发；只领分享奖励，不调用培育领取接口（cultivate.recv）。
+  await maybeCultivationShareRewardAction(ws, gsToken, syncValue, cycle, automationState);
   // 视频/分享奖励（默认全部关闭）。开启前务必阅读 spec §5：绕过广告违反平台规则，
   // 账号可能被风控或封禁；仅限自有账号、低频、单账号使用。
   // 开关来源：账号设置优先、env 兜底（readVideoRewardAutomationSettings）。

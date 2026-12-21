@@ -19,6 +19,7 @@ import {
   resolveExperienceGuardThresholdPercent,
 } from "./experience-settlement.mjs";
 import { FLOWER_ART_FIRST_SHARE_DAILY_LIMIT } from "./flower-art-first-share-reward.mjs";
+import { CULTIVATION_SHARE_DAILY_LIMIT } from "./cultivation-share-reward.mjs";
 import { DEFAULT_FREE_WATER_THRESHOLD } from "./free-water-state.mjs";
 import { toFiniteNumber } from "./garden-item-utils.mjs";
 import { getDoubleGoldStatus } from "./garden-resource-status.mjs";
@@ -308,6 +309,13 @@ export function getFlowerArtFirstShareDailyLimit() {
   return Number.isFinite(configured) && configured > 0
     ? Math.floor(configured)
     : FLOWER_ART_FIRST_SHARE_DAILY_LIMIT;
+}
+
+export function getCultivationShareDailyLimit() {
+  const configured = Number(process.env.AUTO_CULTIVATION_SHARE_DAILY_LIMIT || "");
+  return Number.isFinite(configured) && configured > 0
+    ? Math.floor(configured)
+    : CULTIVATION_SHARE_DAILY_LIMIT;
 }
 
 /** 同一 shareId 的最小领取间隔（A 与 A+ 两条路径共享，避免同一轮重复扣额度） */

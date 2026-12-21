@@ -9,11 +9,16 @@ import { requestSync } from "./game-protocol-gateway.mjs";
 import { readProfileAutomationSettings } from "./automation-settings-normalize.mjs";
 import { summarizeAccountLevel } from "./automation-config-cache.mjs";
 import { getFlowerArtFirstShareDailyLimit } from "./automation-settings-readers.mjs";
+import { getCultivationShareDailyLimit } from "./automation-settings-readers.mjs";
 import {
   FLOWER_ART_FIRST_SHARE_SETTING_KEY,
   maybeClaimFlowerArtFirstShareReward,
   resolveFlowerArtFirstShareRewardStatePath,
 } from "./flower-art-first-share-reward.mjs";
+import {
+  CULTIVATION_SHARE_SETTING_KEY,
+  maybeClaimCultivationShareReward,
+} from "./cultivation-share-reward.mjs";
 import {
   buildLevelUpShareRewardReminder,
   LEVEL_UP_SHARE_SETTING_KEY,
@@ -103,6 +108,63 @@ export async function maybeFlowerArtFirstShareRewardAction(ws, gsToken, syncValu
       cycle,
       message: String(error?.message || error),
     }));
+  }
+}
+
+/**
+ * 培育成功分享奖励的一轮入口（c_share[7]；2026-12-21 实机验证通过后**默认开启**，只有显式 false 才不发）。
+ * 证据与约束见 work/cultivation-share-reward.mjs 头部注释与 docs/specs/2026-12-21-cultivation-share/plan.md：
+ *   - 候选 = cultivateTot.cultivateMap 里 status=2 且 isRecvShareRwd=0 的已培育花（含历史已培育未领的）；
+ *   - 单轮最多 1 次、每天最多 3 次（AUTO_CULTIVATION_SHARE_DAILY_LIMIT 可调）、失败冷却 30 分钟；
+ *   - 账本未知/开关未显式 true 一律零请求；两阶段落盘，pending 恢复与任何尝试过的花绝不重发。
+ * 本函数只负责分享奖励，不调用培育领取接口（cultivate.recv；培育线是另一件事）。
+ */
+export async function maybeCultivationShareRewardAction(ws, gsToken, syncValue, cycle, automationState = null) {
+  const at = new Date().toISOString();
+  try {
+    const settings = readProfileAutomationSettings();
+    const result = await maybeClaimCultivationShareReward({
+      request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+      settings,
+      sync: syncValue,
+      profileId: process.env.PROFILE_ID || null,
+      statePath: process.env.CULTIVATION_SHARE_STATE_PATH || undefined,
+      settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+      dailyLimit: getCultivationShareDailyLimit(),
+      log: (entry) => console.log(JSON.stringify({ ...entry, cycle })),
+      warn: (entry) => console.warn(JSON.stringify({ ...entry, cycle })),
+    });
+    const round = { ...result, at, cycle };
+    if (automationState && typeof automationState === "object") {
+      automationState.cultivationShareReward = round;
+    }
+    if (result.action === "recover" || (result.action === "claim" && result.awarded === false)) {
+      console.warn(JSON.stringify({
+        step: "cultivationShareRewardNeedsAttention",
+        cycle,
+        action: result.action,
+        reason: result.reason,
+        flowerId: result.flowerId,
+        error: result.error,
+      }));
+    }
+    return round;
+  } catch (error) {
+    const message = String(error?.message || error);
+    console.warn(JSON.stringify({ step: "cultivationShareRewardCycleFailed", cycle, message }));
+    if (automationState && typeof automationState === "object") {
+      automationState.cultivationShareReward = {
+        action: "error",
+        reason: "cycle-failed",
+        error: message,
+        flowerId: null,
+        awarded: null,
+        responseKeys: null,
+        at,
+        cycle,
+      };
+    }
+    return null;
   }
 }
 

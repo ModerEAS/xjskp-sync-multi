@@ -7,6 +7,7 @@ import { customerDoubleGoldGate, getCultivateMap, getUsrCountInfo, itemName, toN
 import { CUSTOMER_ORDER_DAILY_COUNT_TYPE, CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD_VALUES, FLOWER_ART_MAKE_LIST_PATHS, FLOWER_CURRENCY_ITEM_ID, ORDER_CUSTOMER_KIND_TEXT } from "./order-constants.mjs";
 import { safeLoadFlowerArtConfig, safeLoadItemNameMap, safeLoadOrderCustomerNpcConfig } from "./order-config.mjs";
 import { applyFlowerCurrencySelection, getCustomerOrderFlowerCurrencyReward } from "./customer-order-reward.mjs";
+import { assessFlowerRackVaseAvailability, resolveFlowerRackVaseOwnership } from "./flower-rack-target-art-cycle.mjs";
 
 export function getCustomerOrderDailyLimitStatus(sync, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
@@ -42,6 +43,15 @@ export function getCustomerOrderDailyLimitStatus(sync, options = {}) {
 
 function getCustomerOrderMap(sync) {
   return sync?.orderCustomerTot?.orderCustomer?.orderMap || sync?.orderCustomer?.orderMap || {};
+}
+
+// 花瓶拥有判定复用花架口径（2026-12-21 用户批准）：花瓶是永久解锁、不消耗，看 vaseTot.vaseMap，不看背包 bag[vaseId]。
+// 显式 ownership 参数优先于同步数据；同步数据缺 vaseTot.vaseMap 时由花架 helper fail-closed。
+function resolveCustomerOrderVaseOwnership(sync, options = {}) {
+  for (const key of ["vaseOwnership", "ownedVaseIds", "vaseTot", "vaseMap"]) {
+    if (Object.hasOwn(options, key)) return resolveFlowerRackVaseOwnership({ [key]: options[key] });
+  }
+  return resolveFlowerRackVaseOwnership({ sync });
 }
 
 function hasBagSnapshot(sync) {
@@ -138,6 +148,7 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
   const flowerArtConfig = options.flowerArtConfig || {};
   const flowerArtActivation = options.flowerArtActivation || { known: false, activeArtIds: new Set(), sourcePath: null };
   const bagSnapshotKnown = options.bagSnapshotKnown === true;
+  const vaseOwnership = options.vaseOwnership || null;
   const npcIdNum = toNumber(npcId, null);
   const artId = toNumber(entry?.artId, null);
   const needArt = toNumber(entry?.num, null);
@@ -170,11 +181,17 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
     : [];
   const hasEnoughArt = needArt != null && haveArt != null && haveArt >= needArt;
   const hasRecipe = Boolean(artConfig?.flowerIds?.length && artConfig?.vaseId != null);
-  const needVase = hasRecipe && missingArt > 0 ? missingArt : 0;
-  const haveVase = hasRecipe ? toNumber(bag[artConfig.vaseId] ?? bag[String(artConfig.vaseId)], 0) : null;
-  const missingVase = haveVase != null ? Math.max(0, needVase - haveVase) : null;
+  const vaseAvailability = hasRecipe
+    ? assessFlowerRackVaseAvailability(artConfig.vaseId, vaseOwnership ?? { known: false, ownedVaseIds: new Set() })
+    : null;
+  const vaseOwnershipKnown = vaseAvailability ? vaseAvailability.known === true : null;
+  const vaseOwned = vaseAvailability ? vaseAvailability.owned === true : null;
+  // 花瓶永久拥有 1 个即可，不按缺件数重复需要；未知拥有状态按未拥有 fail-closed。
+  const needVase = hasRecipe && missingArt > 0 ? 1 : 0;
+  const haveVase = hasRecipe ? (vaseOwned ? 1 : 0) : null;
+  const missingVase = hasRecipe ? Math.max(0, needVase - haveVase) : null;
   const hasEnoughFlowers = missingArt === 0 || (hasRecipe && flowerRequirements.every((item) => item.enough));
-  const hasEnoughVase = missingArt === 0 || (hasRecipe && haveVase >= needVase);
+  const hasEnoughVase = missingArt === 0 || (hasRecipe && vaseOwnershipKnown === true && vaseOwned === true);
   const orderDataKnown = Number.isSafeInteger(npcIdNum)
     && Number.isSafeInteger(artId)
     && Number.isSafeInteger(needArt)
@@ -314,6 +331,9 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
     needVase,
     haveVase,
     missingVase,
+    vaseOwned,
+    vaseOwnershipKnown,
+    vaseOwnershipSource: hasRecipe ? (vaseOwnership?.source ?? null) : null,
     artActivated,
     artActivationKnown,
     artActivationSource: flowerArtActivation.sourcePath || null,
@@ -362,6 +382,7 @@ export function summarizeOrderCustomerStatus(sync, options = {}) {
   const orderMap = getCustomerOrderMap(sync);
   const doubleGoldGate = customerDoubleGoldGate(sync, { ...options, nowMs });
   const flowerArtActivation = getFlowerArtActivation(sync);
+  const vaseOwnership = resolveCustomerOrderVaseOwnership(sync, options);
   const normalizedOrders = Object.entries(orderMap || {})
     .filter(([, order]) => order && typeof order === "object" && Object.keys(order).length > 0)
     .map(([npcId, order]) => normalizeCustomerOrder(order, npcId, {
@@ -373,6 +394,7 @@ export function summarizeOrderCustomerStatus(sync, options = {}) {
       flowerArtConfig,
       flowerArtActivation,
       doubleGoldGate,
+      vaseOwnership,
     }));
   const flowerCurrencySelection = applyFlowerCurrencySelection(normalizedOrders, {
     itemNameMap,

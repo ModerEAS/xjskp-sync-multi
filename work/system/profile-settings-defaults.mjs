@@ -95,6 +95,9 @@ export const DEFAULT_PROFILE_SETTINGS = {
   // 单轮最多 1 次、每天最多 5 次，两阶段落盘保证崩溃后不重发。
   // 同样绕过分享/广告 SDK，有风控风险，因此在 WebUI 上提供关闭按钮。
   claimFlowerArtFirstShareReward: true,
+  // 培育成功分享（c_share[7]：花精华×1 + 元宝×5 + 金币×1000，每花一次）：**默认开启（2026-12-21 实机验证通过后）**，
+  // 只有账号设置显式 false 才关闭；新键没有历史显式 false，缺省用新默认值即可（见 docs/specs/2026-12-21-cultivation-share/plan.md）。
+  claimCultivationShareReward: true,
   // ── 三批「到达型奖励」新开关：**默认开启**（2026-12-16 用户要求「新功能默认开」）──
   // 收益依据：
   //   · 花艺三线达档（c_flowerCollect type=11/12/13）：实解三线合计 7110 元宝 + 加速卡/金币/水滴/称号；
@@ -192,6 +195,7 @@ export const PROFILE_SETTING_INPUT_KEYS = Object.freeze([
   "mailClaimRespectExperienceGuard",
   "claimLevelUpShareReward",
   "claimFlowerArtFirstShareReward",
+  "claimCultivationShareReward",
   "claimCollectionTierReward",
   "claimDailySignReward",
   "claimSignGradeReward",

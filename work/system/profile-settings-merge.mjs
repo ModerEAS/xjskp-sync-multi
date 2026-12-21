@@ -124,6 +124,8 @@ export function normalizeProfileSettings(settings = {}) {
     claimLevelUpShareReward: settings?.claimLevelUpShareReward !== false,
     // 首次制作花艺品分享奖励：缺省即 true（默认开启），只有显式 false 才关闭。
     claimFlowerArtFirstShareReward: settings?.claimFlowerArtFirstShareReward !== false,
+    // 培育成功分享奖励：缺省即 true（2026-12-21 实机验证通过后默认开启），只有显式 false 才关闭。
+    claimCultivationShareReward: settings?.claimCultivationShareReward !== false,
     // 花艺三线达档领取：**默认开启**（2026-12-16 用户要求默认开），只有显式 false 才关闭。
     claimCollectionTierReward: settings?.claimCollectionTierReward !== false,
     // 每日签到：**默认开启**，只有显式 false 才关闭。
@@ -414,6 +416,16 @@ export function mergeProfileSettings(existing = {}, input = {}) {
       throw err;
     }
     settings.claimFlowerArtFirstShareReward = input.claimFlowerArtFirstShareReward;
+  }
+  // 培育成功分享奖励开关：只接受布尔（fail-closed，不接受 "true"/1 之类）。
+  if (Object.hasOwn(input || {}, "claimCultivationShareReward")) {
+    if (typeof input.claimCultivationShareReward !== "boolean") {
+      const err = new Error("Invalid claimCultivationShareReward");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.claimCultivationShareReward = input.claimCultivationShareReward;
   }
   // 为紫打call 每日免费道具开关：只接受布尔（fail-closed，不接受 "true"/1 之类）。
   if (Object.hasOwn(input || {}, "claimYzCallDailyRewards")) {

@@ -1,8 +1,10 @@
 // work/order-milestone.mjs — 居民订单里程碑（c_orderRwd）状态与领取动作
-// 由 work/order-state.mjs 按功能拆分而来（纯搬迁，逻辑与文案未改）。
+// 由 work/order-state.mjs 按功能拆分而来；2026-12-21 修正计数读取：
+// 客户端 getOrderTdyNum(1/7/8) 实际读 cntMap[105/109/116]（109/116 减 1 后下限 0），
+// 不是 cntMap[1/7/8]；详见 docs/specs/2026-12-21-order-milestone-count/plan.md。
 
-import { getOfficialOrderBoardCountInfo, getUsrCountInfo, toNumber } from "./order-shared.mjs";
-import { ORDER_FLOWER_IFACES, ORDER_MILESTONE_COUNT_TYPES, RESIDENT_BOARD_COUNT_TYPE, SPECIAL_ORDER_COUNT_TYPES } from "./order-constants.mjs";
+import { getOfficialOrderBoardCountInfo, toNumber } from "./order-shared.mjs";
+import { ORDER_FLOWER_IFACES, ORDER_MILESTONE_COUNT_SOURCES, ORDER_MILESTONE_COUNT_TYPES } from "./order-constants.mjs";
 import { loadOrderMilestoneConfig } from "./order-config.mjs";
 
 export function summarizeOrderMilestoneStatus(sync, options = {}) {
@@ -22,29 +24,48 @@ export function summarizeOrderMilestoneStatus(sync, options = {}) {
   } catch {
     config = { sourcePath: null, targets: [], known: false };
   }
-  const counts = ORDER_MILESTONE_COUNT_TYPES.map((type) => ({
-    type,
-    ...getUsrCountInfo(sync, type, nowMs, { officialRefreshZero: true }),
-  }));
-  // 空 cntMap（{}）更像"尚未同步"，不能当成"今天 0 单"，否则会误判可领。
+
+  // 与订单板同一个读取函数：记录缺失/过期为 0（客户端 getTdyCount 语义），格式无效为未知。
+  // 官方口径：105（普通）+ max(109 - 1, 0)（丝绸）+ max(116 - 1, 0)（建材）。
+  const counts = ORDER_MILESTONE_COUNT_SOURCES.map((source) => {
+    const info = getOfficialOrderBoardCountInfo(sync, source.countType, nowMs);
+    const countedTdyCnt = info.countKnown === true && info.tdyCnt != null
+      ? Math.max(0, info.tdyCnt - source.subtract)
+      : null;
+    return {
+      ...info,
+      orderType: source.orderType,
+      kind: source.kind,
+      subtract: source.subtract,
+      countedTdyCnt,
+    };
+  });
   const rawCntMap = sync?.$usrTot?.cntMap ?? sync?.usrTot?.cntMap ?? null;
   const cntMapHasEntries = Boolean(rawCntMap)
     && typeof rawCntMap === "object"
     && !Array.isArray(rawCntMap)
     && Object.keys(rawCntMap).length > 0;
-  // 服务端今天不下发 cntMap[1]/[7]/[8] 时 getUsrCountInfo 会按"官方缺失记录"补 0；
-  // 那不是真实的 0 单（实机：居民板已完成 211 单，但 1/7/8 记录缺失）。
-  // 缺失必须视为计数未知，不能伪造成 0，否则 todayCount 恒 0、永远不领取。
-  const countRecordKnown = (info) => info.countKnown === true
-    && info.tdyCnt != null
-    && info.countSource !== "official-missing-record";
+  // missingCountTypes 仅作诊断：记录缺失按客户端 getTdyCount 返回 0，不能因此永久判未知
+  // （测试号 2026-12-21 实况：109/116 当天没做丝绸/建材单，服务端就不下发这两条记录）。
   const missingCountTypes = counts
-    .filter((info) => !countRecordKnown(info))
+    .filter((info) => info.exists !== true)
     .map((info) => info.type);
-  const todayCountKnown = cntMapHasEntries && missingCountTypes.length === 0;
-  const todayCount = todayCountKnown
-    ? counts.reduce((sum, info) => sum + info.tdyCnt, 0)
+  const unknownRecordTypes = counts
+    .filter((info) => info.countKnown !== true || info.countedTdyCnt == null)
+    .map((info) => info.type);
+  const allCountsKnown = unknownRecordTypes.length === 0;
+  const computedTodayCount = allCountsKnown
+    ? counts.reduce((sum, info) => sum + info.countedTdyCnt, 0)
     : null;
+  // 空 cntMap（{}）更像"尚未同步"，不能当成"今天 0 单"；
+  // 非空 cntMap 下缺失的 105/109/116 记录按 0 计（与客户端一致）。
+  const todayCountKnown = cntMapHasEntries && allCountsKnown;
+  const todayCount = todayCountKnown ? computedTodayCount : null;
+  // 诊断语义：导致 todayCount 未知的类型。cntMap 未同步/为空时三类都算未知；
+  // cntMap 非空时只有记录格式无效的类型算未知（缺失记录按 0 计）。
+  const unknownCountTypes = cntMapHasEntries
+    ? unknownRecordTypes
+    : counts.map((info) => info.type);
 
   const tiers = (config.targets || []).map((need, index) => {
     const target = index + 1;
@@ -57,26 +78,14 @@ export function summarizeOrderMilestoneStatus(sync, options = {}) {
     };
   });
   const claimableTargets = tiers.filter((tier) => tier.claimable).map((tier) => tier.target);
-  // 仅用于诊断：居民订单板口径（105 + max(109-1,0) + max(116-1,0)）。
-  // 里程碑判定仍严格用客户端 1/7/8 公式，绝不拿这个值去领奖。
-  const boardCount = RESIDENT_BOARD_COUNT_TYPE;
-  const boardInfo = getOfficialOrderBoardCountInfo(sync, boardCount, nowMs);
-  const satinInfo = getOfficialOrderBoardCountInfo(sync, SPECIAL_ORDER_COUNT_TYPES.satin, nowMs);
-  const decorateInfo = getOfficialOrderBoardCountInfo(sync, SPECIAL_ORDER_COUNT_TYPES.decorate, nowMs);
-  const boardCountForDiagnostics = boardInfo.countKnown
-    && satinInfo.countKnown
-    && decorateInfo.countKnown
-    ? (boardInfo.tdyCnt ?? 0)
-      + Math.max(0, (satinInfo.tdyCnt ?? 0) - 1)
-      + Math.max(0, (decorateInfo.tdyCnt ?? 0) - 1)
-    : null;
+  const boardCountForDiagnostics = computedTodayCount;
   const known = Boolean(config.known && recvIdsKnown && todayCountKnown);
   const reasonText = !config.known
     ? "里程碑配置缺失（c_orderRwd.$targetNum），暂不领取"
     : !recvIdsKnown
       ? "里程碑领取记录缺失（orderFlower.recvIds），暂不领取"
       : !todayCountKnown
-        ? `居民订单计数缺失（cntMap[${ORDER_MILESTONE_COUNT_TYPES.join("/")}]），暂不领取`
+        ? `居民订单计数不可用（cntMap[${ORDER_MILESTONE_COUNT_TYPES.join("/")}] 未同步或记录无效），暂不领取`
         : claimableTargets.length > 0
           ? `可领取 ${claimableTargets.length} 档里程碑（今日完成 ${todayCount}）`
           : `今日完成 ${todayCount}，暂无可领取档位`;
@@ -90,11 +99,16 @@ export function summarizeOrderMilestoneStatus(sync, options = {}) {
     todayCount,
     todayCountKnown,
     missingCountTypes,
+    unknownCountTypes,
     reasonText,
     boardCountForDiagnostics,
     countsByType: counts.map((info) => ({
       type: info.type,
-      tdyCnt: info.tdyCnt,
+      orderType: info.orderType,
+      kind: info.kind,
+      rawTdyCnt: info.rawTdyCnt,
+      tdyCnt: info.countedTdyCnt,
+      subtract: info.subtract,
       countKnown: info.countKnown,
       countSource: info.countSource,
     })),

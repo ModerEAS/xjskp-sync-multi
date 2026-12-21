@@ -113,6 +113,12 @@ import {
   summarizePearlStatus,
 } from "./pearl-state.mjs";
 import { buildLoopMeasurementsStatusView } from "./loop-measurements.mjs";
+import { readProfileAutomationSettings } from "./automation-settings-normalize.mjs";
+import {
+  buildCultivationShareRewardStatus,
+  loadCultivationShareState,
+  resolveCultivationShareStatePath,
+} from "./cultivation-share-reward.mjs";
 import { summarizeArtifactSubmission } from "./runtime-artifact-completion.mjs";
 import { buildStatusArtifactFingerprint } from "./status-artifact-fingerprint.mjs";
 import { writeStatusArtifacts } from "./status-artifact-writer.mjs";
@@ -649,7 +655,7 @@ export function writeStatusDocuments(syncValue, context = {}, state) {
       status: !orderMilestoneStatus.known
         ? (orderMilestoneStatus.reasonText || "里程碑进度未知")
         : `今日完成 ${orderMilestoneStatus.todayCount}；档位 ${orderMilestoneStatus.tiers.map((tier) => `${tier.target}档${tier.need}${tier.claimed ? "已领" : tier.claimable ? "可领" : ""}`).join("，")}`,
-      rule: "当日完成数 = cntMap[1]+cntMap[7]+cntMap[8] 的 tdyCnt 之和；达到 c_orderRwd.$targetNum（15/30/45/60）且 recvIds 未包含该档时调用 gs.orderFlower.recvOrderRwd({target})，按 1→4 升序领取，失败冷却 10 分钟",
+      rule: "当日完成数 = cntMap[105].tdyCnt + max(cntMap[109].tdyCnt - 1, 0) + max(cntMap[116].tdyCnt - 1, 0)（客户端 getOrderTdyNum(1/7/8) 的真实映射）；达到 c_orderRwd.$targetNum（15/30/45/60）且 recvIds 未包含该档时调用 gs.orderFlower.recvOrderRwd({target})，按 1→4 升序领取，失败冷却 10 分钟",
     },
     {
       area: "顾客订单",
@@ -1476,6 +1482,27 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
   const loopMeasurements = state?.loopMeasurements && typeof state.loopMeasurements.getStatusView === "function"
     ? state.loopMeasurements.getStatusView()
     : buildLoopMeasurementsStatusView(null);
+  // 培育成功分享奖励（c_share[7]）只读状态：默认开关、实机验证标记、每花账本、本轮计划/最近结果。
+  let cultivationShareRewardState = null;
+  try {
+    const cultivationShareRewardStatePath = resolveCultivationShareStatePath({
+      statePath: process.env.CULTIVATION_SHARE_STATE_PATH || undefined,
+      settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+      profileId: process.env.PROFILE_ID || null,
+    });
+    cultivationShareRewardState = loadCultivationShareState({
+      statePath: cultivationShareRewardStatePath,
+      profileId: process.env.PROFILE_ID || null,
+    }).state;
+  } catch {}
+  const cultivationShareReward = buildCultivationShareRewardStatus({
+    sync: syncValue,
+    settings: readProfileAutomationSettings(),
+    state: cultivationShareRewardState,
+    lastRound: state?.cultivationShareReward ?? null,
+    nameMap: flowerNames,
+    nowMs: now.getTime(),
+  });
   const statusJson = {
     updatedAt: formatDateTime(now),
     ...(automationRunId ? { automationRunId } : {}),
@@ -1490,6 +1517,7 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
     requestQueue,
     recentActions,
     measurements: loopMeasurements,
+    cultivationShareReward,
     selectionRule: resolvePlantSelectionRuleText(),
     plantingRule,
     plantingBlockers,
@@ -1618,7 +1646,7 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       ...benefitBoxStatus,
     },
     orderMilestones: {
-      autoReceiveRule: "resident order milestone: today count = cntMap[1]+cntMap[7]+cntMap[8] tdyCnt; when a c_orderRwd.$targetNum tier (15/30/45/60) is reached and recvIds does not contain its target, call gs.orderFlower.recvOrderRwd({target}) in ascending order; failure cooldown 10 minutes",
+      autoReceiveRule: "resident order milestone: today count = cntMap[105].tdyCnt + max(cntMap[109].tdyCnt - 1, 0) + max(cntMap[116].tdyCnt - 1, 0) (official client getOrderTdyNum(1/7/8) mapping); when a c_orderRwd.$targetNum tier (15/30/45/60) is reached and recvIds does not contain its target, call gs.orderFlower.recvOrderRwd({target}) in ascending order; failure cooldown 10 minutes",
       pendingOrderMilestoneActions: orderMilestoneActions,
       receivedCount: context.summary?.orderMilestoneReceivedCount ?? 0,
       receivedActions: context.summary?.orderMilestoneReceivedActions ?? [],

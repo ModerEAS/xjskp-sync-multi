@@ -631,14 +631,18 @@ export const ORDER_MILESTONE_TEST_CONFIG = Object.freeze({
 });
 
 export function makeOrderMilestoneSync(counts) {
+  const [ordinary = 0, satin = 0, decorate = 0] = counts || [];
+  const rTime = "2026-06-16T01:00:00.000Z";
+  // 官方口径：105 为普通单数；109/116 是原始计数，客户端公式会 max(tdyCnt-1,0)，
+  // 因此这里补 1 让"有效完成数"正好等于传入的 satin/decorate；0 单时不伪造记录。
+  const cntMap = {};
+  if (ordinary > 0) cntMap[105] = { type: 105, tdyCnt: ordinary, rTime };
+  if (satin > 0) cntMap[109] = { type: 109, tdyCnt: satin + 1, rTime };
+  if (decorate > 0) cntMap[116] = { type: 116, tdyCnt: decorate + 1, rTime };
   return {
     $usrTot: {
       data: { lvl: 40, lvlExp: 1000000, nextExp: 10000000, bag: {} },
-      cntMap: {
-        1: { type: 1, tdyCnt: counts[0], rTime: "2026-06-16T01:00:00.000Z" },
-        7: { type: 7, tdyCnt: counts[1], rTime: "2026-06-16T01:00:00.000Z" },
-        8: { type: 8, tdyCnt: counts[2], rTime: "2026-06-16T01:00:00.000Z" },
-      },
+      cntMap,
     },
     orderFlowerTot: {
       orderFlower: {

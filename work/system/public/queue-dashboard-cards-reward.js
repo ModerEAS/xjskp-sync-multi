@@ -62,12 +62,20 @@ const VIDEO_REWARD_SWITCHES = [
     title: "首次制作花艺品分享/看视频奖励",
     description: "每个花艺品首次制作时 1 次（每天最多 5 次），元宝×5 + 水滴×5 + 金币×1000；绕过广告直发，有风控风险",
   },
+  {
+    // 培育成功弹窗里的「分享/看视频」按钮：该花精华×1 + 元宝×5 + 金币×1000。
+    // 每朵花一次（服务端账本 cultivateMap[flowerId].isRecvShareRwd）；历史已培育未分享的也可补领。
+    id: "videoRewardCultivationShareToggle",
+    settingKey: "claimCultivationShareReward",
+    title: "培育成功分享/看视频奖励",
+    description: "每朵花 1 次（单轮最多 1 次、每天最多 3 次），该花精华×1 + 元宝×5 + 金币×1000；绕过广告直发，有风控风险",
+  },
 ];
 
 function createVideoRewardCard(document, card) {
   // 这张卡没有「待处理」概念（开关全是账号设置），所以不创建 pending 部件。
   const record = createCardShell(document, card, { status: true, rule: true });
-  // 水车视频奖励的开关放在水车卡片里，这里只放其余 6 个。
+  // 水车视频奖励的开关放在水车卡片里，这里放其余开关。
   const switches = VIDEO_REWARD_SWITCHES.map((definition) => {
     const label = createElement(document, "label", ["queue-switch", "video-reward-switch"]);
     setAttributeIfChanged(label, "for", definition.id);

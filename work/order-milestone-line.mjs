@@ -65,7 +65,7 @@ export async function autoReceiveOrderMilestones(ws, gsToken, syncValue, cycle =
 
   // 与官方面板一致：领取里程碑前必须先进入居民订单面板。refreshSpecialOrdersWhenRequired
   // 大多数轮次不会真正发送 gs.orderFlower.enter（只有缺 cTime 或跨天才会），所以这里显式进入；
-  // 另外服务端可能只在进入后才下发 cntMap[1]/[7]/[8] 与 recvIds，计数缺失时也要进入后再判断一次。
+  // 另外服务端可能只在进入后才下发 cntMap[105/109/116] 与 recvIds，计数缺失时也要进入后再判断一次。
   if (status.claimableCount > 0 || !status.known) {
     try {
       next = await refreshSpecialOrders(ws, gsToken, next, "orderMilestoneEnter");
