@@ -105,7 +105,8 @@ test("system UI wires every video reward switch to saved profile settings with a
   }
   // 24 个原有控件 + 1 个升级分享奖励 + 2 个等级奖励补领 = 27（本表不覆盖商城币收益放行等 1 项）
   // 30 个 + 「为紫打call 每日免费道具」1 个 = 31
-  assert.equal(new Set(Object.values(canonicalSettingsControls)).size, 31);
+  // +「培育成功分享」1 个（2026-12-21 实机验证后默认开）= 32
+  assert.equal(new Set(Object.values(canonicalSettingsControls)).size, 32);
   // 2) 每个开关都有 change 分支，且调用 updateProfileSettings 写对应设置键。
   const prompts = app.slice(
     app.indexOf("const VIDEO_REWARD_CONTROL_PROMPTS"),

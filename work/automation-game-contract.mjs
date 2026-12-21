@@ -50,6 +50,8 @@ export const AUTOMATION_GAME_CONTRACT = Object.freeze({
     iface("garden", "gs.usrLand.harvestOneKey"),
     iface("garden", "gs.usrLand.speedUpFree"),
     iface("cultivate", "gs.cultivate.upgrade", ["flowerId"]),
+    // 已成熟培育成果领取：{flowerId}；客户端 ICultivate.recv / IArg_recv={flowerId:0}。
+    iface("cultivate", "gs.cultivate.recv", ["flowerId"]),
 
     iface("resident-order", "gs.orderFlower.enter"),
     iface("resident-order", "gs.orderFlower.finishOrder", ["boxId"]),

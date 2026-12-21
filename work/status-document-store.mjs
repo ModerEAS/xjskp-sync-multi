@@ -119,6 +119,12 @@ import {
   loadCultivationShareState,
   resolveCultivationShareStatePath,
 } from "./cultivation-share-reward.mjs";
+import {
+  buildCultivationRecvStatus,
+  isCultivationRecvEnabled,
+  loadCultivationRecvState,
+  resolveCultivationRecvStatePath,
+} from "./cultivation-recv-reward.mjs";
 import { summarizeArtifactSubmission } from "./runtime-artifact-completion.mjs";
 import { buildStatusArtifactFingerprint } from "./status-artifact-fingerprint.mjs";
 import { writeStatusArtifacts } from "./status-artifact-writer.mjs";
@@ -1503,6 +1509,29 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
     nameMap: flowerNames,
     nowMs: now.getTime(),
   });
+  // 成熟培育成果自动领取（gs.cultivate.recv）只读状态：默认/开关、账本候选、pending、冷却、本轮结果。
+  let cultivationRecvState = null;
+  try {
+    const cultivationRecvStatePath = resolveCultivationRecvStatePath({
+      statePath: process.env.CULTIVATION_RECV_STATE_PATH || undefined,
+      settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+      profileId: process.env.PROFILE_ID || null,
+    });
+    cultivationRecvState = loadCultivationRecvState({
+      statePath: cultivationRecvStatePath,
+      profileId: process.env.PROFILE_ID || null,
+    }).state;
+  } catch {}
+  const cultivationRecvEnabled = isCultivationRecvEnabled(process.env);
+  const cultivationRecv = buildCultivationRecvStatus({
+    sync: syncValue,
+    state: cultivationRecvState,
+    lastRound: state?.cultivationRecv ?? null,
+    nameMap: flowerNames,
+    nowMs: now.getTime(),
+    enabled: cultivationRecvEnabled,
+    envDisabled: !cultivationRecvEnabled,
+  });
   const statusJson = {
     updatedAt: formatDateTime(now),
     ...(automationRunId ? { automationRunId } : {}),
@@ -1518,6 +1547,7 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
     recentActions,
     measurements: loopMeasurements,
     cultivationShareReward,
+    cultivationRecv,
     selectionRule: resolvePlantSelectionRuleText(),
     plantingRule,
     plantingBlockers,

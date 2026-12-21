@@ -183,6 +183,8 @@ test("createGreenPackage preserves runtime settings and desired loops when overw
   );
   const experienceGuardPath = path.join(outputDir, "runtime", "system", "experience-guards", "main.json");
   const waterwheelBucketPath = path.join(outputDir, "runtime", "system", "waterwheel-buckets", "main.json");
+  const cultivationRecvLedgerPath = path.join(outputDir, "runtime", "system", "cultivation-recv-rewards", "main.json");
+  const cultivationShareLedgerPath = path.join(outputDir, "runtime", "system", "cultivation-share-rewards", "main.json");
   const experienceGuardSidecars = [
     `${experienceGuardPath}.initialized.json`,
     `${experienceGuardPath}.settlement-pending.json`,
@@ -236,6 +238,20 @@ test("createGreenPackage preserves runtime settings and desired loops when overw
     profileId: "main",
     storedBucketCount: 1,
   }), "utf8");
+  await fs.mkdir(path.dirname(cultivationRecvLedgerPath), { recursive: true });
+  await fs.writeFile(cultivationRecvLedgerPath, JSON.stringify({
+    version: 1,
+    pending: { flowerId: 23007, at: "2026-12-21T11:00:00.000Z" },
+    attempts: [{ flowerId: 23007, claimed: false }],
+    cooldownUntil: 123456789,
+  }), "utf8");
+  await fs.mkdir(path.dirname(cultivationShareLedgerPath), { recursive: true });
+  await fs.writeFile(cultivationShareLedgerPath, JSON.stringify({
+    version: 1,
+    pending: null,
+    attempts: [{ flowerId: 23001, awarded: true }],
+    cooldownUntil: null,
+  }), "utf8");
   for (const [index, sidecarPath] of experienceGuardSidecars.entries()) {
     await fs.writeFile(sidecarPath, JSON.stringify({ marker: index + 1 }), "utf8");
   }
@@ -262,6 +278,19 @@ test("createGreenPackage preserves runtime settings and desired loops when overw
   assert.equal(await fs.readFile(activeGameDataConfigPath, "utf8"), "active-game-data");
   assert.equal(JSON.parse(await fs.readFile(experienceGuardPath, "utf8")).breached, true);
   assert.equal(JSON.parse(await fs.readFile(waterwheelBucketPath, "utf8")).storedBucketCount, 1);
+  // 重打包必须保留两个培育账本目录：pending/attempts/冷却丢了会破坏防重复与失败冷却。
+  assert.deepEqual(JSON.parse(await fs.readFile(cultivationRecvLedgerPath, "utf8")), {
+    version: 1,
+    pending: { flowerId: 23007, at: "2026-12-21T11:00:00.000Z" },
+    attempts: [{ flowerId: 23007, claimed: false }],
+    cooldownUntil: 123456789,
+  });
+  assert.deepEqual(JSON.parse(await fs.readFile(cultivationShareLedgerPath, "utf8")), {
+    version: 1,
+    pending: null,
+    attempts: [{ flowerId: 23001, awarded: true }],
+    cooldownUntil: null,
+  });
   for (const [index, sidecarPath] of experienceGuardSidecars.entries()) {
     assert.equal(JSON.parse(await fs.readFile(sidecarPath, "utf8")).marker, index + 1);
   }

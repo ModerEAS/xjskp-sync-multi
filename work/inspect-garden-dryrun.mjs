@@ -263,6 +263,8 @@ import {
   maybeLevelUpShareRewardAction,
   maybeCultivationShareRewardAction,
 } from "./garden-share-reward-line.mjs";
+// 成熟培育成果自动领取（gs.cultivate.recv）：只领 status=1 的已成熟花，默认开启（env AUTO_CULTIVATION_RECV=0 关闭）。
+import { maybeCultivationRecvRewardAction } from "./cultivation-recv-line.mjs";
 import {
   autoReceiveFreeWaterDrops,
 } from "./garden-free-water-receive-line.mjs";
@@ -777,6 +779,11 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   // 只有账号设置 claimCultivationShareReward 显式 false 才不发。候选 = cultivateTot.cultivateMap 中
   // status=2 且 isRecvShareRwd=0 的已培育花（含历史已培育未分享的）；单轮最多 1 次、每天最多 3 次、
   // 失败冷却 30 分钟、两阶段落盘、绝不重发；只领分享奖励，不调用培育领取接口（cultivate.recv）。
+  // 成熟培育成果自动领取（gs.cultivate.recv）：默认开启（env AUTO_CULTIVATION_RECV=0 关闭）；只对
+  // cultivateMap 中 status=1 的已成熟花发 1 条 recv；不在本地投影 status=2 —— 只有真实回包带新账本时，
+  // 下面的 share7 步骤才会同轮看到候选，否则等下一轮真实同步后再领。
+  const cultivationRecvOutcome = await maybeCultivationRecvRewardAction(ws, gsToken, syncValue, cycle, automationState);
+  if (cultivationRecvOutcome?.syncValue) syncValue = cultivationRecvOutcome.syncValue;
   await maybeCultivationShareRewardAction(ws, gsToken, syncValue, cycle, automationState);
   // 视频/分享奖励（默认全部关闭）。开启前务必阅读 spec §5：绕过广告违反平台规则，
   // 账号可能被风控或封禁；仅限自有账号、低频、单账号使用。

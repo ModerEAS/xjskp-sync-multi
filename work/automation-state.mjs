@@ -86,5 +86,7 @@ export function createAutomationState() {
     loopMeasurements: null,
     // 培育成功分享奖励（c_share[7]）最近一轮结果：状态文档 cultivationShareReward.lastRound 用。
     cultivationShareReward: null,
+    // 成熟培育成果自动领取（gs.cultivate.recv）最近一轮结果：状态文档 cultivationRecv.lastRound 用。
+    cultivationRecv: null,
   };
 }

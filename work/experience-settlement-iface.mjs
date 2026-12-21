@@ -67,6 +67,10 @@ export const NO_DIRECT_EXPERIENCE_IFACES = new Set([
   "gs.shopCultivate.buy",
   "gs.shopCultivate.buyOneKey",
   "gs.cultivate.upgrade",
+  // 成熟培育成果领取 gs.cultivate.recv：配置里没有 recv 专属奖励表（c_flower/c_flowerLvl/c_task_main 等
+  // 检索无 recv 经验或道具奖励），客户端培育成功弹窗只展示 c_flower.shareRwd（那是 share7 的奖励）。
+  // 因此归 none；若实机回包出现 $usrTot 经验（item 2）到账，必须改为 conditional 估算。
+  "gs.cultivate.recv",
   "gs.pearl.recvDailyFree",
   "gs.pearl.getRecommendList",
   "gs.pearl.getHireStateByUids",
