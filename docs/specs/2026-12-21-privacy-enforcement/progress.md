@@ -36,3 +36,8 @@
 - 更新 `work/system-task4-visible-fixture.test.mjs`、`work/system-t6-visible-fixture.test.mjs`：API 读取先取本地会话令牌并附带请求头，保留无令牌被拒语义。
 - 目标 3 个测试文件复跑：17/17 通过、0 失败（含 `system-process-manager.test.mjs` 的 worker runtime 用例）。
 - `work/system-process-manager.test.mjs` 的 9 处临时目录清理改为有界重试（等待子进程/线程退出后的日志收尾），连续两次复跑目标 3 文件均 17/17 通过。
+
+## 运行中服务冒烟（2026-12-21 23 点后）
+- 用户授权的下一步（重启使隐私加固生效）由主线执行：先记录两账号 stopped，经 `/api/system/stop` 停止旧控制台、等残留进程退出后启动新代码（43722）。
+- 冒烟：`/` 200；无令牌 `/api/health` 403、带令牌 200；无令牌 `/artifacts/` 403；`/api/session` 200 并下发 HttpOnly cookie；`/api/runtime` 显示 activeTasks=0、runningCount=0、两个 desiredRuns 均 stopped。
+- 未做完整浏览器交互验收；旧 artifacts 原文件内容脱敏仍未完成。

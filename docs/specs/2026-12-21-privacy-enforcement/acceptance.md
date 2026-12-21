@@ -21,3 +21,8 @@
 
 ## 追加验收（task-130）
 - `system-process-manager.test.mjs`、`system-task4-visible-fixture.test.mjs`、`system-t6-visible-fixture.test.mjs`：17 tests / 17 pass / 0 fail。
+
+## 运行中服务冒烟（2026-12-21 23 点后，主线按第 9 节授权执行）
+- 通过 `/api/system/stop` 停止旧进程并等待退出（随后强制结束残留旧进程），用新代码在 43722 重新启动；启动前两账号均为 stopped，启动后 `/api/runtime` 仍为 activeTasks=0、runningCount=0、desiredRuns 两项 desiredState=stopped。
+- 冒烟结果：`/` 返回 200；无令牌 `/api/health` 返回 403，带令牌返回 200；无令牌 `/artifacts/` 返回 403；`/api/session` 回环请求返回 200，带令牌与 HttpOnly 会话 cookie；带令牌 `/api/runtime` 正常。
+- 未做完整浏览器点击/登录/队列操作人工验收；artifacts 旧文件内容脱敏仍未做。
