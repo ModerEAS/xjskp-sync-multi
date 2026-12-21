@@ -21,6 +21,7 @@ import path from "node:path";
 
 import { buildActionLogEntries } from "./action-log-describe.mjs";
 import { inferBlockTimestamps, parseLogBlocks, parseLogFileNameMs } from "./action-log-parse.mjs";
+import { createPrivacyRedactor, maskUid } from "./privacy-redaction.mjs";
 
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 500;
@@ -82,12 +83,14 @@ export async function readProfileActionLog(options = {}) {
     ? new Date(options.now()).toISOString()
     : new Date().toISOString();
   const files = await listActionLogFiles(logDir, { limit: fileLimit });
+  const contentRedactor = createPrivacyRedactor();
+  if (profileId) contentRedactor.rememberSecret(profileId, maskUid(profileId));
   const entries = [];
   for (const file of [...files].reverse()) {
     const fileEntries = await loadFileEntries(file, { flowerNames });
     for (const entry of fileEntries) {
       if (entry.check && !includeChecks) continue;
-      entries.push(toPayloadEntry(entry));
+      entries.push(toPayloadEntry(entry, contentRedactor));
     }
   }
   entries.sort(compareEntries);
@@ -171,15 +174,16 @@ function rememberEntryCache(key, entries) {
   }
 }
 
-function toPayloadEntry(entry) {
+function toPayloadEntry(entry, contentRedactor) {
   const raw = typeof entry.raw === "string" ? entry.raw : "";
-  const rawText = raw.length > RAW_TEXT_PAYLOAD_MAX
-    ? raw.slice(0, RAW_TEXT_PAYLOAD_MAX) + "\n…（已截断）"
-    : raw;
+  const safeRaw = contentRedactor ? contentRedactor.redactContentText(raw, "text") : raw;
+  const rawText = safeRaw.length > RAW_TEXT_PAYLOAD_MAX
+    ? safeRaw.slice(0, RAW_TEXT_PAYLOAD_MAX) + "\n…（已截断）"
+    : safeRaw;
   return {
     ...entry,
     raw: rawText,
-    rawTruncated: entry.rawTruncated === true || rawText !== raw,
+    rawTruncated: entry.rawTruncated === true || rawText !== safeRaw,
   };
 }
 

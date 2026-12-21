@@ -39,6 +39,66 @@ export function maskLogTail(value) {
   return value ? HIDDEN_LOG_TEXT : "";
 }
 
+function isAlreadyMaskedValue(value) {
+  return /\*\*\*\*|\[已脱敏\]|本机目录/.test(String(value ?? ""));
+}
+
+function isOpaqueContentHandle(value) {
+  return /^p-[a-f0-9]{16,}$/i.test(String(value ?? ""));
+}
+
+function looksLikeAbsPath(value) {
+  const text = String(value ?? "");
+  return /^[A-Za-z]:[\\/]/.test(text)
+    || /^\\\\/.test(text)
+    || /^(?:\/(?:Users|home|root|tmp|var|private|opt|mnt|Volumes|workspace|srv|etc)\/)/.test(text)
+    || /^file:\/\//i.test(text);
+}
+
+function maskPlayerText(value) {
+  const text = String(value ?? "").trim();
+  if (!text || text === "-" || isAlreadyMaskedValue(text)) return text;
+  const tailMatch = /(\d{5,})\s*[)）]?\s*$/.exec(text);
+  return tailMatch ? "玩家****" + tailMatch[1].slice(-4) : "玩家****";
+}
+
+function escapeForMarkup(text, mode) {
+  if (mode !== "html" && mode !== "markdown") return String(text);
+  return String(text).replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+function safeMaskedText(value, masker, mode) {
+  const text = String(value ?? "");
+  if (isAlreadyMaskedValue(text)) return text;
+  return escapeForMarkup(masker(text), mode);
+}
+
+function scrubStructuredText(value, mode = "text") {
+  let text = String(value ?? "");
+  if (!text) return text;
+  text = text.replace(/("(?:nickname|laborNickname|laborDisplayText|playerName|roleName|accountName|characterName|customerName|displayName)"\s*:\s*")([^"]*)(")/gi,
+    (m, a, v, c) => a + safeMaskedText(v, /displaytext|nickname/i.test(a) ? maskPlayerText : maskPersonalString, mode) + c);
+  text = text.replace(/("(?:uid|guid|userId|accountId|historyAccountId|flowerCurrencyHistoryAccountId|laborUid|playerUid|targetUid|friendUid|ownerUid|memberUid|gameUid|roleId|openId|unionId|pcUserId|profileId)"\s*:\s*"?)([^",};]+)("?)/gi,
+    (m, a, v, c) => {
+      const cleaned = String(v).trim();
+      if (!cleaned || cleaned === "-" || cleaned === "0" || isAlreadyMaskedValue(cleaned) || isOpaqueContentHandle(cleaned)) return m;
+      if (/profileid/i.test(a) && !/^[0-9]/.test(cleaned)) return m;
+      return a + safeMaskedText(cleaned, maskUid, mode) + c;
+    });
+  text = text.replace(/("(?:[A-Za-z0-9_]*(?:Path|Dir|Directory|Folder))"\s*:\s*")((?:[^"\\]|\\.)*)(")/gi,
+    (m, a, v, c) => a + (looksLikeAbsPath(v) ? safeMaskedText(v, maskPath, mode) : v) + c);
+  text = text.replace(/("(?:[A-Za-z0-9_]*(?:token|secret|cookie|password|passwd|credential|authorization|privateKey)[A-Za-z0-9_]*)"\s*:\s*")([^"]+)(")/gi,
+    (m, a, v, c) => a + (isAlreadyMaskedValue(v) ? v : HIDDEN_VALUE_TEXT) + c);
+  text = text.replace(/\b(uid|account_id|accountId|historyAccountId|flowerCurrencyHistoryAccountId|laborUid|pcUserId|openId|unionId|profileId)\b(\s*[:=]\s*["']?)([0-9A-Za-z_-]{5,})/gi,
+    (m, k, sep, v) => (isAlreadyMaskedValue(v) || isOpaqueContentHandle(v)) ? m : k + sep + maskUid(v));
+  text = text.replace(/\b(nickname|laborNickname|laborDisplayText|playerName|accountName|displayName)\b(\s*[:=]\s*["']?)([^\s"',;}]+)/gi,
+    (m, k, sep, v) => isAlreadyMaskedValue(v) ? m : k + sep + safeMaskedText(v, /displaytext|nickname/i.test(k) ? maskPlayerText : maskPersonalString, mode));
+  text = text.replace(/\b(token|cookie|authorization|password|passwd|secret)\b(\s*[:=]\s*["']?)([^\s"',;}]+)/gi,
+    (m, k, sep, v) => isAlreadyMaskedValue(v) ? m : k + sep + HIDDEN_VALUE_TEXT);
+  return text;
+}
+
+
 const PROFILE_KEYS = new Set([
   "id", "label", "pcUserId", "createdAt", "updatedAt", "lastValidatedAt",
   "serverIdx", "serverText", "hasCredentials", "missingFields", "settings",
@@ -59,6 +119,8 @@ const PATH_KEY_PATTERN = /(path|paths|dir|dirs|directory|folder)$/i;
 const ID_KEY_PATTERN = /^(uid|guid|userid|accountid|historyaccountid|flowercurrencyhistoryaccountid|laboruid|playeruid|targetuid|frienduid|owneruid|memberuid|gameuid|roleid|openid|unionid|pcuserid)$/i;
 const NAME_KEY_PATTERN = /^(nickname|laborNickname|laborDisplayText|playername|rolename|accountname|charactername|customername|friendname|ownername|membername|realname|displayname)$/i;
 const PHONE_KEY_PATTERN = /^(phone|mobile|telephone|tel)$/i;
+const CONTENT_ID_KEY_PATTERN = /^(uid|guid|userid|accountid|historyaccountid|flowercurrencyhistoryaccountid|laboruid|playeruid|targetuid|frienduid|owneruid|memberuid|gameuid|roleid|openid|unionid|pcuserid|profileid)$/i;
+const CONTENT_NAME_KEY_PATTERN = /^(nickname|labornickname|labordisplaytext|playername|rolename|accountname|charactername|customername|friendname|ownername|membername|realname|displayname)$/i;
 
 const ABSOLUTE_PATH_TEXT_PATTERNS = [
   /file:\/\/\/[^\s"'<>]+/gi,
@@ -240,6 +302,94 @@ export function createPrivacyRedactor(options = {}) {
     if (isOpaqueProfileId(realId)) registerProfile({ id: realId });
   }
 
+
+  function rememberSecret(secret, replacement = HIDDEN_VALUE_TEXT) {
+    if (typeof secret !== "string" || secret.length < 2) return;
+    rememberReplacement(secret, replacement);
+  }
+
+  function collectContentSecrets(value, options = {}) {
+    const handleProfileIds = options.handleProfileIds !== false;
+    const visit = (node, depth) => {
+      if (node == null || typeof node !== "object" || depth > 16) return;
+      if (Array.isArray(node)) {
+        for (const item of node) visit(item, depth + 1);
+        return;
+      }
+      for (const [entryKey, entryValue] of Object.entries(node)) {
+        if (typeof entryValue === "string" || typeof entryValue === "number") {
+          const text = String(entryValue);
+          const lower = entryKey.toLowerCase();
+          if (text && text !== "-" && text !== "0" && !isAlreadyMaskedValue(text)) {
+            if (SECRET_KEY_PATTERN.test(entryKey)) {
+              rememberReplacement(text, HIDDEN_VALUE_TEXT);
+            } else if (PATH_KEY_PATTERN.test(entryKey)) {
+              if (looksLikeAbsPath(text)) rememberReplacement(text, maskPath(text));
+            } else if (CONTENT_NAME_KEY_PATTERN.test(lower)) {
+              const masked = /labordisplaytext|labornickname/i.test(entryKey) ? maskPlayerText(text) : maskPersonalString(text);
+              rememberReplacement(text, masked);
+              const nicknameOnly = text.replace(/\s*[（(]\s*\d+\s*[)）]\s*$/, "").trim();
+              if (nicknameOnly && nicknameOnly !== text && nicknameOnly.length >= 2) {
+                rememberReplacement(nicknameOnly, maskPersonalString(nicknameOnly));
+              }
+            } else if (CONTENT_ID_KEY_PATTERN.test(entryKey)) {
+              if (lower === "profileid") {
+                if (handleProfileIds) rememberReplacement(text, handleFor(text));
+                else if (text.length >= 6) rememberReplacement(text, maskUid(text));
+              } else if (text.length >= 6) {
+                rememberReplacement(text, maskUid(text));
+              }
+            }
+          }
+        }
+        visit(entryValue, depth + 1);
+      }
+    };
+    visit(value, 0);
+  }
+
+  function redactContentJson(value, key = "", depth = 0) {
+    if (value === null || value === undefined || depth > 24) return value;
+    if (typeof value === "string") {
+      if (key && SECRET_KEY_PATTERN.test(key)) return value ? HIDDEN_VALUE_TEXT : value;
+      if (key && PATH_KEY_PATTERN.test(key)) {
+        if (!value || value === "-" || isAlreadyMaskedValue(value)) return value;
+        return looksLikeAbsPath(value) ? maskPath(value) : scrubString(value);
+      }
+      if (key && CONTENT_NAME_KEY_PATTERN.test(key)) {
+        if (!value || value === "-" || isAlreadyMaskedValue(value)) return value;
+        return /labordisplaytext|labornickname/i.test(key) ? maskPlayerText(value) : maskPersonalString(value);
+      }
+      if (key && CONTENT_ID_KEY_PATTERN.test(key)) {
+        if (!value || value === "-" || value === "0" || isAlreadyMaskedValue(value)) return value;
+        if (key.toLowerCase() === "profileid") return replacements.get(value) || maskUid(value);
+        return maskUid(value);
+      }
+      return scrubString(value);
+    }
+    if (typeof value === "number") {
+      if (key && SECRET_KEY_PATTERN.test(key)) return HIDDEN_VALUE_TEXT;
+      if (key && CONTENT_ID_KEY_PATTERN.test(key)) return value === 0 ? 0 : maskUid(String(value));
+      return value;
+    }
+    if (typeof value !== "object") return value;
+    if (Array.isArray(value)) return value.map((item) => redactContentJson(item, key, depth + 1));
+    const out = {};
+    for (const [entryKey, entryValue] of Object.entries(value)) {
+      out[entryKey] = redactContentJson(entryValue, entryKey, depth + 1);
+    }
+    return out;
+  }
+
+  function redactContentText(value, mode = "text") {
+    let text = scrubString(String(value ?? ""));
+    text = scrubStructuredText(text, mode);
+    if (mode === "html" || mode === "markdown") {
+      text = text.split("<本机目录>").join("&lt;本机目录&gt;");
+    }
+    return text;
+  }
+
   function redactResponse(data, pathname = "") {
     if (String(pathname) === "/api/session") return data;
     registerPathnameProfile(pathname);
@@ -254,10 +404,31 @@ export function createPrivacyRedactor(options = {}) {
     resolveProfileId,
     displayLabelFor,
     redactResponse,
+    rememberSecret,
+    collectContentSecrets,
+    redactContentJson,
+    redactContentText,
     maskPath,
     maskUid,
     maskPersonalString,
   };
+}
+
+export function redactStatusDocumentContents({ json, html, md, extraSecrets = [] }) {
+  const redactor = createPrivacyRedactor();
+  for (const secret of extraSecrets) {
+    if (typeof secret === "string" && secret.trim()) redactor.rememberSecret(secret, maskUid(secret));
+  }
+  redactor.collectContentSecrets(json, { handleProfileIds: false });
+  return {
+    json: redactor.redactContentJson(json),
+    html: redactor.redactContentText(html, "html"),
+    md: redactor.redactContentText(md, "markdown"),
+  };
+}
+
+export function redactPlainTextContent(value, mode = "text") {
+  return createPrivacyRedactor().redactContentText(value, mode);
 }
 
 export function getActivePrivacyRedactor() {

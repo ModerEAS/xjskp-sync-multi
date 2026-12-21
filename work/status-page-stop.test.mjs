@@ -289,7 +289,8 @@ test("opened running status page clears both timers after compact status reports
   }
 
   assert.equal(requests.length, 1);
-  assert.match(requests[0].url, /\/api\/profiles\/test-profile\/status\?full=0$/);
+  assert.ok(!requests[0].url.includes("test-profile"), "status page must not poll with the raw profile id");
+  assert.equal(requests[0].url, "/api/profiles/" + encodeURIComponent("****file") + "/status?full=0");
   assert.equal(requests[0].init.cache, "no-store");
   assert.equal(refreshMeta.removed, true);
   assert.equal(context.document.documentElement.dataset.statusLifecycle, "stopped");

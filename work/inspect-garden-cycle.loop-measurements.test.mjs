@@ -15,6 +15,7 @@ import {
   withDefaultExperienceLazySync,
   writeCycleTestSettings,
 } from "./fixtures/cycle-test-helpers.mjs";
+import { maskUid } from "./system/privacy-redaction.mjs";
 
 const EXPECTED_HARVEST_IFACES = [
   "gs.usrLand.refresh",
@@ -218,7 +219,8 @@ test("runGardenCycle 收获：请求序列不变，状态文档带 measurements�
     assert.equal(m.totals.essenceDrops["22003"].dropCount, 1);
     assert.equal(m.totals.cardGains["1038"].gains, 1);
     assert.equal(m.observation.days, 1);
-    assert.equal(m.storage.file, `${process.env.PROFILE_ID}.json`);
+    assert.equal(m.storage.file, `${maskUid(String(process.env.PROFILE_ID))}.json`);
+    assert.ok(!m.storage.file.includes(String(process.env.PROFILE_ID)), "status measurements must not leak the raw profile id in the storage file name");
     assert.equal(m.storage.kind, "runtime-system");
     const row = m.byFlower.find((item) => item.flowerId === 23003 && item.level === 5);
     assert.ok(row, "按花种/等级聚合应包含 23003:5");

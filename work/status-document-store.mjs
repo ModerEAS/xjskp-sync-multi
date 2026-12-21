@@ -140,6 +140,7 @@ import {
 import { summarizeArtifactSubmission } from "./runtime-artifact-completion.mjs";
 import { buildStatusArtifactFingerprint } from "./status-artifact-fingerprint.mjs";
 import { writeStatusArtifacts } from "./status-artifact-writer.mjs";
+import { maskPath, redactPlainTextContent, redactStatusDocumentContents } from "./system/privacy-redaction.mjs";
 import {
   CUSTOMER_ORDER_ACTION_RULE_TEXT,
   CUSTOMER_ORDER_STATUS_RULE_TEXT,
@@ -1943,13 +1944,22 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
     },
   };
 
-  const fingerprint = buildStatusArtifactFingerprint(statusJson);
+  // 内容层脱敏：状态 HTML / Markdown / JSON 与 summary 字段在写盘前统一按字段语义脱敏，
+  // 账号、他人 UID/昵称、本机路径与 token 不写入产物；业务计数与结构保持不变。
+  const safeDocument = redactStatusDocumentContents({
+    json: statusJson,
+    html,
+    md,
+    extraSecrets: [process.env.PROFILE_ID || ""],
+  });
+  const redactedStatusJson = safeDocument.json;
+  const fingerprint = buildStatusArtifactFingerprint(redactedStatusJson);
   const writeResults = writeStatusArtifacts([
-    { path: htmlPath, content: html, fingerprint },
-    { path: mdPath, content: md, fingerprint },
+    { path: htmlPath, content: safeDocument.html, fingerprint },
+    { path: mdPath, content: safeDocument.md, fingerprint },
     {
       path: jsonPath,
-      content: `${JSON.stringify(statusJson, null, 2)}\n`,
+      content: `${JSON.stringify(redactedStatusJson, null, 2)}\n`,
       fingerprint,
     },
   ]);
@@ -1957,20 +1967,20 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
     requiredTargets: [jsonPath, htmlPath, mdPath],
   });
   state.lastGardenArtifactCompletion = artifactCompletion;
-  if (artifactCompletion.complete) rememberStatusDocumentContext(jsonPath, statusJson, state);
+  if (artifactCompletion.complete) rememberStatusDocumentContext(jsonPath, redactedStatusJson, state);
   for (const result of writeResults) {
     if (!result.ok) {
       console.warn(JSON.stringify({
         step: "statusDocumentWriteError",
-        path: result.path,
+        path: maskPath(result.path),
         attempts: result.attempts,
         errorCode: result.errorCode,
-        message: result.errorMessage,
+        message: redactPlainTextContent(result.errorMessage || "", "text"),
       }));
     }
   }
   if (context.log !== false) {
-    console.log(JSON.stringify({ step: "statusDocumentUpdated", htmlPath, mdPath, jsonPath }));
+    console.log(JSON.stringify({ step: "statusDocumentUpdated", htmlPath: maskPath(htmlPath), mdPath: maskPath(mdPath), jsonPath: maskPath(jsonPath) }));
   }
   return {
     chain: "garden",

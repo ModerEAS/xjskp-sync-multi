@@ -161,9 +161,12 @@ test("runGardenCycle hires one world recommended player for an idle pearl place"
     const statusJson = JSON.parse(fs.readFileSync(path.join(outDir, "garden-status.json"), "utf8"));
     assert.equal(statusJson.summary.pearlHireCount, 1);
     assert.equal(statusJson.pearl.hireSource, "worldRecommend");
-    assert.equal(statusJson.pearl.placeRows[0].laborUid, 7001);
-    assert.equal(statusJson.pearl.placeRows[0].laborNickname, "小花匠");
-    assert.equal(statusJson.pearl.placeRows[0].laborDisplayText, "小花匠 (7001)");
+    const pearlRow = statusJson.pearl.placeRows[0];
+    assert.ok(!JSON.stringify(pearlRow).includes("小花匠"), "status artifact must not leak the player nickname");
+    assert.ok(!JSON.stringify(pearlRow).includes("7001"), "status artifact must not leak the player uid");
+    assert.equal(pearlRow.laborNickname, "玩家****");
+    assert.equal(pearlRow.laborDisplayText, "玩家****");
+    assert.equal(typeof pearlRow.canRecvNum, "number");
   } finally {
     Date.now = oldNow;
     process.env = oldEnv;

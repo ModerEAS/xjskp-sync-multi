@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
-import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 
 import { createProfileStore } from "./system/profile-store.mjs";
@@ -184,6 +184,67 @@ test("console defaults to loopback and gates session, GET APIs and artifacts beh
     assert.equal(qrHeader.status, 200);
     const qrCookie = await fetch(fx.base + "/api/alipay-login/qr?session=fake-session", { headers: { cookie } });
     assert.equal(qrCookie.status, 200);
+  } finally {
+    await fx.close();
+  }
+});
+
+test("artifact contents are redacted before sending while on-disk files stay untouched", async () => {
+  const fx = await createPrivacyFixture();
+  try {
+    const statusDir = path.join(fx.runtimeDir, "status", FAKE_ID);
+    const logDir = path.join(fx.runtimeDir, "logs", FAKE_ID);
+    const fakePath = path.join(fx.fakeHome, "config.json");
+    const htmlRaw = '<!doctype html><html><body><h1>状态</h1><p>账号 ' + FAKE_ID + ' 昵称 ' + FAKE_LABEL + ' 玩家 FakeWorkerName(7000000000000888)</p><p>路径 ' + fakePath + '</p><script>const profileId=' + JSON.stringify(FAKE_ID) + ';</script></body></html>';
+    const mdRaw = '# 状态\n\n账号 ' + FAKE_ID + ' 昵称 ' + FAKE_LABEL + '\n雇佣玩家 FakeWorkerName(7000000000000888)\n路径 ' + fakePath + '\n';
+    await writeFile(path.join(statusDir, "garden-status.html"), htmlRaw);
+    await writeFile(path.join(statusDir, "garden-status.md"), mdRaw);
+    const originalJson = await readFile(path.join(statusDir, "garden-status.json"), "utf8");
+    const originalLog = await readFile(path.join(logDir, fx.logName), "utf8");
+    const token = (await (await fetch(fx.base + "/api/session")).json()).token;
+    const auth = { "x-xjskp-session-token": token };
+    const get = async (p) => {
+      const rsp = await fetch(fx.base + p, { headers: auth });
+      return { status: rsp.status, type: rsp.headers.get("content-type") || "", text: await rsp.text() };
+    };
+    const html = await get("/artifacts/" + FAKE_ID + "/garden-status.html");
+    assert.equal(html.status, 200);
+    assert.match(html.type, /text\/html/);
+    assertNoFakeLeak(html.text, fx.fakeHome, "artifact html");
+    assert.ok(html.text.includes("<h1>状态</h1>"), "artifact html should keep its readable layout");
+    assert.ok(html.text.includes("&lt;本机目录&gt;") || html.text.includes("本机目录"), "artifact html should show a logical path placeholder");
+    const profiles = await (await fetch(fx.base + "/api/profiles", { headers: auth })).json();
+    const handle = profiles.profiles[0].id;
+    assert.ok(html.text.includes(JSON.stringify(handle)), "artifact html should poll with the opaque profile handle");
+    const md = await get("/artifacts/" + FAKE_ID + "/garden-status.md");
+    assert.equal(md.status, 200);
+    assert.match(md.type, /text\/markdown/);
+    assertNoFakeLeak(md.text, fx.fakeHome, "artifact md");
+    assert.ok(md.text.includes("# 状态"), "artifact md should keep its heading");
+    const json = await get("/artifacts/" + FAKE_ID + "/garden-status.json");
+    assert.equal(json.status, 200);
+    assert.match(json.type, /application\/json/);
+    const parsed = JSON.parse(json.text);
+    assertNoFakeLeak(json.text, fx.fakeHome, "artifact json");
+    assert.equal(parsed.summary.accountLevel.level, 1);
+    assert.equal(parsed.updatedAt, "2026-12-21T12:00:00.000Z");
+    assert.ok(Array.isArray(parsed.automationQueue.rows));
+    assert.ok(parsed.historyAccountId !== "8000000000000777" && String(parsed.historyAccountId).includes("0777"));
+    assert.equal(parsed.laborUid !== "7000000000000888", true);
+    assert.ok(String(parsed.laborDisplayText).includes("0888"));
+    assert.ok(!json.text.includes("RawStatusSecretGamma"));
+    const log = await get("/artifacts/" + FAKE_ID + "/logs/" + fx.logName);
+    assert.equal(log.status, 200);
+    assert.match(log.type, /text\/plain/);
+    for (const forbidden of [FAKE_ID, FAKE_PC, FAKE_LABEL, "7000000000000888", fx.fakeHome, "FakeWorkerName"]) {
+      assert.ok(!log.text.includes(forbidden), "artifact log leaked: " + forbidden);
+    }
+    assert.ok(!/[A-Za-z]:\\\\/.test(log.text), "artifact log leaked windows drive path");
+    assert.ok(log.text.includes("makeFlowerArt") && log.text.includes("cycleStart"), "artifact log should keep action names");
+    assert.equal(await readFile(path.join(statusDir, "garden-status.html"), "utf8"), htmlRaw, "disk html must not be rewritten by serving");
+    assert.equal(await readFile(path.join(statusDir, "garden-status.md"), "utf8"), mdRaw, "disk md must not be rewritten by serving");
+    assert.equal(await readFile(path.join(statusDir, "garden-status.json"), "utf8"), originalJson, "disk json must not be rewritten by serving");
+    assert.equal(await readFile(path.join(logDir, fx.logName), "utf8"), originalLog, "disk log must not be rewritten by serving");
   } finally {
     await fx.close();
   }

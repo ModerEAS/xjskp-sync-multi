@@ -4,6 +4,7 @@ import path from "node:path";
 import { contentType, decodePathComponent, invalidPathParameter, resolveWithinRoot, sendBuffer, sendText, validateCanonicalProfileId } from "./server-helpers.mjs";
 import { isSafeLogName } from "./status-store.mjs";
 import { isSafeTeamOrderHtmlName, listTeamOrderArtifacts, resolveRealPathWithinRoot } from "./team-order-artifacts.mjs";
+import { createPrivacyRedactor, getActivePrivacyRedactor, maskUid } from "./privacy-redaction.mjs";
 
 export function createStaticServing(ctx) {
   const {
@@ -39,20 +40,26 @@ export function createStaticServing(ctx) {
     const parts = url.pathname.split("/").filter(Boolean).map((part) => decodePathComponent(part, "Invalid artifact path encoding"));
     const [, profileId, kind, name] = parts;
     const safeProfileId = validateCanonicalProfileId(profileId);
+    const redactor = getActivePrivacyRedactor() || createPrivacyRedactor();
+    try {
+      if (typeof ctx.profileStore?.listProfiles === "function") redactor.registerProfiles(await ctx.profileStore.listProfiles());
+    } catch {}
+    const effectiveProfileId = redactor.resolveProfileId(safeProfileId) || safeProfileId;
     let filePath = null;
     let teamOrderArtifact = false;
-    if (kind === "garden-status.html") filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "garden-status.html");
-    if (kind === "garden-status.json") filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "garden-status.json");
-    if (kind === "order-status.json") filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "order-status.json");
+    if (kind === "garden-status.html") filePath = resolveWithinRoot(runtimeDir, "status", effectiveProfileId, "garden-status.html");
+    if (kind === "garden-status.md") filePath = resolveWithinRoot(runtimeDir, "status", effectiveProfileId, "garden-status.md");
+    if (kind === "garden-status.json") filePath = resolveWithinRoot(runtimeDir, "status", effectiveProfileId, "garden-status.json");
+    if (kind === "order-status.json") filePath = resolveWithinRoot(runtimeDir, "status", effectiveProfileId, "order-status.json");
     if (kind === "logs") {
       if (!isSafeLogName(name)) throw invalidPathParameter("Invalid log file name");
-      filePath = resolveWithinRoot(runtimeDir, "logs", safeProfileId, name);
+      filePath = resolveWithinRoot(runtimeDir, "logs", effectiveProfileId, name);
     }
     if (kind === "team-orders") {
       if (parts.length !== 4 || !isSafeTeamOrderHtmlName(name)) {
         throw invalidPathParameter("Invalid team order artifact file name");
       }
-      filePath = resolveWithinRoot(runtimeDir, "status", safeProfileId, "team-orders", name);
+      filePath = resolveWithinRoot(runtimeDir, "status", effectiveProfileId, "team-orders", name);
       teamOrderArtifact = true;
     }
     if (!filePath) {
@@ -61,11 +68,16 @@ export function createStaticServing(ctx) {
     }
     try {
       if (teamOrderArtifact) {
-        const realProfileStatusDir = await resolveProfileStatusRealDir(safeProfileId);
+        const realProfileStatusDir = await resolveProfileStatusRealDir(effectiveProfileId);
         filePath = await resolveRealPathWithinRoot(realProfileStatusDir, filePath);
       }
-      const content = await fs.readFile(filePath);
-      sendBuffer(res, 200, content, contentType(filePath));
+      const rawContent = await fs.readFile(filePath);
+      const content = await redactArtifactContent({
+        kind, filePath, rawContent, teamOrderArtifact,
+        effectiveProfileId, redactor,
+      });
+      const responseType = kind === "garden-status.md" ? "text/markdown; charset=utf-8" : contentType(filePath);
+      sendBuffer(res, 200, content, responseType);
     } catch (err) {
       if (err.code === "ENOENT") {
         sendText(res, 404, "Not found", "text/plain; charset=utf-8");
@@ -105,6 +117,42 @@ export function createStaticServing(ctx) {
       throw error;
     }
     return realProfileStatusDir;
+  }
+
+  async function redactArtifactContent({ kind, rawContent, teamOrderArtifact, effectiveProfileId, redactor }) {
+    const isJson = kind === "garden-status.json" || kind === "order-status.json";
+    const isHtml = kind === "garden-status.html" || teamOrderArtifact;
+    const isMarkdown = kind === "garden-status.md";
+    const isLog = kind === "logs";
+    if (!isJson && !isHtml && !isMarkdown && !isLog) return rawContent;
+    const text = rawContent.toString("utf8");
+    redactor.registerProfile({ id: effectiveProfileId });
+    if (isHtml || isMarkdown || isLog) {
+      try {
+        const siblingPath = resolveWithinRoot(runtimeDir, "status", effectiveProfileId, "garden-status.json");
+        redactor.collectContentSecrets(JSON.parse(await fs.readFile(siblingPath, "utf8")));
+      } catch {}
+    }
+    if (isJson) {
+      try {
+        const parsed = JSON.parse(text);
+        redactor.collectContentSecrets(parsed);
+        return JSON.stringify(redactor.redactContentJson(parsed), null, 2) + "\n";
+      } catch {
+        return redactor.redactContentText(text, "text");
+      }
+    }
+    const mode = isHtml ? "html" : isMarkdown ? "markdown" : "text";
+    let output = redactor.redactContentText(text, mode);
+    if (isHtml) {
+      // 新写入的状态页把档案 id 写成掩码占位；服务端下发时换成仅本进程可解析的不透明句柄，页面轮询才能继续工作。
+      const maskedId = maskUid(effectiveProfileId);
+      const handle = redactor.handleFor(effectiveProfileId);
+      if (maskedId && handle && handle !== maskedId) {
+        output = output.split(JSON.stringify(maskedId)).join(JSON.stringify(handle));
+      }
+    }
+    return output;
   }
 
   return { serveStatic, serveArtifact, listProfileTeamOrderArtifacts, resolveProfileStatusRealDir };
