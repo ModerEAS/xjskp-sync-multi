@@ -180,3 +180,21 @@ test("audit accepts composed interface evidence and fails closed on rename or fi
     "composed-interface-fields-changed:gs.actYzCall.dailyRecv:expected=batchId:actual=batchId,count",
   ]);
 });
+
+test("VIP timing interfaces are registered with client evidence and args", () => {
+  const bagUse = AUTOMATION_GAME_CONTRACT.interfaces.find((item) => item.iface === "gs.bag.use");
+  assert.deepEqual(bagUse, {
+    iface: "gs.bag.use",
+    domain: "vip-timing",
+    evidence: "schema",
+    argSchema: "G.GS.usrIface.IArg_use",
+    argKeys: ["iid", "num"],
+    ignoredArgKeys: ["useDstValue"],
+  });
+  const gift = AUTOMATION_GAME_CONTRACT.interfaces.find((item) => item.iface === "gs.rchgCard.recv");
+  assert.deepEqual(gift, {
+    iface: "gs.rchgCard.recv",
+    domain: "vip-timing",
+    evidence: "literal",
+  });
+});

@@ -67,6 +67,9 @@ export const NO_DIRECT_EXPERIENCE_IFACES = new Set([
   "gs.shopCultivate.buy",
   "gs.shopCultivate.buyOneKey",
   "gs.cultivate.upgrade",
+  // 订单驱动新花培育开种 gs.cultivate.cultivate：只扣 c_flower.culCost 材料、无直接经验奖励表；
+  // 归 none。若实机回包出现 $usrTot 经验到账，必须改为 conditional 估算。
+  "gs.cultivate.cultivate",
   // 成熟培育成果领取 gs.cultivate.recv：配置里没有 recv 专属奖励表（c_flower/c_flowerLvl/c_task_main 等
   // 检索无 recv 经验或道具奖励），客户端培育成功弹窗只展示 c_flower.shareRwd（那是 share7 的奖励）。
   // 因此归 none；若实机回包出现 $usrTot 经验（item 2）到账，必须改为 conditional 估算。
@@ -81,6 +84,11 @@ export const NO_DIRECT_EXPERIENCE_IFACES = new Set([
   // 邮件列表（gs.mail.getList）：登录包没有 mailTot 时补拉一次；只读列表、不发放奖励。
   "gs.mail.getList",
   "gs.actYzCall.dailyRecv",
+  // VIP 时机（vip-timing-impl）：用卡与每日 VIP 礼包都不产经验道具——
+  // gs.bag.use {iid:1008,num:1} 只改 rchgTot.cardMap 的 VIP 生效时间；
+  // gs.rchgCard.recv {type:1} 只给元宝(1)/水滴(7) 每日礼包。默认关闭、未实机。
+  "gs.bag.use",
+  "gs.rchgCard.recv",
   "gs.waterwheel.enter",
   "gs.waterwheel.recv",
   "gs.taskDly.enter",

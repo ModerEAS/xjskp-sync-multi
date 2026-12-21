@@ -2,6 +2,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import {
+  buildCustomerOrderRejectFailureCooldown,
+  normalizeCustomerOrderRejectFailureCooldowns,
+} from "./customer-order-reject-cooldown.mjs";
 
 export const CUSTOMER_ORDER_FLOWER_CURRENCY_HISTORY_VERSION = 1;
 export const MIN_CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD = 3;
@@ -95,7 +99,10 @@ export function getAccountCustomerOrderFlowerCurrencyHistory(history, accountId)
   const historicalMaxReward = accountRecord?.historicalMaxReward;
   const validRecord = isPositiveSafeInteger(historicalMaxReward)
     && historicalMaxReward >= MIN_CUSTOMER_ORDER_FLOWER_CURRENCY_REWARD;
-  const recordStatus = !accountRecord
+  // 仅有拒绝失败冷却记录（还没写过历史最高奖励）不算无效账本，仍按 missing-account 处理。
+  const hasHistoricalRewardField = Boolean(accountRecord)
+    && Object.hasOwn(accountRecord, "historicalMaxReward");
+  const recordStatus = !accountRecord || !hasHistoricalRewardField
     ? "missing-account"
     : validRecord
       ? "recorded"
@@ -294,6 +301,97 @@ export async function updateCustomerOrderFlowerCurrencyHistory(options = {}) {
       historicalMaxReward: result.updated
         ? account.historicalMaxReward
         : result.historicalMaxReward ?? account.historicalMaxReward,
+    };
+  } finally {
+    await lock.release();
+  }
+}
+
+/**
+ * 读取账本里某账号的拒绝失败冷却表（跨重启恢复用）；文件不存在/损坏/账号缺失返回空表。
+ */
+export function loadCustomerOrderRejectFailureCooldowns(options = {}) {
+  const accountId = normalizeAccountId(options.accountId);
+  const historyPath = options.historyPath ? path.resolve(String(options.historyPath)) : null;
+  if (!accountId || !historyPath) return {};
+  const history = loadCustomerOrderFlowerCurrencyHistory(historyPath);
+  if (history.damaged === true) return {};
+  const accountRecord = history.accounts?.[accountId];
+  return normalizeCustomerOrderRejectFailureCooldowns(accountRecord?.rejectFailureCooldowns);
+}
+
+function recordRejectFailure(history, options = {}) {
+  const cooldown = buildCustomerOrderRejectFailureCooldown({
+    npcId: options.npcId,
+    failedAtMs: options.failedAtMs,
+    cooldownMs: options.cooldownMs,
+    failureReason: options.failureReason,
+    failureMessage: options.failureMessage,
+  });
+  if (!cooldown) {
+    return { history, updated: false, reason: "invalid-reject-failure", cooldown: null };
+  }
+  const normalizedAccountId = normalizeAccountId(options.accountId);
+  if (!normalizedAccountId) {
+    return { history, updated: false, reason: "account-id-missing", cooldown };
+  }
+  // 账本损坏时保守处理：不覆盖原文件，冷却仍返回给调用方用于本轮/当次内存跳过。
+  if (history?.damaged === true) {
+    return { history, updated: false, reason: "history-damaged", cooldown };
+  }
+  const accounts = isRecord(history?.accounts) ? { ...history.accounts } : {};
+  const previousRecord = isRecord(accounts[normalizedAccountId])
+    ? accounts[normalizedAccountId]
+    : null;
+  const previousCooldowns = normalizeCustomerOrderRejectFailureCooldowns(
+    previousRecord?.rejectFailureCooldowns,
+  );
+  accounts[normalizedAccountId] = {
+    ...(previousRecord || {}),
+    accountId: normalizedAccountId,
+    rejectFailureCooldowns: {
+      ...previousCooldowns,
+      [String(cooldown.npcId)]: cooldown,
+    },
+  };
+  return {
+    history: {
+      version: CUSTOMER_ORDER_FLOWER_CURRENCY_HISTORY_VERSION,
+      accounts,
+      filePath: history?.filePath,
+      sourceStatus: "loaded",
+      damageReason: null,
+      damaged: false,
+    },
+    updated: true,
+    reason: "recorded",
+    cooldown,
+    npcId: cooldown.npcId,
+  };
+}
+
+/**
+ * 把一次自动拒绝失败记入现有顾客订单账本（复用同一文件锁/原子写）。
+ * 不写历史最高奖励、不改动订单完成奖励的结算口径。
+ */
+export async function recordCustomerOrderRejectFailure(options = {}) {
+  const historyPath = resolveCustomerOrderFlowerCurrencyHistoryPath(options);
+  const lock = await acquireCustomerOrderFlowerCurrencyHistoryLock(historyPath);
+  try {
+    const history = loadCustomerOrderFlowerCurrencyHistory(historyPath);
+    const result = recordRejectFailure(history, options);
+    if (result.updated) {
+      await saveCustomerOrderFlowerCurrencyHistory(historyPath, result.history);
+    }
+    const persisted = result.updated
+      ? loadCustomerOrderFlowerCurrencyHistory(historyPath)
+      : history;
+    const account = getAccountCustomerOrderFlowerCurrencyHistory(persisted, options.accountId);
+    return {
+      ...result,
+      history: persisted,
+      filePath: historyPath,
+      account,
     };
   } finally {
     await lock.release();

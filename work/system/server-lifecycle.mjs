@@ -170,6 +170,7 @@ export function createServerLifecycle(ctx) {
       guardName: ctx.serverIdentity.guardName,
       lifecycle,
       startedAt: ctx.discoveryStartedAt,
+      discoveryToken: ctx.discoveryToken,
     });
   }
 

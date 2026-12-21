@@ -654,6 +654,9 @@ async function createUiHarness(t, options = {}) {
         return request.promise;
       }
     }
+    if (pathname === "/api/session") {
+      return jsonResponse({ token: "ui-test-token", settingsProtocolVersion: 2 });
+    }
     if (pathname === "/api/runtime") {
       return jsonResponse({ activeTasks: [], activeByProfile: {}, lastTaskExits: {}, runningCount: 0 });
     }

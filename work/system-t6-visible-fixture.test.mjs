@@ -131,8 +131,30 @@ test("T6 visible fixture is loopback-only, defers settings, blocks business acti
   await assert.rejects(fs.access(tempRoot), { code: "ENOENT" });
 });
 
+const sessionTokens = new Map();
+
+async function sessionTokenFor(url) {
+  const origin = new URL(url).origin;
+  if (!sessionTokens.has(origin)) {
+    const response = await fetch(`${origin}/api/session`);
+    const data = await response.json();
+    sessionTokens.set(origin, data.token || "");
+  }
+  return sessionTokens.get(origin);
+}
+
 async function fetchJson(url, options) {
-  const response = await fetch(url, options);
+  const isApi = /^http:\/\/127\.0\.0\.1:\d+\/api\//.test(url);
+  const isBootstrap = /\/api\/session(?:\?|$)/.test(url);
+  let nextOptions = options;
+  if (isApi && !isBootstrap) {
+    const headers = new Headers(options?.headers || {});
+    if (!headers.has("x-xjskp-session-token")) {
+      headers.set("x-xjskp-session-token", await sessionTokenFor(url));
+    }
+    nextOptions = { ...options, headers };
+  }
+  const response = await fetch(url, nextOptions);
   return { status: response.status, data: await response.json() };
 }
 

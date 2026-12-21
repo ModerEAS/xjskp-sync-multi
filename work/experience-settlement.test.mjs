@@ -101,6 +101,7 @@ test("classifyExperienceInterface matches the current client settlement points",
     "gs.pearlPlace.recv",
     "gs.shopCultivate.buy",
     "gs.cultivate.upgrade",
+    "gs.cultivate.cultivate",
     "gs.cultivate.recv",
     "gs.waterwheel.recv",
     "gs.usr.lazySync",
@@ -248,5 +249,11 @@ test("estimateExperienceAction includes flower advance experience skill in one l
       },
     },
   );
+});
+
+test("VIP timing interfaces are classified as no direct experience", () => {
+  for (const iface of ["gs.bag.use", "gs.rchgCard.recv"]) {
+    assert.equal(classifyExperienceInterface(iface).kind, "none", iface);
+  }
 });
 

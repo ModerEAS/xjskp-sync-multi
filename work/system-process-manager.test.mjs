@@ -38,6 +38,22 @@ import {
 
 import { createCleanupFailureProcessRunner, createCleanupFailureWorkerRunner, createConcurrentWorkerRunner, createControlledWorkerRunner, createRecoveryRunnerFixture, makeProfile, waitForLastTaskExit, waitForLogText } from "./system-process-manager-test-fixtures.mjs";
 
+async function removeTempDir(dir) {
+  // 子进程/线程退出后日志写入可能仍在收尾；临时目录清理偶发 ENOTEMPTY，做有界重试。
+  let lastError = null;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      return;
+    } catch (error) {
+      if (error?.code === "ENOENT") return;
+      lastError = error;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+  throw lastError;
+}
+
 test("detectLegacyAutomationProcesses ignores self and known managed child but reports old loops", () => {
   const rootDir = "E:\\00__company_code\\Codex\\xjskp";
   const nodeScriptPath = path.join(rootDir, "work", "inspect-garden-dryrun.mjs");
@@ -142,7 +158,7 @@ test("system data-sync admission blocks every managed start before creating a wo
     );
     assert.equal(workerCreations, 0);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await removeTempDir(dir);
   }
 });
 
@@ -173,7 +189,7 @@ test("createAutomationRunner clears a stale profile stop request before worker s
     await waitForLastTaskExit(runtimeDir);
     await runner.runtime();
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await removeTempDir(dir);
   }
 });
 
@@ -216,7 +232,7 @@ test("createAutomationRunner marks and messages a worker before graceful stop wi
     assert.equal(stopped.reason, "user-stopped");
     assert.equal(await readActiveTask(runtimeDir, "main"), null);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await removeTempDir(dir);
   }
 });
 
@@ -255,7 +271,7 @@ test("createAutomationRunner force-terminates an unresponsive active worker only
     assert.equal(killCalls, 0);
     assert.equal(await readActiveTask(runtimeDir, "main"), null);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await removeTempDir(dir);
   }
 });
 
@@ -322,7 +338,7 @@ test("persisted stop writes the account marker, waits grace, and kills only once
       ["graceful", "killed"],
     );
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await removeTempDir(dir);
   }
 });
 
@@ -423,7 +439,7 @@ test("active worker stop flushes real user-stopped artifacts before releasing it
       if (value == null) delete process.env[key];
       else process.env[key] = value;
     }
-    await rm(dir, { recursive: true, force: true });
+    await removeTempDir(dir);
   }
 });
 
@@ -472,7 +488,7 @@ test("createAutomationRunner defaults to worker runtime and sends logs through t
     assert.equal(exit.reason, "completed");
     assert.match(logText, /worker diagnostic/);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await removeTempDir(dir);
   }
 });
 
@@ -524,7 +540,7 @@ test("createAutomationRunner can explicitly use process fallback mode", async ()
     const exit = await waitForLastTaskExit(runtimeDir);
     assert.equal(exit.reason, "completed");
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await removeTempDir(dir);
   }
 });
 
@@ -653,7 +669,6 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
     assert.deepEqual(runtime.legacyProcesses, []);
     await runner.stop("main");
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await removeTempDir(dir);
   }
 });
-

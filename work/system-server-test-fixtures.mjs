@@ -9,6 +9,51 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { createProfileStore } from "./system/profile-store.mjs";
+
+// 测试夹具兼容：既有服务端测试默认按旧版「GET 免令牌」直连本地接口。
+// 这里模拟控制台页面先经 /api/session 取得会话令牌，再给同源本地 API/artifacts 请求附带令牌头；
+// 业务代码本身仍强制校验令牌，隐私回归测试不导入本夹具、直接验证无令牌被拒。
+function installTestSessionAuth() {
+  if (globalThis.__xjskpTestSessionAuthInstalled) return;
+  globalThis.__xjskpTestSessionAuthInstalled = true;
+  const nativeFetch = globalThis.fetch;
+  const tokensByOrigin = new Map();
+  const getToken = (origin) => {
+    if (!tokensByOrigin.has(origin)) {
+      tokensByOrigin.set(origin, nativeFetch(origin + "/api/session", { cache: "no-store" })
+        .then((rsp) => (rsp.ok ? rsp.json() : null))
+        .then((data) => data?.token || null)
+        .catch(() => null));
+    }
+    return tokensByOrigin.get(origin);
+  };
+  globalThis.fetch = async (input, init = {}) => {
+    const url = typeof input === "string" ? input : (input?.url || String(input));
+    if (!/^http:\/\/127\.0\.0\.1:\d+\/(?:api|artifacts)\//.test(url) || /\/api\/session(?:\?|$)/.test(url)) {
+      return nativeFetch(input, init);
+    }
+    const method = String(init.method || (input instanceof Request ? input.method : "GET")).toUpperCase();
+    if (method !== "GET" && method !== "HEAD") return nativeFetch(input, init);
+    const headers = new Headers(init.headers || {});
+    if (headers.has("x-xjskp-session-token") || headers.has("cookie")) return nativeFetch(input, init);
+    const origin = new URL(url).origin;
+    let token = await getToken(origin);
+    if (token) headers.set("x-xjskp-session-token", token);
+    const response = await nativeFetch(input, { ...init, headers });
+    if (response.status === 403) {
+      const data = await response.clone().json().catch(() => null);
+      if (data?.error === "LOCAL_SESSION_TOKEN_INVALID") {
+        tokensByOrigin.delete(origin);
+        token = await getToken(origin);
+        if (token) headers.set("x-xjskp-session-token", token);
+        return await nativeFetch(input, { ...init, headers });
+      }
+    }
+    return response;
+  };
+}
+installTestSessionAuth();
+
 import { createProfileOperationCoordinator } from "./system/profile-operation-coordinator.mjs";
 import { writeActiveTask } from "./system/runtime-lock.mjs";
 import { createSystemServer } from "./system/server.mjs";
@@ -164,8 +209,11 @@ export function createTestCoordinatedRunner(runner) {
 }
 
 export async function rawGet(port, pathname, headers = {}) {
+  const mergedHeaders = { ...headers };
+  const hasAuth = Object.keys(mergedHeaders).some((key) => /^(x-xjskp-session-token|cookie)$/i.test(key));
+  if (!hasAuth) mergedHeaders["x-xjskp-session-token"] = "test-local-token";
   return await new Promise((resolve, reject) => {
-    const req = http.request({ hostname: "127.0.0.1", port, path: pathname, headers, agent: false }, (res) => {
+    const req = http.request({ hostname: "127.0.0.1", port, path: pathname, headers: mergedHeaders, agent: false }, (res) => {
       const chunks = [];
       res.on("data", (chunk) => chunks.push(chunk));
       res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }));

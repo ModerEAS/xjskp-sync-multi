@@ -15,16 +15,27 @@ import {
   maybeClaimCultivationRecvReward,
   mergeCultivationRecvResponseSync,
 } from "./cultivation-recv-reward.mjs";
+import { loadCultivationStartRecvNotBefore } from "./cultivation-start-state.mjs";
 
 /**
  * 一轮入口：返回 { result, syncValue }。
  * result 写入 automationState.cultivationRecv（已剔除原始回包 responseValue，避免状态 JSON 变大）。
  */
-export async function maybeCultivationRecvRewardAction(ws, gsToken, syncValue, cycle, automationState = null) {
+export async function maybeCultivationRecvRewardAction(ws, gsToken, syncValue, cycle, automationState = null, options = {}) {
   const at = new Date().toISOString();
   try {
     const enabled = isCultivationRecvEnabled(process.env);
+    // 订单驱动开种刚成功时，预计成熟时间前不 recv（没有本模块状态/表为空时保持原行为）。
+    const notBeforeByFlowerId = options.notBeforeByFlowerId !== undefined
+      ? options.notBeforeByFlowerId
+      : loadCultivationStartRecvNotBefore({
+        statePath: process.env.CULTIVATION_START_STATE_PATH || undefined,
+        settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+        profileId: process.env.PROFILE_ID || null,
+        nowMs: options.nowMs ?? Date.now(),
+      });
     const result = await maybeClaimCultivationRecvReward({
+      notBeforeByFlowerId,
       request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
       sync: syncValue,
       enabled,

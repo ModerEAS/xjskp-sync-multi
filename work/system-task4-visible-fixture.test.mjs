@@ -11,7 +11,10 @@ test("Task4 visible fixture is loopback-only, isolated, deterministic, and clean
   const page = await fetch(fixture.url);
   assert.equal(page.status, 200);
   assert.match(await page.text(), /syncGameDataButton/);
-  const status = await fetch(`${fixture.url}api/system/game-version`).then((response) => response.json());
+  const session = await fetch(`${fixture.url}api/session`).then((response) => response.json());
+  const status = await fetch(`${fixture.url}api/system/game-version`, {
+    headers: { "x-xjskp-session-token": session.token },
+  }).then((response) => response.json());
   assert.equal(status.code.reviewStatus, "pending-analysis");
   assert.equal(status.data.compatibilityStatus, "manual-review");
   assert.deepEqual(fixture.counters(), { externalGameCalls: 0, workerStarts: 0 });

@@ -1,3 +1,4 @@
+import "./system-server-test-fixtures.mjs";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";

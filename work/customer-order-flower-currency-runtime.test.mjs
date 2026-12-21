@@ -204,7 +204,7 @@ test("a reward outside the default release list uses official reject, removes th
   }
 });
 
-test("failed official reject keeps the order and does not update history", async (t) => {
+test("failed official reject keeps the order, leaves reward history untouched, and records reject cooldown", async (t) => {
   const outDir = await fsp.mkdtemp(path.join(os.tmpdir(), "xjskp-customer-runtime-reject-failed-"));
   t.after(() => fsp.rm(outDir, { recursive: true, force: true }));
   const historyPath = path.join(outDir, "customer-order-flower-currency-history.json");
@@ -221,7 +221,20 @@ test("failed official reject keeps the order and does not update history", async
   assert.equal(result.orderCustomerTot.orderCustomer.orderMap[8].num, 2);
   assert.equal(ws.requestLog.filter((item) => item.iface === "gs.orderCustomer.rejectOrder").length, 1);
   assert.equal(ws.requestLog.some((item) => item.iface === "gs.orderCustomer.finishOrder"), false);
-  assert.equal(fs.existsSync(historyPath), false);
+  // 拒绝失败绝不写历史最高奖励；只把失败冷却记入同一账本供跨轮/跨重启跳过。
+  assert.equal(fs.existsSync(historyPath), true);
+  const history = loadCustomerOrderFlowerCurrencyHistory(historyPath);
+  assert.equal(history.damaged, false);
+  const account = getAccountCustomerOrderFlowerCurrencyHistory(history, "runtime-account");
+  assert.equal(account.historicalMaxReward, null);
+  assert.equal(account.recordStatus, "missing-account");
+  const cooldown = history.accounts?.["runtime-account"]?.rejectFailureCooldowns?.["8"];
+  assert.ok(cooldown);
+  assert.equal(cooldown.npcId, 8);
+  assert.equal(cooldown.failureReason, "reject-submit-error");
+  assert.equal(cooldown.failureMessage, "reject failed");
+  assert.equal(cooldown.cooldownMs, 600000);
+  assert.equal(cooldown.retryAfterMs, cooldown.failedAtMs + cooldown.cooldownMs);
   const statusJson = JSON.parse(await fsp.readFile(path.join(outDir, "garden-status.json"), "utf8"));
   const failedSubmission = statusJson.runHistory.customerOrderSubmissions.at(-1);
   assert.equal(failedSubmission.outcome, "failed");

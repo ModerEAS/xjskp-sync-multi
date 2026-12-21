@@ -50,6 +50,8 @@ export const AUTOMATION_GAME_CONTRACT = Object.freeze({
     iface("garden", "gs.usrLand.harvestOneKey"),
     iface("garden", "gs.usrLand.speedUpFree"),
     iface("cultivate", "gs.cultivate.upgrade", ["flowerId"]),
+    // 订单驱动新花培育开种：{flowerId}；客户端 ICultivate.cultivate / IArg_cultivate={flowerId:0}；默认关。
+    iface("cultivate", "gs.cultivate.cultivate", ["flowerId"]),
     // 已成熟培育成果领取：{flowerId}；客户端 ICultivate.recv / IArg_recv={flowerId:0}。
     iface("cultivate", "gs.cultivate.recv", ["flowerId"]),
 
@@ -201,6 +203,14 @@ export const AUTOMATION_GAME_CONTRACT = Object.freeze({
     iface("cyclic-note", "gs.actCyclicNote.recvTaskRwd", ["batchId", "taskId"]),
     iface("cyclic-story", "gs.actCyclicStory.enter", ["batchId"], { dynamic: true }),
     iface("cyclic-story", "gs.actCyclicStory.recvOrderRwd", ["batchId", "orderIdx"]),
+    // ── 一日 VIP 特权卡用卡 + 每日 VIP 礼包（默认关闭，未实机；vip-timing-impl）──
+    // 客户端证据：game.js UT.useItem→ItemUseDlg→usrCtrl.use(iid,num,0)→request2("gs.bag.use",{iid,num,useDstValue})
+    //   / RchgCardCtrl.recv→request2("gs.rchgCard.recv",{type:this.data.type})。
+    // IArg 证据：mo.DS.setSingle("G.GS.usrIface.IArg_use",{iid:0,num:1,useDstValue:2})；
+    //   本工程只发 {iid:1008,num:1}，useDstValue 是可选目标槽（忽略项）。
+    // gs.rchgCard.recv 在 game.js / g-data 中未找到对应 IArg schema，按 literal 登记；只发 {type:1}。
+    iface("vip-timing", "gs.bag.use", ["iid", "num"], { argSchema: "G.GS.usrIface.IArg_use", ignoredArgKeys: ["useDstValue"] }),
+    iface("vip-timing", "gs.rchgCard.recv", [], { literal: true }),
   ]),
   responseSchemaRoots: Object.freeze([
     "G.ISyncData",

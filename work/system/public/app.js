@@ -303,8 +303,10 @@ async function getLocalSessionToken(force = false) {
 async function api(path, options = {}, attempt = 0) {
   const method = options.method || "GET";
   const init = { method, headers: { ...(options.headers || {}) } };
+  // 已有令牌时同步取用，避免所有 GET 在 fetch 前额外让出微任务（既有 UI 竞态测试依赖请求同步发起）。
+  if (!localSessionToken) await getLocalSessionToken();
+  init.headers["x-xjskp-session-token"] = localSessionToken;
   if (method !== "GET") {
-    init.headers["x-xjskp-session-token"] = await getLocalSessionToken();
     init.headers["content-type"] = "application/json";
     init.body = JSON.stringify(options.body ?? {});
   }

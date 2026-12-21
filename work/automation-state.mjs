@@ -36,6 +36,7 @@ import { createActionLedger } from "./action-executor.mjs";
  * @property {Map<string, number>} videoOrderFailureUntil 视频订单失败冷却表：key「video:<shareId>:<boxId|kind>」→ 解禁时间戳(ms)，窗口 5 分钟
  * @property {ReturnType<typeof createLevelRewardClaimTracker>} levelRewardClaimTracker 等级奖励记账本：{ claimed:Set, cooldownUntil:Map }，整体透传给 runLevelRewardClaimRound
  * @property {ReturnType<typeof createTaskExtraClaimTracker>} taskExtraClaimTracker 周活跃/成长宝箱记账本：{ claimed:Set, cooldownUntil:Map }，整体透传给 runTaskExtraClaimRound
+ * @property {object|null} vipTiming 一日 VIP 用卡/每日礼包最近一轮脱敏结果：状态文档 vipTiming.lastRound 用
  * @property {ReturnType<typeof createCollectionClaimTracker>} collectionClaimTracker 花艺三线达档记账本：{ cooldownUntil:Map }，整体透传给 runCollectionClaimRound
  * @property {ReturnType<typeof createRunHistory>} runHistory 本次进程启动后的顾客订单检查/处理历史：{ startedAt, startedAtText, customerOrderCheckSeq, customerOrderChecks[], customerOrderSubmissions[] }。不落盘读回，重启即空
  * @property {Map<string, { cachedAt: number, context: object }>} statusDocumentContextCache 状态文档「上一轮上下文」缓存：cacheKey → { cachedAt, context }，TTL 5 分钟。**读上一轮、写本轮** 的语义靠它
@@ -88,5 +89,9 @@ export function createAutomationState() {
     cultivationShareReward: null,
     // 成熟培育成果自动领取（gs.cultivate.recv）最近一轮结果：状态文档 cultivationRecv.lastRound 用。
     cultivationRecv: null,
+    // 订单驱动新花培育（gs.cultivate.cultivate，默认关）最近一轮结果：状态文档 orderCultivation.lastRound 用。
+    orderCultivation: null,
+    // 一日 VIP 用卡 + 每日 VIP 礼包（默认关、未实机）最近一轮脱敏结果：状态文档 vipTiming.lastRound 用。
+    vipTiming: null,
   };
 }

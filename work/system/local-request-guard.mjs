@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 
 const DEFAULT_MAX_BODY_BYTES = 256 * 1024;
 export const LOCAL_SESSION_HEADER = "x-xjskp-session-token";
+export const LOCAL_SESSION_COOKIE = "xjskp_session";
 
 export function createLocalRequestGuard(options = {}) {
   const token = String(options.token || crypto.randomBytes(32).toString("base64url"));
@@ -48,10 +49,62 @@ export function createLocalRequestGuard(options = {}) {
       throw httpError(415, "JSON_CONTENT_TYPE_REQUIRED", "Write requests must use application/json");
     }
     const provided = String(req.headers[LOCAL_SESSION_HEADER] || "");
-    const expectedBuffer = Buffer.from(token);
-    const providedBuffer = Buffer.from(provided);
-    if (providedBuffer.length !== expectedBuffer.length || !crypto.timingSafeEqual(providedBuffer, expectedBuffer)) {
+    if (!tokenMatches(provided)) {
       throw httpError(403, "LOCAL_SESSION_TOKEN_INVALID", "Local session token is missing or invalid");
+    }
+  }
+
+  function tokenMatches(provided) {
+    const expectedBuffer = Buffer.from(token);
+    const providedBuffer = Buffer.from(String(provided || ""));
+    return providedBuffer.length === expectedBuffer.length && crypto.timingSafeEqual(providedBuffer, expectedBuffer);
+  }
+
+  // 会话引导只给真正本机回环页面：拒绝转发头、局域网地址和跨站来源。
+  function assertSessionBootstrap(req, port) {
+    const { host } = assertLocalHost(req, port);
+    for (const header of ["x-forwarded-host", "x-forwarded-for", "forwarded", "x-real-ip"]) {
+      if (req.headers[header]) throw httpError(403, "LOCAL_SESSION_FORBIDDEN", "Session bootstrap is only available on this computer");
+    }
+    if (!isLoopbackHostHeader(host, port)) {
+      throw httpError(403, "LOCAL_SESSION_FORBIDDEN", "Session bootstrap is only available on this computer");
+    }
+    const remote = String(req.socket?.remoteAddress || "");
+    if (remote && !isLoopbackAddress(remote)) {
+      throw httpError(403, "LOCAL_SESSION_FORBIDDEN", "Session bootstrap is only available on this computer");
+    }
+    const origin = String(req.headers.origin || "");
+    if (origin && origin !== "http://" + host) {
+      throw httpError(403, "LOCAL_REQUEST_FORBIDDEN", "Cross-site requests are not allowed");
+    }
+    const fetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+    if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+      throw httpError(403, "LOCAL_REQUEST_FORBIDDEN", "Cross-site requests are not allowed");
+    }
+    return { host };
+  }
+
+  function assertApiAccess(req, port) {
+    assertLocalHost(req, port);
+    if (!tokenMatches(req.headers[LOCAL_SESSION_HEADER])) {
+      throw httpError(403, "LOCAL_SESSION_TOKEN_INVALID", "Local session token is missing or invalid");
+    }
+  }
+
+  function assertArtifactAccess(req, port) {
+    const { host } = assertLocalHost(req, port);
+    const headerToken = String(req.headers[LOCAL_SESSION_HEADER] || "");
+    const cookieToken = readCookie(req.headers.cookie, LOCAL_SESSION_COOKIE);
+    if (!tokenMatches(headerToken) && !tokenMatches(cookieToken)) {
+      throw httpError(403, "LOCAL_SESSION_TOKEN_INVALID", "Local session token is missing or invalid");
+    }
+    const origin = String(req.headers.origin || "");
+    if (origin && origin !== "http://" + host) {
+      throw httpError(403, "LOCAL_REQUEST_FORBIDDEN", "Cross-site requests are not allowed");
+    }
+    const fetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+    if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+      throw httpError(403, "LOCAL_REQUEST_FORBIDDEN", "Cross-site requests are not allowed");
     }
   }
 
@@ -78,7 +131,7 @@ export function createLocalRequestGuard(options = {}) {
     }
   }
 
-  return { token, assertLocalHost, assertMutation, setAllowedHosts, readJsonBody };
+  return { token, assertLocalHost, assertMutation, assertSessionBootstrap, assertApiAccess, assertArtifactAccess, setAllowedHosts, readJsonBody };
 }
 
 function normalizeAllowedHosts(allowedHosts) {
@@ -155,4 +208,35 @@ function httpError(statusCode, code, message) {
   err.statusCode = statusCode;
   err.code = code;
   return err;
+}
+
+function readCookie(header, name) {
+  const parts = String(header || "").split(";");
+  for (const part of parts) {
+    const index = part.indexOf("=");
+    if (index < 0) continue;
+    if (part.slice(0, index).trim() === name) return part.slice(index + 1).trim();
+  }
+  return "";
+}
+
+function isLoopbackAddress(address) {
+  const value = String(address || "").toLowerCase();
+  return value === "::1" || value === "0:0:0:0:0:0:0:1" || value.startsWith("127.") || value.startsWith("::ffff:127.");
+}
+
+export function isLoopbackHostHeader(host, port) {
+  const value = String(host || "").toLowerCase();
+  if (value === "localhost:" + port || value === "localhost") return true;
+  const ipv6 = value === "[::1]:" + port || value === "[::1]";
+  if (ipv6) return true;
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d+))?$/.exec(value);
+  if (!match) return false;
+  if (match[5] && Number(match[5]) !== Number(port)) return false;
+  return match.slice(1, 5).every((part) => Number(part) >= 0 && Number(part) <= 255) && Number(match[1]) === 127;
+}
+
+export function isLoopbackListenHost(host) {
+  const value = String(host || "").toLowerCase();
+  return value === "localhost" || value === "::1" || value === "[::1]" || value.startsWith("127.");
 }

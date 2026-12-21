@@ -395,10 +395,15 @@ test("system API migrates legacy game-secrets and validates a profile with read-
     try {
       const base = `http://127.0.0.1:${server.port}`;
 
-      const legacyStatus = await (await fetch(`${base}/api/migration/legacy-credentials`)).json();
+      const legacyStatusRsp = await fetch(`${base}/api/migration/legacy-credentials`);
+      const legacyStatusText = await legacyStatusRsp.text();
+      const legacyStatus = JSON.parse(legacyStatusText);
       assert.equal(legacyStatus.exists, true);
       assert.equal(legacyStatus.complete, true);
-      assert.equal(legacyStatus.profileId, "2088123456789012");
+      // 隐私加固：16 位账号档案 id 只下发不透明句柄，不再在响应中返回原值。
+      assert.match(legacyStatus.profileId, /^p-[a-f0-9]+$/);
+      assert.equal(legacyStatusText.includes("2088123456789012"), false);
+      const legacyHandle = legacyStatus.profileId;
       assert.equal(JSON.stringify(legacyStatus).includes("ctoken-secret"), false);
 
       const profilesBeforeMigration = await (await fetch(`${base}/api/profiles`)).json();
@@ -409,8 +414,10 @@ test("system API migrates legacy game-secrets and validates a profile with read-
 
       const migrated = await postJson(`${base}/api/migration/legacy-credentials`, {});
       assert.equal(migrated.profile.hasCredentials, true);
+      assert.equal(migrated.profile.id, legacyHandle);
 
-      const validated = await postJson(`${base}/api/profiles/2088123456789012/validate`, {});
+      const validated = await postJson(`${base}/api/profiles/${encodeURIComponent(legacyHandle)}/validate`, {});
+      assert.equal(validated.profile.id, legacyHandle);
       assert.equal(validated.result.exitCode, 0);
       assert.equal(validated.profile.lastValidatedAt, "2026-06-30T05:00:00.000Z");
       assert.equal(validated.profile.serverIdx, 726);

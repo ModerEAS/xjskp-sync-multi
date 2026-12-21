@@ -12,7 +12,10 @@ export async function apiAlipayLogin(ctx, req, res, url) {
   if (url.pathname === "/api/alipay-login/start" && req.method === "POST") {
     const body = await requestGuard.readJsonBody(req);
     const rawProfileId = typeof body?.profileId === "string" ? body.profileId.trim() : "";
-    const profileId = rawProfileId ? validateCanonicalProfileId(rawProfileId) : null;
+    const validatedProfileId = rawProfileId ? validateCanonicalProfileId(rawProfileId) : null;
+    const profileId = validatedProfileId
+      ? (ctx.privacyRedactor?.resolveProfileId(validatedProfileId) || validatedProfileId)
+      : null;
     if (profileId) {
       await profileStore.getProfile(profileId);
       if (await isRunnerProfileActive(runner, profileId)) {

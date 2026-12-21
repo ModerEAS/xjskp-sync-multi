@@ -154,18 +154,39 @@ export function extractCultivationRecvLedger(sync) {
  * 纯函数判定：本轮要不要发、发给哪朵花。
  * @returns {{action:"claim"|"skip", reason:string, flowerId:number|null, candidates:number[]}}
  */
+function lookupNotBeforeMs(notBeforeByFlowerId, flowerId) {
+  if (!notBeforeByFlowerId || typeof notBeforeByFlowerId !== "object") return null;
+  const raw = notBeforeByFlowerId instanceof Map
+    ? (notBeforeByFlowerId.get(flowerId) ?? notBeforeByFlowerId.get(String(flowerId)))
+    : (notBeforeByFlowerId[flowerId] ?? notBeforeByFlowerId[String(flowerId)]);
+  const number = Number(raw);
+  return Number.isFinite(number) && number > 0 ? number : null;
+}
+
 export function planCultivationRecv({
   state,
   ledger,
   enabled = CULTIVATION_RECV_DEFAULT_ENABLED,
   nowMs = Date.now(),
   cooldownMs = CULTIVATION_RECV_FAILURE_COOLDOWN_MS,
+  // 可选：订单驱动开种刚成功时，预计成熟时间前不让 recv 抢跑（避免失败后按「每花只试一次」永久跳过）。
+  // 不传时保持原有行为不变。
+  notBeforeByFlowerId = null,
 } = {}) {
   const current = normalizeCultivationRecvState(state, { profileId: state?.profileId ?? null });
   const attemptedFlowerIds = new Set(current.attempts.map((a) => a.flowerId));
   const maturedFlowerIds = ledger?.known ? ledger.maturedFlowerIds : [];
-  const candidates = maturedFlowerIds.filter((id) => !attemptedFlowerIds.has(id));
-  const skip = (reason) => ({ action: "skip", reason, flowerId: null, candidates });
+  const allCandidates = maturedFlowerIds.filter((id) => !attemptedFlowerIds.has(id));
+  const growingFlowerIds = [];
+  const candidates = allCandidates.filter((id) => {
+    const notBeforeMs = lookupNotBeforeMs(notBeforeByFlowerId, id);
+    if (notBeforeMs != null && nowMs < notBeforeMs) {
+      growingFlowerIds.push(id);
+      return false;
+    }
+    return true;
+  });
+  const skip = (reason) => ({ action: "skip", reason, flowerId: null, candidates, growingFlowerIds });
   if (enabled !== true) return skip("disabled");
   if (current.pending) return skip("pending-unknown");
   const cooldownUntil = Number(current.cooldownUntil || 0);
@@ -174,9 +195,10 @@ export function planCultivationRecv({
   }
   if (!ledger?.known) return skip("ledger-unknown");
   if (candidates.length === 0) {
+    if (growingFlowerIds.length > 0) return skip("not-matured-yet");
     return skip(maturedFlowerIds.length > 0 ? "all-attempted" : "no-candidates");
   }
-  return { action: "claim", reason: "eligible", flowerId: candidates[0], candidates };
+  return { action: "claim", reason: "eligible", flowerId: candidates[0], candidates, growingFlowerIds };
 }
 
 /** 阶段一（请求前落盘）：登记 pending，保证崩溃后不再重发。 */
@@ -269,6 +291,7 @@ export async function maybeClaimCultivationRecvReward({
   settingsPath,
   nowMs = Date.now(),
   failureCooldownMs = CULTIVATION_RECV_FAILURE_COOLDOWN_MS,
+  notBeforeByFlowerId = null,
   fileSystem = fs,
   log = () => {},
   warn = () => {},
@@ -308,7 +331,7 @@ export async function maybeClaimCultivationRecvReward({
   let nextState = recoveredResult.state;
   const ledger = extractCultivationRecvLedger(sync);
   const plan = planCultivationRecv({
-    state: nextState, ledger, enabled, nowMs, cooldownMs: failureCooldownMs,
+    state: nextState, ledger, enabled, nowMs, cooldownMs: failureCooldownMs, notBeforeByFlowerId,
   });
   if (plan.action !== "claim") {
     log({
@@ -448,6 +471,8 @@ const RECV_REASON_TEXT = Object.freeze({
   "request-failed": "请求失败，已进入冷却",
   "pending-recovered": "恢复遗留 pending：记为已尝试、结果未知，不重发",
   "state-write-failed": "请求前状态落盘失败，未发请求",
+  "not-matured-yet": "刚开种：预计成熟时间未到（开种守卫），本轮不领",
+  "not-matured-guard": "刚开种：预计成熟时间未到（开种守卫），本轮不领",
 });
 
 /**
@@ -465,12 +490,13 @@ export function buildCultivationRecvStatus({
   failureCooldownMs = CULTIVATION_RECV_FAILURE_COOLDOWN_MS,
   defaultEnabled = CULTIVATION_RECV_DEFAULT_ENABLED,
   realMachineVerified = CULTIVATION_RECV_REAL_MACHINE_VERIFIED,
+  notBeforeByFlowerId = null,
 } = {}) {
   const current = normalizeCultivationRecvState(state, { profileId: state?.profileId ?? null });
   const effectiveEnabled = enabled === undefined ? defaultEnabled === true : enabled === true;
   const ledger = extractCultivationRecvLedger(sync);
   const plan = planCultivationRecv({
-    state: current, ledger, enabled: effectiveEnabled, nowMs, cooldownMs: failureCooldownMs,
+    state: current, ledger, enabled: effectiveEnabled, nowMs, cooldownMs: failureCooldownMs, notBeforeByFlowerId,
   });
   const summary = summarizeCultivationRecvState(current, { nowMs });
   const flowerNameOf = (flowerId) => {

@@ -67,7 +67,8 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
       const base = `http://127.0.0.1:${server.port}`;
       const health = await (await fetch(`${base}/api/health`)).json();
       assert.equal(health.ok, true);
-      assert.equal(health.rootDir, dir);
+      assert.match(health.rootDir, /^<本机目录>\/…\//);
+      assert.equal(health.rootDir.includes(dir), false);
       assert.equal(health.port, server.port);
       assert.equal(health.pid, process.pid);
 
@@ -81,7 +82,8 @@ test("system API imports a profile, lists it, and triggers one-shot execution", 
 
       const profiles = await (await fetch(`${base}/api/profiles`)).json();
       assert.equal(profiles.profiles.length, 1);
-      assert.equal(profiles.profiles[0].label, "主号");
+      // 隐私加固：profile.label 不再下发原昵称，显示为脱敏别名。
+      assert.equal(profiles.profiles[0].label, "账号****2088");
       assert.equal(profiles.profiles[0].settings.autoSubmitOrdinaryResidentOrdersForLevelUp, false);
       assert.equal(JSON.stringify(profiles).includes("pc-token"), false);
 

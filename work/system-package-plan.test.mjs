@@ -185,6 +185,8 @@ test("createGreenPackage preserves runtime settings and desired loops when overw
   const waterwheelBucketPath = path.join(outputDir, "runtime", "system", "waterwheel-buckets", "main.json");
   const cultivationRecvLedgerPath = path.join(outputDir, "runtime", "system", "cultivation-recv-rewards", "main.json");
   const cultivationShareLedgerPath = path.join(outputDir, "runtime", "system", "cultivation-share-rewards", "main.json");
+  const cultivationStartLedgerPath = path.join(outputDir, "runtime", "system", "cultivation-starts", "main.json");
+  const vipTimingLedgerPath = path.join(outputDir, "runtime", "system", "vip-timing", "main.json");
   const experienceGuardSidecars = [
     `${experienceGuardPath}.initialized.json`,
     `${experienceGuardPath}.settlement-pending.json`,
@@ -252,6 +254,21 @@ test("createGreenPackage preserves runtime settings and desired loops when overw
     attempts: [{ flowerId: 23001, awarded: true }],
     cooldownUntil: null,
   }), "utf8");
+  await fs.mkdir(path.dirname(cultivationStartLedgerPath), { recursive: true });
+  await fs.writeFile(cultivationStartLedgerPath, JSON.stringify({
+    version: 1,
+    pending: null,
+    attempts: [{ flowerId: 23008, accepted: true, matureAtMs: 123456789 }],
+    cooldownUntil: null,
+  }), "utf8");
+  await fs.mkdir(path.dirname(vipTimingLedgerPath), { recursive: true });
+  await fs.writeFile(vipTimingLedgerPath, JSON.stringify({
+    version: 1,
+    pending: null,
+    use: { attempts: [{ outcome: "success", day: "2026-12-21" }], lastSuccessDay: "2026-12-21", cooldownUntil: null },
+    gift: { attempts: [], lastSuccessDay: null, cooldownUntil: null },
+    updatedAt: "2026-12-21T12:30:00.000Z",
+  }), "utf8");
   for (const [index, sidecarPath] of experienceGuardSidecars.entries()) {
     await fs.writeFile(sidecarPath, JSON.stringify({ marker: index + 1 }), "utf8");
   }
@@ -290,6 +307,20 @@ test("createGreenPackage preserves runtime settings and desired loops when overw
     pending: null,
     attempts: [{ flowerId: 23001, awarded: true }],
     cooldownUntil: null,
+  });
+  assert.deepEqual(JSON.parse(await fs.readFile(cultivationStartLedgerPath, "utf8")), {
+    version: 1,
+    pending: null,
+    attempts: [{ flowerId: 23008, accepted: true, matureAtMs: 123456789 }],
+    cooldownUntil: null,
+  });
+  // 重打包必须保留 VIP 时机账本目录（pending/防重/冷却），避免丢状态后重复发请求。
+  assert.deepEqual(JSON.parse(await fs.readFile(vipTimingLedgerPath, "utf8")), {
+    version: 1,
+    pending: null,
+    use: { attempts: [{ outcome: "success", day: "2026-12-21" }], lastSuccessDay: "2026-12-21", cooldownUntil: null },
+    gift: { attempts: [], lastSuccessDay: null, cooldownUntil: null },
+    updatedAt: "2026-12-21T12:30:00.000Z",
   });
   for (const [index, sidecarPath] of experienceGuardSidecars.entries()) {
     assert.equal(JSON.parse(await fs.readFile(sidecarPath, "utf8")).marker, index + 1);

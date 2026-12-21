@@ -5,6 +5,7 @@ import { isCanonicalProfileSettingsId } from "./profile-settings-protocol.mjs";
 import { readServerLock } from "./runtime-lock.mjs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { getActivePrivacyPathname, getActivePrivacyRedactor } from "./privacy-redaction.mjs";
 
 // 服务端通用工具：常量、HTTP 响应、路径校验、单例守卫辅助。
 export const DEFAULT_PORT = 43722;
@@ -43,7 +44,9 @@ export function withTimeout(promise, timeoutMs, createError) {
 }
 
 export function sendJson(res, statusCode, data, headers = {}) {
-  sendText(res, statusCode, JSON.stringify(data), "application/json; charset=utf-8", headers);
+  const redactor = getActivePrivacyRedactor();
+  const safeData = redactor ? redactor.redactResponse(data, getActivePrivacyPathname()) : data;
+  sendText(res, statusCode, JSON.stringify(safeData), "application/json; charset=utf-8", headers);
 }
 
 export function sendProfileSettingsResult(res, result) {
@@ -221,15 +224,14 @@ export function invalidPathParameter(message) {
   return err;
 }
 
-export function listenWithFallback(server, preferredPort, listenHost = "::") {
+export function listenWithFallback(server, preferredPort, listenHost = "127.0.0.1") {
   return new Promise((resolve, reject) => {
     let candidate = Number(preferredPort);
     if (!Number.isInteger(candidate) || candidate < 0) candidate = DEFAULT_PORT;
     const maxPort = candidate + 30;
     const tryListen = () => {
       server.once("error", onError);
-      // 双栈监听（:: + ipv6Only=false）：同时接受 IPv4 与 IPv6 回环/局域网连接。
-      // 解决 cloudflared 把 localhost 解析为 ::1（IPv6）时连不上仅监听 0.0.0.0 的服务。
+      // 默认只监听 IPv4 回环（127.0.0.1）；局域网/双栈监听必须由使用方通过 listenHost 显式开启。
       server.listen(candidate, listenHost, () => {
         server.off("error", onError);
         resolve(server.address().port);
@@ -260,6 +262,7 @@ export async function inspectDiscoveryOwner({ runtimeDir, rootDir, identity, tim
   try {
     const response = await fetch(`http://127.0.0.1:${discoveryPort}/api/health`, {
       signal: controller.signal,
+      ...(lock.discoveryToken ? { headers: { "x-xjskp-discovery-token": String(lock.discoveryToken) } } : {}),
     });
     if (!response.ok) return null;
     const health = await response.json();
@@ -357,4 +360,3 @@ export function openBrowser(url) {
     }).unref();
   }
 }
-

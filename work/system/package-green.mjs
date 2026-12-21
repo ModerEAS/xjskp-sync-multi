@@ -107,6 +107,8 @@ const WORK_FILES = [
   "flower-art-first-share-state.mjs",
   "cultivation-share-state.mjs",
   "cultivation-recv-state.mjs",
+  "cultivation-start-state.mjs",
+  "vip-timing-state.mjs",
   "garden-plant-fill.mjs",
   "garden-plant-land-group.mjs",
   "level-reward-config.mjs",
@@ -194,6 +196,7 @@ const WORK_FILES = [
   "cyclic-note-state.mjs",
   "cyclic-story-state.mjs",
   "customer-order-flower-currency-history.mjs",
+  "customer-order-reject-cooldown.mjs",
   "customer-order-scheduler.mjs",
   "daily-task-state.mjs",
   "derive-babi-credentials.mjs",
@@ -227,6 +230,9 @@ const WORK_FILES = [
   "cultivation-share-reward.mjs",
   "cultivation-recv-reward.mjs",
   "cultivation-recv-line.mjs",
+  "cultivation-start-reward.mjs",
+  "cultivation-start-line.mjs",
+  "vip-timing-line.mjs",
   "level-reward-state.mjs",
   "level-up-share-reward.mjs",
   "loop-interval.mjs",
@@ -292,6 +298,10 @@ const RUNTIME_DIRS_TO_PRESERVE = [
   // 培育领取/分享的本地账本（pending/attempts/冷却）：重打包若丢会失去防重复与失败冷却，必须原样保留。
   path.join("system", "cultivation-recv-rewards"),
   path.join("system", "cultivation-share-rewards"),
+  // 订单驱动开种账本（pending/attempts/冷却/预计成熟时间）：丢包会导致重复开种或 recv 抢跑。
+  path.join("system", "cultivation-starts"),
+  // VIP 时机账本（用卡/每日礼包 pending/attempts/冷却）：重打包丢了会失去防重与冷却。
+  path.join("system", "vip-timing"),
   path.join("system", "canonical-migration-backups"),
   path.join("system", "account-reset"),
   path.join("system", "account-delete"),

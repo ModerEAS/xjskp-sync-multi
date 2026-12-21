@@ -225,9 +225,15 @@ test("profile status defaults to a compact projection and supports full compatib
       generation: "7",
       source: "local-runtime-artifacts",
     });
-    assert.equal(full.gardenStatus.data.inventorySorted.length, 1000);
-    assert.equal(full.orderStatus.data.runHistory.length, 1000);
+    // 隐私加固：full=1 不再下发完整状态文件或日志原文，只保留脱敏摘要与日志元数据。
+    assert.deepEqual(full.gardenStatus, { ok: true, redacted: true });
+    assert.deepEqual(full.orderStatus, { ok: true, redacted: true });
     assert.equal(full.logs[0].name, "auto-plant-20260811-183000.log");
+    const fullText = JSON.stringify(full);
+    assert.equal(fullText.includes("inventorySorted"), false);
+    assert.equal(fullText.includes("runHistory"), false);
+    assert.equal(fullText.includes("log secret"), false);
+    assert.equal(Object.hasOwn(full.logs[0], "path"), false);
   } finally {
     await fixture.close();
   }
@@ -567,7 +573,9 @@ test("system API deletes a profile only after explicit confirmation", async (t) 
   assert.equal(deleted.json.deleted, true);
   assert.equal(deleted.json.profileId, "main");
   assert.equal(typeof deleted.json.operationId, "string");
-  assert.match(deleted.json.archivePath, /account-delete/);
+  // 隐私加固：响应里的路径不再带本机目录/用户名，只保留脱敏占位与安全文件名。
+  assert.equal(deleted.json.archivePath.includes(runtimeDir), false);
+  assert.match(deleted.json.archivePath, /^<本机目录>\/…\/main$/);
   assert.deepEqual(stopCalls, ["main"]);
   await assert.rejects(fsPromises.access(path.join(runtimeDir, "accounts", "main.json")), /ENOENT/);
   await fsPromises.access(path.join(

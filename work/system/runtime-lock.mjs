@@ -63,6 +63,7 @@ export async function writeServerLock({
   lifecycle = "starting",
   pid = process.pid,
   startedAt = null,
+  discoveryToken = null,
   now = () => new Date(),
 }) {
   if (!instanceId || !canonicalRuntimeDir || !guardName) {
@@ -81,6 +82,7 @@ export async function writeServerLock({
     guardName,
     lifecycle,
     startedAt: startedAt || now().toISOString(),
+    ...(discoveryToken ? { discoveryToken } : {}),
   };
   await writeJsonAtomic(serverLockPath(runtimeDir), record);
   return record;

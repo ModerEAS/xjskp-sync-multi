@@ -1,6 +1,7 @@
 // 系统服务端：组合根。把请求路由、账号服务、生命周期、静态文件分发到同目录的 server-*.mjs。
 import fs from "node:fs/promises";
 import path from "node:path";
+import crypto from "node:crypto";
 import { DEFAULT_PORT, DEFAULT_STARTUP_CONFIRM_MS, DELETE_OPERATION_TIMEOUT_MS, DELETE_QUIESCENCE_POLL_MS, DELETE_QUIESCENCE_PROBE_TIMEOUT_MS, DELETE_QUIESCENCE_TIMEOUT_MS, DELETE_STOP_TIMEOUT_MS, NOT_HANDLED, decodeCanonicalProfileId, isRunnerProfileActive, lanAccessUrls, openBrowser, positiveTimeoutMs, sendJson } from "./server-helpers.mjs";
 import { PROFILE_SETTINGS_PROTOCOL_VERSION } from "./profile-settings-protocol.mjs";
 import { acquireServerSingletonGuard, resolveServerGuardIdentity } from "./server-singleton-guard.mjs";
@@ -20,6 +21,8 @@ import { createGameVersionScheduler } from "./game-version-scheduler.mjs";
 import { createGameVersionService } from "./game-version-service.mjs";
 import { createLegacyCredentialMigrator } from "./legacy-credentials.mjs";
 import { createLocalRequestGuard } from "./local-request-guard.mjs";
+import { LOCAL_SESSION_COOKIE, isLoopbackListenHost } from "./local-request-guard.mjs";
+import { createPrivacyRedactor, privacyStorage } from "./privacy-redaction.mjs";
 import { createProfileCanonicalMigration } from "./profile-canonical-migration.mjs";
 import { createProfileDelete } from "./server-profile-delete.mjs";
 import { createProfileOperationCoordinator } from "./profile-operation-coordinator.mjs";
@@ -49,7 +52,9 @@ export function createSystemServer(options = {}) {
   const rootDir = options.rootDir || path.resolve(__dirname, "..", "..");
   const runtimeDir = options.runtimeDir || path.join(rootDir, "runtime");
   const publicDir = options.publicDir || path.join(__dirname, "public");
-  const listenHost = options.listenHost || "::";
+  const listenHost = options.listenHost || process.env.XJSKP_SYSTEM_LISTEN_HOST || "127.0.0.1";
+  const privacyRedactor = options.privacyRedactor || createPrivacyRedactor();
+  const discoveryToken = options.discoveryToken || crypto.randomBytes(32).toString("base64url");
   const profileStore = options.profileStore || createProfileStore({
     accountsDir: path.join(runtimeDir, "accounts"),
   });
@@ -240,6 +245,8 @@ export function createSystemServer(options = {}) {
     singletonIdentityResolver,
     singletonGuardOptions,
     singletonHealthTimeoutMs,
+    privacyRedactor,
+    discoveryToken,
   });
   defineLet("profileStartCoordination", () => profileStartCoordination, (value) => { profileStartCoordination = value; });
   defineLet("httpServer", () => httpServer, (value) => { httpServer = value; });
@@ -271,20 +278,23 @@ export function createSystemServer(options = {}) {
   }
 
   async function handle(req, res) {
-    try {
-      const url = new URL(req.url, "http://127.0.0.1");
-      requestGuard.assertLocalHost(req, port);
-      if (url.pathname.startsWith("/api/")) {
-        await handleApi(req, res, url);
-        return;
-      }
-      if (url.pathname.startsWith("/artifacts/")) {
-        await ctx.serveArtifact(req, res, url);
-        return;
-      }
-      await ctx.serveStatic(req, res, url);
-    } catch (err) {
-      sendJson(res, err.statusCode || 500, {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const discoveryHealth = isDiscoveryHealthRequest(req, url);
+    await privacyStorage.run({ redactor: discoveryHealth ? null : privacyRedactor, pathname: url.pathname }, async () => {
+      try {
+        requestGuard.assertLocalHost(req, port);
+        if (url.pathname.startsWith("/api/")) {
+          await handleApi(req, res, url);
+          return;
+        }
+        if (url.pathname.startsWith("/artifacts/")) {
+          requestGuard.assertArtifactAccess(req, port);
+          await ctx.serveArtifact(req, res, url);
+          return;
+        }
+        await ctx.serveStatic(req, res, url);
+      } catch (err) {
+        sendJson(res, err.statusCode || 500, {
         error: err.code || "SERVER_ERROR",
         message: err.message,
         reason: err.reason || undefined,
@@ -302,19 +312,35 @@ export function createSystemServer(options = {}) {
         candidateDataVersion: err.candidateDataVersion ?? undefined,
         phase: err.phase || undefined,
         reportPath: err.reportPath || undefined,
-      });
-    }
+        });
+      }
+    });
+  }
+
+  function isDiscoveryHealthRequest(req, url) {
+    if (req.method !== "GET" || url.pathname !== "/api/health") return false;
+    const provided = Buffer.from(String(req.headers["x-xjskp-discovery-token"] || ""));
+    const expected = Buffer.from(discoveryToken);
+    return provided.length === expected.length && crypto.timingSafeEqual(provided, expected);
   }
 
   async function handleApi(req, res, url) {
 
     requestGuard.assertLocalHost(req, port);
     if (req.method === "GET" && url.pathname === "/api/session") {
+      requestGuard.assertSessionBootstrap(req, port);
       sendJson(res, 200, {
         token: requestGuard.token,
         settingsProtocolVersion: PROFILE_SETTINGS_PROTOCOL_VERSION,
+      }, {
+        "set-cookie": LOCAL_SESSION_COOKIE + "=" + requestGuard.token + "; Path=/; HttpOnly; SameSite=Strict",
       });
       return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/alipay-login/qr") {
+      requestGuard.assertArtifactAccess(req, port);
+    } else if (!isDiscoveryHealthRequest(req, url)) {
+      requestGuard.assertApiAccess(req, port);
     }
     if (req.method === "POST") requestGuard.assertMutation(req, port);
 
@@ -343,6 +369,11 @@ export function createSystemServer(options = {}) {
     }
 
     if (req.method === "GET" && url.pathname === "/api/runtime") {
+      try {
+        if (typeof profileStore.listProfiles === "function") {
+          privacyRedactor.registerProfiles(await profileStore.listProfiles());
+        }
+      } catch {}
       sendJson(res, 200, {
         rootDir,
         runtimeDir,
@@ -390,7 +421,7 @@ export function createSystemServer(options = {}) {
       return;
     }
 
-    const profileId = decodeCanonicalProfileId(profileRoute[1]);
+    const profileId = privacyRedactor.resolveProfileId(decodeCanonicalProfileId(profileRoute[1]));
     const action = profileRoute[2];
 
     if (await apiExperienceGuard(ctx, req, res, url, profileId, action) !== NOT_HANDLED) return;
@@ -456,8 +487,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     await server.listen(preferredPort);
     const url = `http://127.0.0.1:${server.port}/`;
     console.log(`xjskp automation system: ${url}`);
-    for (const lanUrl of lanAccessUrls(server.port)) {
-      console.log(`LAN access: ${lanUrl}`);
+    const configuredListenHost = process.env.XJSKP_SYSTEM_LISTEN_HOST || "127.0.0.1";
+    if (!isLoopbackListenHost(configuredListenHost)) {
+      console.warn("Warning: LAN access is explicitly enabled. Allow only trusted hosts and keep the session token private.");
+      for (const lanUrl of lanAccessUrls(server.port)) {
+        console.log(`LAN access: ${lanUrl}`);
+      }
     }
     if (open) openBrowser(url);
   } catch (error) {

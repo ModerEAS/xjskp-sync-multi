@@ -125,6 +125,18 @@ import {
   loadCultivationRecvState,
   resolveCultivationRecvStatePath,
 } from "./cultivation-recv-reward.mjs";
+import {
+  buildCultivationStartRecvNotBefore,
+  buildOrderCultivationStatus,
+  isCultivationStartEnabled,
+  loadCultivationStartState,
+  resolveCultivationStartStatePath,
+} from "./cultivation-start-reward.mjs";
+import {
+  buildVipTimingStatus,
+  loadVipTimingState,
+  resolveVipTimingStatePath,
+} from "./vip-timing-state.mjs";
 import { summarizeArtifactSubmission } from "./runtime-artifact-completion.mjs";
 import { buildStatusArtifactFingerprint } from "./status-artifact-fingerprint.mjs";
 import { writeStatusArtifacts } from "./status-artifact-writer.mjs";
@@ -1509,6 +1521,23 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
     nameMap: flowerNames,
     nowMs: now.getTime(),
   });
+  // 订单驱动新花培育（gs.cultivate.cultivate）只读状态：默认关/未实机、候选原因、冷却、最近结果。
+  let orderCultivationState = null;
+  try {
+    const orderCultivationStatePath = resolveCultivationStartStatePath({
+      statePath: process.env.CULTIVATION_START_STATE_PATH || undefined,
+      settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+      profileId: process.env.PROFILE_ID || null,
+    });
+    orderCultivationState = loadCultivationStartState({
+      statePath: orderCultivationStatePath,
+      profileId: process.env.PROFILE_ID || null,
+    }).state;
+  } catch {}
+  // 刚开种但预计未成熟的花：让 recv 状态也不把它们列为候选（与请求侧守卫同一张表）。
+  const cultivationStartRecvNotBefore = buildCultivationStartRecvNotBefore(orderCultivationState, {
+    nowMs: now.getTime(),
+  });
   // 成熟培育成果自动领取（gs.cultivate.recv）只读状态：默认/开关、账本候选、pending、冷却、本轮结果。
   let cultivationRecvState = null;
   try {
@@ -1531,6 +1560,38 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
     nowMs: now.getTime(),
     enabled: cultivationRecvEnabled,
     envDisabled: !cultivationRecvEnabled,
+    notBeforeByFlowerId: cultivationStartRecvNotBefore,
+  });
+  const orderCultivationEnabled = isCultivationStartEnabled(process.env);
+  const orderCultivation = buildOrderCultivationStatus({
+    sync: syncValue,
+    orders: customerStatus.orders,
+    state: orderCultivationState,
+    lastRound: state?.orderCultivation ?? null,
+    nameMap: flowerNames,
+    nowMs: now.getTime(),
+    enabled: orderCultivationEnabled,
+    envDisabled: !orderCultivationEnabled,
+  });
+  // 一日 VIP 特权卡用卡 + 每日 VIP 礼包（默认关、未实机）：只读状态与账本摘要。
+  let vipTimingState = null;
+  try {
+    const vipTimingStatePath = resolveVipTimingStatePath({
+      statePath: process.env.VIP_TIMING_STATE_PATH || undefined,
+      settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+      profileId: process.env.PROFILE_ID || null,
+    });
+    vipTimingState = loadVipTimingState({
+      statePath: vipTimingStatePath,
+      profileId: process.env.PROFILE_ID || null,
+    }).state;
+  } catch {}
+  const vipTiming = buildVipTimingStatus({
+    sync: syncValue,
+    env: process.env,
+    state: vipTimingState,
+    lastRound: state?.vipTiming ?? null,
+    nowMs: now.getTime(),
   });
   const statusJson = {
     updatedAt: formatDateTime(now),
@@ -1548,6 +1609,8 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
     measurements: loopMeasurements,
     cultivationShareReward,
     cultivationRecv,
+    orderCultivation,
+    vipTiming,
     selectionRule: resolvePlantSelectionRuleText(),
     plantingRule,
     plantingBlockers,

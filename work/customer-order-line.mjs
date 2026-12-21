@@ -16,7 +16,17 @@ import {
 } from "./automation-errors.mjs";
 import { getCustomerOrderGenerationDuringWaitRetryIntervalMs } from "./automation-settings-readers.mjs";
 import { refreshLazySync } from "./automation-sync-refresh.mjs";
-import { updateCustomerOrderFlowerCurrencyHistory } from "./customer-order-flower-currency-history.mjs";
+import {
+  loadCustomerOrderRejectFailureCooldowns,
+  recordCustomerOrderRejectFailure,
+  updateCustomerOrderFlowerCurrencyHistory,
+} from "./customer-order-flower-currency-history.mjs";
+import {
+  buildCustomerOrderRejectFailureCooldown,
+  CUSTOMER_ORDER_REJECT_FAILURE_COOLDOWN_MS,
+  describeCustomerOrderRejectFailure,
+  filterCustomerOrderRejectCooldownActions,
+} from "./customer-order-reject-cooldown.mjs";
 import { refreshCustomerOrders } from "./customer-order-refresh.mjs";
 import {
   createCustomerOrderScheduler,
@@ -25,6 +35,7 @@ import {
 import {
   customerOrderActionFailureCategory,
   customerOrderActionStepLocalDeltas,
+  getCustomerOrderAccountId,
   getCustomerOrderFlowerCurrencyRewardReleaseSetting,
   getCustomerOrderNextGenTimeMs,
   getCustomerOrderQueueSnapshot,
@@ -98,6 +109,16 @@ export async function autoSubmitCustomerOrders(
   const orderTimeOptions = { nowMs: actionTime.nowMs };
   let customerOrderFlowerCurrencyHistory = options.customerOrderFlowerCurrencyHistory
     || loadCustomerOrderFlowerCurrencyHistoryContext(next, options);
+  const rejectCooldownHistoryPath = customerOrderFlowerCurrencyHistory?.historyPath
+    || options.customerOrderFlowerCurrencyHistoryPath
+    || process.env.CUSTOMER_ORDER_FLOWER_CURRENCY_HISTORY_PATH
+    || null;
+  const rejectCooldownAccountId = customerOrderFlowerCurrencyHistory?.accountId
+    || getCustomerOrderAccountId(next, options);
+  let rejectFailureCooldowns = loadCustomerOrderRejectFailureCooldowns({
+    historyPath: rejectCooldownHistoryPath,
+    accountId: rejectCooldownAccountId,
+  });
   const customerOrderRewardReleaseContext = Object.hasOwn(
     options,
     "customerOrderFlowerCurrencyRewardReleaseMask",
@@ -160,11 +181,33 @@ export async function autoSubmitCustomerOrders(
   }, state);
   const handledActions = [];
   const skippedCustomerNpcIds = new Set();
+  const reportedRejectCooldownNpcIds = new Set();
 
   for (let stepIndex = 1; stepIndex <= maxSteps; stepIndex++) {
     const customerStatus = orderStatus.customer;
-    const actions = getAutoSubmitCustomerOrderActions(customerStatus)
+    const plannedCustomerOrderActions = getAutoSubmitCustomerOrderActions(customerStatus)
       .filter((action) => !skippedCustomerNpcIds.has(Number(action.npcId)));
+    const { actions, skipped: cooldownSkippedRejectActions } = filterCustomerOrderRejectCooldownActions(
+      plannedCustomerOrderActions,
+      rejectFailureCooldowns,
+      actionTime.nowMs,
+    );
+    for (const skippedAction of cooldownSkippedRejectActions) {
+      if (reportedRejectCooldownNpcIds.has(skippedAction.npcId)) continue;
+      reportedRejectCooldownNpcIds.add(skippedAction.npcId);
+      console.log(JSON.stringify({
+        step: "customerOrderRejectCooldownSkip",
+        cycle,
+        customerStep: stepIndex,
+        npcId: skippedAction.npcId,
+        failureReason: skippedAction.cooldown.failureReason,
+        failedAtMs: skippedAction.cooldown.failedAtMs,
+        retryAfterMs: skippedAction.cooldown.retryAfterMs,
+        remainingMs: Math.max(0, skippedAction.cooldown.retryAfterMs - actionTime.nowMs),
+        cooldownMs: skippedAction.cooldown.cooldownMs,
+        orderRetained: true,
+      }));
+    }
     console.log(JSON.stringify({
       step: "customerOrderActionPlan",
       cycle,
@@ -354,6 +397,51 @@ export async function autoSubmitCustomerOrders(
         if (isExperienceGuardError(err)) throw err;
         if (actionStep.type === "rejectCustomerOrder") {
           skippedCustomerNpcIds.add(Number(action.npcId));
+          const rejectFailureAtMs = Number.isFinite(Number(actionTime?.nowMs))
+            ? Number(actionTime.nowMs)
+            : (Number.isFinite(Number(err.responseAtMs)) ? Number(err.responseAtMs) : Date.now());
+          const rejectFailureInfo = describeCustomerOrderRejectFailure(err, failureCategory);
+          let rejectCooldownRecordResult;
+          if (rejectCooldownHistoryPath) {
+            try {
+              rejectCooldownRecordResult = await recordCustomerOrderRejectFailure({
+                historyPath: rejectCooldownHistoryPath,
+                accountId: rejectCooldownAccountId,
+                npcId: action.npcId,
+                failedAtMs: rejectFailureAtMs,
+                cooldownMs: CUSTOMER_ORDER_REJECT_FAILURE_COOLDOWN_MS,
+                failureReason: rejectFailureInfo.failureReason,
+                failureMessage: rejectFailureInfo.failureMessage,
+              });
+            } catch (cooldownError) {
+              rejectCooldownRecordResult = { updated: false, reason: "record-failed", cooldown: null };
+              console.log(JSON.stringify({
+                step: "customerOrderRejectCooldownRecordFailed",
+                cycle,
+                customerStep: stepIndex,
+                npcId: action.npcId,
+                reason: "record-failed",
+                error: cooldownError?.message || String(cooldownError),
+              }));
+            }
+          } else {
+            rejectCooldownRecordResult = { updated: false, reason: "history-path-missing", cooldown: null };
+          }
+          const rejectFailureCooldown = rejectCooldownRecordResult?.cooldown
+            || buildCustomerOrderRejectFailureCooldown({
+              npcId: action.npcId,
+              failedAtMs: rejectFailureAtMs,
+              cooldownMs: CUSTOMER_ORDER_REJECT_FAILURE_COOLDOWN_MS,
+              failureReason: rejectFailureInfo.failureReason,
+              failureMessage: rejectFailureInfo.failureMessage,
+            });
+          const rejectCooldownPersisted = rejectCooldownRecordResult?.updated === true;
+          if (rejectFailureCooldown) {
+            rejectFailureCooldowns = {
+              ...rejectFailureCooldowns,
+              [String(rejectFailureCooldown.npcId)]: rejectFailureCooldown,
+            };
+          }
           const failedAction = {
             ...action,
             ...actionOutcome,
@@ -367,6 +455,13 @@ export async function autoSubmitCustomerOrders(
             responseAtMs: err.responseAtMs ?? null,
             requestSequence: actionTiming.requestSequence,
             failureCategory,
+            customerOrderRejectFailureReason: rejectFailureInfo.failureReason,
+            customerOrderRejectFailureAtMs: rejectFailureCooldown?.failedAtMs ?? rejectFailureAtMs,
+            customerOrderRejectCooldownUntilMs: rejectFailureCooldown?.retryAfterMs ?? null,
+            customerOrderRejectCooldownMs:
+              rejectFailureCooldown?.cooldownMs ?? CUSTOMER_ORDER_REJECT_FAILURE_COOLDOWN_MS,
+            customerOrderRejectCooldownPersisted: rejectCooldownPersisted,
+            customerOrderRejectCooldownReason: rejectCooldownRecordResult?.reason ?? null,
             error: err.message,
           };
           handledActions.push(failedAction);
@@ -390,6 +485,14 @@ export async function autoSubmitCustomerOrders(
             responseAtMs: err.responseAtMs ?? null,
             requestSequence: actionTiming.requestSequence,
             failureCategory,
+            failureReason: rejectFailureInfo.failureReason,
+            failureMessage: rejectFailureInfo.failureMessage,
+            rejectFailureAtMs: rejectFailureCooldown?.failedAtMs ?? rejectFailureAtMs,
+            nextRejectRetryAtMs: rejectFailureCooldown?.retryAfterMs ?? null,
+            rejectCooldownMs:
+              rejectFailureCooldown?.cooldownMs ?? CUSTOMER_ORDER_REJECT_FAILURE_COOLDOWN_MS,
+            rejectCooldownPersisted,
+            rejectCooldownReason: rejectCooldownRecordResult?.reason ?? null,
             historyEntry,
             warn: err.message,
           }));
@@ -834,7 +937,11 @@ export async function autoSubmitCustomerOrders(
         dedupeResult: postActionRefresh.dedupeResult || null,
         queue: getCustomerOrderQueueSnapshot(
           reassessmentStatus,
-          getAutoSubmitCustomerOrderActions(reassessmentStatus),
+          filterCustomerOrderRejectCooldownActions(
+            getAutoSubmitCustomerOrderActions(reassessmentStatus),
+            rejectFailureCooldowns,
+            getCustomerOrderTimeContext(next, options).nowMs,
+          ).actions,
         ),
         customerOrderScheduler: customerOrderScheduler.snapshot(),
       }));

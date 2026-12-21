@@ -1,3 +1,4 @@
+import "./system-server-test-fixtures.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -87,8 +88,13 @@ test("ready health and discovery expose the same v2 owner identity", async () =>
     assert.equal(health.version, 2);
     assert.equal(health.lifecycle, "ready");
     assert.equal(health.instanceId, discovery.instanceId);
-    assert.equal(health.canonicalRuntimeDir, discovery.canonicalRuntimeDir);
-    assert.equal(health.guardName, discovery.guardName);
+    // 隐私加固：普通 API 响应里的本机路径/命名管道必须脱敏；内部发现探针仍用 lock 令牌核对原值。
+    assert.match(health.canonicalRuntimeDir, /^<本机目录>\/…\//);
+    assert.notEqual(health.canonicalRuntimeDir, discovery.canonicalRuntimeDir);
+    assert.match(health.guardName, /^<本机目录>\/…\//);
+    assert.notEqual(health.guardName, discovery.guardName);
+    assert.match(health.rootDir, /^<本机目录>\/…\//);
+    assert.notEqual(health.rootDir, rootDir);
     assert.equal(discovery.lifecycle, "ready");
   } finally {
     await server.close().catch(() => {});
@@ -250,13 +256,11 @@ test("healthy v1 discovery blocks v2 startup before guard acquisition", async ()
 test("different runtimeDirs may start independently and the owner keeps HTTP port fallback", async () => {
   const rootA = await mkdtemp(path.join(tmpdir(), "xjskp-server-runtime-a-"));
   const rootB = await mkdtemp(path.join(tmpdir(), "xjskp-server-runtime-b-"));
-  // 占位地址必须与 server 实际监听的地址一致（默认 "::" 双栈）。
-  // Windows 允许 0.0.0.0:PORT 与 ::PORT 同时绑定，只有同地址重绑才会真的抛 EADDRINUSE；
-  // 用 0.0.0.0 占位时两个 server 都能拿到 preferredPort，断言在 Windows 上永远不成立。
+  // 隐私加固后默认只监听 127.0.0.1；占位地址必须与默认监听地址一致才会触发端口冲突回退。
   const occupied = net.createServer();
   await new Promise((resolve, reject) => {
     occupied.once("error", reject);
-    occupied.listen(0, "::", resolve);
+    occupied.listen(0, "127.0.0.1", resolve);
   });
   const preferredPort = occupied.address().port;
   const first = createIsolatedServer({

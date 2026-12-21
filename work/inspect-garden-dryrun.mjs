@@ -265,6 +265,10 @@ import {
 } from "./garden-share-reward-line.mjs";
 // 成熟培育成果自动领取（gs.cultivate.recv）：只领 status=1 的已成熟花，默认开启（env AUTO_CULTIVATION_RECV=0 关闭）。
 import { maybeCultivationRecvRewardAction } from "./cultivation-recv-line.mjs";
+// 订单驱动新花培育开种（gs.cultivate.cultivate）：默认关闭（仅 env AUTO_ORDER_CULTIVATION=1/true/on/yes 开启）；未实机验证。
+import { maybeOrderCultivationAction } from "./cultivation-start-line.mjs";
+// 一日 VIP 特权卡用卡 + 每日 VIP 礼包：默认关闭（仅 env AUTO_VIP_TIMING=1/true/on/yes 开启）；未实机验证。
+import { maybeVipTimingAction } from "./vip-timing-line.mjs";
 import {
   autoReceiveFreeWaterDrops,
 } from "./garden-free-water-receive-line.mjs";
@@ -785,6 +789,15 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   const cultivationRecvOutcome = await maybeCultivationRecvRewardAction(ws, gsToken, syncValue, cycle, automationState);
   if (cultivationRecvOutcome?.syncValue) syncValue = cultivationRecvOutcome.syncValue;
   await maybeCultivationShareRewardAction(ws, gsToken, syncValue, cycle, automationState);
+  // 订单驱动新花培育开种（gs.cultivate.cultivate）：顾客订单缺「未培育新花」且材料账本足够时，
+  // 按缺口优先级单轮最多开种 1 朵；默认关（仅 env AUTO_ORDER_CULTIVATION=1/true/on/yes 开启）；
+  // 不买材料、不加速、不发 recv。状态写入 automationState.orderCultivation（状态文档 orderCultivation 段）。
+  const orderCultivationOutcome = await maybeOrderCultivationAction(ws, gsToken, syncValue, cycle, automationState);
+  if (orderCultivationOutcome?.syncValue) syncValue = orderCultivationOutcome.syncValue;
+  // 一日 VIP 特权卡用卡 + 每日 VIP 礼包：默认关闭（仅 env AUTO_VIP_TIMING=1/true/on/yes 开启）；
+  // 未实机验证。按账本判定，单轮至多 1 次请求；状态写入 automationState.vipTiming（状态文档 vipTiming 段）。
+  const vipTimingOutcome = await maybeVipTimingAction(ws, gsToken, syncValue, cycle, automationState);
+  if (vipTimingOutcome?.syncValue) syncValue = vipTimingOutcome.syncValue;
   // 视频/分享奖励（默认全部关闭）。开启前务必阅读 spec §5：绕过广告违反平台规则，
   // 账号可能被风控或封禁；仅限自有账号、低频、单账号使用。
   // 开关来源：账号设置优先、env 兜底（readVideoRewardAutomationSettings）。
