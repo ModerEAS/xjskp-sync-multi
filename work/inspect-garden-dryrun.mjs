@@ -765,6 +765,8 @@ async function finalizeUserStopped(syncValue, teamOrderRuntime, options = {}) {
 // AUTO_ONLY=pearl 单功能隔离门：只允许在 once(auto-loop + MAX_CYCLES=1) 路径调用。
 // 复用现有 autoHandlePearl（资格/保留数/设置判断原样保留）与 printSummary 状态摘要写回；
 // 不进入 runGardenCycle，也不触碰再收货/补种/浇水/升级/订单/邮件列表/分享等模块。
+// gate.stage=recv-only（AUTO_ONLY_PEARL_STAGE=recv-only）时只允许一次 recvOneKey，
+// 由 autoHandlePearl 的专用分支在领取后立即返回，不进入推荐/查雇佣状态/雇佣/每日免费。
 async function runPearlOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
   const gate = resolvePearlOnlyAutoLoop();
   if (!gate.enabled) {
@@ -782,6 +784,7 @@ async function runPearlOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
   const pearl = await autoHandlePearl(ws, gsToken, syncValue, cycle, {
     ...options,
     loopMeasurements,
+    pearlStage: gate.stage,
   });
   let next = pearl.syncValue || syncValue;
   if (typeof ws.getSyncValue === "function") {

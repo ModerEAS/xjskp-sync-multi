@@ -7,6 +7,7 @@ import { isSessionExpiredError } from "./automation-errors.mjs";
 import {
   getPearlHireItemReserveCount,
   getPearlMaxHiresPerCycle,
+  PEARL_ONLY_RECV_ONLY_STAGE,
 } from "./automation-settings-readers.mjs";
 import { requestSync } from "./game-protocol-gateway.mjs";
 import { refreshLazySync } from "./automation-sync-refresh.mjs";
@@ -57,10 +58,79 @@ export async function refreshPearlHireItemInventory(ws, gsToken, syncValue, cycl
   }
 }
 
+// AUTO_ONLY_PEARL_STAGE=recv-only：只允许一次 gs.pearlPlace.recvOneKey。
+// 不调用 refresh / getRecommendList / getHireStateByUids / hire / recvDailyFree，也不进入后面的完整珍珠线。
+// 没有状态或 canRecvNum<=0（未成熟/无候选）时不发任何业务请求，直接结束。
+// recvOneKey 成功或失败后都立即返回（失败由 requestSync 抛出），绝不落到雇佣。
+async function autoHandlePearlRecvOnly(ws, gsToken, syncValue, cycle, options = {}) {
+  const actionTime = resolveResourceActionTime(syncValue, options);
+  let next = syncValue;
+  let status = summarizePearlStatus(next, { nowMs: actionTime.nowMs });
+  const actions = [];
+  if (!status.exists) {
+    console.log(JSON.stringify({ step: "pearlReceiveSkip", cycle, reason: "recv-only-no-pearl-state" }));
+    return { syncValue: next, actionCount: 0, actions, receivedCount: 0, hireCount: 0, dailyFreeCount: 0 };
+  }
+  if (!(status.canRecvNum > 0)) {
+    console.log(JSON.stringify({
+      step: "pearlReceiveSkip",
+      cycle,
+      reason: "recv-only-no-recv-candidate",
+      canRecvNum: status.canRecvNum,
+    }));
+    return { syncValue: next, actionCount: 0, actions, receivedCount: 0, hireCount: 0, dailyFreeCount: 0 };
+  }
+
+  const beforeCanRecvNum = status.canRecvNum;
+  const recv = await requestSync(ws, gsToken, PEARL_IFACES.recvOneKey, {}, "Pearl receive failed");
+  next = recv.value ? mergeLandSync(next, recv.value) : next;
+  actions.push({
+    type: "recvOneKey",
+    iface: PEARL_IFACES.recvOneKey,
+    args: {},
+    receivedCount: beforeCanRecvNum,
+    outcome: "received",
+    outcomeText: `已收取 ${beforeCanRecvNum} 珍珠`,
+  });
+  status = summarizePearlStatus(next, { nowMs: actionTime.nowMs });
+  console.log(JSON.stringify({
+    step: "pearlRecvOneKey",
+    cycle,
+    iface: PEARL_IFACES.recvOneKey,
+    receivedCount: beforeCanRecvNum,
+    dsName: recv.dsName,
+    err: null,
+  }));
+  console.log(JSON.stringify({
+    step: "pearlRecvOnlyStop",
+    cycle,
+    stage: PEARL_ONLY_RECV_ONLY_STAGE,
+    canRecvNumAfter: status.canRecvNum,
+    err: null,
+  }));
+  return {
+    syncValue: next,
+    actionCount: 1,
+    actions,
+    receivedCount: beforeCanRecvNum,
+    hireCount: 0,
+    dailyFreeCount: 0,
+  };
+}
+
 export async function autoHandlePearl(ws, gsToken, syncValue, cycle, options = {}) {
+  if (options.pearlStage != null && options.pearlStage !== ""
+    && options.pearlStage !== PEARL_ONLY_RECV_ONLY_STAGE) {
+    const error = new Error(`Unsupported pearl stage: ${JSON.stringify(options.pearlStage)}`);
+    error.code = "PEARL_STAGE_UNKNOWN";
+    throw error;
+  }
   if (process.env.AUTO_HANDLE_PEARL === "0") {
     console.log(JSON.stringify({ step: "pearlHandleSkip", reason: "disabled" }));
     return { syncValue, actionCount: 0, actions: [], receivedCount: 0, hireCount: 0, dailyFreeCount: 0 };
+  }
+  if (options.pearlStage === PEARL_ONLY_RECV_ONLY_STAGE) {
+    return autoHandlePearlRecvOnly(ws, gsToken, syncValue, cycle, options);
   }
 
   let next = syncValue;

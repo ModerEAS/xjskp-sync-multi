@@ -282,11 +282,39 @@ export function assertAutoOnlyValueKnown(env = process.env) {
   throw error;
 }
 
+// AUTO_ONLY=pearl 的显式阶段约束（2026-12-24）：未设置/空串保持旧行为（完整珍珠线）；
+// 唯一受限阶段 recv-only 只允许一次 gs.pearlPlace.recvOneKey，同轮禁止
+// getRecommendList / getHireStateByUids / hire / recvDailyFree 等其它业务动作。
+// 其它任何值（含拼错、前后空格）一律启动前抛错，绝不静默退回完整珍珠线。
+export const PEARL_ONLY_STAGE_ENV = "AUTO_ONLY_PEARL_STAGE";
+export const PEARL_ONLY_RECV_ONLY_STAGE = "recv-only";
+
+export function resolvePearlOnlyStage(env = process.env) {
+  const value = env?.[PEARL_ONLY_STAGE_ENV];
+  if (value == null || value === "") return null;
+  if (value === PEARL_ONLY_RECV_ONLY_STAGE) return value;
+  const error = new Error(
+    `Unsupported ${PEARL_ONLY_STAGE_ENV} value: ${JSON.stringify(value)} (expected ${PEARL_ONLY_RECV_ONLY_STAGE})`,
+  );
+  error.code = "AUTO_ONLY_PEARL_STAGE_UNKNOWN";
+  error.reasons = [`${PEARL_ONLY_STAGE_ENV} must be ${PEARL_ONLY_RECV_ONLY_STAGE}`];
+  throw error;
+}
+
 // 单功能隔离门：只有显式 AUTO_ONLY=pearl 且处于 once 映射出的
 // ACTION=auto-loop + MAX_CYCLES=1 时才放行；未设置或其它值由上层路由拒绝或忽略。
 // AUTO_ONLY=pearl 但不在 once 路径时必须直接拒绝，不能退回整轮周期。
+// stage 仅在显式设置时出现在返回值里（未设置时返回形状与旧版逐字段一致）。
 export function resolvePearlOnlyAutoLoop(env = process.env) {
-  if (env.AUTO_ONLY !== "pearl") {
+  const stage = resolvePearlOnlyStage(env);
+  if (env?.AUTO_ONLY !== "pearl") {
+    if (stage) {
+      const error = new Error(
+        `${PEARL_ONLY_STAGE_ENV}=${stage} requires AUTO_ONLY=pearl`,
+      );
+      error.code = "AUTO_ONLY_PEARL_STAGE_REQUIRES_AUTO_ONLY_PEARL";
+      throw error;
+    }
     return {
       requested: false,
       enabled: false,
@@ -310,6 +338,7 @@ export function resolvePearlOnlyAutoLoop(env = process.env) {
     requested: true,
     enabled: true,
     reason: "pearl-only-single-cycle",
+    ...(stage ? { stage } : {}),
   };
 }
 

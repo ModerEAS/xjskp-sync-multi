@@ -12,6 +12,7 @@ import {
   raw,
   withDefaultExperienceLazySync,
 } from "./fixtures/cycle-test-helpers.mjs";
+import { summarizePearlStatus } from "./pearl-state.mjs";
 
 const FIXED_NOW_MS = Date.parse("2026-06-16T02:30:00.000Z");
 
@@ -27,17 +28,21 @@ function buildPearlSync(overrides = {}) {
       pearl: {
         recvDailyDate: overrides.recvDailyDate ?? "2026-06-16T02:00:00.000Z",
       },
-      placeMap: { 1: { placeId: 1 } },
-      recommendList: [7001],
+      placeMap: overrides.placeMap ?? { 1: { placeId: 1 } },
+      recommendList: overrides.recommendList ?? [7001],
       otherHireMap: {},
     },
   };
 }
 
-function createPearlWs(requestLog) {
+function createPearlWs(requestLog, overrides = {}) {
   return {
     async request(iface, args) {
       requestLog.push({ iface, args });
+      if (iface === "gs.pearlPlace.recvOneKey") {
+        assert.deepEqual(args, {});
+        return overrides.recvResponse ?? raw({});
+      }
       if (iface === "gs.pearl.getHireStateByUids") {
         assert.deepEqual(args, { uids: [7001] });
         return raw({ pearlTot: { otherHireMap: {} } });
@@ -58,6 +63,57 @@ function createPearlWs(requestLog) {
             },
           },
         });
+      }
+      throw new Error(`unexpected iface ${iface}`);
+    },
+  };
+}
+
+// recv-only 夹具：初始地块正在工作且已有可领取珍珠（canRecvNum > 0），
+// 但尚未空闲可雇（laborEndTime 在 now 之后）。
+function buildMaturePearlSync(overrides = {}) {
+  return buildPearlSync({
+    recvDailyDate: "2026-06-16T02:00:00.000Z",
+    ...overrides,
+    placeMap: overrides.placeMap ?? {
+      1: {
+        placeId: 1,
+        laborUid: 7001,
+        laborEndTime: "2026-06-16T03:00:00.000Z",
+        everyMakeNum: 2,
+        recvCnt: 0,
+        surplusRecvNum: 0,
+      },
+    },
+  });
+}
+
+// recvOneKey 的回包让 1 号地块变成空闲可雇（已过休息期），
+// 且仍可带可领取数量（keepRecvNum=true 时模拟服务端尚未扣减，测试不会连领第二次）。
+function buildHirableAfterRecvResponse({ keepRecvNum = false } = {}) {
+  return raw({
+    pearlTot: {
+      placeMap: {
+        1: {
+          placeId: 1,
+          laborUid: 7001,
+          laborEndTime: "2026-06-16T01:30:00.000Z",
+          everyMakeNum: 2,
+          recvCnt: keepRecvNum ? 0 : 6,
+          surplusRecvNum: 0,
+        },
+      },
+    },
+  });
+}
+
+function createRecvOnlyWs(requestLog, recvResponse) {
+  return {
+    async request(iface, args) {
+      requestLog.push({ iface, args });
+      if (iface === "gs.pearlPlace.recvOneKey") {
+        assert.deepEqual(args, {});
+        return recvResponse;
       }
       throw new Error(`unexpected iface ${iface}`);
     },
@@ -321,6 +377,177 @@ test("AUTO_ONLY=pearl on non-once settings fails closed without starting the who
         () => runAutomationSession({}),
         (error) => error.code === "AUTO_ONLY_PEARL_UNSAFE" && error.reasons.length > 0,
       );
+    }
+  });
+});
+
+test("pearl stage accepts only explicit recv-only under AUTO_ONLY=pearl and fails closed otherwise", async () => {
+  const { resolvePearlOnlyAutoLoop } = await import(
+    `./inspect-garden-dryrun.mjs?pearl-stage-gate=${Date.now()}`
+  );
+  const base = { AUTO_ONLY: "pearl", ACTION: "auto-loop", MAX_CYCLES: "1" };
+  assert.deepEqual(resolvePearlOnlyAutoLoop({ ...base, AUTO_ONLY_PEARL_STAGE: "recv-only" }), {
+    requested: true,
+    enabled: true,
+    reason: "pearl-only-single-cycle",
+    stage: "recv-only",
+  });
+  // 未设置阶段：返回形状与旧行为完全一致，不新增字段。
+  assert.deepEqual(resolvePearlOnlyAutoLoop(base), {
+    requested: true,
+    enabled: true,
+    reason: "pearl-only-single-cycle",
+  });
+  for (const stage of ["recv", "recv_only", "RECV-ONLY", "full", " recv-only", "recv-only "]) {
+    assert.throws(
+      () => resolvePearlOnlyAutoLoop({ ...base, AUTO_ONLY_PEARL_STAGE: stage }),
+      (error) => error.code === "AUTO_ONLY_PEARL_STAGE_UNKNOWN",
+    );
+  }
+  for (const env of [
+    { AUTO_ONLY_PEARL_STAGE: "recv-only" },
+    { AUTO_ONLY: "flower-rack", ACTION: "auto-loop", MAX_CYCLES: "1", AUTO_ONLY_PEARL_STAGE: "recv-only" },
+  ]) {
+    assert.throws(
+      () => resolvePearlOnlyAutoLoop(env),
+      (error) => error.code === "AUTO_ONLY_PEARL_STAGE_REQUIRES_AUTO_ONLY_PEARL",
+    );
+  }
+});
+
+test("recv-only stage stops after one recvOneKey even when the place becomes hireable", async () => {
+  await withIsolatedPearlTest(async (outDir) => {
+    configurePearlOnlyEnv(outDir, {
+      reserve: 0,
+      // 雇佣预算/保留数都放到最宽松，证明拦住 hire 的是阶段约束而不是这些旧旋钮。
+      env: { AUTO_ONLY_PEARL_STAGE: "recv-only", PEARL_MAX_HIRES_PER_CYCLE: "9" },
+    });
+    const { runPearlOnlyAutoLoop } = await import(
+      `./inspect-garden-dryrun.mjs?pearl-recv-only-stop=${Date.now()}`
+    );
+    const requestLog = [];
+    const next = await runPearlOnlyAutoLoop(
+      createRecvOnlyWs(requestLog, buildHirableAfterRecvResponse({ keepRecvNum: true })),
+      "test-token",
+      // 每日免费也可领（昨天），本阶段必须连它也不碰。
+      buildMaturePearlSync({ recvDailyDate: "2026-06-15T00:00:00.000Z", hireItemCount: 99 }),
+      {},
+    );
+    assert.deepEqual(requestLog.map((entry) => entry.iface), ["gs.pearlPlace.recvOneKey"]);
+    const after = summarizePearlStatus(next, { nowMs: FIXED_NOW_MS });
+    assert.deepEqual(after.freePlaceIds, [1], "recvOneKey 回包后地块已可雇");
+    assert.equal(after.recommendList.length, 1, "推荐名单仍存在，旧路径会继续雇人");
+    assert.equal(after.canRecvNum, 12, "回包仍报可领，也不能再发第二次 recv");
+    assert.equal(next.$usrTot.data.bag[9001], 99, "雇佣书数量不能变化");
+    const summary = readSummary(outDir);
+    assert.equal(summary.autoOnly, "pearl");
+    assert.equal(summary.pearlActionCount, 1);
+    assert.equal(summary.pearlReceivedCount, 6);
+    assert.equal(summary.pearlHireCount, 0);
+    assert.equal(summary.pearlDailyFreeCount, 0);
+  });
+});
+
+test("recv-only stage sends zero business requests when pearls are immature, missing, or disabled", async () => {
+  await withIsolatedPearlTest(async (outDir) => {
+    configurePearlOnlyEnv(outDir, {
+      reserve: 0,
+      env: { AUTO_ONLY_PEARL_STAGE: "recv-only" },
+    });
+    const { runPearlOnlyAutoLoop } = await import(
+      `./inspect-garden-dryrun.mjs?pearl-recv-only-skip=${Date.now()}`
+    );
+    const requestLog = [];
+    const ws = createRecvOnlyWs(requestLog, raw({}));
+    // 刚开始工作 0 秒 -> 未成熟 canRecvNum=0；每日免费可领也不得发请求。
+    const immature = buildMaturePearlSync({
+      placeMap: {
+        1: {
+          placeId: 1,
+          laborUid: 7001,
+          laborEndTime: "2026-06-16T03:30:00.000Z",
+          everyMakeNum: 2,
+          recvCnt: 0,
+          surplusRecvNum: 0,
+        },
+      },
+      recvDailyDate: "2026-06-15T00:00:00.000Z",
+    });
+    await runPearlOnlyAutoLoop(ws, "test-token", immature, {});
+    assert.deepEqual(requestLog, []);
+    let summary = readSummary(outDir);
+    assert.equal(summary.pearlActionCount, 0);
+    assert.equal(summary.pearlReceivedCount, 0);
+    assert.equal(summary.pearlHireCount, 0);
+    assert.equal(summary.pearlDailyFreeCount, 0);
+
+    const missingState = buildPearlSync();
+    delete missingState.pearlTot;
+    await runPearlOnlyAutoLoop(ws, "test-token", missingState, {});
+    assert.deepEqual(requestLog, []);
+    summary = readSummary(outDir);
+    assert.equal(summary.pearlActionCount, 0);
+
+    process.env.AUTO_HANDLE_PEARL = "0";
+    await runPearlOnlyAutoLoop(ws, "test-token", buildMaturePearlSync(), {});
+    assert.deepEqual(requestLog, []);
+    summary = readSummary(outDir);
+    assert.equal(summary.pearlActionCount, 0);
+    assert.equal(summary.pearlReceivedCount, 0);
+  });
+});
+
+test("without the stage env AUTO_ONLY=pearl keeps the legacy recv then hire behavior", async () => {
+  await withIsolatedPearlTest(async (outDir) => {
+    configurePearlOnlyEnv(outDir, { reserve: 0 });
+    delete process.env.AUTO_ONLY_PEARL_STAGE;
+    const { runPearlOnlyAutoLoop } = await import(
+      `./inspect-garden-dryrun.mjs?pearl-legacy-recv=${Date.now()}`
+    );
+    const requestLog = [];
+    const next = await runPearlOnlyAutoLoop(
+      createPearlWs(requestLog, { recvResponse: buildHirableAfterRecvResponse() }),
+      "test-token",
+      buildMaturePearlSync(),
+      {},
+    );
+    assert.deepEqual(
+      requestLog.map((entry) => entry.iface),
+      [
+        "gs.pearlPlace.recvOneKey",
+        "gs.pearl.getHireStateByUids",
+        "gs.pearlPlace.hire",
+      ],
+    );
+    assert.equal(next.pearlTot.placeMap[1].laborUid, 7001);
+    assert.equal(next.$usrTot.data.bag[9001], 5);
+    const summary = readSummary(outDir);
+    assert.equal(summary.pearlActionCount, 2);
+    assert.equal(summary.pearlReceivedCount, 6);
+    assert.equal(summary.pearlHireCount, 1);
+    assert.equal(summary.pearlDailyFreeCount, 0);
+  });
+});
+
+test("invalid or misplaced pearl stage fails closed at startup before config or login", async () => {
+  await withIsolatedPearlTest(async (outDir) => {
+    const { runAutomationSession } = await import(
+      `./inspect-garden-dryrun.mjs?pearl-stage-main-guard=${Date.now()}`
+    );
+    for (const [patch, expectedCode] of [
+      [{ AUTO_ONLY_PEARL_STAGE: "recv" }, "AUTO_ONLY_PEARL_STAGE_UNKNOWN"],
+      [
+        { AUTO_ONLY: "flower-rack", AUTO_ONLY_PEARL_STAGE: "recv-only" },
+        "AUTO_ONLY_PEARL_STAGE_REQUIRES_AUTO_ONLY_PEARL",
+      ],
+    ]) {
+      configurePearlOnlyEnv(outDir, { env: patch });
+      process.env.PROFILE_SETTINGS_PATH = path.join(outDir, "missing-settings.json");
+      await assert.rejects(
+        () => runAutomationSession({}),
+        (error) => error.code === expectedCode,
+      );
+      assert.equal(fs.existsSync(process.env.PROFILE_SETTINGS_PATH), false);
     }
   });
 });
