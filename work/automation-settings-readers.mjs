@@ -268,8 +268,22 @@ export const ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS = [
   "AUTO_SPEEDUP_FREE",
 ];
 
+// 未知 AUTO_ONLY 的安全契约：只有「未设置或空字符串」保持旧行为；
+// 任何非空且非 pearl/flower-rack 的值都在启动路由（读配置/登录前）明确拒绝，
+// 不能因为拼错值就静默退回普通整轮。
+export function assertAutoOnlyValueKnown(env = process.env) {
+  const value = env?.AUTO_ONLY;
+  if (value == null || value === "") return;
+  if (value === "pearl" || value === "flower-rack") return;
+  const error = new Error(
+    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl or flower-rack) `,
+  );
+  error.code = "AUTO_ONLY_UNKNOWN";
+  throw error;
+}
+
 // 单功能隔离门：只有显式 AUTO_ONLY=pearl 且处于 once 映射出的
-// ACTION=auto-loop + MAX_CYCLES=1 时才放行；未设置或其它值完全沿用原行为。
+// ACTION=auto-loop + MAX_CYCLES=1 时才放行；未设置或其它值由上层路由拒绝或忽略。
 // AUTO_ONLY=pearl 但不在 once 路径时必须直接拒绝，不能退回整轮周期。
 export function resolvePearlOnlyAutoLoop(env = process.env) {
   if (env.AUTO_ONLY !== "pearl") {
@@ -299,15 +313,53 @@ export function resolvePearlOnlyAutoLoop(env = process.env) {
   };
 }
 
-// 反向保护：只要 AUTO_ONLY=pearl 已设置，任何意外回到常规整轮的路径都必须
-// 在发出第一条周期请求前失败，绝不允许从珍珠隔离实验串到其它模块。
+// 花架单功能隔离门：只有 AUTO_ONLY=flower-rack 且 once(auto-loop + MAX_CYCLES=1) 才启用；
+// 其它值（含未设置/pearl）返回未启用；flower-rack 但非 once 在登录前直接拒绝。
+export function resolveFlowerRackOnlyAutoLoop(env = process.env) {
+  if (env?.AUTO_ONLY !== "flower-rack") {
+    return {
+      requested: false,
+      enabled: false,
+      reason: null,
+    };
+  }
+
+  const unsafeReasons = [];
+  if (env.ACTION !== "auto-loop") unsafeReasons.push("ACTION must be auto-loop");
+  if (Number(env.MAX_CYCLES) !== 1) unsafeReasons.push("MAX_CYCLES must be 1");
+  if (unsafeReasons.length) {
+    const error = new Error(
+      `Unsafe AUTO_ONLY=flower-rack runtime: ${unsafeReasons.join("; ")}`,
+    );
+    error.code = "AUTO_ONLY_FLOWER_RACK_UNSAFE";
+    error.reasons = unsafeReasons;
+    throw error;
+  }
+
+  return {
+    requested: true,
+    enabled: true,
+    reason: "flower-rack-only-single-cycle",
+  };
+}
+
+// 反向保护：只要 AUTO_ONLY=pearl 或 flower-rack 已设置，任何意外回到常规整轮的路径都必须
+// 在发出第一条周期请求前失败，绝不允许隔离实验串到其它模块。
 export function assertRegularGardenCycleAllowed(env = process.env) {
-  if (env.AUTO_ONLY !== "pearl") return;
-  const error = new Error(
-    "AUTO_ONLY=pearl forbids the regular garden cycle; only the pearl-only once path may run",
-  );
-  error.code = "AUTO_ONLY_PEARL_REGULAR_CYCLE_FORBIDDEN";
-  throw error;
+  if (env.AUTO_ONLY === "pearl") {
+    const error = new Error(
+      "AUTO_ONLY=pearl forbids the regular garden cycle; only the pearl-only once path may run",
+    );
+    error.code = "AUTO_ONLY_PEARL_REGULAR_CYCLE_FORBIDDEN";
+    throw error;
+  }
+  if (env.AUTO_ONLY === "flower-rack") {
+    const error = new Error(
+      "AUTO_ONLY=flower-rack forbids the regular garden cycle; only the flower-rack-only once path may run",
+    );
+    error.code = "AUTO_ONLY_FLOWER_RACK_REGULAR_CYCLE_FORBIDDEN";
+    throw error;
+  }
 }
 
 /**

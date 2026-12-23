@@ -61,6 +61,12 @@ import {
 import {
   attachFlowerRackRecommendations,
 } from "./flower-rack-state.mjs";
+import {
+  assertFlowerRackOnlyPlan,
+  buildFlowerRackOnlyStatus,
+  executeFlowerRackOnlyActions,
+  resolveFlowerRackOnlyStage,
+} from "./flower-rack-only-gate.mjs";
 // 视频/分享奖励（gs.usr.share / gs.shopGiftbag.enter）—— 纯函数 + 注入式 request，
 // 证据与风险说明见 work/video-reward.mjs 头部。所有开关默认关闭。
 import {
@@ -84,7 +90,7 @@ import {
   requestSyncNow,
   requestSyncNowRaw,
 } from "./game-protocol-gateway.mjs";
-import { createRequestQueue, getActiveRequestQueue, resolveRequestQueuePolicy, runWithRequestQueue } from "./request-queue.mjs";
+import { createRequestQueue, getActiveRequestQueue, REQUEST_QUEUE_BUDGET_EXCEEDED, resolveRequestQueuePolicy, runWithRequestQueue } from "./request-queue.mjs";
 // 奖励段显式顺序表（Batch 5）：顺序不写在平铺代码里，按表执行并由模块校验。
 import { runRewardStepTable } from "./cycle-reward-steps.mjs";
 // 账号设置读取与默认值（阈值/上限/冷却），逐字搬自本文件后按三层再拆。
@@ -104,7 +110,9 @@ import {
   getCyclicStoryOnlyHighestExperienceSetting,
   getWaterwheelAutomationSetting,
   resolveOrdinaryResidentSingleSampleValidation,
+  assertAutoOnlyValueKnown,
   resolvePearlOnlyAutoLoop,
+  resolveFlowerRackOnlyAutoLoop,
   assertRegularGardenCycleAllowed,
   readVideoRewardAutomationSettings,
   getCustomerOrderGenerationDuringWaitRetryIntervalMs,
@@ -792,6 +800,97 @@ async function runPearlOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
     pearlReceivedCount: pearl.receivedCount,
     pearlHireCount: pearl.hireCount,
     pearlDailyFreeCount: pearl.dailyFreeCount,
+  }, automationState);
+  return next;
+}
+
+// AUTO_ONLY=flower-rack 最小隔离门：只在 once(auto-loop + MAX_CYCLES=1) 路径调用。
+// 复用现有 summarizeFlowerRackStatus / 账号设置只读 / 既有 3 个花架接口；
+// 不进入 runGardenCycle，也不触碰收货、补种、浇水、升级、订单、邮件、分享、珍珠等模块。
+async function runFlowerRackOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
+  const gate = resolveFlowerRackOnlyAutoLoop();
+  if (!gate.enabled) {
+    const error = new Error(
+      "Refusing flower-rack-only cycle: AUTO_ONLY=flower-rack once gate is not enabled",
+    );
+    error.code = "AUTO_ONLY_FLOWER_RACK_GATE_REQUIRED";
+    throw error;
+  }
+  const stage = resolveFlowerRackOnlyStage(process.env);
+  await throwIfAutomationStopped(options);
+  const cycle = 1;
+  const queue = getActiveRequestQueue();
+  if (queue) {
+    const snapshot = queue.snapshot();
+    if (snapshot.maxRequestsPerCycle !== stage.maxRequestsPerCycle
+      || snapshot.minIntervalMs !== stage.minIntervalMs) {
+      const error = new Error(
+        "AUTO_ONLY=flower-rack request queue policy does not match the validated stage env",
+      );
+      error.code = "AUTO_ONLY_FLOWER_RACK_QUEUE_POLICY_MISMATCH";
+      throw error;
+    }
+  }
+  if (typeof ws.observeSync === "function") {
+    ws.observeSync(syncValue, { ...options, cycle });
+  }
+  const loopMeasurements = getOrCreateLoopMeasurementsRuntime(automationState, { nowMs: Date.now() });
+  loopMeasurements.beginRound(syncValue, { cycle, nowMs: Date.now() });
+  const status = buildFlowerRackOnlyStatus(syncValue);
+  const plannedActions = assertFlowerRackOnlyPlan(status, stage.phase);
+  if (queue) {
+    const snapshot = queue.snapshot();
+    if (snapshot.cycleSentCount + plannedActions.length > snapshot.maxRequestsPerCycle) {
+      const error = new Error(
+        `request queue budget exceeded: cycle limit ${snapshot.maxRequestsPerCycle}`,
+      );
+      error.code = REQUEST_QUEUE_BUDGET_EXCEEDED;
+      throw error;
+    }
+  }
+  console.log(JSON.stringify({
+    step: "flowerRackOnlyActionPlan",
+    cycle,
+    phase: stage.phase,
+    targetArtId: status.targetArt.artId,
+    targetArtSource: status.targetArt.targetArtSource,
+    plannedCount: plannedActions.length,
+    plannedIfaces: plannedActions.map((action) => action.iface),
+  }));
+  const execution = await executeFlowerRackOnlyActions(ws, gsToken, syncValue, plannedActions);
+  let next = execution.syncValue || syncValue;
+  if (typeof ws.getSyncValue === "function") {
+    const gatewaySync = ws.getSyncValue();
+    if (gatewaySync) next = mergeAccountGatewaySync(next, gatewaySync);
+  }
+  if (typeof ws.observeSync === "function") {
+    ws.observeSync(next, { ...options, cycle });
+  }
+  loopMeasurements.finishRound(next, { cycle, nowMs: Date.now() });
+  const doneActions = execution.actions;
+  const receivedCount = doneActions.filter((action) => action.type === "recvSellMoney").length;
+  const makeActions = doneActions.filter((action) => action.type === "makeFlowerArt");
+  const makeActionCount = makeActions.length;
+  const madeCount = makeActions.reduce(
+    (sum, action) => sum + Number(action.num || action.args?.num || 0),
+    0,
+  );
+  const shelvedCount = doneActions
+    .filter((action) => action.type === "sell")
+    .reduce(
+      (sum, action) => sum + (action.args?.sellMap ? Object.keys(action.args.sellMap).length : 1),
+      0,
+    );
+  printSummary("cycleSummary", cycle, next, {
+    autoOnly: "flower-rack",
+    flowerRackOnlyPhase: stage.phase,
+    cycleErrors: [],
+    flowerRackActionCount: receivedCount + makeActionCount + shelvedCount,
+    flowerRackActions: doneActions,
+    flowerRackGoldReceivedCount: receivedCount,
+    flowerRackMakeActionCount: makeActionCount,
+    flowerRackMadeCount: madeCount,
+    flowerRackShelvedCount: shelvedCount,
   }, automationState);
   return next;
 }
@@ -2418,7 +2517,10 @@ async function main(options = {}) {
 
 async function mainInternal(options = {}) {
   await throwIfAutomationStopped(options);
-  const autoOnlyRoute = resolvePearlOnlyAutoLoop();
+  assertAutoOnlyValueKnown();
+  const pearlOnlyRoute = resolvePearlOnlyAutoLoop();
+  const flowerRackOnlyRoute = resolveFlowerRackOnlyAutoLoop();
+  if (flowerRackOnlyRoute.enabled) resolveFlowerRackOnlyStage(process.env);
   await recoverInflightOnStartup(options);
   const moduleHealth = options.moduleHealth || createAutomationModuleHealthRegistry();
   automationState.activeAutomationModuleHealth = moduleHealth;
@@ -2673,9 +2775,20 @@ async function mainInternal(options = {}) {
     emitAutomationReady(syncValue, readyContext);
   }
 
+  // AUTO_ONLY=flower-rack：启动并同步到可得状态后只跑一次受限花架动作；
+  // 不进入 runGardenCycle，也不触碰任何其它模块。阶段/预算/计划不符在发送前抛出。
+  if (flowerRackOnlyRoute.enabled) {
+    try {
+      await runFlowerRackOnlyAutoLoop(ws, gsToken, syncValue, options);
+    } finally {
+      ws.close();
+    }
+    return;
+  }
+
   // AUTO_ONLY=pearl：启动并同步到可得状态后只跑一次现有珍珠线；
   // 不进入 ensureMailList / runGardenCycle / 常规循环。任何异常直接抛出，绝不退回整轮。
-  if (autoOnlyRoute.enabled) {
+  if (pearlOnlyRoute.enabled) {
     try {
       await runPearlOnlyAutoLoop(ws, gsToken, syncValue, options);
     } finally {
@@ -2906,7 +3019,11 @@ export {
   getOrdinaryResidentPreflightActions,
   getCyclicNoteOrdinaryResidentAutoSubmitSetting,
   resolveOrdinaryResidentSingleSampleValidation,
+  assertAutoOnlyValueKnown,
   resolvePearlOnlyAutoLoop,
+  resolveFlowerRackOnlyAutoLoop,
+  resolveFlowerRackOnlyStage,
+  assertFlowerRackOnlyPlan,
   assertRegularGardenCycleAllowed,
   isExperienceRewardIface,
   createAutomationAccountCommandGateway,
@@ -2918,6 +3035,7 @@ export {
   refreshOnlineState,
   runGardenCycle,
   runPearlOnlyAutoLoop,
+  runFlowerRackOnlyAutoLoop,
   autoReceiveOrderMilestones,
   autoHandleCyclicNote,
   autoUpgradeFlowers,

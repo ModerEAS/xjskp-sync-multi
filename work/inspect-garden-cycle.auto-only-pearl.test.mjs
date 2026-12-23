@@ -224,11 +224,10 @@ test("pearl-only runner refuses to execute when the gate is not enabled", async 
   });
 });
 
-test("without AUTO_ONLY=pearl the regular cycle keeps its existing behavior", async () => {
+test("without AUTO_ONLY the regular cycle keeps its existing behavior", async () => {
   await withIsolatedPearlTest(async (outDir) => {
     configurePearlOnlyEnv(outDir, {
       env: {
-        AUTO_ONLY: "unsupported-value-must-be-ignored",
         AUTO_HANDLE_PEARL: "0",
         AUTO_SUBMIT_SPECIAL_ORDERS: "0",
         AUTO_HANDLE_TEAM_ORDERS: "0",
@@ -236,6 +235,8 @@ test("without AUTO_ONLY=pearl the regular cycle keeps its existing behavior", as
         AUTO_HANDLE_CYCLIC_STORY_ORDERS: "0",
       },
     });
+    // 只有「未设置 AUTO_ONLY」才保留原来的整轮行为；非空未知值由下方新契约拒绝。
+    delete process.env.AUTO_ONLY;
     const { runGardenCycle } = await import(
       `./inspect-garden-dryrun.mjs?auto-only-unset-regression=${Date.now()}`
     );
@@ -263,6 +264,24 @@ test("without AUTO_ONLY=pearl the regular cycle keeps its existing behavior", as
     assert.ok(requestLog.includes("gs.usr.heartTick"));
     assert.equal(requestLog.some((iface) => iface.startsWith("gs.pearl")), false);
     assert.equal(result.pearlTot.placeMap[1].laborUid, undefined);
+  });
+});
+
+test("non-empty unknown AUTO_ONLY fails closed at startup before config or login", async () => {
+  await withIsolatedPearlTest(async (outDir) => {
+    configurePearlOnlyEnv(outDir, {
+      env: { AUTO_ONLY: "unsupported-value-must-be-ignored" },
+    });
+    // 指向不存在的配置路径：若先读配置会得到其它错误；正确顺序应在读配置/登录前就拒绝。
+    process.env.PROFILE_SETTINGS_PATH = path.join(outDir, "missing-settings.json");
+    const { runAutomationSession } = await import(
+      `./inspect-garden-dryrun.mjs?auto-only-unknown-guard=${Date.now()}`
+    );
+    await assert.rejects(
+      () => runAutomationSession({}),
+      (error) => error.code === "AUTO_ONLY_UNKNOWN" && /AUTO_ONLY/.test(error.message),
+    );
+    assert.equal(fs.existsSync(process.env.PROFILE_SETTINGS_PATH), false);
   });
 });
 
