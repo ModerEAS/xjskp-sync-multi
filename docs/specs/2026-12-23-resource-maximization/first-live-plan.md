@@ -312,3 +312,11 @@ AUTO_ONLY=pearl                    # 新门（需要先实现）
 - 再读比对：settings 仅该 key 变化；测试号状态快照未变；主号 profile/status 深度比较完全相同（revision 13、值 100 未变）；两账号仍 stopped、运行/活动任务 0。
 - 首次脚本在发出 POST 前因本地 `crypto` 未定义报错（未发出请求）；只读确认原值后改用 `node:crypto.randomUUID()` 成功发送一次，无重试、无 409/401/超时。
 - 未跑 once、未发游戏请求、未写代码；隔离门由 pearl-gate 继续实现中。
+
+## 9. 2026-12-24 02:03 第一轮珍珠雇佣实机结果
+
+- 测试号 only once：HTTP 200、exitCode 0、reason=completed；summary.updatedAt=2026-12-24 02:03:09，`autoOnly=pearl`，pearlActionCount=2、hireCount=1、dailyFreeCount=1、receivedCount=0、cycleErrorCount=0。
+- 请求共 8 次（预算上限 12，实际最小间隔 3005ms）：lazySync×3、usrLand.refresh×1、pearl.recvDailyFree×1、getRecommendList×1、getHireStateByUids×1、pearlPlace.hire×1；无其它业务请求、无重试、无业务/超时错误。
+- 珍珠：旧快照 7000 → 本轮同步后/动作前 7500 → 结束 7500（本轮净 0，500 是动作前同步看到的差额，不计本轮收益）；雇佣书 82 → 领每日免费 +2 到 84 → 雇佣 −1 到 83。
+- 坑位 1：idle→working，laborEndTime=2026-12-24 04:03:10，freePlaceIds 由 [1] 变空，recommendCount=20，canRecvNum=0。采集/领取仍未验证，必须等 04:03:10 后再做第二轮 1 次 recvOneKey，不能把配置 manyNum=100 当收益。
+- 结束已恢复控制台：只保留 AUTO_HANDLE_MATERIAL_SHOP=0，已移除 AUTO_ONLY 及队列/雇佣测试环境；两账号 desiredState=stopped、运行/活动任务 0；测试号 rev18/reserve5、主号 rev13/reserve100 均未变。
