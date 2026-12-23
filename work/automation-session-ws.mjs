@@ -7,6 +7,7 @@
 //   状态必须留在 dryrun 本体，等以后 DI 化再搬。
 
 import fs from "node:fs";
+import { redactLogText } from "./system/privacy-redaction.mjs";
 
 import {
   createUserStoppedError,
@@ -50,7 +51,7 @@ export function installDirectLogTee() {
     const original = console[method].bind(console);
     console[method] = (...args) => {
       try {
-        fs.appendFileSync(logPath, `${args.map(formatConsoleArgForLog).join(" ")}\n`, "utf8");
+        fs.appendFileSync(logPath, `${redactLogText(args.map(formatConsoleArgForLog).join(" "))}\n`, "utf8");
       } catch {
         // Keep automation running even if the log file is temporarily unavailable.
       }

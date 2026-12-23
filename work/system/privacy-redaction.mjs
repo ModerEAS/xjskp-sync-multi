@@ -408,6 +408,7 @@ export function createPrivacyRedactor(options = {}) {
     collectContentSecrets,
     redactContentJson,
     redactContentText,
+    scrubString,
     maskPath,
     maskUid,
     maskPersonalString,
@@ -429,6 +430,243 @@ export function redactStatusDocumentContents({ json, html, md, extraSecrets = []
 
 export function redactPlainTextContent(value, mode = "text") {
   return createPrivacyRedactor().redactContentText(value, mode);
+}
+
+// 写盘日志脱敏：在原有响应脱敏规则之上，补齐日志里常见的展开对象、请求头、URL 参数与转义 JSON。
+// 只替换敏感值，保留键名、普通字段、行数与换行；不读取历史日志。
+const LOG_ID_ALIASES = new Set([
+  "uid", "guid", "userid", "accountid", "accountnumber", "accid", "aid",
+  "historyaccountid", "flowercurrencyhistoryaccountid", "laboruid", "playeruid",
+  "targetuid", "frienduid", "owneruid", "memberuid", "gameuid", "roleid",
+  "openid", "unionid", "pcuserid", "profileid",
+]);
+const LOG_NAME_ALIASES = new Set([
+  "nickname", "nick", "labornickname", "laborname", "labordisplaytext",
+  "playername", "playernickname", "playernick", "rolename", "rolenickname",
+  "accountname", "charactername", "customername", "friendname", "friendnickname",
+  "ownername", "ownernickname", "membername", "membernickname", "realname",
+  "fullname", "displayname", "contactname", "contactperson", "legalname",
+]);
+const LOG_PHONE_ALIASES = new Set([
+  "phone", "mobile", "telephone", "tel", "phonenumber", "mobilephone", "contactphone", "cellphone",
+]);
+const LOG_SECRET_COUNTER_SUFFIX = /(?:len|length|count|size|ttl|present|valid|type|scheme|kind|expires|expiry|expiresat|expiresin|expiredat)$/i;
+const LOG_HIDDEN_QUOTED_KV = /(\\*")([A-Za-z_][A-Za-z0-9_-]*)\1(\s*:\s*)/g;
+const LOG_BARE_KV = /(^|[\s,{[(;?&])([A-Za-z_][A-Za-z0-9_-]*)(\s*[:=]\s*)/g;
+
+function classifyLogKey(key) {
+  const lower = String(key || "").toLowerCase();
+  const normalized = lower.replace(/[_-]/g, "");
+  if (!normalized) return "";
+  if (LOG_ID_ALIASES.has(normalized) || ID_KEY_PATTERN.test(normalized)) return "id";
+  if (LOG_NAME_ALIASES.has(normalized) || NAME_KEY_PATTERN.test(normalized)) return "name";
+  if (LOG_PHONE_ALIASES.has(normalized) || PHONE_KEY_PATTERN.test(normalized)) return "phone";
+  if ((SECRET_KEY_PATTERN.test(lower) || /(?:ticket|passphrase|sessionid|sessionkey|jsessionid|csrf)/i.test(normalized))
+    && !LOG_SECRET_COUNTER_SUFFIX.test(normalized)) return "secret";
+  if (PATH_KEY_PATTERN.test(lower)) return "path";
+  if (normalized === "id") return "generic-id";
+  return "";
+}
+
+function maskLogValue(kind, rawValue, key) {
+  const raw = String(rawValue ?? "");
+  if (!raw || raw === "-" || isAlreadyMaskedValue(raw)) return rawValue;
+  if (kind === "generic-id") return /^\d{8,}$/.test(raw) ? maskUid(raw) : rawValue;
+  if (kind === "secret") {
+    if (/^(?:true|false|null|undefined)$/i.test(raw)) return rawValue;
+    return HIDDEN_VALUE_TEXT;
+  }
+  if (kind === "id") {
+    if (isOpaqueContentHandle(raw) || raw === "0") return rawValue;
+    return maskUid(raw);
+  }
+  if (kind === "name") {
+    return /nickname|displaytext|playername|rolename|charactername/i.test(String(key || ""))
+      ? maskPlayerText(raw)
+      : maskPersonalString(raw);
+  }
+  if (kind === "phone") return /^\d{6,}$/.test(raw) ? maskUid(raw) : maskPersonalString(raw);
+  if (kind === "path") return looksLikeAbsPath(raw) ? maskPath(raw) : rawValue;
+  return rawValue;
+}
+
+function findLogQuotedEnd(text, contentStart, quotePrefix) {
+  if (quotePrefix.length === 1) {
+    let index = contentStart;
+    while (index < text.length) {
+      const ch = text[index];
+      if (ch === "\\") { index += 2; continue; }
+      if (ch === "\"") return { valueEnd: index, closeEnd: index + 1 };
+      index += 1;
+    }
+    return null;
+  }
+  let index = text.indexOf(quotePrefix, contentStart);
+  while (index !== -1) {
+    if (index === 0 || text[index - 1] !== "\\") {
+      return { valueEnd: index, closeEnd: index + quotePrefix.length };
+    }
+    index = text.indexOf(quotePrefix, index + 1);
+  }
+  return null;
+}
+
+function redactLogQuotedPairs(text) {
+  const re = new RegExp(LOG_HIDDEN_QUOTED_KV.source, "g");
+  let out = "";
+  let cursor = 0;
+  let match;
+  while ((match = re.exec(text))) {
+    const kind = classifyLogKey(match[2]);
+    if (!kind) continue;
+    const quote = match[1];
+    const valueStart = re.lastIndex;
+    let end = -1;
+    let rawValue = "";
+    let replacement = null;
+    if (text.startsWith(quote, valueStart)) {
+      const close = findLogQuotedEnd(text, valueStart + quote.length, quote);
+      if (!close) continue;
+      rawValue = text.slice(valueStart + quote.length, close.valueEnd);
+      end = close.closeEnd;
+      const masked = maskLogValue(kind, rawValue, match[2]);
+      if (String(masked) !== rawValue) replacement = quote + masked + quote;
+    }
+    else {
+      const numberMatch = /^(?:-?\d+(?:\.\d+)?)/.exec(text.slice(valueStart));
+      if (!numberMatch) continue;
+      rawValue = numberMatch[0];
+      end = valueStart + rawValue.length;
+      const masked = maskLogValue(kind, rawValue, match[2]);
+      if (String(masked) !== rawValue) replacement = quote + masked + quote;
+    }
+    if (replacement == null) continue;
+    out += text.slice(cursor, valueStart) + replacement;
+    cursor = end;
+    re.lastIndex = end;
+  }
+  if (!cursor) return text;
+  return out + text.slice(cursor);
+}
+
+function redactLogHeaders(text) {
+  let result = text.replace(
+    /\b((?:proxy-)?authorization)\b(\s*[:=]\s*)(Bearer|Basic|Digest|Token)\s+([^\s"'`,;}\\\]]+)/gi,
+    (match, key, sep) => key + sep + HIDDEN_VALUE_TEXT,
+  );
+  result = result.replace(
+    /\b(set-cookie|cookie)\b(\s*[:=]\s*)(?!\s*["'\[])([^\r\n]+)/gi,
+    (match, key, sep) => key + sep + HIDDEN_VALUE_TEXT,
+  );
+  result = result.replace(
+    /\b(Bearer|Basic)\s+([A-Za-z0-9._~+\/=-]{8,})/g,
+    (match, scheme) => scheme + " " + HIDDEN_VALUE_TEXT,
+  );
+  return result;
+}
+
+function redactLogQueryParams(text) {
+  return text.replace(/([?&]([A-Za-z0-9_.-]+)=)([^&#\s"'<>\\]+)/g, (match, prefix, key, value) => {
+    const kind = classifyLogKey(key);
+    if (!kind || kind === "generic-id" || kind === "path") return match;
+    if (isAlreadyMaskedValue(value)) return match;
+    return prefix + maskLogValue(kind, value, key);
+  });
+}
+
+function redactLogBarePairs(text) {
+  const re = new RegExp(LOG_BARE_KV.source, "g");
+  let out = "";
+  let cursor = 0;
+  let match;
+  while ((match = re.exec(text))) {
+    const kind = classifyLogKey(match[2]);
+    if (!kind) continue;
+    const valueStart = re.lastIndex;
+    if (text[valueStart] === "/" || text[valueStart] === "[") continue;
+    let rawValue = "";
+    let end = -1;
+    let quoteChar = "";
+    const first = text[valueStart];
+    if (first === "'" || first === "\"") {
+      quoteChar = first;
+      let index = valueStart + 1;
+      while (index < text.length) {
+        if (text[index] === "\\") { index += 2; continue; }
+        if (text[index] === quoteChar) break;
+        index += 1;
+      }
+      if (index >= text.length) continue;
+      rawValue = text.slice(valueStart + 1, index);
+      end = index + 1;
+    }
+    else {
+      const tokenMatch = /^[^\s,;)}\]&]+/.exec(text.slice(valueStart));
+      if (!tokenMatch) continue;
+      rawValue = tokenMatch[0];
+      end = valueStart + rawValue.length;
+    }
+    const masked = maskLogValue(kind, rawValue, match[2]);
+    if (String(masked) === rawValue) continue;
+    const render = quoteChar ? quoteChar + masked + quoteChar : masked;
+    out += text.slice(cursor, valueStart) + render;
+    cursor = end;
+    re.lastIndex = end;
+  }
+  if (!cursor) return text;
+  return out + text.slice(cursor);
+}
+
+function redactLogPhoneNumbers(text) {
+  return text.replace(/(?<!\d)(1[3-9]\d{9})(?!\d)/g, (match) => maskUid(match));
+}
+
+function redactLogSpacedUserPaths(text) {
+  let result = text.replace(
+    /([A-Za-z]:[\\/]+(?:Users|Documents and Settings)[\\/]+)([^\\/"'<>|,;\r\n]*[ \t][^\\/"'<>|,;\r\n]*)/g,
+    () => HIDDEN_PATH_TEXT,
+  );
+  result = result.replace(
+    /(^|[\s"'(`=])\/(?:Users|home|root)\/[^\/"'<>|,;\r\n]*[ \t][^\/"'<>|,;\r\n]*/g,
+    (match, prefix) => prefix + HIDDEN_PATH_TEXT,
+  );
+  return result;
+}
+
+export function redactLogText(value) {
+  let text = String(value ?? "");
+  if (!text) return text;
+  text = redactLogSpacedUserPaths(text);
+  text = redactLogQuotedPairs(text);
+  text = redactLogHeaders(text);
+  text = redactLogQueryParams(text);
+  text = redactLogBarePairs(text);
+  text = redactLogPhoneNumbers(text);
+  text = createPrivacyRedactor().scrubString(text);
+  return text;
+}
+
+// 供流式日志写入端使用：按行缓冲，避免敏感值恰好跨两个 chunk 时漏脱敏；flush 用于落盘未带换行的尾行。
+export function createLogTextRedactor() {
+  let pendingLine = "";
+  return {
+    push(chunk) {
+      const text = pendingLine + String(chunk ?? "");
+      const lastNewline = text.lastIndexOf("\n");
+      if (lastNewline < 0) {
+        pendingLine = text;
+        return "";
+      }
+      pendingLine = text.slice(lastNewline + 1);
+      return redactLogText(text.slice(0, lastNewline + 1));
+    },
+    flush() {
+      if (!pendingLine) return "";
+      const text = redactLogText(pendingLine);
+      pendingLine = "";
+      return text;
+    },
+  };
 }
 
 export function getActivePrivacyRedactor() {

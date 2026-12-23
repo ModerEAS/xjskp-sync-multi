@@ -1,5 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
+import { createLogTextRedactor } from "./privacy-redaction.mjs";
 
 const DEFAULT_LOG_MAX_BYTES = 10 * 1024 * 1024;
 const DEFAULT_LOG_KEEP_PER_PROFILE = 20;
@@ -46,16 +48,32 @@ export function createRotatingLogWriter(baseLogPath, options = {}) {
   let currentSize = null;
   let rotationIndex = 0;
   let pending = Promise.resolve();
+  const decoder = new StringDecoder("utf8");
+  const redactor = createLogTextRedactor();
+
+  function enqueueText(text) {
+    if (!text) return;
+    const data = Buffer.from(text, "utf8");
+    if (!data.length) return;
+    pending = pending
+      .then(() => writeQueued(data))
+      .catch(() => {});
+  }
 
   const writer = {
     write(chunk) {
-      const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-      pending = pending
-        .then(() => writeQueued(data))
-        .catch(() => {});
+      let text;
+      if (Buffer.isBuffer(chunk) || chunk instanceof Uint8Array) {
+        text = decoder.write(Buffer.from(chunk));
+      }
+      else {
+        text = decoder.end() + String(chunk);
+      }
+      enqueueText(redactor.push(text));
       return pending;
     },
     async settle() {
+      enqueueText(decoder.end() + redactor.flush());
       await pending.catch(() => {});
     },
   };

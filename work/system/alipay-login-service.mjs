@@ -4,7 +4,9 @@ import { spawn } from "node:child_process";
 import { createReadStream, createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { pathToFileURL } from "node:url";
+import { createLogTextRedactor, redactLogText } from "./privacy-redaction.mjs";
 
 const DEFAULT_EGO_PATH = "C:\\Program Files\\Citro Labs\\ego lite\\Application\\Current\\ego-browser.exe";
 const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
@@ -151,6 +153,8 @@ export function createAlipayLoginService(options = {}) {
     ].join("\n"), "utf8");
 
     const logStream = createWriteStream(logPath, { flags: "a" });
+    const logDecoder = new StringDecoder("utf8");
+    const logRedactor = createLogTextRedactor();
     const stdinStream = createReadStream(bootstrapPath);
 
     let child;
@@ -160,7 +164,7 @@ export function createAlipayLoginService(options = {}) {
         windowsHide: true,
       });
     } catch (error) {
-      await fsImpl.appendFile(logPath, `spawn failed: ${error?.message || error}\n`, "utf8").catch(() => {});
+      await fsImpl.appendFile(logPath, redactLogText(`spawn failed: ${error?.message || error}\n`), "utf8").catch(() => {});
       const failure = new Error(`无法启动 ego lite：${error?.message || error}`);
       failure.code = "ALIPAY_LOGIN_SPAWN_FAILED";
       failure.statusCode = 500;
@@ -188,9 +192,19 @@ export function createAlipayLoginService(options = {}) {
     child.stdin?.on("error", () => {});
     stdinStream.pipe(child.stdin);
 
+    const writeLogText = (text) => {
+      try {
+        if (text) logStream.write(text);
+      } catch {
+        // 日志不是关键路径
+      }
+    };
     const writeLog = (chunk) => {
       try {
-        logStream.write(chunk);
+        const text = Buffer.isBuffer(chunk) || chunk instanceof Uint8Array
+          ? logDecoder.write(Buffer.from(chunk))
+          : logDecoder.end() + String(chunk);
+        writeLogText(logRedactor.push(text));
       } catch {
         // 日志不是关键路径
       }
@@ -206,6 +220,7 @@ export function createAlipayLoginService(options = {}) {
     });
     child.on("close", (code) => {
       writeLog(`child exit: ${code}\n`);
+      writeLogText(logRedactor.flush());
       logStream.end();
       record.exited = true;
       record.active = false;
