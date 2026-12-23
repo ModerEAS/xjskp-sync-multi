@@ -25,3 +25,9 @@
 ## 本轮执行情况
 
 - 已完成：只读代码/配置/测试/12-21 脱敏基线核对；运行 `node --test work/cultivation-start-reward.test.mjs work/flower-upgrade-state.test.mjs work/garden-state.plant.test.mjs work/customer-order-status.test.mjs` 退出码 0；写入 plan.md 与 tasks.md。未改业务代码、未实机、未发请求、未标 T1–T10 为完成（留待后续），T2 的部分配置核对已体现在 plan，但客户端入口反查仍待做。
+### 2026-12-23 18:55 补充执行记录（用户授权「明确最大收益不必请示」后）
+
+- T1/T2：已有只读结论见 `p0-readonly-findings.md`；本轮未增加实机请求。
+- T3：暂缓。无首次种植/精华来源前做 23008 试验不能改善订单，属于只花金币/请求无收益，不开 `AUTO_ORDER_CULTIVATION`。
+- T4：按明确最大收益原则决定不进入 T6/T7；整篮买料在运行环境用 `AUTO_HANDLE_MATERIAL_SHOP=0` 停掉（未改源码默认）；不花元宝、不付费。付费道具后续有候选时先按周算赠送量 > 消耗再纳入。
+- 控制台已受控重启加载最新代码，前后两账户保持 desiredState=stopped、活动任务 0；浏览器人工验收与旧日志原文件清理未做。
