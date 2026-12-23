@@ -104,6 +104,8 @@ import {
   getCyclicStoryOnlyHighestExperienceSetting,
   getWaterwheelAutomationSetting,
   resolveOrdinaryResidentSingleSampleValidation,
+  resolvePearlOnlyAutoLoop,
+  assertRegularGardenCycleAllowed,
   readVideoRewardAutomationSettings,
   getCustomerOrderGenerationDuringWaitRetryIntervalMs,
   isCustomerOrderGenerationDuringWaitEnabled,
@@ -752,7 +754,50 @@ async function finalizeUserStopped(syncValue, teamOrderRuntime, options = {}) {
   ), automationState);
 }
 
+// AUTO_ONLY=pearl 单功能隔离门：只允许在 once(auto-loop + MAX_CYCLES=1) 路径调用。
+// 复用现有 autoHandlePearl（资格/保留数/设置判断原样保留）与 printSummary 状态摘要写回；
+// 不进入 runGardenCycle，也不触碰再收货/补种/浇水/升级/订单/邮件列表/分享等模块。
+async function runPearlOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
+  const gate = resolvePearlOnlyAutoLoop();
+  if (!gate.enabled) {
+    const error = new Error("Refusing pearl-only cycle: AUTO_ONLY=pearl once gate is not enabled");
+    error.code = "AUTO_ONLY_PEARL_GATE_REQUIRED";
+    throw error;
+  }
+  await throwIfAutomationStopped(options);
+  const cycle = 1;
+  if (typeof ws.observeSync === "function") {
+    ws.observeSync(syncValue, { ...options, cycle });
+  }
+  const loopMeasurements = getOrCreateLoopMeasurementsRuntime(automationState, { nowMs: Date.now() });
+  loopMeasurements.beginRound(syncValue, { cycle, nowMs: Date.now() });
+  const pearl = await autoHandlePearl(ws, gsToken, syncValue, cycle, {
+    ...options,
+    loopMeasurements,
+  });
+  let next = pearl.syncValue || syncValue;
+  if (typeof ws.getSyncValue === "function") {
+    const gatewaySync = ws.getSyncValue();
+    if (gatewaySync) next = mergeAccountGatewaySync(next, gatewaySync);
+  }
+  if (typeof ws.observeSync === "function") {
+    ws.observeSync(next, { ...options, cycle });
+  }
+  loopMeasurements.finishRound(next, { cycle, nowMs: Date.now() });
+  printSummary("cycleSummary", cycle, next, {
+    autoOnly: "pearl",
+    cycleErrors: [],
+    pearlActionCount: pearl.actionCount,
+    pearlActions: pearl.actions,
+    pearlReceivedCount: pearl.receivedCount,
+    pearlHireCount: pearl.hireCount,
+    pearlDailyFreeCount: pearl.dailyFreeCount,
+  }, automationState);
+  return next;
+}
+
 async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
+  assertRegularGardenCycleAllowed();
   options = {
     ...options,
     signal: options.signal || options.teamOrderRuntime?.signal || null,
@@ -2373,6 +2418,7 @@ async function main(options = {}) {
 
 async function mainInternal(options = {}) {
   await throwIfAutomationStopped(options);
+  const autoOnlyRoute = resolvePearlOnlyAutoLoop();
   await recoverInflightOnStartup(options);
   const moduleHealth = options.moduleHealth || createAutomationModuleHealthRegistry();
   automationState.activeAutomationModuleHealth = moduleHealth;
@@ -2627,6 +2673,17 @@ async function mainInternal(options = {}) {
     emitAutomationReady(syncValue, readyContext);
   }
 
+  // AUTO_ONLY=pearl：启动并同步到可得状态后只跑一次现有珍珠线；
+  // 不进入 ensureMailList / runGardenCycle / 常规循环。任何异常直接抛出，绝不退回整轮。
+  if (autoOnlyRoute.enabled) {
+    try {
+      await runPearlOnlyAutoLoop(ws, gsToken, syncValue, options);
+    } finally {
+      ws.close();
+    }
+    return;
+  }
+
   if (process.env.ACTION === "orders-status") {
     await runOrdersStatusCommand(ws, gsToken, syncValue, options, automationState);
     return;
@@ -2849,6 +2906,8 @@ export {
   getOrdinaryResidentPreflightActions,
   getCyclicNoteOrdinaryResidentAutoSubmitSetting,
   resolveOrdinaryResidentSingleSampleValidation,
+  resolvePearlOnlyAutoLoop,
+  assertRegularGardenCycleAllowed,
   isExperienceRewardIface,
   createAutomationAccountCommandGateway,
   createExperienceGuardedWs,
@@ -2858,6 +2917,7 @@ export {
   refreshLazySync,
   refreshOnlineState,
   runGardenCycle,
+  runPearlOnlyAutoLoop,
   autoReceiveOrderMilestones,
   autoHandleCyclicNote,
   autoUpgradeFlowers,

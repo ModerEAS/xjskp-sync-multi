@@ -1832,6 +1832,7 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
       remainingText: fmtDuration(remainingMs(row)),
     })),
     summary: {
+      ...(context.summary?.autoOnly ? { autoOnly: context.summary.autoOnly } : {}),
       loopError: context.summary?.loopError ?? null,
       loopErrorAt: context.summary?.loopErrorAt ?? null,
       automationStopped,
