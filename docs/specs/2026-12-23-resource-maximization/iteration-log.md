@@ -23,3 +23,11 @@
 2. 评估花架自动选艺与成长之路/邮件账本的最小隔离验证，先只读账本。
 3. 为自动升级增加需求+突破点+留存闸门，避免空升级消耗资产；改动前补对应实机对照。
 4. 每次实机结束记录请求预算、`net.*`、未验证项并恢复两账号 stopped。
+
+## 2026-12-24 06:10 第三轮 recv-only 实测（task-145）
+
+- 04:06 第二轮 recv 后同轮自动续了 1 次雇佣（违反当轮“只 recv”边界），已立即停；随后修复并提交 `46ae799`：新增 `AUTO_ONLY_PEARL_STAGE=recv-only`，单测覆盖领取后坑位可雇也不续雇。
+- 06:10 第三轮：请求 4/上限 8，`minIntervalMs=3000`，iface 仅 `gs.usr.lazySync`×2、`gs.usrLand.refresh`×1、`gs.pearlPlace.recvOneKey`×1；`pearlHireCount=0`、`pearlReceivedCount=240`，无 hire/recommend/hireState/dailyFree。
+- 珍珠 7900→8180（+280）、雇佣书 80→80、空闲坑位 0→1，状态更新时间 06:10:20；`summary.autoOnly=pearl`、cycleErrorCount=0。+280 与 receivedCount=240 **不一致，待查，不把差额当收益**。
+- 控制台已恢复仅带 `AUTO_HANDLE_MATERIAL_SHOP=0`，两账号 stopped、活动任务 0；设置未变（测试号 revision18/保留5，主号13/100）。
+- 事故与隐私：第二轮越界已修；live-preflight 在解析日志时曾把一名他人的玩家标识回显到其工具结果，未写入文档/文件；roadgrow-recon 也曾回显两个运行文件名。均为已发生的工具回显，不重复其值；后续只输出计数。
