@@ -344,6 +344,173 @@ test("mergeGameSync applies oi.bd water as an absolute bag count", () => {
   assert.equal(getBag(merged)[ITEM_IDS.WATER_DROP], 10);
 });
 
+test("mergeGameSync does not add oi.bi display delta on top of the same item's oi.bd absolute count", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          [ITEM_IDS.PEARL]: 7700,
+        },
+      },
+    },
+  };
+  const update = {
+    $usrTot: {
+      oi: {
+        bd: {
+          [ITEM_IDS.PEARL]: 7940,
+        },
+        bi: {
+          [ITEM_IDS.PEARL]: 240,
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[ITEM_IDS.PEARL], 7940);
+});
+
+test("mergeGameSync does not subtract oi.bo display delta on top of the same item's oi.bd absolute count", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          300808: 2,
+        },
+      },
+    },
+  };
+  const update = {
+    $usrTot: {
+      oi: {
+        bd: {
+          300808: 1,
+        },
+        bo: {
+          300808: -1,
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[300808], 1);
+});
+
+test("mergeGameSync deduplicates root oi.bd with nested $usrTot.oi.bi for the same item", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          [ITEM_IDS.PEARL]: 7700,
+        },
+      },
+    },
+  };
+  const update = {
+    oi: {
+      bd: {
+        [ITEM_IDS.PEARL]: 7940,
+      },
+    },
+    $usrTot: {
+      oi: {
+        bi: {
+          [ITEM_IDS.PEARL]: 240,
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[ITEM_IDS.PEARL], 7940);
+});
+
+test("mergeGameSync keeps applying bi-only deltas for other items when oi.bd covers one item", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          [ITEM_IDS.PEARL]: 7700,
+          23015: 5,
+        },
+      },
+    },
+  };
+  const update = {
+    $usrTot: {
+      oi: {
+        bd: {
+          [ITEM_IDS.PEARL]: 7940,
+        },
+        bi: {
+          [ITEM_IDS.PEARL]: 240,
+          23015: 2,
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[ITEM_IDS.PEARL], 7940);
+  assert.equal(getBag(merged)[23015], 7);
+});
+
+test("mergeGameSync still applies a bi-only delta when oi.bd is absent", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          [ITEM_IDS.PEARL]: 7700,
+        },
+      },
+    },
+  };
+  const update = {
+    $usrTot: {
+      oi: {
+        bi: {
+          [ITEM_IDS.PEARL]: 240,
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[ITEM_IDS.PEARL], 7940);
+});
+
+test("mergeGameSync still applies a bd-only absolute count without a display delta", () => {
+  const base = {
+    $usrTot: {
+      data: {
+        bag: {
+          [ITEM_IDS.PEARL]: 7700,
+        },
+      },
+    },
+  };
+  const update = {
+    $usrTot: {
+      oi: {
+        bd: {
+          [ITEM_IDS.PEARL]: 7940,
+        },
+      },
+    },
+  };
+
+  const merged = mergeGameSync(base, update);
+
+  assert.equal(getBag(merged)[ITEM_IDS.PEARL], 7940);
+});
+
 test("mergeGameSync follows the current client and does not apply display-only experience deltas", () => {
   const base = {
     $usrTot: {

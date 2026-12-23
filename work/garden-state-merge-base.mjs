@@ -18,6 +18,7 @@ export function mergeUsrTot(baseUsr = {}, updateUsr = {}) {
   }
 
   const oiItemIds = itemIdsInMaps(updateUsr.oi?.bd, updateUsr.oi?.bi, updateUsr.oi?.bo);
+  const oiBdItemIds = itemIdsInMaps(updateUsr.oi?.bd);
   const itemAddChgItemMapIds = itemIdsInMaps(updateUsr.itemAddChg?.itemMap);
   let itemAddChgMapIndex = 0;
   for (const deltaMap of itemDeltaMaps(updateUsr.itemAddChg)) {
@@ -38,6 +39,8 @@ export function mergeUsrTot(baseUsr = {}, updateUsr = {}) {
   for (const deltaMap of [updateUsr.oi?.bi, updateUsr.oi?.bo]) {
     if (!deltaMap || typeof deltaMap !== "object") continue;
     for (const [id, delta] of Object.entries(deltaMap)) {
+      // 官方客户端只把 oi.bd 绝对值写回背包；bi/bo 是展示变化，同一物品已有 bd 时不再叠加。
+      if (oiBdItemIds.has(String(id))) continue;
       applyDeltaUserItem(mergedData, bag, baseBag, id, delta, updateBag, { skipWaterDropBagDelta: true });
     }
   }
