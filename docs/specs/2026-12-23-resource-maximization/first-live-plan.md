@@ -305,3 +305,10 @@ AUTO_ONLY=pearl                    # 新门（需要先实现）
 - 只读本地：`runtime/status/<测试号>/garden-status.json` 的 `pearl` 与 `requestQueue` 字段；`runtime/logs/<测试号>/auto-plant-20261223-012318.log` 的 step/iface 计数；以及上述源码。
 - 没有发 POST、没有连接游戏、没有启停 43722、没有修改任何配置/账号设置/runtime 文件/业务代码。
 - 另：本文件为本次唯一新增/修改的文档；未 git add/commit/push，未建分支/worktree。
+
+## 8. 2026-12-24 01:20 执行记录（用户授权后）
+
+- 只把测试号 `pearlHireItemReserveCount` 从 100 改为 5：HTTP 200、`applied=true`、`commitState=committed`、`runtimeSyncStatus=synced`；revision 17→18，`settingsKeyRevisions.pearlHireItemReserveCount` 0→18，epoch 不变。
+- 再读比对：settings 仅该 key 变化；测试号状态快照未变；主号 profile/status 深度比较完全相同（revision 13、值 100 未变）；两账号仍 stopped、运行/活动任务 0。
+- 首次脚本在发出 POST 前因本地 `crypto` 未定义报错（未发出请求）；只读确认原值后改用 `node:crypto.randomUUID()` 成功发送一次，无重试、无 409/401/超时。
+- 未跑 once、未发游戏请求、未写代码；隔离门由 pearl-gate 继续实现中。
