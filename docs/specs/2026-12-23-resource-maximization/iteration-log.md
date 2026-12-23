@@ -1,0 +1,25 @@
+# 资源增长自动迭代日志
+
+本文件记录目标 `goal-c129e6fb-793b-4421-982c-f2981c4e6824` 的实际轮次结果、每次实机请求与资产变化、未验证缺口。脱敏：账号只用测试号/主号。
+
+## 2026-12-24 02:03 第一轮：测试号珍珠雇佣实机
+
+- 对应任务：`pearl-hire-live`、`task-140`；隔离门提交 `1630930`；实机结果记录 `f9b15f4`。
+- 请求预算硬上限 12、最小间隔 3000ms、每轮最多 1 次雇佣；实际 8 次请求全部成功：lazySync×3、usrLand.refresh×1、pearl.recvDailyFree×1、pearl.getRecommendList×1、pearl.getHireStateByUids×1、pearlPlace.hire×1；最短实际间隔 3005ms，无其它业务请求、无重试。
+- 每日免费 +2 雇佣书、雇佣 -1 雇佣书：雇佣书 82→84→83；坑位1 从 idle→working、freePlaceIds 由 [1] 变空；laborEndTime 2026-12-24 04:03:10。
+- 珍珠 7000→7500 的 +500 在本轮动作前已存在（同步得到），本轮 pearlActionCount=2、pearlReceivedCount=0、net.pearl=0；**不能计作本轮收益**。
+- 两账号重启前后均 stopped、活动任务0；测试号仅 pearlHireItemReserveCount 从100改为5（revision17→18、settingsEpoch 未变），主号 profile/status 不变（revision13、保留100）。控制台恢复为仅有 AUTO_HANDLE_MATERIAL_SHOP=0，移除 AUTO_ONLY 和测试队列参数。
+- 未验证：采集领取。必须等 04:03:10 后另做一次 recvOneKey（预算≤10、最多1次、失败不重试）；manyNum=100 不是已到账收益。
+
+## 同期只读结论
+
+- 资源总表 `resource-atlas.md`：68 个来源条目 + 9 条边界；成长之路 57 条行为任务为新增缺口，配置合计元宝140/水60/金币25000，但无账本、更像活动期累计一次，不能算每日收益。
+- 资产审计 `asset-level-audit.md`：自动升级当前是无需求、无留存闸门的最大持续失血点；材料自动购买也需预算/需求边界（现仅靠启动环境临时关）。
+- 成长之路侦察 `roadgrow-recon.md`：最新快照无结构化账本；历史日志仅证4次等级节点成功，宝箱暂无成功；下一步先只读登录回包取账本，若没有且 progress[1000]≥1 才考虑至多1次 gs.roadGrow.recv {id:10000001} 探测（另立实现，未实机）。
+
+## 下一顺序（按确定收益与风险）
+
+1. 04:03:10 后立即做珍珠第二轮 recv（等待期间不发请求）。
+2. 评估花架自动选艺与成长之路/邮件账本的最小隔离验证，先只读账本。
+3. 为自动升级增加需求+突破点+留存闸门，避免空升级消耗资产；改动前补对应实机对照。
+4. 每次实机结束记录请求预算、`net.*`、未验证项并恢复两账号 stopped。
