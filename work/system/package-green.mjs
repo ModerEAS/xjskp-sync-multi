@@ -48,6 +48,7 @@ const WORK_FILES = [
   "mail-line.mjs",
   "daily-task-line.mjs",
   "order-milestone-line.mjs",
+  "order-milestone-ledger.mjs",
   "benefit-box-line.mjs",
   "automation-state.mjs",
   "act-yz-call-line.mjs",
@@ -298,6 +299,8 @@ const RUNTIME_DIRS_TO_PRESERVE = [
   // 培育领取/分享的本地账本（pending/attempts/冷却）：重打包若丢会失去防重复与失败冷却，必须原样保留。
   path.join("system", "cultivation-recv-rewards"),
   path.join("system", "cultivation-share-rewards"),
+  // 订单里程碑本地防重账本（pending/claimed/冷却/服务端日键）：重打包丢失会失去防重复与冷却。
+  path.join("system", "order-milestone-rewards"),
   // 订单驱动开种账本（pending/attempts/冷却/预计成熟时间）：丢包会导致重复开种或 recv 抢跑。
   path.join("system", "cultivation-starts"),
   // VIP 时机账本（用卡/每日礼包 pending/attempts/冷却）：重打包丢了会失去防重与冷却。

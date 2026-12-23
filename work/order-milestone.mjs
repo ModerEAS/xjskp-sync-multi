@@ -7,6 +7,43 @@ import { getOfficialOrderBoardCountInfo, toNumber } from "./order-shared.mjs";
 import { ORDER_FLOWER_IFACES, ORDER_MILESTONE_COUNT_SOURCES, ORDER_MILESTONE_COUNT_TYPES } from "./order-constants.mjs";
 import { loadOrderMilestoneConfig } from "./order-config.mjs";
 
+function parseServerResetMs(value) {
+  if (value == null || value === "") return 0;
+  const ms = typeof value === "number" ? value : Date.parse(value);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+function formatLocalDayKey(ms) {
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return null;
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/**
+ * 服务端日键：取订单计数记录 rTime（服务端下发的今日重置时间）的本地日历日，
+ * 且必须与当前判定「今日」的 nowMs 同一本地日；拿不到就返回 null（调用方不得用旧日缓存否定今天）。
+ */
+export function resolveOrderMilestoneServerDayKey(sync, nowMs = Date.now()) {
+  const cntMap = sync?.$usrTot?.cntMap ?? sync?.usrTot?.cntMap ?? null;
+  if (!cntMap || typeof cntMap !== "object" || Array.isArray(cntMap)) return null;
+  const now = new Date(Number(nowMs));
+  if (Number.isNaN(now.getTime())) return null;
+  for (const countType of ORDER_MILESTONE_COUNT_TYPES) {
+    const info = cntMap[countType] ?? cntMap[String(countType)];
+    if (!info || typeof info !== "object" || Array.isArray(info)) continue;
+    const rTimeMs = parseServerResetMs(info.rTime);
+    if (!rTimeMs) continue;
+    const reset = new Date(rTimeMs);
+    const sameLocalDay = reset.getFullYear() === now.getFullYear()
+      && reset.getMonth() === now.getMonth()
+      && reset.getDate() === now.getDate();
+    if (sameLocalDay) return formatLocalDayKey(rTimeMs);
+  }
+  return null;
+}
+
 export function summarizeOrderMilestoneStatus(sync, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
   const node = sync?.orderFlowerTot?.orderFlower
@@ -79,6 +116,7 @@ export function summarizeOrderMilestoneStatus(sync, options = {}) {
   });
   const claimableTargets = tiers.filter((tier) => tier.claimable).map((tier) => tier.target);
   const boardCountForDiagnostics = computedTodayCount;
+  const serverDayKey = resolveOrderMilestoneServerDayKey(sync, nowMs);
   const known = Boolean(config.known && recvIdsKnown && todayCountKnown);
   const reasonText = !config.known
     ? "里程碑配置缺失（c_orderRwd.$targetNum），暂不领取"
@@ -102,6 +140,8 @@ export function summarizeOrderMilestoneStatus(sync, options = {}) {
     unknownCountTypes,
     reasonText,
     boardCountForDiagnostics,
+    // 服务端重置日键（cntMap.rTime 的日历日）；null=不可判定，不得用旧日缓存拦截。
+    serverDayKey,
     countsByType: counts.map((info) => ({
       type: info.type,
       orderType: info.orderType,

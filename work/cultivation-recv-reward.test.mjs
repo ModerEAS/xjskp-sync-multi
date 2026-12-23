@@ -365,3 +365,17 @@ test("summarizeCultivationRecvState 给出 attempts/pending/cooldown/lastAttempt
   assert.equal(summary.cooldownUntil, NOW + 5000);
   assert.equal(summary.lastAttempt, null);
 });
+
+test("缓存损坏 fail-closed：不发任何请求", async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, "recv.json");
+  fs.writeFileSync(statePath, "{bad-json", "utf8");
+  const calls = [];
+  const request = async (iface, args) => { calls.push({ iface, args }); return { value: {} }; };
+  const result = await maybeClaimCultivationRecvReward({
+    request, sync: makeSync(), enabled: true, statePath, nowMs: NOW,
+  });
+  assert.equal(calls.length, 0);
+  assert.equal(result.action, "skip");
+  assert.equal(result.reason, "state-invalid");
+});

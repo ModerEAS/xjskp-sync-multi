@@ -301,6 +301,33 @@ export async function maybeClaimCultivationRecvReward({
   if (corrupted) warn({ step: "cultivationRecvStateInvalid", statePath: resolvedStatePath });
   const nowIso = new Date(Number(nowMs)).toISOString();
 
+  // 缓存损坏时无法判断哪些花已尝试/pending：fail-closed，绝不按空状态重发。
+  if (corrupted) {
+    log({
+      step: "cultivationRecvSkip",
+      iface: CULTIVATION_RECV_IFACE,
+      reason: "state-invalid",
+      enabled,
+      ledgerKnown: null,
+      matured: 0,
+      candidates: 0,
+    });
+    return {
+      action: "skip",
+      reason: "state-invalid",
+      flowerId: null,
+      claimed: null,
+      candidates: [],
+      responseKeys: null,
+      responseHasUsrTot: null,
+      error: null,
+      ledgerKnown: null,
+      maturedFlowerIds: [],
+      statePath: resolvedStatePath,
+      responseValue: null,
+    };
+  }
+
   // 崩溃恢复优先于一切判定：pending 存在说明上次已经发出去过，绝不重发。
   const recoveredResult = recoverCultivationRecvPending(loaded, { at: nowIso, cooldownMs: failureCooldownMs });
   if (recoveredResult.recovered) {

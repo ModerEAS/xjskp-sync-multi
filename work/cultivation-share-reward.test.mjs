@@ -338,3 +338,21 @@ test("本地日键与摘要：按本地日期统计当日尝试", () => {
   assert.equal(summary.attemptsTotal, 2);
   assert.equal(summary.lastAttempt.flowerId, 23002);
 });
+
+test("缓存损坏 fail-closed：不发任何请求", async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, "share.json");
+  fs.writeFileSync(statePath, "{bad-json", "utf8");
+  const request = makeRequestStub();
+  const result = await maybeClaimCultivationShareReward({
+    request,
+    settings: { [CULTIVATION_SHARE_SETTING_KEY]: true },
+    sync: makeSync(),
+    statePath,
+    nowMs: NOW,
+  });
+  assert.equal(request.calls.length, 0);
+  assert.equal(result.action, "skip");
+  assert.equal(result.reason, "state-invalid");
+  fs.rmSync(dir, { recursive: true, force: true });
+});

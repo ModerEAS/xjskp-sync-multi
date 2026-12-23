@@ -358,6 +358,28 @@ export async function maybeClaimCultivationShareReward({
   if (corrupted) warn({ step: "cultivationShareRewardStateInvalid", statePath: resolvedStatePath });
   const nowIso = new Date(Number(nowMs)).toISOString();
 
+  // 缓存损坏时无法判断哪些花已尝试/pending：fail-closed，绝不按空状态重发。
+  if (corrupted) {
+    log({
+      step: "cultivationShareRewardSkip",
+      iface: CULTIVATION_SHARE_IFACE,
+      reason: "state-invalid",
+      enabled,
+      ledgerKnown: null,
+      candidates: 0,
+    });
+    return {
+      action: "skip",
+      reason: "state-invalid",
+      flowerId: null,
+      awarded: null,
+      candidates: [],
+      responseKeys: null,
+      error: null,
+      statePath: resolvedStatePath,
+    };
+  }
+
   // 崩溃恢复优先于一切判定：pending 存在说明上次已经发出去过，绝不重发。
   const recoveredResult = recoverCultivationSharePending(loaded, { at: nowIso, cooldownMs: failureCooldownMs });
   if (recoveredResult.recovered) {
