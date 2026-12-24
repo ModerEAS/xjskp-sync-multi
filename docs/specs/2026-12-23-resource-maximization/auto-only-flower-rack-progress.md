@@ -94,3 +94,11 @@ AUTO_REQUEST_QUEUE_MAX_PER_CYCLE=5（make/sell）或 6（collect）；G0 可用 
 - TDD 记录：先改测试后跑 `node --test work/inspect-garden-cycle.auto-only-flower-rack.test.mjs`，16 条中 14 条通过、2 条失败（新增 profile 固定 300206 的 make/sell 计划断言和 make 实际执行用例均报 `AUTO_ONLY_FLOWER_RACK_PLAN_UNSAFE`），确认红灯。修复后同一命令 16 条通过、0 条失败，exit 0。覆盖新增：profile+300206 的 make/sell 正向计划、profile 固定 300206 的 make 执行、来源 `none`/`default` 拒绝、artId=300205/300108 拒绝、错花材/错花瓶/错参数/错接口/缺动作/额外动作/错 sellMap 拒绝。
 - 回归与门禁：花架相关 7 个测试文件合计 74 条通过、0 条失败，exit 0；`node tools/typecheck.mjs` 致命缺失名字/模块/导出 0 处（基线 0），exit 0；两个改动 `.mjs` 的 `node --check` 通过；`node tools/check-all.mjs` 715 个文件语法检查通过、类型门禁 0 致命，exit 0。
 - 实机状态：**未实机**（本子任务未连接账号、未启停控制台、未调用 once、未读取/修改账号设置或 runtime，未 commit/push，单 main、未建分支/worktree）。需由 lead 在测试号上按新配置显式设置 `flowerRackTargetArtId=300206`、`flowerRackAutoSelectTargetArt=false` 后复跑 G2（及后续 G3 恢复），确认门放行后只发允许的 make 请求、计数与本地扣料符合预期、设置文件未被改写；成功前花架路径仍不算实机已验证，请求预算与前后状态对账按原预检流程执行。
+
+## 7. 2026-12-25 实机收尾结论（R4–R19）
+
+- §6 的「未实机」仅指该修复子任务交付时的状态；后续实机结果与完整流水见 `iteration-log.md` 的「2026-12-24 晚—12-25 R19 收款前 花架 R4–R19 实机迭代及修复纪要」。
+- R4–R14 为本次接手前已完成的实机结果（交接记录）；R15–R18 按同一隔离门逐段成功，每轮实到账金币 +3864，R18 末金币 81421、花材 57/52/38。各段后均恢复 `auto=false`、基础控制台两个 `HANDLE=0`、两账号 stopped；主号未动。
+- 修复 `99debe0` 经隔离门 16/16、其余花架回归 58/58（共 74 条）及 `check-all` 715 个文件 / 0 致命验证。R18 G2 于 03:28:37、R19 G1 于 04:21:41、R19 G2 于 04:23:20 在临时显式 pin `flowerRackTargetArtId=300206` + `autoSelect=false`（`profile` 来源）下重试成功，每次预算 5、实际 4 条；随后立即恢复 `target=null`、`auto=false`、基础控制台两 `HANDLE=0`、两账号 stopped；主号未改，未自动 push。
+- R19 G2 上架后 300206 库存 0、两格 `selling 2`，到期 05:11:21；截至记录时 R19 G3 尚未收款，预期 +3864→85285 仅为预期、未到账。R19 后余料不足再做完整 24 件轮，不盲目改配方/买料。默认值未改，仍为默认关。
+- VIP 窗口约束不变：12/25 20:00 前不领 60 分 VIP 宝箱、不启用/不使用 VIP 卡；20:00 后按既有计划执行；12/26 00:00 后先 `scan` 新花。
