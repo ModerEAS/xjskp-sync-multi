@@ -76,3 +76,11 @@
 - `AUTO_ONLY=roadgrow-box`（task-165）只登录1次 + `gs.roadGrow.recvBox {idx:1}` 1次：phase=confirmed，回包 gradeRecord 含1，rewardItemId=1008×1；已确定领取25分档1天VIP卡。背包卡数尚未在同步后直接观测，记为待确认；不得重复领。
 - 卡片暂不使用：按 VIP 月度花排期最后已知（12-09 转储）21700 粉桃虎刺梅至 2026-12-26 00:00，下一款未知。建议 12/25 20:00–23:00 用卡，先买当期、30日0点后新花刷新再买第二款；需此之前核实卡已入包、12/26真实新花和价格（每款168元宝）。当前余额1397元宝；两花共336元宝，是否花要按图鉴/资产价值决定。
 - 结束均恢复基础控制台仅 `AUTO_HANDLE_MATERIAL_SHOP=0`，两号 stopped；主号未动。
+
+## 2026-12-24 12:56 成长之路20个免费候选全部领取，score=78，60分VIP卡待窗口
+
+- 先用 `AUTO_ONLY=roadgrow-claim` 分批每次1个领取20个白名单免费候选（含 10000002 起），20/20 confirmed；随后 `roadgrow-scan` 只登录：score 34→78（+44）、gradeRecord=[0,1]、candidateCount=0、recvMap claimed35/unclaimed0。
+- 60分档 threshold=60、奖励1008×1、gradeRecord不含2：条件已满足，但**不提前领**。25分VIP宝箱经验显示领取后VIP立即生效（bag=0、vipActive=true、无自动化 use/gift 尝试）；若现在领60分卡，12/25晚就过期。
+- 60分宝箱门已实现提交 `df070cf`，默认关；12/25 20:00 以后才用 `AUTO_ONLY=roadgrow-box60` 实机领取，观察是否自动激活（若入包再按既有VIP用卡门确认）。
+- 12/25 20:00–23:00 目标窗口：领卡使VIP生效→确认monthFlower/价格→买当期粉桃虎刺梅(最后已知21700,168元宝)→12/26 00:00后刷新新花→买第二款(价格待核实)；若自动每日礼包跨日会自动到账，未确认前不计。当前元宝1435。
+- 所有 claim 均走登录+1次免费recv，无失败/未知；每次结束基础控制台、两号stopped，主号没动。
