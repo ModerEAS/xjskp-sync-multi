@@ -880,7 +880,7 @@ async function runFlowerRackOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
   const loopMeasurements = getOrCreateLoopMeasurementsRuntime(automationState, { nowMs: Date.now() });
   loopMeasurements.beginRound(syncValue, { cycle, nowMs: Date.now() });
   const status = buildFlowerRackOnlyStatus(syncValue);
-  const plannedActions = assertFlowerRackOnlyPlan(status, stage.phase);
+  const plannedActions = assertFlowerRackOnlyPlan(status, stage.phase, stage.mode);
   if (queue) {
     const snapshot = queue.snapshot();
     if (snapshot.cycleSentCount + plannedActions.length > snapshot.maxRequestsPerCycle) {

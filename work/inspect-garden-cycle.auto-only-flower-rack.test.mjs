@@ -44,6 +44,13 @@ function collectableRackMap() {
   };
 }
 
+function singleCollectableRackMap() {
+  return {
+    1: { rackId: 1, iid: 300206, num: 12, sellStartTime: "2026-12-23T23:00:00.000Z" },
+    2: { rackId: 2 },
+  };
+}
+
 function flowerRackSync({ bag = MAKING_FLOWERS, rackMap = emptyRackMap() } = {}) {
   const base = makeSync({}, 0);
   return {
@@ -723,5 +730,533 @@ test("plan mismatch or stage mismatch sends zero requests (changed target, wrong
       );
       assert.deepEqual(requestLog, [], label);
     }
+  });
+});
+test("flower-rack stage resolver allows only exact 1-group/12-piece or 2-group/24-piece thresholds", () => {
+  const base = {
+    FLOWER_RACK_ONLY_PHASE: "make",
+    AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS: "3000",
+    AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "5",
+  };
+  const two = resolveFlowerRackOnlyStage({
+    ...base,
+    FLOWER_RACK_TARGET_GROUPS: "2",
+    FLOWER_RACK_REQUIRED_ART_COUNT: "24",
+  });
+  assert.equal(two.mode, "twoRacks24");
+  assert.equal(two.targetGroups, 2);
+  assert.equal(two.requiredArtCount, 24);
+  const single = resolveFlowerRackOnlyStage({
+    ...base,
+    FLOWER_RACK_TARGET_GROUPS: "1",
+    FLOWER_RACK_REQUIRED_ART_COUNT: "12",
+  });
+  assert.equal(single.mode, "oneRack12");
+  assert.equal(single.phase, "make");
+  assert.equal(single.targetGroups, 1);
+  assert.equal(single.requiredArtCount, 12);
+  assert.equal(single.maxBusinessActions, 1);
+  assert.equal(single.maxQueueRequests, 5);
+  assert.deepEqual(single.allowedIfaces, ["gs.flowerArt.makeFlowerArt"]);
+  const singleCollect = resolveFlowerRackOnlyStage({
+    ...base,
+    FLOWER_RACK_ONLY_PHASE: "collect",
+    AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "6",
+    FLOWER_RACK_TARGET_GROUPS: "1",
+    FLOWER_RACK_REQUIRED_ART_COUNT: "12",
+  });
+  assert.equal(singleCollect.mode, "oneRack12");
+  assert.equal(singleCollect.phase, "collect");
+  assert.equal(singleCollect.maxQueueRequests, 6);
+
+  for (const [targetGroups, requiredArtCount] of [
+    ["1", "24"],
+    ["2", "12"],
+    ["3", "24"],
+    ["2", "36"],
+    ["3", "36"],
+    ["0", "0"],
+    ["1", "0"],
+    ["1.5", "18"],
+    ["", "12"],
+    ["1", ""],
+  ]) {
+    assert.throws(
+      () => resolveFlowerRackOnlyStage({
+        ...base,
+        FLOWER_RACK_TARGET_GROUPS: targetGroups,
+        FLOWER_RACK_REQUIRED_ART_COUNT: requiredArtCount,
+      }),
+      (error) => error.code === "AUTO_ONLY_FLOWER_RACK_SETUP_UNSAFE" && error.reasons.length > 0,
+      JSON.stringify({ targetGroups, requiredArtCount }),
+    );
+  }
+  assert.throws(
+    () => resolveFlowerRackOnlyStage({
+      ...base,
+      FLOWER_RACK_TARGET_GROUPS: "1",
+      FLOWER_RACK_REQUIRED_ART_COUNT: "12",
+      AUTO_HANDLE_FLOWER_RACK: "0",
+    }),
+    (error) => error.code === "AUTO_ONLY_FLOWER_RACK_SETUP_UNSAFE" && error.reasons.length > 0,
+  );
+});
+
+test("flower-rack plan assertion accepts exact single-rack 1x12 make/sell/collect and default-off noop", () => {
+  const mode = "oneRack12";
+  const fixedSettings = { flowerRackTargetArtId: 300206, flowerRackAutoSelectTargetArt: false };
+  const options = {
+    nowMs: FIXED_NOW_MS,
+    targetGroups: 1,
+    requiredArtCount: 12,
+    settings: fixedSettings,
+  };
+  const makeStatus = summarizeFlowerRackStatus(flowerRackSync(), options);
+  assert.equal(makeStatus.targetArt.targetGroups, 1);
+  assert.equal(makeStatus.targetArt.need, 12);
+  assert.equal(makeStatus.targetArt.makeNeededCount, 12);
+  assert.equal(makeStatus.targetArt.availableAfterMake, 12);
+  assert.equal(makeStatus.targetArt.sellableGroups, 1);
+  const makeActions = assertFlowerRackOnlyPlan(makeStatus, "make", mode);
+  assert.equal(makeActions.length, 1);
+  assert.deepEqual(makeActions[0].args, {
+    vaseId: 3002,
+    flowersIds: [23006, 23007, 23005],
+    num: 12,
+  });
+  const previewSell = makeStatus.actions.find((action) => action.type === "sell");
+  assert.ok(previewSell);
+  assert.deepEqual(previewSell.args.sellMap, { 1: [300206, 12] });
+
+  const sellStatus = summarizeFlowerRackStatus(
+    flowerRackSync({ bag: { ...MAKING_FLOWERS, 300206: 12 } }),
+    options,
+  );
+  assert.equal(sellStatus.targetArt.have, 12);
+  assert.equal(sellStatus.targetArt.makeNeededCount, 0);
+  assert.equal(sellStatus.targetArt.availableAfterMake, 12);
+  assert.equal(sellStatus.targetArt.sellableGroups, 1);
+  const sellActions = assertFlowerRackOnlyPlan(sellStatus, "sell", mode);
+  assert.equal(sellActions.length, 1);
+  assert.deepEqual(sellActions[0].args, { sellMap: { 1: [300206, 12] } });
+  assert.deepEqual(Object.keys(sellActions[0].args.sellMap), ["1"]);
+
+  const offSettings = { flowerRackTargetArtId: null, flowerRackAutoSelectTargetArt: false };
+  const collectOptions = {
+    nowMs: FIXED_NOW_MS,
+    targetGroups: 1,
+    requiredArtCount: 12,
+    settings: offSettings,
+  };
+  const oneRackStatus = summarizeFlowerRackStatus(
+    flowerRackSync({
+      bag: { ...MAKING_FLOWERS, 300206: 0 },
+      rackMap: singleCollectableRackMap(),
+    }),
+    collectOptions,
+  );
+  assert.equal(oneRackStatus.rows[0].collectable, true);
+  assert.equal(oneRackStatus.rows[1].empty, true);
+  const oneRackActions = assertFlowerRackOnlyPlan(oneRackStatus, "collect", mode);
+  assert.equal(oneRackActions.length, 1);
+  assert.equal(oneRackActions[0].iface, "gs.flowerRack.recvSellMoney");
+  assert.deepEqual(oneRackActions[0].args, { rackId: 1 });
+
+  const secondRackOnlyStatus = summarizeFlowerRackStatus(
+    flowerRackSync({
+      bag: { ...MAKING_FLOWERS, 300206: 0 },
+      rackMap: {
+        1: { rackId: 1 },
+        2: {
+          rackId: 2,
+          iid: 300206,
+          num: 12,
+          sellStartTime: "2026-12-23T23:00:00.000Z",
+        },
+      },
+    }),
+    collectOptions,
+  );
+  const secondRackOnlyActions = assertFlowerRackOnlyPlan(secondRackOnlyStatus, "collect", mode);
+  assert.equal(secondRackOnlyActions.length, 1);
+  assert.deepEqual(secondRackOnlyActions[0].args, { rackId: 2 });
+
+  const twoRackStatus = summarizeFlowerRackStatus(
+    flowerRackSync({
+      bag: { ...MAKING_FLOWERS, 300206: 0 },
+      rackMap: collectableRackMap(),
+    }),
+    collectOptions,
+  );
+  const twoRackActions = assertFlowerRackOnlyPlan(twoRackStatus, "collect", mode);
+  assert.equal(twoRackActions.length, 2);
+  assert.deepEqual(
+    twoRackActions.map((action) => action.args),
+    [{ rackId: 1 }, { rackId: 2 }],
+  );
+
+  const offStatus = summarizeFlowerRackStatus(
+    flowerRackSync({ bag: { ...MAKING_FLOWERS, 300206: 0 } }),
+    collectOptions,
+  );
+  assert.equal(offStatus.targetArt.enabled, false);
+  assert.deepEqual(assertFlowerRackOnlyPlan(offStatus, "make", mode), []);
+  assert.throws(
+    () => assertFlowerRackOnlyPlan(makeStatus, "make", "unknownMode"),
+    (error) => error.code === "AUTO_ONLY_FLOWER_RACK_PLAN_UNSAFE" && error.reasons.length > 0,
+  );
+});
+
+test("single-rack make plan still rejects wrong counts, art, args, two-rack sell preview and extra actions", () => {
+  const mode = "oneRack12";
+  const status = summarizeFlowerRackStatus(flowerRackSync(), {
+    nowMs: FIXED_NOW_MS,
+    targetGroups: 1,
+    requiredArtCount: 12,
+    settings: { flowerRackTargetArtId: 300206, flowerRackAutoSelectTargetArt: false },
+  });
+  const makeAction = status.actions.find((action) => action.type === "makeFlowerArt");
+  const sellAction = status.actions.find((action) => action.type === "sell");
+  assert.ok(makeAction);
+  assert.ok(sellAction);
+  const withMakeArgs = (args) => ({
+    ...status,
+    actions: status.actions.map((action) => (
+      action.type === "makeFlowerArt"
+        ? { ...action, args: { ...action.args, ...args } }
+        : action
+    )),
+  });
+  const tampered = [
+    { ...status, targetArt: { ...status.targetArt, targetGroups: 2 } },
+    { ...status, targetArt: { ...status.targetArt, need: 24 } },
+    { ...status, targetArt: { ...status.targetArt, artId: 300205 } },
+    { ...status, targetArt: { ...status.targetArt, targetArtSource: "none" } },
+    { ...status, targetArt: { ...status.targetArt, makeNeededCount: 24 } },
+    withMakeArgs({ num: 24 }),
+    withMakeArgs({ vaseId: 3001 }),
+    withMakeArgs({ flowersIds: [23007, 23006, 23005] }),
+    {
+      ...status,
+      actions: status.actions.map((action) => (
+        action.type === "sell"
+          ? { ...action, args: { sellMap: { 1: [300206, 12], 2: [300206, 12] } } }
+          : action
+      )),
+    },
+    {
+      ...status,
+      actions: status.actions.map((action) => (
+        action.type === "makeFlowerArt" ? { ...action, iface: "gs.usr.share" } : action
+      )),
+    },
+    { ...status, actions: [...status.actions, { ...sellAction }] },
+    {
+      ...status,
+      actions: [
+        ...status.actions,
+        {
+          type: "recvSellMoney",
+          iface: "gs.flowerRack.recvSellMoney",
+          args: { rackId: 1 },
+          rackId: 1,
+        },
+      ],
+    },
+  ];
+  for (const candidate of tampered) {
+    assert.throws(
+      () => assertFlowerRackOnlyPlan(candidate, "make", mode),
+      (error) => error.code === "AUTO_ONLY_FLOWER_RACK_PLAN_UNSAFE" && error.reasons.length > 0,
+    );
+  }
+});
+
+test("single-rack sell plan still rejects two-rack or wrong sellMap, wrong iface and missing or extra actions", () => {
+  const mode = "oneRack12";
+  const status = summarizeFlowerRackStatus(
+    flowerRackSync({ bag: { ...MAKING_FLOWERS, 300206: 12 } }),
+    {
+      nowMs: FIXED_NOW_MS,
+      targetGroups: 1,
+      requiredArtCount: 12,
+      settings: { flowerRackTargetArtId: 300206, flowerRackAutoSelectTargetArt: false },
+    },
+  );
+  const action = status.actions.find((item) => item.type === "sell");
+  assert.ok(action);
+  const withSellMap = (sellMap) => ({
+    ...status,
+    actions: [{ ...action, args: { sellMap } }],
+  });
+  const tampered = [
+    withSellMap({ 1: [300206, 12], 2: [300206, 12] }),
+    withSellMap({ 2: [300206, 12] }),
+    withSellMap({ 1: [300206, 11] }),
+    withSellMap({ 1: [300205, 12] }),
+    { ...status, actions: [{ ...action, iface: "gs.flowerRack.recvSellMoney" }] },
+    { ...status, actions: [...status.actions, { ...action }] },
+    { ...status, actions: [] },
+    { ...status, targetArt: { ...status.targetArt, artId: 300205 } },
+    { ...status, targetArt: { ...status.targetArt, have: 24 } },
+    { ...status, targetArt: { ...status.targetArt, sellableGroups: 2 } },
+  ];
+  for (const candidate of tampered) {
+    assert.throws(
+      () => assertFlowerRackOnlyPlan(candidate, "sell", mode),
+      (error) => error.code === "AUTO_ONLY_FLOWER_RACK_PLAN_UNSAFE" && error.reasons.length > 0,
+    );
+  }
+});
+
+test("single-rack collect plan still rejects wrong rack or iface, bad rows, missing or extra actions", () => {
+  const mode = "oneRack12";
+  const options = {
+    nowMs: FIXED_NOW_MS,
+    targetGroups: 1,
+    requiredArtCount: 12,
+    settings: { flowerRackTargetArtId: null, flowerRackAutoSelectTargetArt: false },
+  };
+  const oneStatus = summarizeFlowerRackStatus(
+    flowerRackSync({
+      bag: { ...MAKING_FLOWERS, 300206: 0 },
+      rackMap: singleCollectableRackMap(),
+    }),
+    options,
+  );
+  const oneAction = oneStatus.actions.find((item) => item.type === "recvSellMoney");
+  assert.ok(oneAction);
+  const twoStatus = summarizeFlowerRackStatus(
+    flowerRackSync({
+      bag: { ...MAKING_FLOWERS, 300206: 0 },
+      rackMap: collectableRackMap(),
+    }),
+    options,
+  );
+  assert.equal(twoStatus.actions.length, 2);
+  const secondAction = {
+    type: "recvSellMoney",
+    iface: "gs.flowerRack.recvSellMoney",
+    args: { rackId: 2 },
+    rackId: 2,
+  };
+  const tampered = [
+    { ...oneStatus, actions: [{ ...oneAction, args: { rackId: 2 } }] },
+    { ...oneStatus, actions: [{ ...oneAction, iface: "gs.flowerRack.sellOneKey" }] },
+    { ...oneStatus, actions: [...oneStatus.actions, secondAction] },
+    { ...oneStatus, actions: [] },
+    {
+      ...oneStatus,
+      rows: oneStatus.rows.map((row, index) => (
+        index === 0 ? { ...row, artId: 300205 } : row
+      )),
+    },
+    {
+      ...oneStatus,
+      rows: oneStatus.rows.map((row, index) => (
+        index === 0 ? { ...row, remainingMs: 1 } : row
+      )),
+    },
+    {
+      ...oneStatus,
+      rows: oneStatus.rows.map((row, index) => (
+        index === 1 ? { ...row, empty: false, selling: true, collectable: false } : row
+      )),
+    },
+    { ...twoStatus, actions: [...twoStatus.actions].reverse() },
+    { ...twoStatus, actions: [twoStatus.actions[0]] },
+  ];
+  for (const candidate of tampered) {
+    assert.throws(
+      () => assertFlowerRackOnlyPlan(candidate, "collect", mode),
+      (error) => error.code === "AUTO_ONLY_FLOWER_RACK_PLAN_UNSAFE" && error.reasons.length > 0,
+    );
+  }
+});
+test("single-rack profile-fixed 300206 make phase sends only makeFlowerArt x12", async () => {
+  await withIsolatedFlowerRackTest(async (outDir) => {
+    const { settingsPath } = configureFlowerRackOnlyEnv(outDir, {
+      settings: { flowerRackTargetArtId: 300206, flowerRackAutoSelectTargetArt: false },
+      env: {
+        FLOWER_RACK_TARGET_GROUPS: "1",
+        FLOWER_RACK_REQUIRED_ART_COUNT: "12",
+      },
+    });
+    const beforeSettings = fs.readFileSync(settingsPath, "utf8");
+    const runFlowerRackOnlyAutoLoop = await loadFlowerRackRunner();
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.flowerArt.makeFlowerArt") return raw({});
+        throw new Error("unexpected iface");
+      },
+    };
+    const next = await runFlowerRackOnlyAutoLoop(ws, "test-token", flowerRackSync(), {});
+    assert.deepEqual(requestLog, [{
+      iface: "gs.flowerArt.makeFlowerArt",
+      args: { vaseId: 3002, flowersIds: [23006, 23007, 23005], num: 12 },
+    }]);
+    assert.equal(next.$usrTot.data.bag[23006], 472);
+    assert.equal(next.$usrTot.data.bag[23007], 458);
+    assert.equal(next.$usrTot.data.bag[23005], 477);
+    const summary = readSummary(outDir);
+    assert.equal(summary.autoOnly, "flower-rack");
+    assert.equal(summary.flowerRackActionCount, 1);
+    assert.equal(summary.flowerRackMakeActionCount, 1);
+    assert.equal(summary.flowerRackMadeCount, 12);
+    assert.equal(summary.flowerRackShelvedCount, 0);
+    assert.equal(summary.flowerRackGoldReceivedCount, 0);
+    assert.equal(fs.readFileSync(settingsPath, "utf8"), beforeSettings);
+  });
+});
+
+test("single-rack profile-fixed 300206 sell phase sends only one-rack sellMap x12", async () => {
+  await withIsolatedFlowerRackTest(async (outDir) => {
+    const { settingsPath } = configureFlowerRackOnlyEnv(outDir, {
+      settings: { flowerRackTargetArtId: 300206, flowerRackAutoSelectTargetArt: false },
+      env: {
+        FLOWER_RACK_ONLY_PHASE: "sell",
+        FLOWER_RACK_TARGET_GROUPS: "1",
+        FLOWER_RACK_REQUIRED_ART_COUNT: "12",
+      },
+    });
+    const beforeSettings = fs.readFileSync(settingsPath, "utf8");
+    const runFlowerRackOnlyAutoLoop = await loadFlowerRackRunner();
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.flowerRack.sellOneKey") return raw({});
+        throw new Error("unexpected iface");
+      },
+    };
+    const sync = flowerRackSync({ bag: { ...MAKING_FLOWERS, 300206: 12 } });
+    const next = await runFlowerRackOnlyAutoLoop(ws, "test-token", sync, {});
+    assert.deepEqual(requestLog, [{
+      iface: "gs.flowerRack.sellOneKey",
+      args: { sellMap: { 1: [300206, 12] } },
+    }]);
+    assert.equal(next.$usrTot.data.bag[300206], 0);
+    const summary = readSummary(outDir);
+    assert.equal(summary.autoOnly, "flower-rack");
+    assert.equal(summary.flowerRackShelvedCount, 1);
+    assert.equal(summary.flowerRackActionCount, 1);
+    assert.equal(summary.flowerRackMakeActionCount, 0);
+    assert.equal(summary.flowerRackGoldReceivedCount, 0);
+    assert.equal(fs.readFileSync(settingsPath, "utf8"), beforeSettings);
+  });
+});
+
+test("single-rack collect phase sends only recvSellMoney for one actual collectable rack", async () => {
+  await withIsolatedFlowerRackTest(async (outDir) => {
+    const { settingsPath } = configureFlowerRackOnlyEnv(outDir, {
+      settings: { flowerRackAutoSelectTargetArt: false },
+      env: {
+        FLOWER_RACK_ONLY_PHASE: "collect",
+        FLOWER_RACK_TARGET_GROUPS: "1",
+        FLOWER_RACK_REQUIRED_ART_COUNT: "12",
+        AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "6",
+      },
+    });
+    const beforeSettings = fs.readFileSync(settingsPath, "utf8");
+    const runFlowerRackOnlyAutoLoop = await loadFlowerRackRunner();
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.flowerRack.recvSellMoney") return raw({});
+        throw new Error("unexpected iface");
+      },
+    };
+    const sync = flowerRackSync({
+      bag: { ...MAKING_FLOWERS, 300206: 0 },
+      rackMap: singleCollectableRackMap(),
+    });
+    await runFlowerRackOnlyAutoLoop(ws, "test-token", sync, {});
+    assert.deepEqual(requestLog, [{
+      iface: "gs.flowerRack.recvSellMoney",
+      args: { rackId: 1 },
+    }]);
+    const summary = readSummary(outDir);
+    assert.equal(summary.autoOnly, "flower-rack");
+    assert.equal(summary.flowerRackGoldReceivedCount, 1);
+    assert.equal(summary.flowerRackActionCount, 1);
+    assert.equal(summary.flowerRackMakeActionCount, 0);
+    assert.equal(summary.flowerRackShelvedCount, 0);
+    assert.equal(fs.readFileSync(settingsPath, "utf8"), beforeSettings);
+  });
+});
+
+test("single-rack collect phase sends only recvSellMoney for two actual collectable racks", async () => {
+  await withIsolatedFlowerRackTest(async (outDir) => {
+    const { settingsPath } = configureFlowerRackOnlyEnv(outDir, {
+      settings: { flowerRackAutoSelectTargetArt: false },
+      env: {
+        FLOWER_RACK_ONLY_PHASE: "collect",
+        FLOWER_RACK_TARGET_GROUPS: "1",
+        FLOWER_RACK_REQUIRED_ART_COUNT: "12",
+        AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "6",
+      },
+    });
+    const beforeSettings = fs.readFileSync(settingsPath, "utf8");
+    const runFlowerRackOnlyAutoLoop = await loadFlowerRackRunner();
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.flowerRack.recvSellMoney") return raw({});
+        throw new Error("unexpected iface");
+      },
+    };
+    const sync = flowerRackSync({
+      bag: { ...MAKING_FLOWERS, 300206: 0 },
+      rackMap: collectableRackMap(),
+    });
+    await runFlowerRackOnlyAutoLoop(ws, "test-token", sync, {});
+    assert.deepEqual(requestLog, [
+      { iface: "gs.flowerRack.recvSellMoney", args: { rackId: 1 } },
+      { iface: "gs.flowerRack.recvSellMoney", args: { rackId: 2 } },
+    ]);
+    const summary = readSummary(outDir);
+    assert.equal(summary.autoOnly, "flower-rack");
+    assert.equal(summary.flowerRackGoldReceivedCount, 2);
+    assert.equal(summary.flowerRackActionCount, 2);
+    assert.equal(summary.flowerRackMakeActionCount, 0);
+    assert.equal(summary.flowerRackShelvedCount, 0);
+    assert.equal(fs.readFileSync(settingsPath, "utf8"), beforeSettings);
+  });
+});
+
+test("single-rack default-off gate sends zero requests and leaves settings untouched", async () => {
+  await withIsolatedFlowerRackTest(async (outDir) => {
+    const { settingsPath, originalSettings } = configureFlowerRackOnlyEnv(outDir, {
+      settings: { flowerRackAutoSelectTargetArt: false },
+      env: {
+        FLOWER_RACK_TARGET_GROUPS: "1",
+        FLOWER_RACK_REQUIRED_ART_COUNT: "12",
+      },
+    });
+    const before = fs.readFileSync(settingsPath, "utf8");
+    const runFlowerRackOnlyAutoLoop = await loadFlowerRackRunner();
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        throw new Error("unexpected business request");
+      },
+    };
+    const result = await runFlowerRackOnlyAutoLoop(ws, "test-token", flowerRackSync(), {});
+    assert.deepEqual(requestLog, []);
+    assert.deepEqual(result.$usrTot.data.bag, flowerRackSync().$usrTot.data.bag);
+    const summary = readSummary(outDir);
+    assert.equal(summary.autoOnly, "flower-rack");
+    assert.equal(summary.flowerRackActionCount, 0);
+    assert.equal(summary.flowerRackMakeActionCount, 0);
+    assert.equal(summary.flowerRackMadeCount, 0);
+    assert.equal(summary.flowerRackShelvedCount, 0);
+    assert.equal(summary.flowerRackGoldReceivedCount, 0);
+    assert.equal(fs.readFileSync(settingsPath, "utf8"), before);
+    assert.deepEqual(JSON.parse(fs.readFileSync(settingsPath, "utf8")), originalSettings);
   });
 });

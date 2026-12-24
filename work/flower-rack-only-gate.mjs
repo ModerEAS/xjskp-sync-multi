@@ -1,11 +1,12 @@
 // AUTO_ONLY=flower-rack 最小隔离门的纯判定与受限动作执行。
 //
-// 目标：只验证 300206（素蓝青釉 + 黄郁金香/紫罗兰/紫桔梗）这一条 24 件最小路径。
+// 目标：只验证 300206（素蓝青釉 + 黄郁金香/紫罗兰/紫桔梗）的 2 组/24 件与显式单架 1 组/12 件路径。
 // 设计依据：docs/specs/2026-12-23-resource-maximization/flower-rack-preflight.md §4.1。
 // 约束：
 //   - 不读账号设置做写入；不改变默认值；不开启自动选艺。
 //   - 自动推荐会随库存/收益变化（不保证给出 300206）；本隔离门仍只固定 300206。
 //     显式设置 300206（targetArtSource='profile'）与自动选中 300206（'auto'）都允许。
+//   - 阈值只接受显式 2 组/24 件或 1 组/12 件；混合、其它组数与件数一律拒绝。
 //   - 只允许 3 个既有接口：gs.flowerArt.makeFlowerArt、gs.flowerRack.sellOneKey、
 //     gs.flowerRack.recvSellMoney。任何其它动作/接口/参数在发送前拒绝。
 //   - 动作执行不 catch：首条失败/超时直接抛出，后续动作不再发送，不重试。
@@ -23,9 +24,24 @@ export const FLOWER_RACK_ONLY_PHASE_ENV = "FLOWER_RACK_ONLY_PHASE";
 export const FLOWER_RACK_ONLY_TARGET_ART_ID = 300206;
 export const FLOWER_RACK_ONLY_TARGET_VASE_ID = 3002;
 export const FLOWER_RACK_ONLY_TARGET_FLOWER_IDS = Object.freeze([23006, 23007, 23005]);
+export const FLOWER_RACK_ONLY_GROUP_SIZE = 12;
 export const FLOWER_RACK_ONLY_MAKE_COUNT = 24;
 export const FLOWER_RACK_ONLY_RACK_IDS = Object.freeze([1, 2]);
 export const FLOWER_RACK_ONLY_MIN_INTERVAL_MS = 3000;
+export const FLOWER_RACK_ONLY_MODES = Object.freeze({
+  twoRacks24: Object.freeze({
+    name: "twoRacks24",
+    targetGroups: 2,
+    requiredArtCount: 24,
+    sellMapRackIds: Object.freeze([1, 2]),
+  }),
+  oneRack12: Object.freeze({
+    name: "oneRack12",
+    targetGroups: 1,
+    requiredArtCount: 12,
+    sellMapRackIds: Object.freeze([1]),
+  }),
+});
 
 export const FLOWER_RACK_ONLY_PHASES = Object.freeze({
   make: Object.freeze({
@@ -65,12 +81,28 @@ function sameNumberArray(value, expected) {
     && value.every((item, index) => item === expected[index]);
 }
 
-function isExpectedSellMap(sellMap) {
+function parseExplicitEnvNumber(raw) {
+  if (raw == null || raw === "") return NaN;
+  if (typeof raw !== "string" && typeof raw !== "number") return NaN;
+  return Number(raw);
+}
+
+function formatExpectedSellMap(mode) {
+  return `{${mode.sellMapRackIds.map((rackId) => (
+    `${rackId}:[${FLOWER_RACK_ONLY_TARGET_ART_ID},${FLOWER_RACK_ONLY_GROUP_SIZE}]`
+  )).join(",")}}`;
+}
+
+function isExpectedSellMap(sellMap, mode) {
   if (!sellMap || typeof sellMap !== "object" || Array.isArray(sellMap)) return false;
   const keys = Object.keys(sellMap);
-  if (keys.length !== 2 || !keys.includes("1") || !keys.includes("2")) return false;
-  return FLOWER_RACK_ONLY_RACK_IDS.every((rackId) => (
-    sameNumberArray(sellMap[String(rackId)], [FLOWER_RACK_ONLY_TARGET_ART_ID, 12])
+  if (keys.length !== mode.sellMapRackIds.length) return false;
+  return mode.sellMapRackIds.every((rackId) => (
+    Object.hasOwn(sellMap, String(rackId))
+    && sameNumberArray(
+      sellMap[String(rackId)],
+      [FLOWER_RACK_ONLY_TARGET_ART_ID, FLOWER_RACK_ONLY_GROUP_SIZE],
+    )
   ));
 }
 
@@ -94,7 +126,7 @@ function throwPlanUnsafe(reasons) {
   );
 }
 
-// 门启动所需 env：显式阶段、固定 2 组/24 件阈值、请求队列最小间隔与每段预算上限。
+// 门启动所需 env：显式阶段、精确的 2 组/24 件或 1 组/12 件阈值、请求队列最小间隔与每段预算上限。
 // 任何一项缺失或不合法都在登录前拒绝（mainInternal 在读取配置/发起网络请求之前调用）。
 export function resolveFlowerRackOnlyStage(env = process.env) {
   const reasons = [];
@@ -104,10 +136,20 @@ export function resolveFlowerRackOnlyStage(env = process.env) {
     : null;
   if (!phase) reasons.push("FLOWER_RACK_ONLY_PHASE must be one of make|sell|collect");
 
-  if (Number(env?.FLOWER_RACK_TARGET_GROUPS) !== 2 || env?.FLOWER_RACK_TARGET_GROUPS === "")
-    reasons.push("FLOWER_RACK_TARGET_GROUPS must be explicitly 2");
-  if (Number(env?.FLOWER_RACK_REQUIRED_ART_COUNT) !== 24 || env?.FLOWER_RACK_REQUIRED_ART_COUNT === "")
-    reasons.push("FLOWER_RACK_REQUIRED_ART_COUNT must be explicitly 24");
+  const targetGroups = parseExplicitEnvNumber(env?.FLOWER_RACK_TARGET_GROUPS);
+  const requiredArtCount = parseExplicitEnvNumber(env?.FLOWER_RACK_REQUIRED_ART_COUNT);
+  let modeName = null;
+  if (targetGroups === 2 && requiredArtCount === 24) modeName = "twoRacks24";
+  else if (targetGroups === 1 && requiredArtCount === 12) modeName = "oneRack12";
+  if (targetGroups !== 2 && targetGroups !== 1) {
+    reasons.push("FLOWER_RACK_TARGET_GROUPS must be explicitly 2 or 1");
+  }
+  if (requiredArtCount !== 24 && requiredArtCount !== 12) {
+    reasons.push("FLOWER_RACK_REQUIRED_ART_COUNT must be explicitly 24 or 12");
+  }
+  if (modeName == null) {
+    reasons.push("FLOWER_RACK_TARGET_GROUPS/FLOWER_RACK_REQUIRED_ART_COUNT must be exactly 2/24 or 1/12");
+  }
   if (env?.AUTO_HANDLE_FLOWER_RACK === "0") {
     reasons.push("AUTO_HANDLE_FLOWER_RACK=0 disables the flower rack line and must not be bypassed");
   }
@@ -130,8 +172,12 @@ export function resolveFlowerRackOnlyStage(env = process.env) {
   }
   if (reasons.length) throwSetupUnsafe(reasons);
 
+  const mode = FLOWER_RACK_ONLY_MODES[modeName];
   return {
     phase: phase.name,
+    mode: mode.name,
+    targetGroups: mode.targetGroups,
+    requiredArtCount: mode.requiredArtCount,
     maxBusinessActions: phase.maxBusinessActions,
     maxQueueRequests: phase.maxQueueRequests,
     allowedIfaces: [...phase.allowedIfaces],
@@ -150,10 +196,14 @@ export function buildFlowerRackOnlyStatus(syncValue, options = {}) {
   });
 }
 
-function validateCommonStatus(status, target, rows, reasons) {
+function validateCommonStatus(status, target, rows, reasons, mode) {
   if (!isExactNumber(target.groupSize, 12)) reasons.push("groupSize must be 12");
-  if (!isExactNumber(target.targetGroups, 2)) reasons.push("targetGroups must be 2");
-  if (!isExactNumber(target.need, 24)) reasons.push("requiredArtCount must be 24");
+  if (!isExactNumber(target.targetGroups, mode.targetGroups)) {
+    reasons.push(`targetGroups must be ${mode.targetGroups}`);
+  }
+  if (!isExactNumber(target.need, mode.requiredArtCount)) {
+    reasons.push(`requiredArtCount must be ${mode.requiredArtCount}`);
+  }
   if (!isExactNumber(status.collectGoldMultiplier, 1)) reasons.push("collect gold multiplier must be 1");
   if (status.doubleGoldGate?.active !== false) reasons.push("double gold must be inactive");
   if (rows.length !== 2) {
@@ -191,7 +241,7 @@ function validateEmptyRacks(rows, reasons) {
   }
 }
 
-function validateMakeAction(action, reasons) {
+function validateMakeAction(action, reasons, mode) {
   if (action.type !== "makeFlowerArt" || action.iface !== FLOWER_RACK_IFACES.makeFlowerArt) {
     reasons.push("only gs.flowerArt.makeFlowerArt is allowed in make phase");
     return false;
@@ -199,33 +249,41 @@ function validateMakeAction(action, reasons) {
   if (!sameArgs(action.args, {
     vaseId: FLOWER_RACK_ONLY_TARGET_VASE_ID,
     flowersIds: [...FLOWER_RACK_ONLY_TARGET_FLOWER_IDS],
-    num: FLOWER_RACK_ONLY_MAKE_COUNT,
+    num: mode.requiredArtCount,
   })) {
-    reasons.push("make args must be exactly vaseId=3002, flowersIds=[23006,23007,23005], num=24");
+    reasons.push(
+      `make args must be exactly vaseId=3002, flowersIds=[23006,23007,23005], num=${mode.requiredArtCount}`,
+    );
     return false;
   }
   return true;
 }
 
-function validateSellAction(action, reasons) {
+function validateSellAction(action, reasons, mode) {
   if (action.type !== "sell" || action.iface !== FLOWER_RACK_IFACES.sellOneKey) {
     reasons.push("only gs.flowerRack.sellOneKey is allowed in sell phase");
     return false;
   }
-  if (!isExpectedSellMap(action.args?.sellMap)) {
-    reasons.push("sellMap must be exactly {1:[300206,12],2:[300206,12]}");
+  if (!isExpectedSellMap(action.args?.sellMap, mode)) {
+    reasons.push(`sellMap must be exactly ${formatExpectedSellMap(mode)}`);
     return false;
   }
   return true;
 }
 
-function validateMakePlan(status, target, rows, actions, reasons) {
+function validateMakePlan(status, target, rows, actions, reasons, mode) {
   validateFixedTarget(target, reasons);
   validateEmptyRacks(rows, reasons);
   if (!isExactNumber(target.have, 0)) reasons.push("inventory of 300206 must be 0 before make");
-  if (!isExactNumber(target.makeNeededCount, 24)) reasons.push("makeNeededCount must be 24");
-  if (!isExactNumber(target.availableAfterMake, 24)) reasons.push("availableAfterMake must be 24");
-  if (!(target.craftableCount >= 24)) reasons.push("craftableCount must be >= 24");
+  if (!isExactNumber(target.makeNeededCount, mode.requiredArtCount)) {
+    reasons.push(`makeNeededCount must be ${mode.requiredArtCount}`);
+  }
+  if (!isExactNumber(target.availableAfterMake, mode.requiredArtCount)) {
+    reasons.push(`availableAfterMake must be ${mode.requiredArtCount}`);
+  }
+  if (!(target.craftableCount >= mode.requiredArtCount)) {
+    reasons.push(`craftableCount must be >= ${mode.requiredArtCount}`);
+  }
 
   const makeActions = actions.filter((action) => action.type === "makeFlowerArt");
   const sellActions = actions.filter((action) => action.type === "sell");
@@ -236,31 +294,80 @@ function validateMakePlan(status, target, rows, actions, reasons) {
   }
   if (makeActions.length !== 1) reasons.push("make phase plan must contain exactly one makeFlowerArt action");
   if (sellActions.length > 1) reasons.push("make phase plan may contain at most one pending sell action");
-  for (const action of sellActions) validateSellAction(action, reasons);
-  if (makeActions.length === 1 && validateMakeAction(makeActions[0], reasons) && !reasons.length) {
+  for (const action of sellActions) validateSellAction(action, reasons, mode);
+  if (makeActions.length === 1 && validateMakeAction(makeActions[0], reasons, mode) && !reasons.length) {
     return [makeActions[0]];
   }
   return null;
 }
 
-function validateSellPlan(status, target, rows, actions, reasons) {
+function validateSellPlan(status, target, rows, actions, reasons, mode) {
   validateFixedTarget(target, reasons);
   validateEmptyRacks(rows, reasons);
-  if (!isExactNumber(target.have, 24)) reasons.push("inventory of 300206 must be 24 before sell");
+  if (!isExactNumber(target.have, mode.requiredArtCount)) {
+    reasons.push(`inventory of 300206 must be ${mode.requiredArtCount} before sell`);
+  }
   if (!isExactNumber(target.makeNeededCount, 0)) reasons.push("makeNeededCount must be 0 in sell phase");
-  if (!isExactNumber(target.availableAfterMake, 24)) reasons.push("availableAfterMake must be 24 in sell phase");
-  if (!isExactNumber(target.sellableGroups, 2)) reasons.push("sellableGroups must be 2");
+  if (!isExactNumber(target.availableAfterMake, mode.requiredArtCount)) {
+    reasons.push(`availableAfterMake must be ${mode.requiredArtCount} in sell phase`);
+  }
+  if (!isExactNumber(target.sellableGroups, mode.targetGroups)) {
+    reasons.push(`sellableGroups must be ${mode.targetGroups}`);
+  }
   if (actions.length !== 1) reasons.push("sell phase plan must contain exactly one action");
   const action = actions[0];
-  if (actions.length === 1 && validateSellAction(action, reasons) && !reasons.length) {
+  if (actions.length === 1 && validateSellAction(action, reasons, mode) && !reasons.length) {
     return [action];
   }
   return null;
 }
 
-function validateCollectPlan(status, target, rows, actions, reasons) {
+function validateCollectPlan(status, target, rows, actions, reasons, mode) {
   if (target.enabled !== false || target.targetArtSource !== "none") {
     reasons.push("collect phase requires auto-select/target restored off");
+  }
+  if (mode.targetGroups === 1) {
+    const collectableRackIds = [];
+    for (const row of rows) {
+      const isEmptyRack = row.empty === true
+        && row.selling === false
+        && row.collectable === false;
+      if (isEmptyRack) continue;
+      const isCollectableRack = row.empty === false
+        && row.collectable === true
+        && row.selling === false
+        && row.artId === FLOWER_RACK_ONLY_TARGET_ART_ID
+        && row.num === FLOWER_RACK_ONLY_GROUP_SIZE
+        && row.remainingMs === 0;
+      if (!isCollectableRack) {
+        reasons.push(`rack ${row.rackId} must be collectable 300206 x12 with remainingMs=0 or empty`);
+        continue;
+      }
+      collectableRackIds.push(row.rackId);
+    }
+    if (collectableRackIds.length < 1 || collectableRackIds.length > 2) {
+      reasons.push("single-rack collect phase requires 1 or 2 collectable 300206 x12 racks");
+    }
+    if (actions.length !== collectableRackIds.length) {
+      reasons.push("collect phase plan must contain exactly one recvSellMoney action per collectable rack");
+    } else {
+      collectableRackIds.forEach((rackId, index) => {
+        const action = actions[index];
+        if (!action || action.type !== "recvSellMoney"
+          || action.iface !== FLOWER_RACK_IFACES.recvSellMoney) {
+          reasons.push("only gs.flowerRack.recvSellMoney is allowed in collect phase");
+        } else if (!sameArgs(action.args, { rackId })) {
+          reasons.push(`collect action ${index + 1} must target rackId ${rackId} only`);
+        }
+      });
+    }
+    if (collectableRackIds.length >= 1
+      && collectableRackIds.length <= 2
+      && actions.length === collectableRackIds.length
+      && !reasons.length) {
+      return [...actions];
+    }
+    return null;
   }
   for (const row of rows) {
     const ok = row.empty === false
@@ -287,11 +394,15 @@ function validateCollectPlan(status, target, rows, actions, reasons) {
 }
 
 // 严格断言当前计划只含阶段允许的动作；返回本轮实际要执行的动作（默认关/空花架时可为空数组）。
-export function assertFlowerRackOnlyPlan(status, phaseName) {
+export function assertFlowerRackOnlyPlan(status, phaseName, modeName = "twoRacks24") {
   const phase = Object.hasOwn(FLOWER_RACK_ONLY_PHASES, phaseName ?? "")
     ? FLOWER_RACK_ONLY_PHASES[phaseName]
     : null;
   if (!phase) throwPlanUnsafe([`unknown flower-rack-only phase: ${String(phaseName)}`]);
+  const mode = Object.hasOwn(FLOWER_RACK_ONLY_MODES, modeName ?? "")
+    ? FLOWER_RACK_ONLY_MODES[modeName]
+    : null;
+  if (!mode) throwPlanUnsafe([`unknown flower-rack-only mode: ${String(modeName)}`]);
   if (!status || typeof status !== "object") throwPlanUnsafe(["flower-rack status is missing"]);
   const target = status.targetArt;
   const rows = Array.isArray(status.rows) ? status.rows : [];
@@ -300,7 +411,7 @@ export function assertFlowerRackOnlyPlan(status, phaseName) {
   if (!target || typeof target !== "object") throwPlanUnsafe(["targetArt is missing"]);
   if (!Array.isArray(status.rows)) reasons.push("rows must be an array");
   if (!Array.isArray(status.actions)) reasons.push("actions must be an array");
-  validateCommonStatus(status, target, rows, reasons);
+  validateCommonStatus(status, target, rows, reasons, mode);
 
   // G0 默认关：没有目标花艺、两格空、计划为空才是安全零动作；其他任何组合都要显式失败。
   const defaultOffNoop = target.enabled === false
@@ -316,9 +427,9 @@ export function assertFlowerRackOnlyPlan(status, phaseName) {
   }
 
   let selected = null;
-  if (phase.name === "make") selected = validateMakePlan(status, target, rows, actions, reasons);
-  else if (phase.name === "sell") selected = validateSellPlan(status, target, rows, actions, reasons);
-  else selected = validateCollectPlan(status, target, rows, actions, reasons);
+  if (phase.name === "make") selected = validateMakePlan(status, target, rows, actions, reasons, mode);
+  else if (phase.name === "sell") selected = validateSellPlan(status, target, rows, actions, reasons, mode);
+  else selected = validateCollectPlan(status, target, rows, actions, reasons, mode);
   if (reasons.length || !selected) {
     throwPlanUnsafe(reasons.length ? reasons : ["flower-rack plan did not match the selected phase"]);
   }
