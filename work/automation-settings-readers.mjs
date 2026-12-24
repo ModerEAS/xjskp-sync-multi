@@ -269,14 +269,15 @@ export const ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS = [
 ];
 
 // 未知 AUTO_ONLY 的安全契约：只有「未设置或空字符串」保持旧行为；
-// 任何非空且非 pearl/flower-rack/roadgrow/roadgrow-scan 的值都在启动路由（读配置/登录前）明确拒绝，
+// 任何非空且非 pearl/flower-rack/roadgrow/roadgrow-scan/roadgrow-box 的值都在启动路由（读配置/登录前）明确拒绝，
 // 不能因为拼错值就静默退回普通整轮。
 export function assertAutoOnlyValueKnown(env = process.env) {
   const value = env?.AUTO_ONLY;
   if (value == null || value === "") return;
-  if (value === "pearl" || value === "flower-rack" || value === "roadgrow" || value === "roadgrow-scan") return;
+  if (value === "pearl" || value === "flower-rack" || value === "roadgrow"
+    || value === "roadgrow-scan" || value === "roadgrow-box") return;
   const error = new Error(
-    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack, roadgrow or roadgrow-scan) `,
+    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack, roadgrow, roadgrow-scan or roadgrow-box) `,
   );
   error.code = "AUTO_ONLY_UNKNOWN";
   throw error;
@@ -432,7 +433,37 @@ export function resolveRoadGrowScanAutoLoop(env = process.env) {
   };
 }
 
-// 反向保护：只要 AUTO_ONLY=pearl、flower-rack、roadgrow 或 roadgrow-scan 已设置，
+// 成长之路 25 分宝箱（idx=1）单次领取门：只有 AUTO_ONLY=roadgrow-box 且 once 才启用；
+// 其它值返回未启用；roadgrow-box 但非 once 在登录前直接拒绝。
+export function resolveRoadGrowBoxAutoLoop(env = process.env) {
+  if (env?.AUTO_ONLY !== "roadgrow-box") {
+    return {
+      requested: false,
+      enabled: false,
+      reason: null,
+    };
+  }
+
+  const unsafeReasons = [];
+  if (env.ACTION !== "auto-loop") unsafeReasons.push("ACTION must be auto-loop");
+  if (Number(env.MAX_CYCLES) !== 1) unsafeReasons.push("MAX_CYCLES must be 1");
+  if (unsafeReasons.length) {
+    const error = new Error(
+      `Unsafe AUTO_ONLY=roadgrow-box runtime: ${unsafeReasons.join("; ")}`,
+    );
+    error.code = "AUTO_ONLY_ROADGROW_BOX_UNSAFE";
+    error.reasons = unsafeReasons;
+    throw error;
+  }
+
+  return {
+    requested: true,
+    enabled: true,
+    reason: "roadgrow-box-single-cycle",
+  };
+}
+
+// 反向保护：只要 AUTO_ONLY=pearl、flower-rack、roadgrow、roadgrow-scan 或 roadgrow-box 已设置，
 // 任何意外回到常规整轮的路径都必须在发出第一条周期请求前失败，绝不允许隔离实验串到其它模块。
 export function assertRegularGardenCycleAllowed(env = process.env) {
   if (env.AUTO_ONLY === "pearl") {
@@ -461,6 +492,13 @@ export function assertRegularGardenCycleAllowed(env = process.env) {
       "AUTO_ONLY=roadgrow-scan forbids the regular garden cycle; only the roadgrow-scan once path may run",
     );
     error.code = "AUTO_ONLY_ROADGROW_SCAN_REGULAR_CYCLE_FORBIDDEN";
+    throw error;
+  }
+  if (env.AUTO_ONLY === "roadgrow-box") {
+    const error = new Error(
+      "AUTO_ONLY=roadgrow-box forbids the regular garden cycle; only the roadgrow-box once path may run",
+    );
+    error.code = "AUTO_ONLY_ROADGROW_BOX_REGULAR_CYCLE_FORBIDDEN";
     throw error;
   }
 }

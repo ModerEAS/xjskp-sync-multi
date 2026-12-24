@@ -158,7 +158,7 @@
 ### 6.5 测试与验证（2026-12-24 本轮实跑）
 
 - `node --test work/inspect-garden-cycle.auto-only-roadgrow.test.mjs work/inspect-garden-cycle.auto-only-roadgrow-scan.test.mjs`：**26 pass / 0 fail**（旧 17 + 新 9）。
-- `node --test work/inspect-garden-cycle.auto-only-pearl.test.mjs work/inspect-garden-cycle.auto-only-flower-rack.test.mjs work/automation-game-contract.test.mjs work/level-reward-state.test.mjs work/system-check-script.test.mjs work/system-package-plan.test.mjs work/system-profile-t4-boundary.test.mjs`：**64 pass / 0 fail**。
+- `node --test work/inspect-garden-cycle.auto-only-pearl.test.mjs work/inspect-garden-cycle.auto-only-flower-rack.test.mjs work/automation-game-contract.test.mjs work/level-reward-state.test.mjs work/system-check-script.test.mjs work/system-package-plan.test.mjs work/system-profile-t4-boundary.test.mjs`：**66 pass / 0 fail**（2026-12-24 复跑核准）。
 - `npm run check`：语法检查 **703 文件**通过；类型门禁致命（TS2304/TS2552/TS2307/TS2305/TS2724/TS2614）0 处 / 基线 0。
 - 新测试覆盖：未设 AUTO_ONLY 四门全关且旧行为不变；scan 非 once 启动前拒绝 + `runGardenCycle` 反向拒绝 + 门未启用的 runner 拒绝；scan 集成测试 fake ws 请求数 0 且写 `lastObservation`（`probe:null`、候选过滤、`score`/`gradeRecord`/`vipCard` 聚合）；已 confirmed 的 probe 经 scan 后原样保留，随后 `AUTO_ONLY=roadgrow` 再跑仍 `state-blocked` 零请求；未知账本/缺失 progress/冲突零候选；`type=4` 排除与桶 `floor(id/1e4)` 证明；隐私标记不泄漏；激活配置加载 64 任务/39 桶/3 条 type=4/136 分/130 非消费分/25 分 VIP 档。
 
@@ -169,3 +169,7 @@
 - 活跃配置若未来更新（`$grade`/任务表变动），白名单候选与分数口径会随配置变化；9 条测试里的“64 任务/39 桶/136 分/130 非消费分”是当前激活配置的快照断言，配置更新时需同步复核。
 - scan 只写同一状态文件的 `lastObservation`。若状态文件损坏/版本不符，`writeRoadGrowObservation` 返回 false（`stateWritten:false`），不会覆盖原文件；日志仍输出扫描结果。若状态文件不存在，会新建 `{probe:null}`，之后 `AUTO_ONLY=roadgrow` 仍可正常进入单次探针判定。
 - 未改状态文档输出（`garden-status.json`/队列计数）；需要后续单独设计。
+
+---
+
+后续 task-164 新增了 25 分 VIP 宝箱的单次领取门，见 `docs/specs/2026-12-23-resource-maximization/roadgrow-vip-box-progress.md`。

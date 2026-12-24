@@ -155,11 +155,12 @@ test("roadgrow gate resolver enables only the exact once tuple; whitelist adds r
   );
 });
 
-test("without AUTO_ONLY all four gates stay off and the regular cycle guard is unchanged", async () => {
+test("without AUTO_ONLY all five gates stay off and the regular cycle guard is unchanged", async () => {
   const {
     assertRegularGardenCycleAllowed,
     resolveFlowerRackOnlyAutoLoop,
     resolvePearlOnlyAutoLoop,
+    resolveRoadGrowBoxAutoLoop,
     resolveRoadGrowOnlyAutoLoop,
     resolveRoadGrowScanAutoLoop,
   } = await import("./automation-settings-readers.mjs");
@@ -167,12 +168,14 @@ test("without AUTO_ONLY all four gates stay off and the regular cycle guard is u
   const disabled = { requested: false, enabled: false, reason: null };
   assert.deepEqual(resolveRoadGrowOnlyAutoLoop(env), disabled);
   assert.deepEqual(resolveRoadGrowScanAutoLoop(env), disabled);
+  assert.deepEqual(resolveRoadGrowBoxAutoLoop(env), disabled);
   assert.deepEqual(resolvePearlOnlyAutoLoop(env), disabled);
   assert.deepEqual(resolveFlowerRackOnlyAutoLoop(env), disabled);
   assert.doesNotThrow(() => assertRegularGardenCycleAllowed(env));
   // 旧契约：AUTO_ONLY 为空字符串与未设置同义。
   assert.deepEqual(resolveRoadGrowOnlyAutoLoop({ ...env, AUTO_ONLY: "" }), disabled);
   assert.deepEqual(resolveRoadGrowScanAutoLoop({ ...env, AUTO_ONLY: "" }), disabled);
+  assert.deepEqual(resolveRoadGrowBoxAutoLoop({ ...env, AUTO_ONLY: "" }), disabled);
 });
 
 test("AUTO_ONLY=roadgrow non-once fails before login and never falls back to a regular cycle", async () => {
