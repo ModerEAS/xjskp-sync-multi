@@ -53,6 +53,7 @@ const WORK_FILES = [
   "order-milestone-line.mjs",
   "order-milestone-ledger.mjs",
   "benefit-box-line.mjs",
+  "benefit-box-only-gate.mjs",
   "automation-state.mjs",
   "act-yz-call-line.mjs",
   "request-queue.mjs",

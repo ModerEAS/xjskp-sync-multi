@@ -269,7 +269,7 @@ export const ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS = [
 ];
 
 // 未知 AUTO_ONLY 的安全契约：只有「未设置或空字符串」保持旧行为；
-// 任何非空且非 pearl/flower-rack/roadgrow/roadgrow-scan/roadgrow-box/roadgrow-box60/roadgrow-claim/month-flower-scan/month-flower-buy/flower-upgrade 的值都在启动路由（读配置/登录前）明确拒绝，
+// 任何非空且非 pearl/flower-rack/roadgrow/roadgrow-scan/roadgrow-box/roadgrow-box60/roadgrow-claim/month-flower-scan/month-flower-buy/flower-upgrade/benefit-box 的值都在启动路由（读配置/登录前）明确拒绝，
 // 不能因为拼错值就静默退回普通整轮。
 export function assertAutoOnlyValueKnown(env = process.env) {
   const value = env?.AUTO_ONLY;
@@ -277,9 +277,10 @@ export function assertAutoOnlyValueKnown(env = process.env) {
   if (value === "pearl" || value === "flower-rack" || value === "roadgrow"
     || value === "roadgrow-scan" || value === "roadgrow-box" || value === "roadgrow-box60"
     || value === "roadgrow-claim" || value === "month-flower-scan"
-    || value === "month-flower-buy" || value === "flower-upgrade") return;
+    || value === "month-flower-buy" || value === "flower-upgrade"
+    || value === "benefit-box") return;
   const error = new Error(
-    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack, roadgrow, roadgrow-scan, roadgrow-box, roadgrow-box60, roadgrow-claim, month-flower-scan, month-flower-buy or flower-upgrade) `,
+    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack, roadgrow, roadgrow-scan, roadgrow-box, roadgrow-box60, roadgrow-claim, month-flower-scan, month-flower-buy, flower-upgrade or benefit-box) `,
   );
   error.code = "AUTO_ONLY_UNKNOWN";
   throw error;
@@ -616,7 +617,58 @@ export function resolveFlowerUpgradeOnlyAutoLoop(env = process.env) {
   };
 }
 
-// 反向保护：只要 AUTO_ONLY=pearl、flower-rack、roadgrow、roadgrow-scan、roadgrow-box、roadgrow-box60、roadgrow-claim、month-flower-scan 或 month-flower-buy 已设置，
+// 福利宝箱单功能隔离门：只有 AUTO_ONLY=benefit-box 且 once(auto-loop + MAX_CYCLES=1) 才启用；
+// 其它值返回未启用；benefit-box 但非 once、既有 AUTO_BENEFIT_BOX=0 开关被关闭、
+// 或请求队列策略缺失/不安全时，都在登录前直接拒绝（AUTO_ONLY_BENEFIT_BOX_UNSAFE），零业务请求。
+export function resolveBenefitBoxOnlyAutoLoop(env = process.env) {
+  if (env?.AUTO_ONLY !== "benefit-box") {
+    return {
+      requested: false,
+      enabled: false,
+      reason: null,
+    };
+  }
+
+  const unsafeReasons = [];
+  if (env.ACTION !== "auto-loop") unsafeReasons.push("ACTION must be auto-loop");
+  if (Number(env.MAX_CYCLES) !== 1) unsafeReasons.push("MAX_CYCLES must be 1");
+  if (env.AUTO_BENEFIT_BOX === "0") {
+    unsafeReasons.push("AUTO_BENEFIT_BOX=0 disables the benefit box line and must not be bypassed");
+  }
+  // 请求纪律：最小间隔必须显式 >=3000ms；单轮队列预算必须显式给 5 或 6。
+  // 5 = 启动同步 3 次（lazySync ×2 + usrLand.refresh）+ draw 1 + 成功后配对 lazySync 1 的实需；
+  // 6 只多留 1 个名额。AUTO_REQUEST_QUEUE_* 未设置时队列策略是 0/0（不限流/不限量），
+  // 所以这里必须要求显式有效值，缺失/空/非法/超范围一律登录前拒绝。
+  const minIntervalRaw = env.AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS;
+  const minIntervalMs = Number(minIntervalRaw);
+  if (minIntervalRaw == null || minIntervalRaw === "" || !Number.isFinite(minIntervalMs)
+    || minIntervalMs < 3000) {
+    unsafeReasons.push("AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS must be explicitly >= 3000");
+  }
+  const maxRequestsRaw = env.AUTO_REQUEST_QUEUE_MAX_PER_CYCLE;
+  const maxRequestsPerCycle = Number(maxRequestsRaw);
+  if (maxRequestsRaw == null || maxRequestsRaw === ""
+    || !Number.isSafeInteger(maxRequestsPerCycle)
+    || maxRequestsPerCycle < 5 || maxRequestsPerCycle > 6) {
+    unsafeReasons.push("AUTO_REQUEST_QUEUE_MAX_PER_CYCLE must be explicitly 5 or 6");
+  }
+  if (unsafeReasons.length) {
+    const error = new Error(
+      `Unsafe AUTO_ONLY=benefit-box runtime: ${unsafeReasons.join("; ")}`,
+    );
+    error.code = "AUTO_ONLY_BENEFIT_BOX_UNSAFE";
+    error.reasons = unsafeReasons;
+    throw error;
+  }
+
+  return {
+    requested: true,
+    enabled: true,
+    reason: "benefit-box-only-single-cycle",
+  };
+}
+
+// 反向保护：只要 AUTO_ONLY=pearl、flower-rack、roadgrow、roadgrow-scan、roadgrow-box、roadgrow-box60、roadgrow-claim、month-flower-scan、month-flower-buy、flower-upgrade 或 benefit-box 已设置，
 // 任何意外回到常规整轮的路径都必须在发出第一条周期请求前失败，绝不允许隔离实验串到其它模块。
 export function assertRegularGardenCycleAllowed(env = process.env) {
   if (env.AUTO_ONLY === "pearl") {
@@ -687,6 +739,13 @@ export function assertRegularGardenCycleAllowed(env = process.env) {
       "AUTO_ONLY=flower-upgrade forbids the regular garden cycle; only the flower-upgrade once path may run",
     );
     error.code = "AUTO_ONLY_FLOWER_UPGRADE_REGULAR_CYCLE_FORBIDDEN";
+    throw error;
+  }
+  if (env.AUTO_ONLY === "benefit-box") {
+    const error = new Error(
+      "AUTO_ONLY=benefit-box forbids the regular garden cycle; only the benefit-box once path may run",
+    );
+    error.code = "AUTO_ONLY_BENEFIT_BOX_REGULAR_CYCLE_FORBIDDEN";
     throw error;
   }
 }

@@ -91,6 +91,10 @@ import {
 } from "./month-flower-gate.mjs";
 import { runFlowerUpgradeOnly } from "./flower-upgrade-only-gate.mjs";
 import { resolveFlowerUpgradeGuardStatePath } from "./flower-upgrade-guard-ledger.mjs";
+import {
+  resolveBenefitBoxOnlyStatePath,
+  runBenefitBoxOnlyClaim,
+} from "./benefit-box-only-gate.mjs";
 // 视频/分享奖励（gs.usr.share / gs.shopGiftbag.enter）—— 纯函数 + 注入式 request，
 // 证据与风险说明见 work/video-reward.mjs 头部。所有开关默认关闭。
 import {
@@ -146,6 +150,7 @@ import {
   resolveMonthFlowerScanAutoLoop,
   resolveMonthFlowerBuyAutoLoop,
   resolveFlowerUpgradeOnlyAutoLoop,
+  resolveBenefitBoxOnlyAutoLoop,
   assertRegularGardenCycleAllowed,
   readVideoRewardAutomationSettings,
   getCustomerOrderGenerationDuringWaitRetryIntervalMs,
@@ -929,6 +934,43 @@ async function runFlowerRackOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
     flowerRackShelvedCount: shelvedCount,
   }, automationState);
   return next;
+}
+
+// AUTO_ONLY=benefit-box 最小隔离门：只在启动同步到可得状态后、常规整轮之前路由。
+// 只允许一次 gs.benefitBox.draw 与成功后一次配对 gs.usr.lazySync；不进入 runGardenCycle，
+// 也不触碰任务/花架/珍珠/升级/订单/邮件/分享等其它模块。每轮最多 1 箱由 runBenefitBoxOnlyClaim 强制。
+async function runBenefitBoxOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
+  const gate = resolveBenefitBoxOnlyAutoLoop();
+  if (!gate.enabled) {
+    const error = new Error(
+      "Refusing benefit-box-only cycle: AUTO_ONLY=benefit-box once gate is not enabled",
+    );
+    error.code = "AUTO_ONLY_BENEFIT_BOX_GATE_REQUIRED";
+    throw error;
+  }
+  await throwIfAutomationStopped(options);
+  const statePath = resolveBenefitBoxOnlyStatePath({
+    settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+    profileId: process.env.PROFILE_ID || null,
+  });
+  const result = await runBenefitBoxOnlyClaim({
+    ws,
+    gsToken,
+    syncValue,
+    statePath,
+    profileId: process.env.PROFILE_ID || null,
+    nowMs: Date.now(),
+  });
+  printSummary("cycleSummary", 1, result.syncValue, {
+    autoOnly: "benefit-box",
+    benefitBoxOnlyPhase: result.phase,
+    benefitBoxOnlyDrawRequests: result.drawRequests,
+    benefitBoxOnlyPairedSyncRequests: result.pairedSyncRequests,
+    benefitBoxOnlyAvailableBefore: result.availableBefore ?? null,
+    benefitBoxOnlyAvailableAfter: result.availableAfter ?? null,
+    cycleErrors: [],
+  }, automationState);
+  return result;
 }
 
 // AUTO_ONLY=roadgrow 单次探针门：只在登录后、lazySync/土地刷新之前路由，
@@ -2770,6 +2812,7 @@ async function mainInternal(options = {}) {
   const monthFlowerScanRoute = resolveMonthFlowerScanAutoLoop();
   const monthFlowerBuyRoute = resolveMonthFlowerBuyAutoLoop();
   const flowerUpgradeOnlyRoute = resolveFlowerUpgradeOnlyAutoLoop();
+  const benefitBoxOnlyRoute = resolveBenefitBoxOnlyAutoLoop();
   if (flowerRackOnlyRoute.enabled) resolveFlowerRackOnlyStage(process.env);
   await recoverInflightOnStartup(options);
   const moduleHealth = options.moduleHealth || createAutomationModuleHealthRegistry();
@@ -3116,6 +3159,17 @@ async function mainInternal(options = {}) {
     return;
   }
 
+  // AUTO_ONLY=benefit-box：启动并同步到可得状态后只允许至多 1 次 gs.benefitBox.draw；
+  // 成功后只允许 1 次配对 gs.usr.lazySync 核验；不进入 runGardenCycle，也不触碰任何其它模块。
+  if (benefitBoxOnlyRoute.enabled) {
+    try {
+      await runBenefitBoxOnlyAutoLoop(ws, gsToken, syncValue, options);
+    } finally {
+      ws.close();
+    }
+    return;
+  }
+
   // AUTO_ONLY=pearl：启动并同步到可得状态后只跑一次现有珍珠线；
   // 不进入 ensureMailList / runGardenCycle / 常规循环。任何异常直接抛出，绝不退回整轮。
   if (pearlOnlyRoute.enabled) {
@@ -3378,6 +3432,7 @@ export {
   runMonthFlowerBuyAutoLoop,
   runFlowerUpgradeOnlyAutoLoop,
   runFlowerRackOnlyAutoLoop,
+  runBenefitBoxOnlyAutoLoop,
   autoReceiveOrderMilestones,
   autoHandleCyclicNote,
   autoUpgradeFlowers,
