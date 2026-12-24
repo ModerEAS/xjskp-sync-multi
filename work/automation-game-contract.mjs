@@ -211,6 +211,12 @@ export const AUTOMATION_GAME_CONTRACT = Object.freeze({
     // gs.rchgCard.recv 在 game.js / g-data 中未找到对应 IArg schema，按 literal 登记；只发 {type:1}。
     iface("vip-timing", "gs.bag.use", ["iid", "num"], { argSchema: "G.GS.usrIface.IArg_use", ignoredArgKeys: ["useDstValue"] }),
     iface("vip-timing", "gs.rchgCard.recv", [], { literal: true }),
+    // ── 月度 VIP 专属花单次购买（默认关闭、未实机；month-flower-gate）──
+    // 客户端证据：game.js MonthFlowerCtrl.buy -> request2("gs.monthFlower.buy", {}, ...)；
+    //   PShopNobleCell._tap_btn_buy 先 UT.isNoble() 再 checkItemEnough，随后才调 buy。
+    // IArg 证据：mo.DS.setSingle("G.GS.monthFlowerIface.IArg_buy", {})；参数为空对象。
+    // 只买当前 monthFlower 指向的月度专属种子 1 颗；不触碰返场/其它商品/多颗。
+    iface("month-flower", "gs.monthFlower.buy"),
   ]),
   responseSchemaRoots: Object.freeze([
     "G.ISyncData",

@@ -139,6 +139,10 @@ export const NO_DIRECT_EXPERIENCE_IFACES = new Set([
   "gs.sign.sign_seven",
   "gs.signType.enter",
   "gs.signType.recv",
+  // 月度 VIP 专属花购买（month-flower-gate）：168 元宝换 1 颗种子（c_item#21700 等），
+  // 直接扣元宝/进背包种子，配置无直接经验奖励表；归 none。若实机回包出现经验道具(2)到账，
+  // 必须改为 conditional 估算后再谈启用。
+  "gs.monthFlower.buy",
 ]);
 
 export function classifyExperienceInterface(iface) {

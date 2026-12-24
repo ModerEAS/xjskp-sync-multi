@@ -84,6 +84,11 @@ import {
   resolveRoadGrowClaimStatePath,
   runRoadGrowClaimOnly,
 } from "./roadgrow-claim-gate.mjs";
+import {
+  resolveMonthFlowerStatePath,
+  runMonthFlowerOnlyBuy,
+  runMonthFlowerOnlyScan,
+} from "./month-flower-gate.mjs";
 // 视频/分享奖励（gs.usr.share / gs.shopGiftbag.enter）—— 纯函数 + 注入式 request，
 // 证据与风险说明见 work/video-reward.mjs 头部。所有开关默认关闭。
 import {
@@ -136,6 +141,8 @@ import {
   resolveRoadGrowBoxAutoLoop,
   resolveRoadGrowBox60AutoLoop,
   resolveRoadGrowClaimAutoLoop,
+  resolveMonthFlowerScanAutoLoop,
+  resolveMonthFlowerBuyAutoLoop,
   assertRegularGardenCycleAllowed,
   readVideoRewardAutomationSettings,
   getCustomerOrderGenerationDuringWaitRetryIntervalMs,
@@ -1042,6 +1049,56 @@ async function runRoadGrowClaimAutoLoop(ws, gsToken, syncValue, options = {}) {
     profileId: process.env.PROFILE_ID || null,
   });
   return runRoadGrowClaimOnly({
+    syncValue,
+    statePath,
+    profileId: process.env.PROFILE_ID || null,
+    request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+    nowMs: Date.now(),
+  });
+}
+
+// AUTO_ONLY=month-flower-scan：只在登录后、lazySync/土地刷新之前路由；只用登录回包里的
+// monthFlower 与 openMap.shop_item_5.ext 生成白名单汇总并写 lastObservation，不发任何业务请求。
+async function runMonthFlowerScanAutoLoop(ws, gsToken, syncValue, options = {}) {
+  const gate = resolveMonthFlowerScanAutoLoop();
+  if (!gate.enabled) {
+    const error = new Error(
+      "Refusing month-flower-scan cycle: AUTO_ONLY=month-flower-scan once gate is not enabled",
+    );
+    error.code = "AUTO_ONLY_MONTH_FLOWER_SCAN_GATE_REQUIRED";
+    throw error;
+  }
+  await throwIfAutomationStopped(options);
+  const statePath = resolveMonthFlowerStatePath({
+    settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+    profileId: process.env.PROFILE_ID || null,
+  });
+  return runMonthFlowerOnlyScan({
+    syncValue,
+    statePath,
+    profileId: process.env.PROFILE_ID || null,
+    nowMs: Date.now(),
+  });
+}
+
+// AUTO_ONLY=month-flower-buy：只在登录后、lazySync/土地刷新之前路由；只用登录回包实时核对
+// monthFlower/价格/窗口/VIP/元宝/buyCount，全过且状态无未确认残留/同花未 confirmed 才至多发一次
+// gs.monthFlower.buy {}；结束立即关 WS 返回，不进入常规整轮。
+async function runMonthFlowerBuyAutoLoop(ws, gsToken, syncValue, options = {}) {
+  const gate = resolveMonthFlowerBuyAutoLoop();
+  if (!gate.enabled) {
+    const error = new Error(
+      "Refusing month-flower-buy cycle: AUTO_ONLY=month-flower-buy once gate is not enabled",
+    );
+    error.code = "AUTO_ONLY_MONTH_FLOWER_BUY_GATE_REQUIRED";
+    throw error;
+  }
+  await throwIfAutomationStopped(options);
+  const statePath = resolveMonthFlowerStatePath({
+    settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+    profileId: process.env.PROFILE_ID || null,
+  });
+  return runMonthFlowerOnlyBuy({
     syncValue,
     statePath,
     profileId: process.env.PROFILE_ID || null,
@@ -2680,6 +2737,8 @@ async function mainInternal(options = {}) {
   const roadGrowBoxRoute = resolveRoadGrowBoxAutoLoop();
   const roadGrowBox60Route = resolveRoadGrowBox60AutoLoop();
   const roadGrowClaimRoute = resolveRoadGrowClaimAutoLoop();
+  const monthFlowerScanRoute = resolveMonthFlowerScanAutoLoop();
+  const monthFlowerBuyRoute = resolveMonthFlowerBuyAutoLoop();
   if (flowerRackOnlyRoute.enabled) resolveFlowerRackOnlyStage(process.env);
   await recoverInflightOnStartup(options);
   const moduleHealth = options.moduleHealth || createAutomationModuleHealthRegistry();
@@ -2909,6 +2968,26 @@ async function mainInternal(options = {}) {
   if (roadGrowClaimRoute.enabled) {
     try {
       await runRoadGrowClaimAutoLoop(ws, gsToken, syncValue, options);
+    } finally {
+      ws.close();
+    }
+    return;
+  }
+  // AUTO_ONLY=month-flower-scan：同样只允许登录这一次业务同步；只用登录回包生成白名单汇总，
+  // 零业务请求（不调用 lazySync/土地刷新/心跳）；结束即关 WS 返回。
+  if (monthFlowerScanRoute.enabled) {
+    try {
+      await runMonthFlowerScanAutoLoop(ws, gsToken, syncValue, options);
+    } finally {
+      ws.close();
+    }
+    return;
+  }
+  // AUTO_ONLY=month-flower-buy：同样只允许登录这一次业务同步；全条件满足才至多发一次
+  // gs.monthFlower.buy {}（独立 pending→in-flight→confirmed 状态文件）；结束即关 WS 返回。
+  if (monthFlowerBuyRoute.enabled) {
+    try {
+      await runMonthFlowerBuyAutoLoop(ws, gsToken, syncValue, options);
     } finally {
       ws.close();
     }
@@ -3254,6 +3333,8 @@ export {
   runRoadGrowBoxAutoLoop,
   runRoadGrowBox60AutoLoop,
   runRoadGrowClaimAutoLoop,
+  runMonthFlowerScanAutoLoop,
+  runMonthFlowerBuyAutoLoop,
   runFlowerRackOnlyAutoLoop,
   autoReceiveOrderMilestones,
   autoHandleCyclicNote,
