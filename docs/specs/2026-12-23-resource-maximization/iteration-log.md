@@ -68,3 +68,11 @@
 - 状态文件 `runtime/system/roadgrow-gate/` 唯一一条 phase=confirmed；回包后 recvMap 15 key、10000001 已领。配置预期为元宝×10、成长积分×3，**尚未做后续同步核实，暂记预期到账**。
 - 观察缺口：隔离门未写状态文档/队列计数，金币、元宝、积分前后值没有读回；需下一次最小同步核实。
 - 隐私：子代理在检查 desiredRuns 键时把 settingsEpoch 原值打进工具回显（非白名单，未写入文件/文档）；已要求后续只用白名单计数并停止该类输出。
+
+## 2026-12-24 11:15 成长之路账本、25分VIP宝箱实机确认
+
+- roadgrow 单次探针（task-161）登录一次 + `gs.roadGrow.recv {id:10000001}` 一次，phase=confirmed；登录回包含完整 `progress`（23桶）与 `recvMap`（15条），10000001 达标未领。清扫前金币/元宝/积分后值未在探针中落盘，不能当收益。
+- `AUTO_ONLY=roadgrow-scan`（task-163）只登录1次、零业务：score=34、gradeRecord=[0]、达到阈值未领候选20个（合计44分）、vipCard threshold25 alreadyClaimed=false reachableNow=true。
+- `AUTO_ONLY=roadgrow-box`（task-165）只登录1次 + `gs.roadGrow.recvBox {idx:1}` 1次：phase=confirmed，回包 gradeRecord 含1，rewardItemId=1008×1；已确定领取25分档1天VIP卡。背包卡数尚未在同步后直接观测，记为待确认；不得重复领。
+- 卡片暂不使用：按 VIP 月度花排期最后已知（12-09 转储）21700 粉桃虎刺梅至 2026-12-26 00:00，下一款未知。建议 12/25 20:00–23:00 用卡，先买当期、30日0点后新花刷新再买第二款；需此之前核实卡已入包、12/26真实新花和价格（每款168元宝）。当前余额1397元宝；两花共336元宝，是否花要按图鉴/资产价值决定。
+- 结束均恢复基础控制台仅 `AUTO_HANDLE_MATERIAL_SHOP=0`，两号 stopped；主号未动。
