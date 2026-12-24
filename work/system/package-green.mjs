@@ -210,6 +210,7 @@ const WORK_FILES = [
   "flower-names.json",
   "flower-rack-state.mjs",
   "flower-rack-only-gate.mjs",
+  "roadgrow-only-gate.mjs",
   "flower-rack-target-art.mjs",
   "flower-source-state.mjs",
   "fml-land-state.mjs",

@@ -269,14 +269,14 @@ export const ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS = [
 ];
 
 // 未知 AUTO_ONLY 的安全契约：只有「未设置或空字符串」保持旧行为；
-// 任何非空且非 pearl/flower-rack 的值都在启动路由（读配置/登录前）明确拒绝，
+// 任何非空且非 pearl/flower-rack/roadgrow 的值都在启动路由（读配置/登录前）明确拒绝，
 // 不能因为拼错值就静默退回普通整轮。
 export function assertAutoOnlyValueKnown(env = process.env) {
   const value = env?.AUTO_ONLY;
   if (value == null || value === "") return;
-  if (value === "pearl" || value === "flower-rack") return;
+  if (value === "pearl" || value === "flower-rack" || value === "roadgrow") return;
   const error = new Error(
-    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl or flower-rack) `,
+    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack or roadgrow) `,
   );
   error.code = "AUTO_ONLY_UNKNOWN";
   throw error;
@@ -372,7 +372,37 @@ export function resolveFlowerRackOnlyAutoLoop(env = process.env) {
   };
 }
 
-// 反向保护：只要 AUTO_ONLY=pearl 或 flower-rack 已设置，任何意外回到常规整轮的路径都必须
+// 成长之路单次探针门：只有 AUTO_ONLY=roadgrow 且 once(auto-loop + MAX_CYCLES=1) 才启用；
+// 其它值（含未设置/pearl/flower-rack）返回未启用；roadgrow 但非 once 在登录前直接拒绝。
+export function resolveRoadGrowOnlyAutoLoop(env = process.env) {
+  if (env?.AUTO_ONLY !== "roadgrow") {
+    return {
+      requested: false,
+      enabled: false,
+      reason: null,
+    };
+  }
+
+  const unsafeReasons = [];
+  if (env.ACTION !== "auto-loop") unsafeReasons.push("ACTION must be auto-loop");
+  if (Number(env.MAX_CYCLES) !== 1) unsafeReasons.push("MAX_CYCLES must be 1");
+  if (unsafeReasons.length) {
+    const error = new Error(
+      `Unsafe AUTO_ONLY=roadgrow runtime: ${unsafeReasons.join("; ")}`,
+    );
+    error.code = "AUTO_ONLY_ROADGROW_UNSAFE";
+    error.reasons = unsafeReasons;
+    throw error;
+  }
+
+  return {
+    requested: true,
+    enabled: true,
+    reason: "roadgrow-only-single-cycle",
+  };
+}
+
+// 反向保护：只要 AUTO_ONLY=pearl、flower-rack 或 roadgrow 已设置，任何意外回到常规整轮的路径都必须
 // 在发出第一条周期请求前失败，绝不允许隔离实验串到其它模块。
 export function assertRegularGardenCycleAllowed(env = process.env) {
   if (env.AUTO_ONLY === "pearl") {
@@ -387,6 +417,13 @@ export function assertRegularGardenCycleAllowed(env = process.env) {
       "AUTO_ONLY=flower-rack forbids the regular garden cycle; only the flower-rack-only once path may run",
     );
     error.code = "AUTO_ONLY_FLOWER_RACK_REGULAR_CYCLE_FORBIDDEN";
+    throw error;
+  }
+  if (env.AUTO_ONLY === "roadgrow") {
+    const error = new Error(
+      "AUTO_ONLY=roadgrow forbids the regular garden cycle; only the roadgrow-only once path may run",
+    );
+    error.code = "AUTO_ONLY_ROADGROW_REGULAR_CYCLE_FORBIDDEN";
     throw error;
   }
 }
