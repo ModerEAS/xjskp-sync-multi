@@ -111,3 +111,9 @@
 - 实机：测试号每箱独立一次，新进程加载 `0a45c2a`、显式安全 env（基础两个 HANDLE=0 + AUTO_ONLY=benefit-box、ACTION=auto-loop、MAX_CYCLES=1、AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS=3000、AUTO_REQUEST_QUEUE_MAX_PER_CYCLE=5），未改设置、无重试。8 次全部 exitCode0/completed，每次队列 5/5 仅启动同步3+draw1+配对sync1，间隔均≥3000ms；gate attempts 逐次增到8、全部 confirmed，availableCount/drawCnt 8→0，最后 canReceive=false。
 - 逐箱可见收益：第1箱元宝+2；第2箱水滴+9；第3箱元宝+3；第4箱可比字段全0；第5箱金币+284；第6箱可比字段全0；第7箱金币+380；第8箱元宝+3。合计可见净增：金币 85285→85949（+664）、元宝 1307→1315（+8）、水滴 629→638（+9）；珍珠7940、花坊币609、丝缎50、建材0、雇佣书80不变。第4/6箱名额已消耗且confirmed、可见字段无变化，未归为现金收益，不估算未知物品。
 - 每箱后基础控制台恢复（仅两个 HANDLE=0）、两号 stopped、主号未动；结束时账本0可领，今日宝箱停止，不重复空跑。未 push。
+
+## 2026-12-25 07:07 花艺三线只读扫描：账本可读但当前 0 档可领
+
+- 侦察候选 E1 花艺三线达档配置上限大（三线元宝合计 7110）但当前账号可领数未知，先只实现只读模式 `AUTO_ONLY=collection-scan`（提交 `f644dd4`）：仅登录读取回包 `collectRwdTot.rwdMap`，不发同步/业务/recv、不写状态、不改普通领取/默认值；白名单输出各线账本与可领档。新测 16/16、check-all 720 文件/0 致命。全量回归 **2646 tests / 2621 pass / 25 fail / 0 cancelled**：较上次 +16 tests 全通过，25 条失败名与原始基线集合完全相同，无新增失败。
+- 实机一次：登录 1、只读同步 0、业务 0、recv 0、exitCode0；source `collectRwdTot.rwdMap`，数字键 [11,12,13]，14/15/16 未出现，三线 known 全 true、`totalEligiblePendingCount=0`。type11 lvl1/exp8/recvIds1/可领0/下档10；type12 lvl3/exp3/recvIds3/可领0/下档4；type13 lvl0/exp4/recvIds0/可领0/下档10。资源/状态未变，基础控制台/两号 stopped 恢复，主号未动。
+- 结论：有账本不等于有收益，当前不发任何领取请求、不立领取门；E1 等经验到档后再只读复扫，不能把 7110 当已到账。未 push。

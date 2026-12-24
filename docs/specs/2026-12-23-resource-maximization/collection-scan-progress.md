@@ -59,3 +59,11 @@
 ## 6. 提交建议（未执行）
 
 - `feat(collection): add read-only AUTO_ONLY=collection-scan mode`
+
+## 7. lead 复核、全量回归与受控实机只读结果（2026-12-25）
+
+- **提交与门禁**：lead 复核并提交 `f644dd4`。亲自复跑扫描纯函数+路由集成+既有 roadgrow-scan：新用例 16/16、该组合全部通过；`tools/check-all.mjs` 退出 0（720 文件、类型致命 0/基线 0）；`git diff --check` 通过。全量回归（313 测试文件、排除巨型集成测试）：**2646 tests / 2621 pass / 25 fail / 0 cancelled / 0 skipped**；较福利宝箱接入后 2630/2606/24 多 16 条测试且全通过，25 条失败名集合与原始基线完全一致，无新增失败（此前偶发通过的 1 条既有 `system API supports selected-profile bulk start and stop with multi-account runtime shape` 本次又红，属既有红）。
+- **实机方式**：测试号基础控制台（仅两个 `HANDLE=0`、两号 stopped）重启加载 `f644dd4`，只加 `AUTO_ONLY=collection-scan`、`ACTION=auto-loop`、`MAX_CYCLES=1`（间隔设置 3000ms），使用新进程/新 token/当前句柄唯一一次 once。worker 07:07:49→07:07:52、exitCode 0、completed；HTTP 200。未重试、未改账号设置、未写任何业务状态文件。
+- **请求核对**：登录 1 次；只读同步 0；业务请求 0；`gs.collectRwd.recv` 0；`requestAttempted=false`。结束时已恢复基础控制台两个 `HANDLE=0`、两号 stopped、主号未动，资源未变（金币 85949、元宝 1315、水滴 638/130、珍珠 7940、花坊币 609、花材 33/28/14 等）。
+- **账本扫描白名单结果**：`collectRwdTotPresent=true`、`rwdMapPresent=true`、来源 `collectRwdTot.rwdMap`；rwdMap 数字键 **[11,12,13]**、非数字键 0；type14/15/16 均未出现；配置可得、3 条线 known 均为 true、`totalEligiblePendingCount=0`。type11：lvl 1、exp 8、recvIds 1、可领 0、下一档门槛 10（差 2）；type12：lvl 3、exp 3、recvIds 3、可领 0、下一档门槛 4（差 1）；type13：lvl 0、exp 4、recvIds 0、可领 0、下一档门槛 10（差 6）。可领 id 均为空、无截断。
+- **结论**：账本真实可读，但当前三线实际可领档数 **0**，不实现/不运行领取门、不发任何 recv；E1 仅作为未来经验到档后的候补，若要再查先只读扫描，不凭配置上限 7110 元宝预估已得。无新增默认开关/奖励逻辑改动。
