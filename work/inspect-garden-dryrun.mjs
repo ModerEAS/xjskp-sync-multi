@@ -77,6 +77,10 @@ import {
   runRoadGrowBoxOnlyClaim,
 } from "./roadgrow-box-gate.mjs";
 import {
+  resolveRoadGrowBox60StatePath,
+  runRoadGrowBox60OnlyClaim,
+} from "./roadgrow-box60-gate.mjs";
+import {
   resolveRoadGrowClaimStatePath,
   runRoadGrowClaimOnly,
 } from "./roadgrow-claim-gate.mjs";
@@ -130,6 +134,7 @@ import {
   resolveRoadGrowOnlyAutoLoop,
   resolveRoadGrowScanAutoLoop,
   resolveRoadGrowBoxAutoLoop,
+  resolveRoadGrowBox60AutoLoop,
   resolveRoadGrowClaimAutoLoop,
   assertRegularGardenCycleAllowed,
   readVideoRewardAutomationSettings,
@@ -985,6 +990,32 @@ async function runRoadGrowBoxAutoLoop(ws, gsToken, syncValue, options = {}) {
     profileId: process.env.PROFILE_ID || null,
   });
   return runRoadGrowBoxOnlyClaim({
+    syncValue,
+    statePath,
+    profileId: process.env.PROFILE_ID || null,
+    request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+    nowMs: Date.now(),
+  });
+}
+
+// AUTO_ONLY=roadgrow-box60：只允许登录（gs.index.login）这一次业务同步，
+// 只读 syncValue.roadGrow 的 score/gradeRecord 与配置门槛/奖励；
+// 满足严格条件才通过 runRoadGrowBox60OnlyClaim 发唯一一次 gs.roadGrow.recvBox {idx:2}。
+async function runRoadGrowBox60AutoLoop(ws, gsToken, syncValue, options = {}) {
+  const gate = resolveRoadGrowBox60AutoLoop();
+  if (!gate.enabled) {
+    const error = new Error(
+      "Refusing roadgrow-box60 cycle: AUTO_ONLY=roadgrow-box60 once gate is not enabled",
+    );
+    error.code = "AUTO_ONLY_ROADGROW_BOX60_GATE_REQUIRED";
+    throw error;
+  }
+  await throwIfAutomationStopped(options);
+  const statePath = resolveRoadGrowBox60StatePath({
+    settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+    profileId: process.env.PROFILE_ID || null,
+  });
+  return runRoadGrowBox60OnlyClaim({
     syncValue,
     statePath,
     profileId: process.env.PROFILE_ID || null,
@@ -2647,6 +2678,7 @@ async function mainInternal(options = {}) {
   const roadGrowOnlyRoute = resolveRoadGrowOnlyAutoLoop();
   const roadGrowScanRoute = resolveRoadGrowScanAutoLoop();
   const roadGrowBoxRoute = resolveRoadGrowBoxAutoLoop();
+  const roadGrowBox60Route = resolveRoadGrowBox60AutoLoop();
   const roadGrowClaimRoute = resolveRoadGrowClaimAutoLoop();
   if (flowerRackOnlyRoute.enabled) resolveFlowerRackOnlyStage(process.env);
   await recoverInflightOnStartup(options);
@@ -2857,6 +2889,16 @@ async function mainInternal(options = {}) {
   if (roadGrowBoxRoute.enabled) {
     try {
       await runRoadGrowBoxAutoLoop(ws, gsToken, syncValue, options);
+    } finally {
+      ws.close();
+    }
+    return;
+  }
+  // AUTO_ONLY=roadgrow-box60：同样只允许登录这一次业务同步；只读 score/gradeRecord，
+  // 严格条件满足才发唯一一次 gs.roadGrow.recvBox {idx:2}；结束即关 WS 返回，不进入 lazySync。
+  if (roadGrowBox60Route.enabled) {
+    try {
+      await runRoadGrowBox60AutoLoop(ws, gsToken, syncValue, options);
     } finally {
       ws.close();
     }
@@ -3210,6 +3252,7 @@ export {
   runRoadGrowOnlyAutoLoop,
   runRoadGrowScanAutoLoop,
   runRoadGrowBoxAutoLoop,
+  runRoadGrowBox60AutoLoop,
   runRoadGrowClaimAutoLoop,
   runFlowerRackOnlyAutoLoop,
   autoReceiveOrderMilestones,

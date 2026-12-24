@@ -60,3 +60,4 @@
 - 门槛/奖励严格等于 `25 → [1008,1]` 才放行；若未来活动配置变化，门会零请求并由 `box-threshold-mismatch` / `box-reward-mismatch` 报出。
 - 未写状态文档/队列计数（沿用 task-162 的边界）；只能看 stdout `roadGrowBoxOnlyClaim` 与 `runtime/system/roadgrow-gate/<profileId>.box.json`。
 - 激活配置可能随版本变化；本轮测试的 25→1008×1 与 `$grade` 快照来自当前激活 `c_task_roadGrow`。
+- 后续 60 分档（idx=2）见 `roadgrow-vip-box60-progress.md`（默认关闭 `AUTO_ONLY=roadgrow-box60`）。

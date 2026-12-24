@@ -213,6 +213,7 @@ const WORK_FILES = [
   "roadgrow-only-gate.mjs",
   "roadgrow-scan.mjs",
   "roadgrow-box-gate.mjs",
+  "roadgrow-box60-gate.mjs",
   "roadgrow-claim-gate.mjs",
   "flower-rack-target-art.mjs",
   "flower-source-state.mjs",
