@@ -72,6 +72,7 @@ import {
   runRoadGrowOnlyProbe,
 } from "./roadgrow-only-gate.mjs";
 import { runRoadGrowOnlyScan } from "./roadgrow-scan.mjs";
+import { runCollectionOnlyScan } from "./collection-scan.mjs";
 import {
   resolveRoadGrowBoxStatePath,
   runRoadGrowBoxOnlyClaim,
@@ -144,6 +145,7 @@ import {
   resolveFlowerRackOnlyAutoLoop,
   resolveRoadGrowOnlyAutoLoop,
   resolveRoadGrowScanAutoLoop,
+  resolveCollectionScanAutoLoop,
   resolveRoadGrowBoxAutoLoop,
   resolveRoadGrowBox60AutoLoop,
   resolveRoadGrowClaimAutoLoop,
@@ -1022,6 +1024,21 @@ async function runRoadGrowScanAutoLoop(ws, gsToken, syncValue, options = {}) {
     profileId: process.env.PROFILE_ID || null,
     nowMs: Date.now(),
   });
+}
+
+// AUTO_ONLY=collection-scan：只允许登录（gs.index.login）这一次同步，读取登录回包里的
+// collectRwdTot.rwdMap 生成花艺三线只读扫描摘要；无任何 request/requestSync 调用，不写状态。
+async function runCollectionScanAutoLoop(ws, gsToken, syncValue, options = {}) {
+  const gate = resolveCollectionScanAutoLoop();
+  if (!gate.enabled) {
+    const error = new Error(
+      "Refusing collection-scan cycle: AUTO_ONLY=collection-scan once gate is not enabled",
+    );
+    error.code = "AUTO_ONLY_COLLECTION_SCAN_GATE_REQUIRED";
+    throw error;
+  }
+  await throwIfAutomationStopped(options);
+  return runCollectionOnlyScan({ syncValue });
 }
 
 // AUTO_ONLY=roadgrow-box：只允许登录（gs.index.login）这一次业务同步，
@@ -2806,6 +2823,7 @@ async function mainInternal(options = {}) {
   const flowerRackOnlyRoute = resolveFlowerRackOnlyAutoLoop();
   const roadGrowOnlyRoute = resolveRoadGrowOnlyAutoLoop();
   const roadGrowScanRoute = resolveRoadGrowScanAutoLoop();
+  const collectionScanRoute = resolveCollectionScanAutoLoop();
   const roadGrowBoxRoute = resolveRoadGrowBoxAutoLoop();
   const roadGrowBox60Route = resolveRoadGrowBox60AutoLoop();
   const roadGrowClaimRoute = resolveRoadGrowClaimAutoLoop();
@@ -2997,6 +3015,16 @@ async function mainInternal(options = {}) {
     options,
   );
   syncValue = { ...syncValue, $loginServerIdx: serverIdx };
+  // AUTO_ONLY=collection-scan：只允许登录（gs.index.login）这一次同步；只读登录回包里的
+  // collectRwdTot 生成花艺三线只读扫描摘要并打印 JSON，不发任何业务/领取请求，也不写状态。
+  if (collectionScanRoute.enabled) {
+    try {
+      await runCollectionScanAutoLoop(ws, gsToken, syncValue, options);
+    } finally {
+      ws.close();
+    }
+    return;
+  }
   // AUTO_ONLY=roadgrow：最小单次探针只允许登录（gs.index.login）这一次业务同步；
   // 在 lazySync / 土地刷新 / 经验布防 / 状态文档写入之前结束，不进入常规整轮。
   if (roadGrowOnlyRoute.enabled) {
@@ -3408,6 +3436,7 @@ export {
   resolveFlowerRackOnlyAutoLoop,
   resolveRoadGrowOnlyAutoLoop,
   resolveRoadGrowScanAutoLoop,
+  resolveCollectionScanAutoLoop,
   resolveRoadGrowBoxAutoLoop,
   resolveRoadGrowClaimAutoLoop,
   resolveFlowerRackOnlyStage,
@@ -3425,6 +3454,7 @@ export {
   runPearlOnlyAutoLoop,
   runRoadGrowOnlyAutoLoop,
   runRoadGrowScanAutoLoop,
+  runCollectionScanAutoLoop,
   runRoadGrowBoxAutoLoop,
   runRoadGrowBox60AutoLoop,
   runRoadGrowClaimAutoLoop,

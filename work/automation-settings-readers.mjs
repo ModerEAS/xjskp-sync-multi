@@ -269,7 +269,7 @@ export const ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS = [
 ];
 
 // 未知 AUTO_ONLY 的安全契约：只有「未设置或空字符串」保持旧行为；
-// 任何非空且非 pearl/flower-rack/roadgrow/roadgrow-scan/roadgrow-box/roadgrow-box60/roadgrow-claim/month-flower-scan/month-flower-buy/flower-upgrade/benefit-box 的值都在启动路由（读配置/登录前）明确拒绝，
+// 任何非空且非 pearl/flower-rack/roadgrow/roadgrow-scan/roadgrow-box/roadgrow-box60/roadgrow-claim/month-flower-scan/month-flower-buy/flower-upgrade/benefit-box/collection-scan 的值都在启动路由（读配置/登录前）明确拒绝，
 // 不能因为拼错值就静默退回普通整轮。
 export function assertAutoOnlyValueKnown(env = process.env) {
   const value = env?.AUTO_ONLY;
@@ -278,9 +278,9 @@ export function assertAutoOnlyValueKnown(env = process.env) {
     || value === "roadgrow-scan" || value === "roadgrow-box" || value === "roadgrow-box60"
     || value === "roadgrow-claim" || value === "month-flower-scan"
     || value === "month-flower-buy" || value === "flower-upgrade"
-    || value === "benefit-box") return;
+    || value === "benefit-box" || value === "collection-scan") return;
   const error = new Error(
-    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack, roadgrow, roadgrow-scan, roadgrow-box, roadgrow-box60, roadgrow-claim, month-flower-scan, month-flower-buy, flower-upgrade or benefit-box) `,
+    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack, roadgrow, roadgrow-scan, roadgrow-box, roadgrow-box60, roadgrow-claim, month-flower-scan, month-flower-buy, flower-upgrade, benefit-box or collection-scan) `,
   );
   error.code = "AUTO_ONLY_UNKNOWN";
   throw error;
@@ -556,6 +556,36 @@ export function resolveMonthFlowerScanAutoLoop(env = process.env) {
   };
 }
 
+// 花艺三线达档只读扫描门：只有 AUTO_ONLY=collection-scan 且 once 才启用；
+// 其它值返回未启用；collection-scan 但非 once 在登录前直接拒绝。该模式绝不发业务请求。
+export function resolveCollectionScanAutoLoop(env = process.env) {
+  if (env?.AUTO_ONLY !== "collection-scan") {
+    return {
+      requested: false,
+      enabled: false,
+      reason: null,
+    };
+  }
+
+  const unsafeReasons = [];
+  if (env.ACTION !== "auto-loop") unsafeReasons.push("ACTION must be auto-loop");
+  if (Number(env.MAX_CYCLES) !== 1) unsafeReasons.push("MAX_CYCLES must be 1");
+  if (unsafeReasons.length) {
+    const error = new Error(
+      `Unsafe AUTO_ONLY=collection-scan runtime: ${unsafeReasons.join("; ")}`,
+    );
+    error.code = "AUTO_ONLY_COLLECTION_SCAN_UNSAFE";
+    error.reasons = unsafeReasons;
+    throw error;
+  }
+
+  return {
+    requested: true,
+    enabled: true,
+    reason: "collection-scan-single-cycle",
+  };
+}
+
 // 月度 VIP 花单次购买门：只有 AUTO_ONLY=month-flower-buy 且 once 才启用；
 // 其它值返回未启用；month-flower-buy 但非 once 在登录前直接拒绝。
 export function resolveMonthFlowerBuyAutoLoop(env = process.env) {
@@ -668,7 +698,7 @@ export function resolveBenefitBoxOnlyAutoLoop(env = process.env) {
   };
 }
 
-// 反向保护：只要 AUTO_ONLY=pearl、flower-rack、roadgrow、roadgrow-scan、roadgrow-box、roadgrow-box60、roadgrow-claim、month-flower-scan、month-flower-buy、flower-upgrade 或 benefit-box 已设置，
+// 反向保护：只要 AUTO_ONLY=pearl、flower-rack、roadgrow、roadgrow-scan、roadgrow-box、roadgrow-box60、roadgrow-claim、month-flower-scan、month-flower-buy、flower-upgrade、benefit-box 或 collection-scan 已设置，
 // 任何意外回到常规整轮的路径都必须在发出第一条周期请求前失败，绝不允许隔离实验串到其它模块。
 export function assertRegularGardenCycleAllowed(env = process.env) {
   if (env.AUTO_ONLY === "pearl") {
@@ -746,6 +776,13 @@ export function assertRegularGardenCycleAllowed(env = process.env) {
       "AUTO_ONLY=benefit-box forbids the regular garden cycle; only the benefit-box once path may run",
     );
     error.code = "AUTO_ONLY_BENEFIT_BOX_REGULAR_CYCLE_FORBIDDEN";
+    throw error;
+  }
+  if (env.AUTO_ONLY === "collection-scan") {
+    const error = new Error(
+      "AUTO_ONLY=collection-scan forbids the regular garden cycle; only the collection-scan once path may run",
+    );
+    error.code = "AUTO_ONLY_COLLECTION_SCAN_REGULAR_CYCLE_FORBIDDEN";
     throw error;
   }
 }
