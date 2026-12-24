@@ -251,14 +251,50 @@ test("flower-rack plan assertion allows only the fixed 300206 make/sell/collect 
 
   const tampered = [
     { ...status, targetArt: { ...status.targetArt, artId: 300108 } },
-    { ...status, targetArt: { ...status.targetArt, targetArtSource: "profile" } },
+    { ...status, targetArt: { ...status.targetArt, artId: 300205 } },
+    { ...status, targetArt: { ...status.targetArt, targetArtSource: "none" } },
+    { ...status, targetArt: { ...status.targetArt, targetArtSource: "default" } },
     { ...status, targetArt: { ...status.targetArt, flowerIds: [23007, 23006, 23005] } },
     { ...status, targetArt: { ...status.targetArt, makeNeededCount: 72 } },
+    { ...status, targetArt: { ...status.targetArt, enabled: false } },
+    { ...status, targetArt: { ...status.targetArt, vaseId: 3001 } },
+    {
+      ...status,
+      targetArt: {
+        ...status.targetArt,
+        recipe: { ...status.targetArt.recipe, flowerIds: [23006, 23007, 23005, 23005] },
+      },
+    },
+    { ...status, targetArt: { ...status.targetArt, vaseOwned: false } },
     {
       ...status,
       actions: status.actions.map((action) => (
         action.type === "makeFlowerArt"
           ? { ...action, iface: "gs.usr.share" }
+          : action
+      )),
+    },
+    {
+      ...status,
+      actions: status.actions.map((action) => (
+        action.type === "makeFlowerArt"
+          ? { ...action, args: { ...action.args, num: 12 } }
+          : action
+      )),
+    },
+    {
+      ...status,
+      actions: status.actions.map((action) => (
+        action.type === "makeFlowerArt"
+          ? { ...action, args: { ...action.args, vaseId: 3001 } }
+          : action
+      )),
+    },
+    {
+      ...status,
+      actions: status.actions.map((action) => (
+        action.type === "makeFlowerArt"
+          ? { ...action, args: { ...action.args, flowersIds: [23007, 23006, 23005] } }
           : action
       )),
     },
@@ -274,6 +310,68 @@ test("flower-rack plan assertion allows only the fixed 300206 make/sell/collect 
   for (const candidate of tampered) {
     assert.throws(
       () => assertFlowerRackOnlyPlan(candidate, "make"),
+      (error) => error.code === "AUTO_ONLY_FLOWER_RACK_PLAN_UNSAFE" && error.reasons.length > 0,
+    );
+  }
+});
+
+test("flower-rack plan assertion accepts explicit profile-selected 300206 for make and sell", () => {
+  const settings = {
+    flowerRackTargetArtId: 300206,
+    flowerRackAutoSelectTargetArt: false,
+  };
+  const makeStatus = summarizeFlowerRackStatus(flowerRackSync(), {
+    nowMs: FIXED_NOW_MS,
+    targetGroups: 2,
+    requiredArtCount: 24,
+    settings,
+  });
+  assert.equal(makeStatus.targetArt.enabled, true);
+  assert.equal(makeStatus.targetArt.targetArtSource, "profile");
+  assert.equal(makeStatus.targetArt.artId, 300206);
+  const makeActions = assertFlowerRackOnlyPlan(makeStatus, "make");
+  assert.equal(makeActions.length, 1);
+  assert.deepEqual(makeActions[0].args, {
+    vaseId: 3002,
+    flowersIds: [23006, 23007, 23005],
+    num: 24,
+  });
+
+  const sellStatus = summarizeFlowerRackStatus(
+    flowerRackSync({ bag: { ...MAKING_FLOWERS, 300206: 24 } }),
+    { nowMs: FIXED_NOW_MS, targetGroups: 2, requiredArtCount: 24, settings },
+  );
+  assert.equal(sellStatus.targetArt.enabled, true);
+  assert.equal(sellStatus.targetArt.targetArtSource, "profile");
+  assert.equal(sellStatus.targetArt.artId, 300206);
+  const sellActions = assertFlowerRackOnlyPlan(sellStatus, "sell");
+  assert.equal(sellActions.length, 1);
+  assert.deepEqual(sellActions[0].args, {
+    sellMap: { 1: [300206, 12], 2: [300206, 12] },
+  });
+});
+
+test("flower-rack sell plan assertion still rejects wrong sell args and non-fixed targets", () => {
+  const settings = {
+    flowerRackTargetArtId: 300206,
+    flowerRackAutoSelectTargetArt: false,
+  };
+  const status = summarizeFlowerRackStatus(
+    flowerRackSync({ bag: { ...MAKING_FLOWERS, 300206: 24 } }),
+    { nowMs: FIXED_NOW_MS, targetGroups: 2, requiredArtCount: 24, settings },
+  );
+  const action = status.actions[0];
+  const tampered = [
+    { ...status, targetArt: { ...status.targetArt, artId: 300205 } },
+    { ...status, targetArt: { ...status.targetArt, targetArtSource: "none" } },
+    { ...status, actions: [{ ...action, args: { sellMap: { 1: [300206, 12], 2: [300206, 11] } } }] },
+    { ...status, actions: [{ ...action, args: { sellMap: { 1: [300206, 12] } } }] },
+    { ...status, actions: [{ ...action, iface: "gs.flowerRack.recvSellMoney" }] },
+    { ...status, actions: [...status.actions, status.actions[0]] },
+  ];
+  for (const candidate of tampered) {
+    assert.throws(
+      () => assertFlowerRackOnlyPlan(candidate, "sell"),
       (error) => error.code === "AUTO_ONLY_FLOWER_RACK_PLAN_UNSAFE" && error.reasons.length > 0,
     );
   }
@@ -415,6 +513,36 @@ test("make phase sends only the fixed makeFlowerArt action and uses local deltas
     assert.equal(summary.flowerRackMadeCount, 24);
     assert.equal(summary.flowerRackShelvedCount, 0);
     assert.equal(summary.flowerRackGoldReceivedCount, 0);
+    assert.equal(fs.readFileSync(settingsPath, "utf8"), beforeSettings);
+  });
+});
+
+test("profile-fixed 300206 make phase passes the gate and sends only the allowed request", async () => {
+  await withIsolatedFlowerRackTest(async (outDir) => {
+    const { settingsPath } = configureFlowerRackOnlyEnv(outDir, {
+      settings: { flowerRackTargetArtId: 300206, flowerRackAutoSelectTargetArt: false },
+    });
+    const beforeSettings = fs.readFileSync(settingsPath, "utf8");
+    const runFlowerRackOnlyAutoLoop = await loadFlowerRackRunner();
+    const requestLog = [];
+    const ws = {
+      async request(iface, args) {
+        requestLog.push({ iface, args });
+        if (iface === "gs.flowerArt.makeFlowerArt") return raw({});
+        throw new Error(`unexpected iface ${iface}`);
+      },
+    };
+    const next = await runFlowerRackOnlyAutoLoop(ws, "test-token", flowerRackSync(), {});
+    assert.deepEqual(requestLog, [{
+      iface: "gs.flowerArt.makeFlowerArt",
+      args: { vaseId: 3002, flowersIds: [23006, 23007, 23005], num: 24 },
+    }]);
+    assert.equal(next.$usrTot.data.bag[23006], 460);
+    const summary = readSummary(outDir);
+    assert.equal(summary.autoOnly, "flower-rack");
+    assert.equal(summary.flowerRackActionCount, 1);
+    assert.equal(summary.flowerRackMakeActionCount, 1);
+    assert.equal(summary.flowerRackMadeCount, 24);
     assert.equal(fs.readFileSync(settingsPath, "utf8"), beforeSettings);
   });
 });

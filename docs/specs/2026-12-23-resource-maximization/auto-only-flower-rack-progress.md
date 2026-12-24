@@ -39,8 +39,8 @@
 
 复用现有 `summarizeFlowerRackStatus`（含账号设置只读、自动选艺、库存/花瓶资格、订单压力与双倍金币状态），由 `assertFlowerRackOnlyPlan` 断言；目标固定为 `300206`（vase 3002，花材顺序 `[23006, 23007, 23005]`），双倍须未开启且收取倍率为 1，恰有 2 个花架（rackId 1、2）：
 
-- **make**：目标必须由自动选艺产生（`targetArtSource=auto`）、当前 300206 库存 0、`makeNeededCount=24`、`availableAfterMake=24`、两格均空；计划恰有 1 条 make 动作，可按现有计划附带 1 条未来 sell（只做断言、不执行）。实际只发送 1 条 `gs.flowerArt.makeFlowerArt {vaseId:3002, flowersIds:[23006,23007,23005], num:24}`；计划里的 sell 即使存在也绝不发送。
-- **sell**：目标自动选中 300206、库存 24、`makeNeededCount=0`、`sellableGroups=2`、两格均空；计划恰有 1 条 sell，实际只发送 1 条 `gs.flowerRack.sellOneKey {sellMap:{1:[300206,12],2:[300206,12]}}`，不发送 make/collect/sell(单格)。
+- **make**：目标来源允许 `auto` 或 `profile`，且必须指向固定 300206（显式设置 `flowerRackTargetArtId=300206` 时来源为 `profile`，也允许）、当前 300206 库存 0、`makeNeededCount=24`、`availableAfterMake=24`、两格均空；计划恰有 1 条 make 动作，可按现有计划附带 1 条未来 sell（只做断言、不执行）。实际只发送 1 条 `gs.flowerArt.makeFlowerArt {vaseId:3002, flowersIds:[23006,23007,23005], num:24}`；计划里的 sell 即使存在也绝不发送。
+- **sell**：目标来源允许 `auto` 或 `profile` 且必须指向固定 300206、库存 24、`makeNeededCount=0`、`sellableGroups=2`、两格均空；计划恰有 1 条 sell，实际只发送 1 条 `gs.flowerRack.sellOneKey {sellMap:{1:[300206,12],2:[300206,12]}}`，不发送 make/collect/sell(单格)。
 - **collect**：要求自动选艺/目标已恢复关闭（`targetArt.enabled=false, targetArtSource=none`），两格均为 `300206 ×12` 且 `collectable=true, remainingMs=0`；计划恰有 2 条 collect，只按 rackId 1、2 顺序发送 `gs.flowerRack.recvSellMoney {rackId}`。第一条失败/超时立即抛出，不发送第二条、不重试。
 - **G0 默认关零动作**：仅当目标关闭且两格为空、计划为空时返回空动作数组并正常写 `cycleSummary`（`autoOnly=flower-rack`、各计数 0）；任何其它状态（非空花架、非空计划、倍率异常等）都在发送前抛 `AUTO_ONLY_FLOWER_RACK_PLAN_UNSAFE`。
 - 执行只经 `requestSync` + 现有 `flowerRackActionLocalDeltas` / `applyLocalItemDeltasForUnchanged` / `mergeGameSync`；无 catch、无降级、无换配方、不调用 `autoHandleFlowerRack`，不进入 `runGardenCycle` 或任何其它业务模块。回包缺 `value` 视为结果未知抛 `AUTO_ONLY_FLOWER_RACK_UNCERTAIN_RESPONSE`。
@@ -60,13 +60,13 @@ AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS=3000
 AUTO_REQUEST_QUEUE_MAX_PER_CYCLE=5（make/sell）或 6（collect）；G0 可用 4
 ```
 
-`flowerRackAutoSelectTargetArt` / `flowerRackTargetArtId` 由操作者按预检流程控制：G0 默认关；G1/G2 只开 `flowerRackAutoSelectTargetArt=true` 且 targetId 留 null；G3 前恢复为 false/null。门本身不会替操作者改这些值。
+`flowerRackAutoSelectTargetArt` / `flowerRackTargetArtId` 由操作者按预检流程控制：G0 默认关；要固定制作/上架 300206 时可显式设置 `flowerRackTargetArtId=300206` 且 `flowerRackAutoSelectTargetArt=false`（状态来源为 `profile`，门允许）；只开 `flowerRackAutoSelectTargetArt=true` 且 targetId 留 null 时，仅当自动推荐选中 300206（`auto`）才允许；G3 前恢复为 false/null。门本身不会替操作者改这些值。
 
 ## 3. 测试与结果
 
 - `node --test work/inspect-garden-cycle.auto-only-flower-rack.test.mjs`（实现前先跑，因新模块不存在报 `ERR_MODULE_NOT_FOUND`，确认红灯；实现后）：
   - 13 条通过、0 失败（`node --test --test-reporter=dot ...`，exit 0）。
-  - 覆盖：resolver 精确 once 与 unsafe；未知 AUTO_ONLY 拒绝、未设置/空值/pearl/flower-rack 通过；阶段/阈值/预算/kill-switch 设置不完整拒绝；计划被篡改（非 300206、非 auto 来源、花材顺序、make 数量、非允许接口、额外动作、缺动作）全部拒绝；flower-rack 非 once 启动前失败；未设门时 runner 拒绝、常规轮反向拒绝；默认关零请求零动作且设置文件/两处默认值未变；make 仅发固定 makeFlowerArt 且本地扣 24 份花材；sell 仅发固定 sellOneKey；collect 仅按序发两条 recvSellMoney；collect 首条异常只发 1 条；队列剩余预算不足时零业务请求；目标变为 300108 或阶段错配时零请求。
+  - 覆盖：resolver 精确 once 与 unsafe；未知 AUTO_ONLY 拒绝、未设置/空值/pearl/flower-rack 通过；阶段/阈值/预算/kill-switch 设置不完整拒绝；计划被篡改（非 300206、非 auto/profile 来源、花材顺序、make 数量、非允许接口、额外动作、缺动作）全部拒绝；flower-rack 非 once 启动前失败；未设门时 runner 拒绝、常规轮反向拒绝；默认关零请求零动作且设置文件/两处默认值未变；make 仅发固定 makeFlowerArt 且本地扣 24 份花材；sell 仅发固定 sellOneKey；collect 仅按序发两条 recvSellMoney；collect 首条异常只发 1 条；队列剩余预算不足时零业务请求；目标变为 300108 或阶段错配时零请求。
 - `node --test work/inspect-garden-cycle.auto-only-pearl.test.mjs`：8 条通过、exit 0（含把未知 AUTO_ONLY 改成 `AUTO_ONLY_UNKNOWN` 启动前拒绝的新用例、未设置 AUTO_ONLY 的普通整轮回归用例）。
 - 相关回归（`--test-reporter=dot`）：`flower-rack-state.test.mjs`、`flower-rack-state-auto-select.test.mjs`、`flower-rack-state-non-double-gold.test.mjs`、`inspect-garden-cycle.flower-rack-art.test.mjs`、`inspect-garden-cycle.flower-rack-gold.test.mjs`、`system-package-plan.test.mjs`、`system-check-script.test.mjs` 与上述新/旧门测试合计通过（见最终汇报的当次计数）。
 - `npm run typecheck`：致命缺失名字/模块/导出 0 处（基线 0），exit 0。
@@ -85,3 +85,12 @@ AUTO_REQUEST_QUEUE_MAX_PER_CYCLE=5（make/sell）或 6（collect）；G0 可用 
 ## 5. 下一步
 
 由 lead 按预检 §4.2 / §5 使用测试号依次执行 G0 默认关零请求断言、G1 make、G2 sell、G3 collect；每段先记录基线再跑，严格按实际采样重批预算，任何非预期 iface/计数/超时即停并只做只读对账。全部通过前不得把「花架自动选艺/售出」标为实机验证，不改变默认值、不启用主号、不提交 Git。
+
+## 6. 2026-12-25 缺陷修复：允许显式固定 300206 的来源 `profile`
+
+- 任务：`tree-4d8edd577e4b1db5` / `flower-rack-gate-fix`（团队任务 `task-221`）。
+- 缺陷：自动推荐会随库存/收益变化；当前推荐 300205（1839 金币/h）高于 300206（1813 金币/h），而测试号库存有 24 件 300206。显式设置 `flowerRackTargetArtId=300206`、`flowerRackAutoSelectTargetArt=false` 后，状态解析为 `targetArtSource=profile`；旧门只允许 `auto`，在 G2 make 前抛 `AUTO_ONLY_FLOWER_RACK_PLAN_UNSAFE`（`target art must come from auto selection`），0 业务请求。
+- 修复：仅将 `validateFixedTarget` 的目标来源白名单改为 `auto` 或 `profile`，错误文案改为 `target art source must be auto or profile`，并补充注释说明自动推荐可变而隔离门仍固定 300206。`enabled=true`、`artId=300206`、`vaseId=3002`、花材精确 `[23006, 23007, 23005]`、配方/花瓶资格、计划动作/接口/参数与队列限制均未放宽；collect 阶段仍要求关闭且 `targetArtSource=none`。未改自动推荐算法、生产默认或账号设置。
+- TDD 记录：先改测试后跑 `node --test work/inspect-garden-cycle.auto-only-flower-rack.test.mjs`，16 条中 14 条通过、2 条失败（新增 profile 固定 300206 的 make/sell 计划断言和 make 实际执行用例均报 `AUTO_ONLY_FLOWER_RACK_PLAN_UNSAFE`），确认红灯。修复后同一命令 16 条通过、0 条失败，exit 0。覆盖新增：profile+300206 的 make/sell 正向计划、profile 固定 300206 的 make 执行、来源 `none`/`default` 拒绝、artId=300205/300108 拒绝、错花材/错花瓶/错参数/错接口/缺动作/额外动作/错 sellMap 拒绝。
+- 回归与门禁：花架相关 7 个测试文件合计 74 条通过、0 条失败，exit 0；`node tools/typecheck.mjs` 致命缺失名字/模块/导出 0 处（基线 0），exit 0；两个改动 `.mjs` 的 `node --check` 通过；`node tools/check-all.mjs` 715 个文件语法检查通过、类型门禁 0 致命，exit 0。
+- 实机状态：**未实机**（本子任务未连接账号、未启停控制台、未调用 once、未读取/修改账号设置或 runtime，未 commit/push，单 main、未建分支/worktree）。需由 lead 在测试号上按新配置显式设置 `flowerRackTargetArtId=300206`、`flowerRackAutoSelectTargetArt=false` 后复跑 G2（及后续 G3 恢复），确认门放行后只发允许的 make 请求、计数与本地扣料符合预期、设置文件未被改写；成功前花架路径仍不算实机已验证，请求预算与前后状态对账按原预检流程执行。

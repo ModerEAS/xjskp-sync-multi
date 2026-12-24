@@ -4,6 +4,8 @@
 // 设计依据：docs/specs/2026-12-23-resource-maximization/flower-rack-preflight.md §4.1。
 // 约束：
 //   - 不读账号设置做写入；不改变默认值；不开启自动选艺。
+//   - 自动推荐会随库存/收益变化（不保证给出 300206）；本隔离门仍只固定 300206。
+//     显式设置 300206（targetArtSource='profile'）与自动选中 300206（'auto'）都允许。
 //   - 只允许 3 个既有接口：gs.flowerArt.makeFlowerArt、gs.flowerRack.sellOneKey、
 //     gs.flowerRack.recvSellMoney。任何其它动作/接口/参数在发送前拒绝。
 //   - 动作执行不 catch：首条失败/超时直接抛出，后续动作不再发送，不重试。
@@ -164,7 +166,10 @@ function validateCommonStatus(status, target, rows, reasons) {
 
 function validateFixedTarget(target, reasons) {
   if (target.enabled !== true) reasons.push("target art must be enabled");
-  if (target.targetArtSource !== "auto") reasons.push("target art must come from auto selection");
+  // 自动推荐结果不保证仍是 300206；来源只接受 auto/profile，目标 artId 仍被下方固定为 300206。
+  if (target.targetArtSource !== "auto" && target.targetArtSource !== "profile") {
+    reasons.push("target art source must be auto or profile");
+  }
   if (target.artId !== FLOWER_RACK_ONLY_TARGET_ART_ID) reasons.push("target art must be 300206");
   if (target.vaseId !== FLOWER_RACK_ONLY_TARGET_VASE_ID) reasons.push("vaseId must be 3002");
   if (!sameNumberArray(target.flowerIds, FLOWER_RACK_ONLY_TARGET_FLOWER_IDS)) {
