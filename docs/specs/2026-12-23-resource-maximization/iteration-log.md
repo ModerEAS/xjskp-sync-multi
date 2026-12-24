@@ -84,3 +84,10 @@
 - 60分宝箱门已实现提交 `df070cf`，默认关；12/25 20:00 以后才用 `AUTO_ONLY=roadgrow-box60` 实机领取，观察是否自动激活（若入包再按既有VIP用卡门确认）。
 - 12/25 20:00–23:00 目标窗口：领卡使VIP生效→确认monthFlower/价格→买当期粉桃虎刺梅(最后已知21700,168元宝)→12/26 00:00后刷新新花→买第二款(价格待核实)；若自动每日礼包跨日会自动到账，未确认前不计。当前元宝1435。
 - 所有 claim 均走登录+1次免费recv，无失败/未知；每次结束基础控制台、两号stopped，主号没动。
+
+## 2026-12-24 13:49 当期月度VIP花已购买（21700×1）
+
+- 因25分卡已提前生效且12/25上午到期，改为现在用当前VIP先买当期、把60分卡留给12/26零点后的新花。先 month-flower-scan：onSale、flowerId21700、buyCount0、168元宝、到期2026-12-26 00:00、VIP active、元宝1475；条件全过。
+- 一次 `AUTO_ONLY=month-flower-buy`（MONTH_FLOWER_EXPECTED_ID=21700、MAX_PRICE=168）：1次 gs.monthFlower.buy{}，回包买量0→1 confirmed；买后只读scan确认元宝1475→1307（−168），buyCount=1，背包种子计数0不变（以buyCount为准）。
+- 60分VIP卡未领（gradeRecord不含2、score78），留12/25 20:00后用 roadgrow-box60 激活；12/26 00:00后须重新 scan 新花ID/价格/VIP，再决定买第二款。
+- 每次结束基础控制台仅 AUTO_HANDLE_MATERIAL_SHOP=0，两账号 stopped；主号、设置未变；无原始响应/日志行输出。
