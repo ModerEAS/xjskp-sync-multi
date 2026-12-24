@@ -69,7 +69,7 @@ export function createEmptyRoadGrowOnlyState(profileId = null) {
 }
 
 // 从 sync 对象中取唯一的 roadGrow 对象；两个别名同时存在且不一致 => 冲突（fail-closed）。
-function readRoadGrowObject(syncValue) {
+export function readRoadGrowObject(syncValue) {
   if (!isPlainObject(syncValue)) return { status: "sync-invalid" };
   const keys = ["roadGrow", "$roadGrow"].filter((key) => syncValue[key] != null);
   if (keys.length === 0) return { status: "missing" };
@@ -248,17 +248,19 @@ function summarizeProbeError(err) {
   };
 }
 
-function writeObservation(statePath, profileId, observation, log) {
-  if (!statePath) return;
+export function writeRoadGrowObservation(statePath, profileId, observation, log) {
+  if (!statePath) return false;
   try {
     const loaded = readRoadGrowOnlyState(statePath);
-    if (!loaded.ok) return;
+    if (!loaded.ok) return false;
     const state = loaded.exists ? loaded.state : createEmptyRoadGrowOnlyState(profileId);
     state.lastObservation = observation;
     state.updatedAt = observation.at;
     atomicWriteJson(statePath, state);
+    return true;
   } catch {
     log?.({ step: "roadGrowOnlyProbeStateWarn", warn: "observation-write-failed" });
+    return false;
   }
 }
 
@@ -296,7 +298,7 @@ export async function runRoadGrowOnlyProbe({
   const base = baseLogEntry(decision);
 
   if (decision.action !== "recv") {
-    writeObservation(statePath, profileId, { phase: decision.phase, reasons: decision.reasons, at }, log);
+    writeRoadGrowObservation(statePath, profileId, { phase: decision.phase, reasons: decision.reasons, at }, log);
     const entry = { ...base, phase: decision.phase, attemptPhase: null };
     log(entry);
     return entry;

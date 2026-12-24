@@ -76,7 +76,7 @@ function readState(statePath) {
   return JSON.parse(fs.readFileSync(statePath, "utf8"));
 }
 
-test("roadgrow gate resolver enables only the exact once tuple; whitelist adds only roadgrow", async () => {
+test("roadgrow gate resolver enables only the exact once tuple; whitelist adds roadgrow (scan covered separately)", async () => {
   const {
     assertAutoOnlyValueKnown,
     assertRegularGardenCycleAllowed,
@@ -125,7 +125,7 @@ test("roadgrow gate resolver enables only the exact once tuple; whitelist adds o
     AUTO_ONLY: "roadgrow", ACTION: "auto-loop", MAX_CYCLES: "1",
   }).enabled, false);
 
-  // 未知 AUTO_ONLY 启动前拒绝的白名单只加 roadgrow。
+  // 未知 AUTO_ONLY 启动前拒绝的白名单新增 roadgrow；roadgrow-scan 的独立白名单在 scan 测试覆盖。
   const assertKnown = (env) => assert.doesNotThrow(() => assertAutoOnlyValueKnown(env));
   assertKnown({});
   assertKnown({ AUTO_ONLY: "" });
@@ -155,21 +155,24 @@ test("roadgrow gate resolver enables only the exact once tuple; whitelist adds o
   );
 });
 
-test("without AUTO_ONLY all three gates stay off and the regular cycle guard is unchanged", async () => {
+test("without AUTO_ONLY all four gates stay off and the regular cycle guard is unchanged", async () => {
   const {
     assertRegularGardenCycleAllowed,
     resolveFlowerRackOnlyAutoLoop,
     resolvePearlOnlyAutoLoop,
     resolveRoadGrowOnlyAutoLoop,
+    resolveRoadGrowScanAutoLoop,
   } = await import("./automation-settings-readers.mjs");
   const env = { ACTION: "auto-loop", MAX_CYCLES: "1" };
   const disabled = { requested: false, enabled: false, reason: null };
   assert.deepEqual(resolveRoadGrowOnlyAutoLoop(env), disabled);
+  assert.deepEqual(resolveRoadGrowScanAutoLoop(env), disabled);
   assert.deepEqual(resolvePearlOnlyAutoLoop(env), disabled);
   assert.deepEqual(resolveFlowerRackOnlyAutoLoop(env), disabled);
   assert.doesNotThrow(() => assertRegularGardenCycleAllowed(env));
   // 旧契约：AUTO_ONLY 为空字符串与未设置同义。
   assert.deepEqual(resolveRoadGrowOnlyAutoLoop({ ...env, AUTO_ONLY: "" }), disabled);
+  assert.deepEqual(resolveRoadGrowScanAutoLoop({ ...env, AUTO_ONLY: "" }), disabled);
 });
 
 test("AUTO_ONLY=roadgrow non-once fails before login and never falls back to a regular cycle", async () => {

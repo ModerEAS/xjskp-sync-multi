@@ -211,6 +211,7 @@ const WORK_FILES = [
   "flower-rack-state.mjs",
   "flower-rack-only-gate.mjs",
   "roadgrow-only-gate.mjs",
+  "roadgrow-scan.mjs",
   "flower-rack-target-art.mjs",
   "flower-source-state.mjs",
   "fml-land-state.mjs",
