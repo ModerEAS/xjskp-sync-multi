@@ -269,7 +269,7 @@ export const ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS = [
 ];
 
 // 未知 AUTO_ONLY 的安全契约：只有「未设置或空字符串」保持旧行为；
-// 任何非空且非 pearl/flower-rack/roadgrow/roadgrow-scan/roadgrow-box/roadgrow-box60/roadgrow-claim/month-flower-scan/month-flower-buy 的值都在启动路由（读配置/登录前）明确拒绝，
+// 任何非空且非 pearl/flower-rack/roadgrow/roadgrow-scan/roadgrow-box/roadgrow-box60/roadgrow-claim/month-flower-scan/month-flower-buy/flower-upgrade 的值都在启动路由（读配置/登录前）明确拒绝，
 // 不能因为拼错值就静默退回普通整轮。
 export function assertAutoOnlyValueKnown(env = process.env) {
   const value = env?.AUTO_ONLY;
@@ -277,9 +277,9 @@ export function assertAutoOnlyValueKnown(env = process.env) {
   if (value === "pearl" || value === "flower-rack" || value === "roadgrow"
     || value === "roadgrow-scan" || value === "roadgrow-box" || value === "roadgrow-box60"
     || value === "roadgrow-claim" || value === "month-flower-scan"
-    || value === "month-flower-buy") return;
+    || value === "month-flower-buy" || value === "flower-upgrade") return;
   const error = new Error(
-    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack, roadgrow, roadgrow-scan, roadgrow-box, roadgrow-box60, roadgrow-claim, month-flower-scan or month-flower-buy) `,
+    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack, roadgrow, roadgrow-scan, roadgrow-box, roadgrow-box60, roadgrow-claim, month-flower-scan, month-flower-buy or flower-upgrade) `,
   );
   error.code = "AUTO_ONLY_UNKNOWN";
   throw error;
@@ -585,6 +585,37 @@ export function resolveMonthFlowerBuyAutoLoop(env = process.env) {
   };
 }
 
+// 花朵升级专用单次门：只有 AUTO_ONLY=flower-upgrade 且 once(auto-loop + MAX_CYCLES=1) 才启用；
+// 其它值返回未启用；flower-upgrade 但非 once 在登录前直接拒绝。是否真正进入闸门（guard）由
+// runFlowerUpgradeOnly 内再验 AUTO_HANDLE_FLOWER_UPGRADE=guard，未开则零请求拒绝。
+export function resolveFlowerUpgradeOnlyAutoLoop(env = process.env) {
+  if (env?.AUTO_ONLY !== "flower-upgrade") {
+    return {
+      requested: false,
+      enabled: false,
+      reason: null,
+    };
+  }
+
+  const unsafeReasons = [];
+  if (env.ACTION !== "auto-loop") unsafeReasons.push("ACTION must be auto-loop");
+  if (Number(env.MAX_CYCLES) !== 1) unsafeReasons.push("MAX_CYCLES must be 1");
+  if (unsafeReasons.length) {
+    const error = new Error(
+      `Unsafe AUTO_ONLY=flower-upgrade runtime: ${unsafeReasons.join("; ")}`,
+    );
+    error.code = "AUTO_ONLY_FLOWER_UPGRADE_UNSAFE";
+    error.reasons = unsafeReasons;
+    throw error;
+  }
+
+  return {
+    requested: true,
+    enabled: true,
+    reason: "flower-upgrade-single-cycle",
+  };
+}
+
 // 反向保护：只要 AUTO_ONLY=pearl、flower-rack、roadgrow、roadgrow-scan、roadgrow-box、roadgrow-box60、roadgrow-claim、month-flower-scan 或 month-flower-buy 已设置，
 // 任何意外回到常规整轮的路径都必须在发出第一条周期请求前失败，绝不允许隔离实验串到其它模块。
 export function assertRegularGardenCycleAllowed(env = process.env) {
@@ -649,6 +680,13 @@ export function assertRegularGardenCycleAllowed(env = process.env) {
       "AUTO_ONLY=month-flower-buy forbids the regular garden cycle; only the month-flower-buy once path may run",
     );
     error.code = "AUTO_ONLY_MONTH_FLOWER_BUY_REGULAR_CYCLE_FORBIDDEN";
+    throw error;
+  }
+  if (env.AUTO_ONLY === "flower-upgrade") {
+    const error = new Error(
+      "AUTO_ONLY=flower-upgrade forbids the regular garden cycle; only the flower-upgrade once path may run",
+    );
+    error.code = "AUTO_ONLY_FLOWER_UPGRADE_REGULAR_CYCLE_FORBIDDEN";
     throw error;
   }
 }

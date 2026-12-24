@@ -89,6 +89,8 @@ import {
   runMonthFlowerOnlyBuy,
   runMonthFlowerOnlyScan,
 } from "./month-flower-gate.mjs";
+import { runFlowerUpgradeOnly } from "./flower-upgrade-only-gate.mjs";
+import { resolveFlowerUpgradeGuardStatePath } from "./flower-upgrade-guard-ledger.mjs";
 // 视频/分享奖励（gs.usr.share / gs.shopGiftbag.enter）—— 纯函数 + 注入式 request，
 // 证据与风险说明见 work/video-reward.mjs 头部。所有开关默认关闭。
 import {
@@ -143,6 +145,7 @@ import {
   resolveRoadGrowClaimAutoLoop,
   resolveMonthFlowerScanAutoLoop,
   resolveMonthFlowerBuyAutoLoop,
+  resolveFlowerUpgradeOnlyAutoLoop,
   assertRegularGardenCycleAllowed,
   readVideoRewardAutomationSettings,
   getCustomerOrderGenerationDuringWaitRetryIntervalMs,
@@ -1104,6 +1107,33 @@ async function runMonthFlowerBuyAutoLoop(ws, gsToken, syncValue, options = {}) {
     profileId: process.env.PROFILE_ID || null,
     request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
     nowMs: Date.now(),
+  });
+}
+
+// AUTO_ONLY=flower-upgrade：只在登录后、lazySync/土地刷新之前路由；只用本次登录回包 syncValue
+// 做 guard 判定，只有明确 allow 才通过 requestSync 恰好发 1 次 gs.cultivate.upgrade {flowerId}；
+// 不发其它业务接口，结束立即关 WS 返回，不进入常规整轮。
+async function runFlowerUpgradeOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
+  const gate = resolveFlowerUpgradeOnlyAutoLoop();
+  if (!gate.enabled) {
+    const error = new Error(
+      "Refusing flower-upgrade cycle: AUTO_ONLY=flower-upgrade once gate is not enabled",
+    );
+    error.code = "AUTO_ONLY_FLOWER_UPGRADE_GATE_REQUIRED";
+    throw error;
+  }
+  await throwIfAutomationStopped(options);
+  const statePath = resolveFlowerUpgradeGuardStatePath({
+    settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+    profileId: process.env.PROFILE_ID || null,
+  });
+  return runFlowerUpgradeOnly({
+    syncValue,
+    statePath,
+    profileId: process.env.PROFILE_ID || null,
+    request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+    nowMs: Date.now(),
+    env: process.env,
   });
 }
 
@@ -2739,6 +2769,7 @@ async function mainInternal(options = {}) {
   const roadGrowClaimRoute = resolveRoadGrowClaimAutoLoop();
   const monthFlowerScanRoute = resolveMonthFlowerScanAutoLoop();
   const monthFlowerBuyRoute = resolveMonthFlowerBuyAutoLoop();
+  const flowerUpgradeOnlyRoute = resolveFlowerUpgradeOnlyAutoLoop();
   if (flowerRackOnlyRoute.enabled) resolveFlowerRackOnlyStage(process.env);
   await recoverInflightOnStartup(options);
   const moduleHealth = options.moduleHealth || createAutomationModuleHealthRegistry();
@@ -2988,6 +3019,16 @@ async function mainInternal(options = {}) {
   if (monthFlowerBuyRoute.enabled) {
     try {
       await runMonthFlowerBuyAutoLoop(ws, gsToken, syncValue, options);
+    } finally {
+      ws.close();
+    }
+    return;
+  }
+  // AUTO_ONLY=flower-upgrade：同样只允许登录这一次业务同步；只用登录回包 syncValue 过闸门，
+  // 仅 guard 明确 allow 才恰好发 1 次 gs.cultivate.upgrade {flowerId}；结束即关 WS 返回。
+  if (flowerUpgradeOnlyRoute.enabled) {
+    try {
+      await runFlowerUpgradeOnlyAutoLoop(ws, gsToken, syncValue, options);
     } finally {
       ws.close();
     }
@@ -3335,6 +3376,7 @@ export {
   runRoadGrowClaimAutoLoop,
   runMonthFlowerScanAutoLoop,
   runMonthFlowerBuyAutoLoop,
+  runFlowerUpgradeOnlyAutoLoop,
   runFlowerRackOnlyAutoLoop,
   autoReceiveOrderMilestones,
   autoHandleCyclicNote,

@@ -19,9 +19,29 @@ import { washResponse } from "./game-protocol-codec.mjs";
 import { rawRequest } from "./game-protocol-gateway.mjs";
 import { getFlowerUpgradeFingerprint } from "./garden-land-plant-line.mjs";
 import { mergeGameSync as mergeLandSync } from "./garden-state.mjs";
+import {
+  classifyFlowerUpgradeGuardMode,
+  FLOWER_UPGRADE_GUARD_MODES,
+  planFlowerUpgradeGuardAttempt,
+  resolveFlowerUpgradeGuardConfig,
+} from "./flower-upgrade-guard.mjs";
+import {
+  prepareFlowerUpgradeGuardAttempt,
+  readFlowerUpgradeGuardLedger,
+  resolveFlowerUpgradeGuardStatePath,
+  settleFlowerUpgradeGuardAttempt,
+} from "./flower-upgrade-guard-ledger.mjs";
 
 export async function autoUpgradeFlowers(ws, gsToken, syncValue, options = {}, state) {
   const cycle = options.cycle;
+  const guardMode = classifyFlowerUpgradeGuardMode(process.env);
+  if (guardMode === FLOWER_UPGRADE_GUARD_MODES.GUARD) {
+    return await autoUpgradeFlowersWithGuard(ws, gsToken, syncValue, options, state);
+  }
+  if (guardMode === FLOWER_UPGRADE_GUARD_MODES.UNKNOWN) {
+    console.log(JSON.stringify({ step: "flowerUpgradeSkip", cycle, reason: "unknown-mode" }));
+    return { syncValue, upgradedCount: 0, failedCount: 0, skippedBackoffCount: 0, actions: [], failedActions: [] };
+  }
   const moduleHealth = options.moduleHealth || state.activeAutomationModuleHealth;
   const rejectionBackoffMs = Math.max(
     0,
@@ -91,4 +111,169 @@ export async function autoUpgradeFlowers(ws, gsToken, syncValue, options = {}, s
     actions,
     failedActions,
   };
+}
+
+// AUTO_HANDLE_FLOWER_UPGRADE=guard：白名单 ∩ 可下种 ∩ 单步每滴增产 ∩ 双口径回本合格
+// ∩ 升级后仍过金币/精华底线 ∩ 轮/日额度 全部成立，才经两阶段 pending 落盘发唯一一次
+// gs.cultivate.upgrade；成功/失败/未知都立即结束本次调用，不回旧候选循环。
+async function autoUpgradeFlowersWithGuard(ws, gsToken, syncValue, options, state) {
+  const cycle = options.cycle;
+  const env = options.flowerUpgradeGuardEnv || process.env;
+  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  const emptyResult = () => ({
+    syncValue,
+    upgradedCount: 0,
+    failedCount: 0,
+    skippedBackoffCount: 0,
+    actions: [],
+    failedActions: [],
+  });
+  const skip = (reason, extra = {}) => {
+    console.log(JSON.stringify({ step: "flowerUpgradeGuardSkip", cycle, reason, ...extra }));
+    return emptyResult();
+  };
+  const guardConfig = resolveFlowerUpgradeGuardConfig(env);
+  if (!guardConfig.ok) return skip("guard-config-invalid", { errors: guardConfig.errors });
+  if (!guardConfig.whitelist.ok) return skip("whitelist-invalid");
+  if (guardConfig.whitelist.ids.length === 0) return skip("whitelist-empty");
+  let flowerLevelConfig;
+  try {
+    flowerLevelConfig = options.flowerLevelConfig || loadFlowerLevelConfig();
+  } catch {
+    return skip("config-load-failed");
+  }
+  const profileId = options.profileId || env.PROFILE_ID || process.env.PROFILE_ID || null;
+  let statePath = options.flowerUpgradeGuardStatePath || null;
+  if (!statePath) {
+    try {
+      statePath = resolveFlowerUpgradeGuardStatePath({
+        settingsPath: options.profileSettingsPath || env.PROFILE_SETTINGS_PATH || process.env.PROFILE_SETTINGS_PATH || null,
+        profileId,
+      });
+    } catch {
+      return skip("state-path-invalid");
+    }
+  }
+  if (!statePath) return skip("state-path-unavailable");
+  const loaded = readFlowerUpgradeGuardLedger(statePath, { nowMs, profileId });
+  if (!loaded.ok) return skip(loaded.error || "ledger-invalid");
+  let candidates;
+  try {
+    candidates = getFlowerUpgradeCandidates(syncValue, flowerLevelConfig);
+  } catch {
+    return skip("candidate-evaluation-failed");
+  }
+  const plan = planFlowerUpgradeGuardAttempt({
+    syncValue,
+    config: flowerLevelConfig,
+    guardConfig,
+    ledger: loaded.state,
+    candidates,
+    nowMs,
+    attemptsThisRun: 0,
+  });
+  if (!plan.allow) {
+    return skip(plan.reason, {
+      rejections: (plan.rejections || []).slice(0, 12).map((entry) => ({
+        flowerId: entry?.flowerId ?? null,
+        lvl: entry?.lvl ?? null,
+        reason: entry?.reason ?? "unknown",
+      })),
+    });
+  }
+  const decision = plan.decision;
+  const prepared = prepareFlowerUpgradeGuardAttempt({
+    statePath, state: loaded.state, decision, nowMs,
+  });
+  if (!prepared.ok) {
+    return skip(prepared.error || "state-write-failed", { flowerId: decision.flowerId, lvl: decision.lvl });
+  }
+  const moduleHealth = options.moduleHealth || state?.activeAutomationModuleHealth;
+  moduleHealth?.begin?.("flowerUpgrade", { cycle });
+  let rawRsp = null;
+  let failedByThrow = false;
+  try {
+    rawRsp = await rawRequest(ws, gsToken, "gs.cultivate.upgrade", { flowerId: decision.flowerId });
+  } catch {
+    failedByThrow = true;
+  }
+  const rsp = failedByThrow ? null : washResponse(rawRsp);
+  const errMsg = failedByThrow ? null : (rsp?.errMsg || null);
+  const confirmed = !failedByThrow && rawRsp != null && typeof rawRsp === "object" && rsp != null && !errMsg;
+  const outcome = confirmed ? "confirmed" : errMsg ? "failed" : "unknown";
+  const settled = settleFlowerUpgradeGuardAttempt({
+    statePath,
+    state: prepared.state,
+    outcome,
+    nowMs,
+    error: confirmed ? null : errMsg ? "business-rejected" : failedByThrow ? "request-error" : "unknown-response",
+  });
+  if (!settled.ok) {
+    console.log(JSON.stringify({
+      step: "flowerUpgradeGuardWarn",
+      cycle,
+      reason: settled.error || "state-settle-failed",
+      flowerId: decision.flowerId,
+      lvl: decision.lvl,
+    }));
+  }
+  if (confirmed) {
+    moduleHealth?.success?.("flowerUpgrade", { cycle, fingerprint: decision.fingerprint });
+    const next = mergeLandSync(syncValue, rsp.value);
+    console.log(JSON.stringify({
+      step: "flowerUpgrade",
+      cycle,
+      guard: true,
+      upgradedCount: 1,
+      failedCount: 0,
+      skippedBackoffCount: 0,
+      flowerId: decision.flowerId,
+      lvl: decision.lvl,
+    }));
+    return {
+      syncValue: next,
+      upgradedCount: 1,
+      failedCount: 0,
+      skippedBackoffCount: 0,
+      actions: [{ flowerId: decision.flowerId, lvl: decision.lvl }],
+      failedActions: [],
+    };
+  }
+  if (outcome === "failed") {
+    moduleHealth?.failure?.("flowerUpgrade", errMsg, {
+      cycle,
+      fingerprint: decision.fingerprint,
+      backoffMs: 0,
+    });
+    console.log(JSON.stringify({
+      step: "flowerUpgradeError",
+      cycle,
+      guard: true,
+      flowerId: decision.flowerId,
+      lvl: decision.lvl,
+      err: errMsg,
+    }));
+    return {
+      syncValue,
+      upgradedCount: 0,
+      failedCount: 1,
+      skippedBackoffCount: 0,
+      actions: [],
+      failedActions: [{
+        flowerId: decision.flowerId,
+        lvl: decision.lvl,
+        fingerprint: decision.fingerprint,
+        error: errMsg,
+        message: formatAutomationModuleError(errMsg),
+      }],
+    };
+  }
+  console.log(JSON.stringify({
+    step: "flowerUpgradeGuardSkip",
+    cycle,
+    reason: "request-outcome-unknown",
+    flowerId: decision.flowerId,
+    lvl: decision.lvl,
+  }));
+  return emptyResult();
 }
