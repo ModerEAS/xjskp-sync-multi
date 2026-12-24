@@ -103,3 +103,11 @@
 - **R19 完成**：G1 后花材 33/28/14、300206 库存 24、金币 81421；G2 上架后库存 0、两格 `selling 2`，05:11:21 到期。G3 于 05:13:34 收取成功（同步 3 + `recvSellMoney`×2，5/6 条），金币 **81421→85285（+3864）**，花材 33/28/14、其余资产未变；两格空闲、库存 0。19 轮花架累计实到账 **+73416 金币**（3864×19）；余料不足再做完整 24 件轮，不盲目改配方/买料。
 - **全量回归（修复后）**：310 个测试文件（排除巨型集成测试）、2612 tests / 2587 pass / 25 fail / 0 cancelled。与旧基线相比 +3 tests/+3 pass、失败名集合 25 条完全一致（0 条新增失败）。
 - **VIP 与后续窗口**：12/25 20:00 前不领 60 分 VIP 宝箱、不启用/不使用 VIP 卡；20:00 后按既有计划执行；12/26 00:00 后先 `scan` 新花。
+
+## 2026-12-25 06:29–06:40 福利宝箱新隔离门实机：8/8 箱领完
+
+- 只读盘点将福利宝箱列为首选（账本 8 箱已攒满、零成本、既有普通实现默认开但无隔离入口）。实现提交 `0a45c2a`：`AUTO_ONLY=benefit-box`，仅 once(auto-loop,MAX_CYCLES=1)，显式队列 min>=3000、max 只能5或6；每次最多1次 `gs.benefitBox.draw {}`，成功才配对1次 `gs.usr.lazySync`；两阶段状态 `runtime/system/benefit-box-gate`；缺失账本字段不得当0确认，任何非 confirmed 阻断。未改奖励/默认值/普通线。
+- lead 审核修正并复跑：聚焦 33/33；check-all 717 文件/类型致命0；全量 **2630 tests / 2606 pass / 24 fail / 0 cancelled**，比接入前 +18 tests 全通过，24 失败均为既有红（另1条既有偶发本次通过），无新增失败（见 `benefit-box-gate-progress.md` §11）。
+- 实机：测试号每箱独立一次，新进程加载 `0a45c2a`、显式安全 env（基础两个 HANDLE=0 + AUTO_ONLY=benefit-box、ACTION=auto-loop、MAX_CYCLES=1、AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS=3000、AUTO_REQUEST_QUEUE_MAX_PER_CYCLE=5），未改设置、无重试。8 次全部 exitCode0/completed，每次队列 5/5 仅启动同步3+draw1+配对sync1，间隔均≥3000ms；gate attempts 逐次增到8、全部 confirmed，availableCount/drawCnt 8→0，最后 canReceive=false。
+- 逐箱可见收益：第1箱元宝+2；第2箱水滴+9；第3箱元宝+3；第4箱可比字段全0；第5箱金币+284；第6箱可比字段全0；第7箱金币+380；第8箱元宝+3。合计可见净增：金币 85285→85949（+664）、元宝 1307→1315（+8）、水滴 629→638（+9）；珍珠7940、花坊币609、丝缎50、建材0、雇佣书80不变。第4/6箱名额已消耗且confirmed、可见字段无变化，未归为现金收益，不估算未知物品。
+- 每箱后基础控制台恢复（仅两个 HANDLE=0）、两号 stopped、主号未动；结束时账本0可领，今日宝箱停止，不重复空跑。未 push。

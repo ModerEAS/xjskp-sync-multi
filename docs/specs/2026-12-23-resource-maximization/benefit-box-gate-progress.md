@@ -99,6 +99,7 @@
 
 ## 6. 尚未实机（不得宣称已到账）
 
+- 说明：本节是实现交付时的记录；后续 lead 已用测试号完成 8 箱实机，实际结果见 §11。
 - 未连接任何账号、未跑 once、未启停控制台、未读取或修改真实账号设置或 runtime 业务状态；测试号与主号都零操作。
 - 因此以下均**未验证**：真实服务端对 `gs.benefitBox.draw {}` 的回包形状是否按预期带 sync；配对 lazySync 的 `drawCnt` 是否按本次确认口径下降；真实 `gs.usrLand.refresh`/经验保护启动链是否恰好 3 次同步；实机请求预算 6 是否成立；到账物品（不展示具体奖励断言）。
 - 由 lead 决定的受控首验建议：只对测试号用 `AUTO_ONLY=benefit-box` + once（`ACTION=auto-loop`、`MAX_CYCLES=1`），并在 env 显式同时设置 `AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS=3000` 与 `AUTO_REQUEST_QUEUE_MAX_PER_CYCLE=5`（或 6，仅这两个值允许；缺失/非法在登录前 `AUTO_ONLY_BENEFIT_BOX_UNSAFE` 拒绝）；先记录前后 `benefitBoxTot.benefitBox.drawCnt/resetCntTime` 与背包，批准预算 6 次协议请求（队列实需 5：启动同步 3 + draw 1 + 配对 sync 1）；跑后核对实际接口计数只含白名单、状态文件 `phase=confirmed`、账本/计数下降；再做同状态重跑（应因 0 可领或 confirmed 后新账本而 ≤1 箱）与默认关闭（不设 AUTO_ONLY）零影响对照。
@@ -138,3 +139,12 @@
 - 新增回归：resolver 对缺失/空/0/2500/abc/NaN 的 min 与缺失/空/0/2/4/7/6.5/abc/Infinity 的 max 全部 `AUTO_ONLY_BENEFIT_BOX_UNSAFE`，5 与 6 允许；`runAutomationSession` 在缺 max 时于登录前拒绝（未连接）；活动队列 `max=0` 零请求 `queue-budget-blocked`；活动队列 `max=5` + 已用 3 个启动同步后，完整成功路径恰好用满 5 次（lazySync、lazySync、usrLand.refresh、benefitBox.draw、lazySync）并 `confirmed`。
 - 红→绿：先补测试（新门共 18 条）→ 旧代码首轮 `# tests 18 / # pass 14 / # fail 4`（其中 1 条为队列夹具漏处理启动同步 `gs.usrLand.refresh`，补夹具后单跑通过；另 3 条为 resolver/预检缺失导致的真红）；实现后 → `# tests 18 / # pass 18 / # fail 0`；三文件 33/33；13 个聚焦文件合计 159/159；`node --check` 通过；`tools/typecheck.mjs` 致命 0 / 基线 0；`tools/check-all.mjs` 语法 717 文件通过且类型门禁 0 致命；`git diff --check` exit 0。仍**未实机、未提交**。
 - 实机 env 追加硬性前提：`AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS=3000`、`AUTO_REQUEST_QUEUE_MAX_PER_CYCLE=5`（或 6）；缺少任一即启动前 `AUTO_ONLY_BENEFIT_BOX_UNSAFE`，不登录、零业务请求。
+
+## 11. lead 复核、全量回归与 8 箱受控实机结果（2026-12-25）
+
+- **提交与门禁**：lead 复核并提交 `0a45c2a`（含审阅修正：缺失账本字段不按 0 确认；`AUTO_ONLY=benefit-box` 必须显式 `AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS >= 3000` 且 `AUTO_REQUEST_QUEUE_MAX_PER_CYCLE` 只能为 5 或 6）。lead 亲自复跑新门+宝箱状态+原福利线：33/33；`tools/check-all.mjs` 退出 0、717 文件语法通过、类型致命 0/基线 0；`tools/typecheck.mjs` 退出 0。全量回归（311 测试文件、排除巨型集成测试）：**2630 tests / 2606 pass / 24 fail / 0 cancelled / 0 skipped**；较接入前 2612/2587/25 多 18 条测试且全部通过，24 条失败均属于既有红，另 1 条既有偶发 `system API supports selected-profile bulk start and stop with multi-account runtime shape` 本次通过，无新增失败。
+- **实机口径**：测试号从基础控制台（仅两个 `HANDLE=0`）重启加载 `0a45c2a`，每箱独立一次：基础控制台→仅加 `AUTO_ONLY=benefit-box`、`ACTION=auto-loop`、`MAX_CYCLES=1`、`AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS=3000`、`AUTO_REQUEST_QUEUE_MAX_PER_CYCLE=5`→新进程/新 token/当前句柄唯一一次 once→严格核对→停 worker→基础控制台重启。未改任何账号设置；每箱后两号 stopped、主号未动；未重试、未超领。
+- **请求与状态**：8 次 once 全部 HTTP 200 / worker exitCode 0 / completed；每次队列 5/5（`gs.usr.lazySync`×2 启动 + `gs.usrLand.refresh`×1 + `gs.benefitBox.draw`×1 + 配对 `gs.usr.lazySync`×1），接口均成功、无其它业务接口；间隔均 ≥3000ms（首箱最小 3005ms、第 2 箱 3004ms、后六箱最小 3001–3008ms，其中总第 3 箱仅核对 ≥3000ms）。`runtime/system/benefit-box-gate` 唯一状态文件 attempts 由 1 逐次增到 8，旧记录未改，8 条均 `phase=confirmed`、`confirmed=true`、`drawRequests=1`、`pairedSyncRequests=1`，`availableCount`/`drawCnt` 依次 8→7→6→5→4→3→2→1→0；领完后 `canReceive=false`、pending 0。
+- **逐箱可见资源变化**（同口径前后同步；合计仅能证明这些可比字段）：总第 1 箱元宝 +2；第 2 箱水滴 +9；第 3 箱元宝 +3；第 4 箱可比字段全 0；第 5 箱金币 +284；第 6 箱可比字段全 0；第 7 箱金币 +380；第 8 箱元宝 +3。第 4、6 箱已在服务端消耗名额并 confirmed，但现有可比字段未见变化，可能为未纳入可比摘要的物品，不能计作现金收益、也不追发探测确认。
+- **8 箱合计可见净增**：金币 85285→85949（**+664**）、元宝 1307→1315（**+8**）、水滴 629→638（**+9**）；珍珠 7940、花坊币 609、丝缎 50、建材 0、雇佣书 80 均未变。加速卡等未在 sync/status 可比字段中，不估算、不计收益。
+- **结束状态**：基础控制台仅两个 `HANDLE=0`，两号 stopped、主号/设置未动，账本 availableCount 0 / canReceive false；无剩余今日宝箱可领，停止本项，不重复运行空转。
