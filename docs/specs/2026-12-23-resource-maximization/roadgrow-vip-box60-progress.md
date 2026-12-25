@@ -69,3 +69,12 @@
 ## 7. 下一步
 
 等 lead 在测试号确认实时 `score>=60` 后再安排受控实机一次：`AUTO_ONLY=roadgrow-box60` + `ACTION=auto-loop` + `MAX_CYCLES=1`；先确认状态文件不存在且 gradeRecord 不含 2，观察是否恰好一次 `recvBox {idx:2}`、状态是否 prepared → in-flight → confirmed，再复跑确认零请求。主号不操作。
+
+## 8. 窗口内实机完成（2026-12-25 20:12–20:20）
+
+- **操作窗口**：20:02 后（已过 20:00），测试号从基础控制台（仅两个 `HANDLE=0`、两号 stopped、HEAD `b4ff02b`、revs[102,13]、auto=false/target=null）重启，env 仅五个：两个 `AUTO_HANDLE=0` + `AUTO_ONLY=roadgrow-box60`、`ACTION=auto-loop`、`MAX_CYCLES=1`；未改任何账号设置、未设普通模块开关。唯一一次 once：HTTP200/exitCode0/completed，worker 本地 20:12:17.873→20:12:20.852，约 5.9s。
+- **前置**：score=78、scoreKnown=true、gradeRecordKnown=true、目标未领（gradeRecord 不含2）、门槛60、rewardItemId=1008/count=1/configKnown=true，reasons=[]。
+- **领取确认**：gate 日志 in-flight→confirmed；实际仅 1 个逻辑动作 `gs.roadGrow.recvBox {idx:2}`；独立状态 `runtime/system/roadgrow-gate/<profileId>.box60.json` 新建 version=1、probe.phase=confirmed、budget=1、targetClaimed=true、responseTargetClaimed=true、responseGradeRecordKnown=true、errorCategory无；lastObservation eligible/reasons[] at20:12:20.546Z。未重试。该门只登录，不写通用 status/队列快照，故不能从队列计数声称精确 HTTP 间隔；只报告请求动作与状态实测。
+- **只读核实 VIP 生效（task-246）**：20:18 用 `AUTO_ONLY=month-flower-scan` 固定一次登录、零业务（未购买/未recv/未额外同步）；新登录回包 **vipKnown=true、vipActive=true**。登录回包余额 **元宝 1315→1333（+18）**；该 scan 不返回水/金币/经验等，未追发探测，不能据此计算其它资产到账；未来需从完整同步再确认。VIP 到期/礼包自动领取计数本次无字段，不冒充实测；今日用卡/礼包自动化尝试未执行。
+- **购买条件复核**：同一只读回包 `flowerId=21700` 仍 onSale、price 168 元宝、buyCount=1（已在12/24买过）；本期窗口 endAt=2026-12-25T16:00:00Z（Asia/Shanghai 12/26 00:00）。20:18 未再次购买；等窗口结束再先 scan 新花，不能重复买21700。当前元宝1333足以按≤168购买下期。
+- **安全结束**：两次（领取门、只读扫描）后均停 worker 并以基础控制台 env（仅两个 `AUTO_HANDLE=0`）重启；两号 stopped、主号未改、revs[102,13]、auto=false、targets[null,300804]、git干净。第二张卡预计可覆盖 12/26 零点窗口（从20:12起约24h，实际到期字段未单独取得）。

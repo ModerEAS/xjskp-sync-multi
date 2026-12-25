@@ -127,6 +127,12 @@
 - 修复：MAX_PER_CYCLE 只能显式6、预检剩余≥3。聚焦34/34、check-all722/0致命；修复后全量2670/2645pass/25红与原始基线失败名集合一致无新增。修复后复验：已无待领任务时MAX=6一次once仅3条启动同步、0 recv、0业务，账本/资源/exp不变、attempt次数和confirmed状态不重复；MAX6下全新领取的自动确认链仍待下一次达标任务实测。
 - 日常门首验异常由实机代理只读轨迹定位；基础控制台/两号 stopped/主号未动，未 push。
 
+## 2026-12-25 20:12–20:20 60分VIP卡窗口内领取并确认生效
+
+- 20:12 测试号唯一一次 `AUTO_ONLY=roadgrow-box60` + `ACTION=auto-loop` + `MAX_CYCLES=1`（基础控制台两个 `HANDLE=0`）：HTTP200/exit0/约5.9s，仅发现1个逻辑动作 `gs.roadGrow.recvBox {idx:2}`，独立 `.box60.json` 从新建到 `confirmed`，目标未领→`targetClaimed=true` 且回包 `responseTargetClaimed=true/responseGradeRecordKnown=true`；无重试、未发额外同步。
+- 20:18 只读 `AUTO_ONLY=month-flower-scan` 一次登录、零业务：新登录回包 `vipKnown=true/vipActive=true`，**元宝1315→1333（+18）**，说明60分卡自动生效（不是等入包）；只读扫描只报元宝，水/金币/经验等无 after 字段不估算、不再发探测。月花仍为21700/buyCount1/168元宝，窗口至12/26 00:00，已买不再买。
+- 操作后基础控制台仅两个 `HANDLE=0`、两号 stopped、主号未动、HEAD `b4ff02b`/git干净，未 push。下一步12/26 00:00后先只读扫描新 flowerId/价格/元宝/VIP，再单次买1株；并复验新一天每日任务/珍珠免费的正向自动确认链路。
+
 ## 2026-12-25 10:10–10:39 珍珠每日免费隔离门首验与确认修复
 
 - 只读侦察的下一确定收益：测试号 canRecvDailyFree=true、每日免费奖励配置[1003,2]、雇佣书80；现有 AUTO_ONLY=pearl recv-only不含daily free，完整线会顺带其它操作，不能开普通轮。新增独立 `AUTO_ONLY=pearl-daily-free`（提交2c3681f），只允许一次 `gs.pearl.recvDailyFree {}` + 配对lazySync，两阶段状态/失败阻断/显式队列min>=3000,max∈{7,8}留4名额；旧pearl与默认未改。聚焦14条（修后）、相关旧回归总36绿；全量无新增红。
