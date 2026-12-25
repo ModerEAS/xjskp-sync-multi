@@ -29,4 +29,11 @@
 - 02:49:24只读：账号仍L17、经验11253较重启首读增112、金币127312、元宝1252；水1/130，waterDecision threshold16、refillNeeded true、needsPlanting true、emptyLand20，freeWater仍等待11:00–14:00。自然恢复需等足门槛，不能把健康/waiting说成已恢复种植；后续继续观察。
 - 仍在线的残余：通用同桶失败退避尚未实现；本次仅修“成功后本地进度丢失必然重复”，其他失败仍可能每轮重试。仅保留视频3意味着今日自动可用免费水轮桶需等待策略允许/临期清桶等，不私改默认。
 - 02:51补记：逐条新进程日志cycleSummary真实动作，cycle1收获16株、补种8、浇水8，cycle4收获2、补种2、浇水2；cycle2/3/5/6收获0/补种0/浇水0。即水轮不再扣水，自然回水仍让部分土地缓慢循环；先前据单点快照写“暂未恢复种植”不准确，应改为“低水节流、间歇补种仍在继续”。cycle1–6经验11141→11393(+252)，最新金币127312/元宝1252/珍珠10272/花坊币633/水0，健康guard三false。
+## 残项修复416b57d：同桶业务失败有界冷却（离线通过，待实机加载/触发）
+
+- 新状态可选字段 `receiveFailureDayKey`/`receiveFailureBucketNo`/`receiveFailureCount`/`receiveFailureRetryAfterMs` 仍旧state兼容；只对非会话过期、非WS超时的业务失败记录。第1次冷却60秒，第2次再冷却120秒，第3次当自然日不再重试该桶（最多3次/桶/日）；成功确认消费或跨日/换桶后不再遮挡，下一次同桶失败重新从1计数。
+- `recordWaterwheelReceiveFailure` 由水轮catch调用；不能持久化时日志 `failureStatePersisted=false`，不伪称已有冷却。汇总返回 `receiveFailurePending/Exhausted/BucketNo/Count/RetryAfterMs` 并给 reason `receive-failure-cooldown` 或 `receive-failure-blocked-today`、canReceive false/pendingActions[]；不改变 skip视频桶策略、门槛、开关。
+- 新增 `waterwheel-failure-backoff.test.mjs` 3例：限时退避恰到期恢复；第2/3次界限及跨日复位；另一桶不误伤且成功后清除。原video skip失败集成用例更新为新语义（仍断言只发skip不发recv），并查错误日志有failureCount1/persistedtrue，状态文档无待执行动作。
+- 验证：水轮7组 **44/44**，typecheck致命0，check-all退出0；改动含4业务模块、1新测、1更新旧集成测。新三例首轮因helper少导常量全红，补齐导入后3/3；随后旧集成唯一红为期望仍显示可执行动作，已按新冷却语义更新并通过。不是“旧代码下测试先红”式TDD，也不以单测代替实机。
+- **未实机**：PID10596在02:47加载的是0cf76d8（已有高水位，尚无416b57d退避）；当前下一桶3为视频桶且默认保留，一直无recv自然也不产生新的业务失败，不故意制造失败。等后续受控重启加载后，真实业务失败事件或正常保留/成功路径回归再记；在此之前不将本任务标完成。
 
