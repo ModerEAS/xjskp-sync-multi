@@ -203,3 +203,10 @@
 - **实机范围仅到此**：默认关零IO、启用后已购场景安全不动作；到点自动领VIP的正例、重登fresh vipActive后自动买当/新款、失败未知阻断及跨进程手动并发互斥均仍待实机，不能称完整自动上线。启用开关保留在仅测试号常驻进程，主号stopped。
 - **再次操作教训**：验证后在loopSleep(cycle5,47s)开头的graceful stop235ms之后，stop响应前同秒已启动新harvest并落unknown，GET invalid=true/breached=false。再次经官方GET→recover-settlement(confirm:true,currentId/rev)→仅test start→权威refresh自动清invalid/pending，无手改、无重发buy/harvest。证明loopSleep日志不是无在途的保证；以后除必要且接受官方恢复，不再为取报告停worker。
 - 最终01:18:54恢复后status cycle2 loopStatusRefresh healthy、guard三false、L16 exp37020；金币131348、元宝1247、水336、珍珠10152；desired test running/main stopped、active仅test。新登录再次只写autoPlan done/action none，buy/recvBox仍0；保持运行不再停。
+
+## 2026-12-26 01:28–02:04 首次自动升级触发暴露空壳误确认；停止发前取消竞态同批修复
+
+- 01:28:36普通常驻自动走到升级守卫：whitelist23002、当日首次，账本 attemptsToday1、goldSpentToday7200、pending{flowerId23002,lvl9,gldCost7200,elite22002,cost120,phaseconfirmed,error:null}。日志仅一次gs.cultivate.upgrade经验审计delta0及本地flowerUpgrade marked upgradedCount1；**没有服务器等级/扣费字段**。随后多个周期inventory23002仍lvl9；金币131348→124532、后续126714且22002测量137→45，与扣7200金/120精再加正常收入相符，支持实际已扣款/升级，但库存视图可能陈旧，未取得fresh登录前不计升级成功。期间账号从L16自然升到L17（01:57 exp2943）。
+- **缺陷修复66e8f53**：守卫成功回包(无errMsg)不再直接confirmed；先读before等级/金币/精华，再恰1次只读refreshLazySync，合并回读以目标等级严格上升或实际金币/精华扣减达成本为证据；刷新失败/缺失/无变化→unknown、error=confirmation-inconclusive，占当日额度并阻断不重发；仅confirmed才标成功/返回新同步。lead重跑守卫22/22、type/check-all738通过。已记录`flower-upgrade-first-live-verification.md`；only-gate同类风险未改另列。新逻辑未实机，必须fresh登录核对本次结果。
+- **停止竞态根因与修复c57c8eb**：根因不是worker仍在网络等待，而是gateway在发送前先置started=true；stop若发生在stop-guard最终检查前，请求未发却按已发未知落unknown。新协议标记让带stop-guard的WS仅在真正调用底层发送前才置started；发前取消清保护意图/不写in-flight，真已发后中断仍unknown绝不伪confirmed。改动gateway core/protocol/session-ws，新增5回归（发前、守卫间隙、既有stop、真发后、排队不重发）。lead独立跑网关/经验/停止相关11文件87/87绿；未实机/未重启当前worker，须下次受控验证。
+- 当前常驻仍旧版本健康运行，不手改旧账本误确认，不中途停worker；等修复提交后再选安全方案fresh login定性。
