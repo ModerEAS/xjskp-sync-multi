@@ -1,6 +1,6 @@
 # 月花自动按时购买：实现计划（2026-12-25）
 
-- 任务：`task-261`；第一阶自动购买基础已提交 `d5bf3cf`。**第二阶段（2026-12-26）：VIP 激活桥 `work/vip-activation-bridge.mjs` + 单测已提交 `4dd0825`，lead重跑72/72绿、check-all737/类型致命0；dryrun补丁仍未应用、未接运行中worker、未实机，仍非完整自动流程。**
+- 任务：`task-261`；第一阶自动购买基础已提交 `d5bf3cf`。**第二阶段（2026-12-26）：VIP 激活桥 `work/vip-activation-bridge.mjs` + 单测已提交 `4dd0825`；两阶段补丁已由 dryrun-integrator 应用到 `work/inspect-garden-dryrun.mjs`（+40行）并由 lead 提交 `36f514b`。lead独立重跑相关80/80、type-check致命0、check-all737通过；**尚未以 MONTH_FLOWER_AUTO_ENABLED=1 加载到运行中worker，未实机，常驻仍是原验证版**，不能称全链已验收。**
 - 目标：不再靠默认关闭或转交用户规避；按真实时点自动完成先买当期、换档后买新款。
 - 依据：`work/vip-flower-timing.mjs` 安全窗 `[endTime-4h, endTime-30min]`；`work/month-flower-gate.mjs` 单次购买门与独立账本；`docs/specs/2026-12-23-resource-maximization/vip-timing-incident-and-fix-plan.md`。
 
@@ -11,9 +11,9 @@
 3. 包装 `work/month-flower-auto.mjs`：验证期显式开关 `MONTH_FLOWER_AUTO_ENABLED=1`；未开零请求零写盘。开启时仅由 dryrun 在登录后首轮新鲜同步调用。
 4. 复用账本/锁：购买委托 `runMonthFlowerOnlyBuy`（新增共享锁，手动 AUTO_ONLY 与自动互斥）；已有 confirmed 当前款不再买；非 confirmed 残留阻断。
 5. 新鲜度：只认显式 `snapshotFresh:true` 的登录完整快照；旧合并值、过期/缺失/非有限字段零请求等待，不按本机零点猜换档。
-6. 接线：`runtime/tmp/dryrun-patch/month-flower-auto.md` 交 dryrun-integrator；本次不改 dryrun 主文件。
+6. 接线：`runtime/tmp/dryrun-patch/month-flower-auto.md` 已交唯一获授权写 dryrun 的 integrator 应用（提交 `36f514b`，模块内显式验证开关仍默认关）。
 7. 打包：`work/system/package-green.mjs` 登记三个新运行时模块：月花自动规划、月花自动包装、VIP激活桥；阶段二回归共72/72通过。
-8. 阶段二仍未完成：dryrun接线待integrator；真实跨零点、真实奖励领取后fresh sync确认vipActive、失败/未知阻断与下一窗口恢复均未实机；手动roadgrow-box与自动桥并发跨进程锁仅记录为风险。运行中常驻worker保持原验证版，不在未验证时热接或重启。
+8. 阶段二仍未完成实机验收：dryrun已接线且lead80测试/门禁通过，但运行中常驻worker未加载新代码、验证开关未设置；真实窗口内两次领取/购买全链、fresh sync确认vipActive、失败/未知阻断与下一窗口恢复均未实机；手动roadgrow-box与自动桥并发跨进程锁仅记录为风险。不得为赶验收在动作中途硬停worker。
 
 ## 第二阶段：VIP 激活桥（2026-12-26）
 - `planVipActivationBridge` 只在 `snapshotFresh===true`、共享月花账本健康、`planMonthFlowerAuto` 阶段为 `vip-activation-window` 时行动；先重过 `vip-flower-timing` 硬门（已含在 box gate 规划）与 `roadgrow-box`/`roadgrow-box60` 1008 配置/阈值/资格/probe；按 idx1(25分)→idx2(60分) 选第一个 eligible，已领/无资格只等待不改道。
@@ -21,7 +21,7 @@
 - 同一 `windowEndMs` 只允许一次激活尝试：调用 gate 前先预写 `vipActivation.phase=attempting`；失败/未知/state-blocked 不重试；下一窗口才允许。整段桥用月花账本锁串行化，并发调用只放行一个。
 - 领取后返回 `awaitingFreshVipVerification`，不在同一旧快照买当期；下一次新登录完整同步若 `vipActive===true`，既有 `runMonthFlowerAutoCycle` 的 `buy-current` 才购买。activation-window 不会领取裸卡/其它奖励。
 - 新增/修改：`work/vip-activation-bridge.mjs` + `work/vip-activation-bridge.test.mjs`、`work/system/package-green.mjs` 登记、`runtime/tmp/dryrun-patch/month-flower-auto.md` 追加第二阶段补丁；未直接写 dryrun、未改默认/UI。
-- 未接清单：dryrun 正式接线待 lead 复核/仅测试号受控验证；跨零点新登录快照触发仍需实际重连/重登安排；手动 `AUTO_ONLY=roadgrow-box/box60` 与自动桥并发抢同一宝箱门未加跨进程锁（各自 runner 账本防重，风险另记）。
+- 已接线未加载清单：`36f514b` 只在 `mainInternal` 登录完整快照之后、首次 lazySync 之前调用两个模块，其他流程/default未改。验证仍需下次受控重启显式 `MONTH_FLOWER_AUTO_ENABLED=1`；跨零点新登录快照触发仍需实际重连/重登安排；手动 `AUTO_ONLY=roadgrow-box/box60` 与自动桥并发抢同一宝箱门未加跨进程锁（各自 runner 账本防重，风险另记）。运行中worker加载的是旧内存代码，文件改动不会热生效。
 
 ## 实机预算与待验证
 
