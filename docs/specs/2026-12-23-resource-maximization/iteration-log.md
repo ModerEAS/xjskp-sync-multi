@@ -217,3 +217,11 @@
 - **fresh完整登录权威确认23002实际升级成功**：首登新快照 lvl=10、rawLvl=10、count925、整体L17经验5763、gold126714、实时22002余额45；旧账本升级前等级9→fresh10。首轮普通循环后正常收益到exp6660/gold126896/22002=59/count1008等，不与fresh基线混用。因此首例自动守卫升级结算为真实成功：目标23002 L9→L10，记账成本7200金币+120精华（fresh余额含持续进项，不反推瞬时扣后值）；不计空壳回包本身为证。今日attempts1/daily limit，后续日志flowerUpgradeGuardSkip daily-limit不重升。
 - **新代码停止验收**：新HEAD下在自然空闲点一次正常单号stop，exit0/user-stopped、仅graceful231ms、无hard/killed，停后guard invalid=false/reason null/breachedfalse/pendingSettlement null。尾日志为cycleSummary→statusDocumentUpdated→loopSleep→loopWaitError→statusDocumentUpdated，无cancelled-before-send事件；本次是纯等待取消，**未直接命中发前取消分支**，只能证正常空闲停止无unknown，不能把c57c8eb该分支称已实机命中。
 - 随后同PID10596安全env仅重启测试号；最终读回desired test running/main stopped、runningCount1、仅test active、legacy0；最新02:21:04 cycle2 health/guard三false、L17 exp10036、gold127120、yuanbao1252、water8、pearl10232、flowerShop632、23002仍L10/raw10。保持常驻不再停；目标继续active，注意水仅8、后续需看自动水轮补充与是否暂停耗水动作。
+
+## 2026-12-26 02:24–02:47 水轮两次成功后重复请求暴露；高水位修复ab8d177
+
+- 02:24左右普通循环中水轮在cycle5成功领bucket1/2：水滴0→6→10（+6/+4）、本地桶8→7→6、sync=synced、两项persisted true。这些水滴实到账；waterwheel默认策略下一桶3是视频桶应保留。但随后refresh/enter claimedBucketCount回0、stored随30s生成回7/8，next又被算成1非视频；cycle6起重复对bucket1发recv，累计成功2次、服务端$dataErr数据有误8次。水从1→0、emptyLand10/refillNeeded，plantEmptySkip no-water-for-plant。
+- 02:32:25 live-preflight在loopSleep自然空档官方单号normal stop止损：HTTP200/stoppedtrue/exit0/user-stopped、graceful212ms、无hard/killed，停后running0/active0/legacy0、desired两号stopped、guard invalidfalse/pendingnull。主号未动，无状态账本改动/无重发；PID10596保留。之后实机暂停等待离线修复，不把暂停期间称一直运行。
+- 根因：下一桶/已领数仅取服务端瞬时waterwheel.count；成功后下一次enter/refresh回0，本地只持久storedBucketCount没有成功已领高水位；且即时afterStatus使用内存投影，consume写盘传的是消费前claimed。
+- 修复ab8d177（3模块+1新回归文件）：状态增可选claimedBucketCount/claimedBucketDayKey，同本地日高水位取max(服务端count,已持久成功值,消费后+1)，用于remaining/next/capacity；跨日重置，服务端更高值生效；旧state兼容。成功consume才递增；未改视频桶保留、门槛、开关或默认。通用水轮失败退避尚未实现，后续单列。
+- 门禁：新增3例先观察一次断言字段错位失败后3/3，原水轮38+新3 **41/41**，typecheck致命0、check-all退出0。提交ab8d177。离线将唯一活跃本地缓存按两次日志证实的成功消费回填高水位2/dayKey2026-12-26（身份/其余字段保留；不手改守卫账本/服务端状态）；已交live-preflight官方仅start测试号恢复，实机结果待回报。
