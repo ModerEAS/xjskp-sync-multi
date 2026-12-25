@@ -228,6 +228,7 @@ const WORK_FILES = [
   "month-flower-gate.mjs",
   "month-flower-auto-plan.mjs",
   "month-flower-auto.mjs",
+  "vip-activation-bridge.mjs",
   "flower-rack-target-art.mjs",
   "flower-source-state.mjs",
   "fml-land-state.mjs",
