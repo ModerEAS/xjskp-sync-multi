@@ -1,3 +1,4 @@
+import { AUTO_ONLY_EARLY_ROUTE_GATES } from "./auto-only-route-dispatch-line.mjs";
 // AUTO_ONLY=sign-scan 只读签到扫描隔离门聚焦测试（合成假 fixture）。
 // 覆盖：精确 once 元组/未知值/普通轮拒绝；签到路由仅登录后运行且零业务请求/零写；
 // 白名单输出与脱敏；缺账本/畸形不伪报 known/exists 且数值为 null；打包清单含新模块。
@@ -320,23 +321,26 @@ test("sign-scan route sits after login and before any business request; package-
   const mainSource = fs.readFileSync(mainPath, "utf8");
   const loginIndex = mainSource.indexOf("await openGameWsSession(");
   const resolverIndex = mainSource.indexOf("const signScanRoute = resolveSignScanAutoLoop();");
-  const routeIndex = mainSource.indexOf("if (signScanRoute.enabled) {");
+  const routeIndex = mainSource.indexOf("dispatchAutoOnlyGates(AUTO_ONLY_EARLY_ROUTE_GATES");
   const lazyIndex = mainSource.indexOf('const lazyRaw = await rawRequest(ws, gsToken, "gs.usr.lazySync");');
   assert.ok(loginIndex > 0);
   assert.ok(resolverIndex > 0);
   assert.ok(routeIndex > loginIndex);
   assert.ok(lazyIndex > routeIndex);
   const afterLogin = mainSource.slice(loginIndex);
-  const routeInAfterLogin = afterLogin.indexOf("if (signScanRoute.enabled) {");
+  const routeInAfterLogin = afterLogin.indexOf("dispatchAutoOnlyGates(AUTO_ONLY_EARLY_ROUTE_GATES");
   const firstRawRequest = afterLogin.indexOf("rawRequest(");
   const firstRequestSync = afterLogin.indexOf("requestSync(");
   assert.ok(firstRawRequest > routeInAfterLogin);
   assert.ok(firstRequestSync === -1 || firstRequestSync > routeInAfterLogin);
-  assert.match(mainSource, /await runSignScanAutoLoop\(ws, gsToken, syncValue, options\);/);
-  const nextBranch = mainSource.indexOf("if (collectionScanRoute.enabled) {", routeIndex);
-  assert.ok(nextBranch > routeIndex);
-  const branch = mainSource.slice(routeIndex, nextBranch);
-  assert.match(branch, /await runSignScanAutoLoop\(ws, gsToken, syncValue, options\);/);
+  const gate = AUTO_ONLY_EARLY_ROUTE_GATES.find((entry) => entry.route === "signScanRoute");
+  assert.equal(gate?.runner, "runSignScanAutoLoop");
+  const gateIndex = AUTO_ONLY_EARLY_ROUTE_GATES.indexOf(gate);
+  assert.equal(gateIndex, 0);
+  assert.equal(gateIndex + 1, AUTO_ONLY_EARLY_ROUTE_GATES.findIndex((entry) => entry.route === "collectionScanRoute"));
+  const dispatchEnd = mainSource.indexOf(")) return;", routeIndex);
+  assert.ok(dispatchEnd > routeIndex);
+  const branch = mainSource.slice(routeIndex, dispatchEnd);
   assert.doesNotMatch(branch, /rawRequest|requestSync|ws\.request|\.request\(|writeStatus|writeFile/);
   assert.match(mainSource, /\bresolveSignScanAutoLoop,/);
   assert.match(mainSource, /\brunSignScanAutoLoop,/);

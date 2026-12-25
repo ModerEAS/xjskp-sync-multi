@@ -21,6 +21,7 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "auto-only-route-dispatch-line.mjs",
   "claim-terminal-ledger.mjs",
   "cycle-wait-finish-line.mjs",
   "auto-only-entry-line.mjs",

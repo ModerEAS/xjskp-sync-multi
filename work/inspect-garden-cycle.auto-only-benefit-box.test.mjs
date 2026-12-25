@@ -1,3 +1,4 @@
+import { AUTO_ONLY_LATE_ROUTE_GATES } from "./auto-only-route-dispatch-line.mjs";
 // AUTO_ONLY=benefit-box 单功能隔离门聚焦测试（默认关，仅 once）。
 // 覆盖：resolver/白名单/普通轮拒绝、零可领或账本缺失零请求、正常 1 箱只发 draw + 配对 lazySync
 // 并确认账本、pending/未知/损坏状态阻断、发前落盘（draw 发出时状态已是 in-flight）、
@@ -820,7 +821,7 @@ test("benefit-box gate reuses the frozen contract entry, package-green lists the
 
   const mainSource = fs.readFileSync(new URL("./inspect-garden-dryrun.mjs", import.meta.url), "utf8");
   const loginIndex = mainSource.indexOf("await openGameWsSession(");
-  const routeIndex = mainSource.indexOf("if (benefitBoxOnlyRoute.enabled) {");
+  const routeIndex = mainSource.indexOf("dispatchAutoOnlyGates(AUTO_ONLY_LATE_ROUTE_GATES");
   const startupSyncIndex = mainSource.indexOf("const startupRefresh = await refreshExperienceGuardSync(");
   const lazyIndex = mainSource.indexOf('const lazyRaw = await rawRequest(ws, gsToken, "gs.usr.lazySync");');
   const landIndex = mainSource.indexOf('const refreshRaw = await rawRequest(ws, gsToken, "gs.usrLand.refresh");');
@@ -831,6 +832,7 @@ test("benefit-box gate reuses the frozen contract entry, package-green lists the
   assert.ok(routeIndex > landIndex);
   assert.ok(routeIndex > startupSyncIndex);
   assert.ok(cycleIndex > routeIndex);
-  assert.match(mainSource, /await runBenefitBoxOnlyAutoLoop\(ws, gsToken, syncValue, options\);/);
+  const gate = AUTO_ONLY_LATE_ROUTE_GATES.find((entry) => entry.route === "benefitBoxOnlyRoute");
+  assert.equal(gate?.runner, "runBenefitBoxOnlyAutoLoop");
   assert.match(mainSource, /const benefitBoxOnlyRoute = resolveBenefitBoxOnlyAutoLoop\(\);/);
 });

@@ -1,3 +1,4 @@
+import { AUTO_ONLY_EARLY_ROUTE_GATES } from "./auto-only-route-dispatch-line.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -637,10 +638,11 @@ test("recvBox is already in the frozen contract and no-experience classification
 test("dryrun roadgrow-box60 route sits after gs.index.login and before first lazySync", () => {
   const mainSource = fs.readFileSync(new URL("./inspect-garden-dryrun.mjs", import.meta.url), "utf8");
   const loginIndex = mainSource.indexOf("await openGameWsSession(");
-  const routeIndex = mainSource.indexOf("if (roadGrowBox60Route.enabled) {");
+  const routeIndex = mainSource.indexOf("dispatchAutoOnlyGates(AUTO_ONLY_EARLY_ROUTE_GATES");
   const lazyIndex = mainSource.indexOf('const lazyRaw = await rawRequest(ws, gsToken, "gs.usr.lazySync");');
   assert.ok(loginIndex > 0);
   assert.ok(routeIndex > loginIndex);
   assert.ok(lazyIndex > routeIndex);
-  assert.match(mainSource, /await runRoadGrowBox60AutoLoop\(ws, gsToken, syncValue, options\);/);
+  const gate = AUTO_ONLY_EARLY_ROUTE_GATES.find((entry) => entry.route === "roadGrowBox60Route");
+  assert.equal(gate?.runner, "runRoadGrowBox60AutoLoop");
 });

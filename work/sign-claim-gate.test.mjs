@@ -1,3 +1,4 @@
+import { AUTO_ONLY_LATE_ROUTE_GATES } from "./auto-only-route-dispatch-line.mjs";
 // AUTO_ONLY=sign-claim 每日签到单次隔离门聚焦测试（合成假 fixture，不含真实账号数据）。
 // 覆盖：精确门/未知值/普通轮拒绝；缺账本或已签零请求；正例仅 1 次 gs.sign.sign {patchDay:null}
 // （回包含完整新账本可省配对 sync）；未证/拒绝/传输未知/损坏/pending/in-flight 阻断；同日与跨日。
@@ -475,16 +476,19 @@ test("state path is isolated under runtime/system/sign-claim-gate and rejects un
 test("route sits after startup sync and before regular cycle; package-green lists sign-claim-gate", () => {
   const mainSource = fs.readFileSync(new URL("./inspect-garden-dryrun.mjs", import.meta.url), "utf8");
   const routeDecl = mainSource.indexOf("const signClaimOnlyRoute = resolveSignClaimOnlyAutoLoop();");
-  const routeIndex = mainSource.indexOf("if (signClaimOnlyRoute.enabled) {");
+  const routeIndex = mainSource.indexOf("dispatchAutoOnlyGates(AUTO_ONLY_LATE_ROUTE_GATES");
   const lazyIndex = mainSource.indexOf('await rawRequest(ws, gsToken, "gs.usr.lazySync")');
   const cycleIndex = mainSource.indexOf("syncValue = await runGardenCycle(ws, gsToken, syncValue, cycle, {");
   assert.ok(routeDecl > 0);
   assert.ok(lazyIndex > 0);
   assert.ok(routeIndex > lazyIndex);
   assert.ok(cycleIndex > routeIndex);
-  const branch = mainSource.slice(routeIndex, mainSource.indexOf("if (vipGiftOnlyRoute.enabled) {", routeIndex));
-  assert.match(branch, /await runSignClaimOnlyAutoLoop\(ws, gsToken, syncValue, options\);/);
-  assert.match(branch, /ws\.close\(\);/);
+  const dispatchEnd = mainSource.indexOf(")) return;", routeIndex);
+  assert.ok(dispatchEnd > routeIndex);
+  const branch = mainSource.slice(routeIndex, dispatchEnd);
+  const gate = AUTO_ONLY_LATE_ROUTE_GATES.find((entry) => entry.route === "signClaimOnlyRoute");
+  assert.equal(gate?.runner, "runSignClaimOnlyAutoLoop");
+  assert.ok(AUTO_ONLY_LATE_ROUTE_GATES.indexOf(gate) >= 0);
   assert.doesNotMatch(branch, /runGardenCycle|requestSync\(|rawRequest\(|\.request\(/);
   assert.match(mainSource, /export \{[\s\S]*\n  resolveSignClaimOnlyAutoLoop,\n/);
   assert.match(mainSource, /\n  runSignClaimOnlyAutoLoop,\n/);

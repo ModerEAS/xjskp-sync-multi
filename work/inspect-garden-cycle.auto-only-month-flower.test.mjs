@@ -1,3 +1,4 @@
+import { AUTO_ONLY_EARLY_ROUTE_GATES } from "./auto-only-route-dispatch-line.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -743,15 +744,17 @@ test("gs.monthFlower.buy is registered in the contract, classified none, package
 
   const mainSource = fs.readFileSync(new URL("./inspect-garden-dryrun.mjs", import.meta.url), "utf8");
   const loginIndex = mainSource.indexOf("await openGameWsSession(");
-  const scanIndex = mainSource.indexOf("if (monthFlowerScanRoute.enabled) {");
-  const buyIndex = mainSource.indexOf("if (monthFlowerBuyRoute.enabled) {");
+  const earlyCallIndex = mainSource.indexOf("dispatchAutoOnlyGates(AUTO_ONLY_EARLY_ROUTE_GATES");
   const lazyIndex = mainSource.indexOf('const lazyRaw = await rawRequest(ws, gsToken, "gs.usr.lazySync");');
   assert.ok(loginIndex > 0);
-  assert.ok(scanIndex > loginIndex);
-  assert.ok(buyIndex > scanIndex);
-  assert.ok(lazyIndex > buyIndex);
-  assert.match(mainSource, /await runMonthFlowerScanAutoLoop\(ws, gsToken, syncValue, options\);/);
-  assert.match(mainSource, /await runMonthFlowerBuyAutoLoop\(ws, gsToken, syncValue, options\);/);
+  assert.ok(earlyCallIndex > loginIndex);
+  assert.ok(lazyIndex > earlyCallIndex);
+  const scanIndex = AUTO_ONLY_EARLY_ROUTE_GATES.findIndex((gate) => gate.route === "monthFlowerScanRoute");
+  const buyIndex = AUTO_ONLY_EARLY_ROUTE_GATES.findIndex((gate) => gate.route === "monthFlowerBuyRoute");
+  assert.ok(scanIndex >= 0);
+  assert.equal(buyIndex, scanIndex + 1);
+  assert.equal(AUTO_ONLY_EARLY_ROUTE_GATES[scanIndex].runner, "runMonthFlowerScanAutoLoop");
+  assert.equal(AUTO_ONLY_EARLY_ROUTE_GATES[buyIndex].runner, "runMonthFlowerBuyAutoLoop");
   assert.equal(resolveMonthFlowerScanAutoLoop({
     AUTO_ONLY: "month-flower-scan", ACTION: "auto-loop", MAX_CYCLES: "1",
   }).enabled, true);

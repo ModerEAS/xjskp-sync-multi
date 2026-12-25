@@ -1,3 +1,4 @@
+import { AUTO_ONLY_EARLY_ROUTE_GATES } from "./auto-only-route-dispatch-line.mjs";
 // AUTO_ONLY=collection-scan 只读隔离扫描门聚焦测试。
 // 覆盖：AUTO_ONLY 白名单/精确 once 门/常规轮拒绝、未知值继续拒绝、
 // 只读路由零业务请求且仅登录一次、缺账本不伪报 known、白名单输出与脱敏、
@@ -359,21 +360,24 @@ test("AUTO_ONLY=collection-scan missing or invalid ledger reports unknown with z
 test("collection-scan route sits after login and before any business request; source contains no request or interface literal", () => {
   const mainSource = fs.readFileSync(new URL("./inspect-garden-dryrun.mjs", import.meta.url), "utf8");
   const loginIndex = mainSource.indexOf("await openGameWsSession(");
-  const routeIndex = mainSource.indexOf("if (collectionScanRoute.enabled) {");
+  const routeIndex = mainSource.indexOf("dispatchAutoOnlyGates(AUTO_ONLY_EARLY_ROUTE_GATES");
   const lazyIndex = mainSource.indexOf('const lazyRaw = await rawRequest(ws, gsToken, "gs.usr.lazySync");');
   assert.ok(loginIndex > 0);
   assert.ok(routeIndex > loginIndex);
   assert.ok(lazyIndex > routeIndex);
   const afterLogin = mainSource.slice(loginIndex);
-  const routeInAfterLogin = afterLogin.indexOf("if (collectionScanRoute.enabled) {");
+  const routeInAfterLogin = afterLogin.indexOf("dispatchAutoOnlyGates(AUTO_ONLY_EARLY_ROUTE_GATES");
   const firstRawRequest = afterLogin.indexOf("rawRequest(");
   const firstRequestSync = afterLogin.indexOf("requestSync(");
   assert.ok(firstRawRequest > routeInAfterLogin);
   assert.ok(firstRequestSync === -1 || firstRequestSync > routeInAfterLogin);
-  assert.match(mainSource, /await runCollectionScanAutoLoop\(ws, gsToken, syncValue, options\);/);
-  const nextBranch = mainSource.indexOf("if (roadGrowOnlyRoute.enabled) {", routeIndex);
-  assert.ok(nextBranch > routeIndex);
-  const branch = mainSource.slice(routeIndex, nextBranch);
+  const gate = AUTO_ONLY_EARLY_ROUTE_GATES.find((entry) => entry.route === "collectionScanRoute");
+  assert.equal(gate?.runner, "runCollectionScanAutoLoop");
+  const gateIndex = AUTO_ONLY_EARLY_ROUTE_GATES.indexOf(gate);
+  assert.equal(gateIndex + 1, AUTO_ONLY_EARLY_ROUTE_GATES.findIndex((entry) => entry.route === "roadGrowOnlyRoute"));
+  const dispatchEnd = mainSource.indexOf(")) return;", routeIndex);
+  assert.ok(dispatchEnd > routeIndex);
+  const branch = mainSource.slice(routeIndex, dispatchEnd);
   for (const forbidden of ["runGardenCycle", "claimCollectionTiersOnce", "requestSync", "rawRequest", "gs.collectRwd"]) {
     assert.equal(branch.includes(forbidden), false, forbidden);
   }

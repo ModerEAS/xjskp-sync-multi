@@ -1,3 +1,4 @@
+import { AUTO_ONLY_EARLY_ROUTE_GATES } from "./auto-only-route-dispatch-line.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -971,12 +972,13 @@ test("claim gate is in the existing contract/experience classification/package-g
 
   const mainSource = fs.readFileSync(new URL("./inspect-garden-dryrun.mjs", import.meta.url), "utf8");
   const loginIndex = mainSource.indexOf("await openGameWsSession(");
-  const routeIndex = mainSource.indexOf("if (roadGrowClaimRoute.enabled) {");
+  const routeIndex = mainSource.indexOf("dispatchAutoOnlyGates(AUTO_ONLY_EARLY_ROUTE_GATES");
   const lazyIndex = mainSource.indexOf('const lazyRaw = await rawRequest(ws, gsToken, "gs.usr.lazySync");');
   assert.ok(loginIndex > 0);
   assert.ok(routeIndex > loginIndex);
   assert.ok(lazyIndex > routeIndex);
-  assert.match(mainSource, /await runRoadGrowClaimAutoLoop\(ws, gsToken, syncValue, options\);/);
+  const gate = AUTO_ONLY_EARLY_ROUTE_GATES.find((entry) => entry.route === "roadGrowClaimRoute");
+  assert.equal(gate?.runner, "runRoadGrowClaimAutoLoop");
 });
 
 test("resolveRoadGrowClaimStatePath derives an independent claims.json under runtime/system/roadgrow-gate", () => {

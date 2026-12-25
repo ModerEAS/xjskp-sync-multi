@@ -413,6 +413,13 @@ import {
   runPearlOnlyAutoLoopWithState,
   runVipGiftOnlyAutoLoopWithState,
 } from "./auto-only-entry-line.mjs";
+// AUTO_ONLY 双阶段入口调度（第 28 批）：17 个同形门块已搬进 ./auto-only-route-dispatch-line.mjs；
+// mainInternal 保留 17 个 resolver 原位，只在原早/晚位置各调用一次 dispatch，命中即 return。
+import {
+  AUTO_ONLY_EARLY_ROUTE_GATES,
+  AUTO_ONLY_LATE_ROUTE_GATES,
+  dispatchAutoOnlyGates,
+} from "./auto-only-route-dispatch-line.mjs";
 import {
   autoReceiveBenefitBox,
 } from "./benefit-box-line.mjs";
@@ -2119,6 +2126,15 @@ async function mainInternal(options = {}) {
   const signClaimOnlyRoute = resolveSignClaimOnlyAutoLoop();
   const pearlDailyFreeOnlyRoute = resolvePearlDailyFreeOnlyAutoLoop();
   if (flowerRackOnlyRoute.enabled) resolveFlowerRackOnlyStage(process.env);
+  // 第 28 批：6 个有状态入口仍由本文件同名薄壳捕获唯一状态宿主；只把函数引用交给纯调度模块。
+  const autoOnlyStatefulRunners = {
+    runFlowerRackOnlyAutoLoop,
+    runBenefitBoxOnlyAutoLoop,
+    runDailyTaskOnlyAutoLoop,
+    runVipGiftOnlyAutoLoop,
+    runPearlOnlyAutoLoop,
+    runPearlDailyFreeOnlyAutoLoop,
+  };
   await recoverInflightOnStartup(options);
   const moduleHealth = options.moduleHealth || createAutomationModuleHealthRegistry();
   automationState.activeAutomationModuleHealth = moduleHealth;
@@ -2302,106 +2318,13 @@ async function mainInternal(options = {}) {
     options,
   );
   syncValue = { ...syncValue, $loginServerIdx: serverIdx };
-  // AUTO_ONLY=sign-scan：只允许登录（gs.index.login）这一次同步；只读登录回包里的签到账本，
-  // 生成白名单摘要并打印 JSON，不发任何业务请求，也不写状态。
-  if (signScanRoute.enabled) {
-    try {
-      await runSignScanAutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
-  // AUTO_ONLY=collection-scan：只允许登录（gs.index.login）这一次同步；只读登录回包里的
-  // collectRwdTot 生成花艺三线只读扫描摘要并打印 JSON，不发任何业务/领取请求，也不写状态。
-  if (collectionScanRoute.enabled) {
-    try {
-      await runCollectionScanAutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
-  // AUTO_ONLY=roadgrow：最小单次探针只允许登录（gs.index.login）这一次业务同步；
-  // 在 lazySync / 土地刷新 / 经验布防 / 状态文档写入之前结束，不进入常规整轮。
-  if (roadGrowOnlyRoute.enabled) {
-    try {
-      await runRoadGrowOnlyAutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
-  // AUTO_ONLY=roadgrow-scan：同样只允许登录（gs.index.login）这一次业务同步；
-  // 只读扫描并写 state.lastObservation，不调用任何领取/同步接口，结束立即关 WS 返回。
-  if (roadGrowScanRoute.enabled) {
-    try {
-      await runRoadGrowScanAutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
-  // AUTO_ONLY=roadgrow-box：同样只允许登录这一次业务同步；只读 score/gradeRecord，
-  // 严格条件满足才发唯一一次 gs.roadGrow.recvBox {idx:1}；结束即关 WS 返回，不进入 lazySync。
-  if (roadGrowBoxRoute.enabled) {
-    try {
-      await runRoadGrowBoxAutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
-  // AUTO_ONLY=roadgrow-box60：同样只允许登录这一次业务同步；只读 score/gradeRecord，
-  // 严格条件满足才发唯一一次 gs.roadGrow.recvBox {idx:2}；结束即关 WS 返回，不进入 lazySync。
-  if (roadGrowBox60Route.enabled) {
-    try {
-      await runRoadGrowBox60AutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
-  // AUTO_ONLY=roadgrow-claim：同样只允许登录这一次业务同步；只用登录回包 progress/recvMap
-  // 实时重算白名单候选，严格条件满足才发唯一一次 gs.roadGrow.recv {id}；结束即关 WS 返回。
-  if (roadGrowClaimRoute.enabled) {
-    try {
-      await runRoadGrowClaimAutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
-  // AUTO_ONLY=month-flower-scan：同样只允许登录这一次业务同步；只用登录回包生成白名单汇总，
-  // 零业务请求（不调用 lazySync/土地刷新/心跳）；结束即关 WS 返回。
-  if (monthFlowerScanRoute.enabled) {
-    try {
-      await runMonthFlowerScanAutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
-  // AUTO_ONLY=month-flower-buy：同样只允许登录这一次业务同步；全条件满足才至多发一次
-  // gs.monthFlower.buy {}（独立 pending→in-flight→confirmed 状态文件）；结束即关 WS 返回。
-  if (monthFlowerBuyRoute.enabled) {
-    try {
-      await runMonthFlowerBuyAutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
-  // AUTO_ONLY=flower-upgrade：同样只允许登录这一次业务同步；只用登录回包 syncValue 过闸门，
-  // 仅 guard 明确 allow 才恰好发 1 次 gs.cultivate.upgrade {flowerId}；结束即关 WS 返回。
-  if (flowerUpgradeOnlyRoute.enabled) {
-    try {
-      await runFlowerUpgradeOnlyAutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
+  // AUTO_ONLY 双阶段入口调度（第 28 批）：早段 10 门已搬进 ./auto-only-route-dispatch-line.mjs 的有序表；
+  // 位置仍是登录之后、月花 bridge / 首条 lazySync 之前；首个 enabled 命中即 return。
+  if (await dispatchAutoOnlyGates(AUTO_ONLY_EARLY_ROUTE_GATES, {
+    signScanRoute, collectionScanRoute, roadGrowOnlyRoute, roadGrowScanRoute,
+    roadGrowBoxRoute, roadGrowBox60Route, roadGrowClaimRoute,
+    monthFlowerScanRoute, monthFlowerBuyRoute, flowerUpgradeOnlyRoute,
+  }, ws, gsToken, syncValue, options, autoOnlyStatefulRunners)) return;
   // 自动月花：只认刚拿到的新登录完整同步快照；包装器内部先看验证期显式开关。
   try {
     await runMonthFlowerAutoCycle({
@@ -2511,82 +2434,12 @@ async function mainInternal(options = {}) {
     emitAutomationReady(syncValue, readyContext);
   }
 
-  // AUTO_ONLY=flower-rack：启动并同步到可得状态后只跑一次受限花架动作；
-  // 不进入 runGardenCycle，也不触碰任何其它模块。阶段/预算/计划不符在发送前抛出。
-  if (flowerRackOnlyRoute.enabled) {
-    try {
-      await runFlowerRackOnlyAutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
-
-  // AUTO_ONLY=benefit-box：启动并同步到可得状态后只允许至多 1 次 gs.benefitBox.draw；
-  // 成功后只允许 1 次配对 gs.usr.lazySync 核验；不进入 runGardenCycle，也不触碰任何其它模块。
-  if (benefitBoxOnlyRoute.enabled) {
-    try {
-      await runBenefitBoxOnlyAutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
-
-  // AUTO_ONLY=daily-task：启动并同步到可得状态后只允许至多 1 次 gs.taskDly.recv {id}；
-  // 成功后只允许 1 次配对 gs.usr.lazySync 核验；不进入 runGardenCycle，也不触碰其它模块。
-  if (dailyTaskOnlyRoute.enabled) {
-    try {
-      await runDailyTaskOnlyAutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
-
-  // AUTO_ONLY=sign-claim：启动并同步到可得状态后只允许至多 1 次 gs.sign.sign {patchDay:null}，
-  // 成功后至多 1 次配对 gs.usr.lazySync 核验；独立状态文件两阶段落盘，不进入 runGardenCycle。
-  if (signClaimOnlyRoute.enabled) {
-    try {
-      await runSignClaimOnlyAutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
-
-  // AUTO_ONLY=vip-gift：启动并同步到可得状态后，只可能发 1 次 gs.rchgCard.recv {type:1}；
-  // 无 bag.use/配对同步，确认仅看合并回包后的 giftClaimedToday，非 confirmed 留 unknown 同日阻断。
-  if (vipGiftOnlyRoute.enabled) {
-    try {
-      await runVipGiftOnlyAutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
-
-  // AUTO_ONLY=pearl：启动并同步到可得状态后只跑一次现有珍珠线；
-  // 不进入 ensureMailList / runGardenCycle / 常规循环。任何异常直接抛出，绝不退回整轮。
-  if (pearlOnlyRoute.enabled) {
-    try {
-      await runPearlOnlyAutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
-
-  // AUTO_ONLY=pearl-daily-free：只允许启动同步后一次 gs.pearl.recvDailyFree {} 与
-  // 一次配对 gs.usr.lazySync 核验；不进入旧珍珠线、常规整轮或任何其它模块。
-  if (pearlDailyFreeOnlyRoute.enabled) {
-    try {
-      await runPearlDailyFreeOnlyAutoLoop(ws, gsToken, syncValue, options);
-    } finally {
-      ws.close();
-    }
-    return;
-  }
+  // AUTO_ONLY 双阶段入口调度（第 28 批）：晚段 7 门已搬进 ./auto-only-route-dispatch-line.mjs 的有序表；
+  // 位置仍是启动同步完成之后、orders-status 与常规循环之前；首个 enabled 命中即 return。
+  if (await dispatchAutoOnlyGates(AUTO_ONLY_LATE_ROUTE_GATES, {
+    flowerRackOnlyRoute, benefitBoxOnlyRoute, dailyTaskOnlyRoute,
+    signClaimOnlyRoute, vipGiftOnlyRoute, pearlOnlyRoute, pearlDailyFreeOnlyRoute,
+  }, ws, gsToken, syncValue, options, autoOnlyStatefulRunners)) return;
 
   if (process.env.ACTION === "orders-status") {
     await runOrdersStatusCommand(ws, gsToken, syncValue, options, automationState);

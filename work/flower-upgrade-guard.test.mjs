@@ -1,3 +1,4 @@
+import { AUTO_ONLY_EARLY_ROUTE_GATES } from "./auto-only-route-dispatch-line.mjs";
 // 花朵升级安全闸门 / AUTO_ONLY=flower-upgrade 专用隔离门测试（2026-12-24）。
 // 依据：docs/specs/2026-12-23-resource-maximization/upgrade-guard-plan.md §4–§5。
 import assert from "node:assert/strict";
@@ -1245,15 +1246,17 @@ test("dryrun 接线：flower-upgrade 在登录后、首条 lazySync 前路由；
   const mainSrc = mainEnd > mainStart ? src.slice(mainStart, mainEnd) : src.slice(mainStart);
   const resolverIdx = mainSrc.indexOf("const flowerUpgradeOnlyRoute = resolveFlowerUpgradeOnlyAutoLoop();");
   const loginIdx = mainSrc.indexOf("await openGameWsSession(");
-  const routeIdx = mainSrc.indexOf("if (flowerUpgradeOnlyRoute.enabled)");
+  const routeIdx = mainSrc.indexOf("dispatchAutoOnlyGates(AUTO_ONLY_EARLY_ROUTE_GATES");
   const lazyIdx = mainSrc.indexOf("const lazyRaw = await rawRequest(ws, gsToken, \"gs.usr.lazySync\");");
   assert.ok(resolverIdx > 0, "mainInternal 启动前应解析 flower-upgrade once 门");
   assert.ok(loginIdx > resolverIdx, "路由解析应在登录之前");
   assert.ok(routeIdx > loginIdx, "flower-upgrade 路由应在登录之后");
   assert.ok(lazyIdx > routeIdx, "flower-upgrade 路由应在首条 lazySync 之前");
   const routeBlock = mainSrc.slice(routeIdx, lazyIdx);
-  assert.ok(routeBlock.includes("runFlowerUpgradeOnlyAutoLoop(ws, gsToken, syncValue, options)"));
-  assert.ok(routeBlock.includes("ws.close()"));
+  assert.ok(routeBlock.includes("flowerUpgradeOnlyRoute"));
+  const gate = AUTO_ONLY_EARLY_ROUTE_GATES.find((entry) => entry.route === "flowerUpgradeOnlyRoute");
+  assert.equal(gate?.runner, "runFlowerUpgradeOnlyAutoLoop");
+  assert.equal(AUTO_ONLY_EARLY_ROUTE_GATES.at(-1)?.route, "flowerUpgradeOnlyRoute");
   const cycleIdx = src.indexOf("async function runGardenCycle(");
   assert.ok(cycleIdx > 0);
   const cycleHead = src.slice(cycleIdx, cycleIdx + 400);
