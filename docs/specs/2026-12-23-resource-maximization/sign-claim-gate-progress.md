@@ -1,6 +1,6 @@
 # sign-claim 每日签到单次隔离门进度（2026-12-25，task-252）
 
-> 状态：已实现并通过聚焦/相邻自动测试与门禁；**未实机、未提交、未写真实 runtime**。等待 lead 验收后按约实机。
+> 状态：**已实现、已提交、已实机 confirmed**（最终结果见 §10；第 1–9 节保留实现与实机前记录）。
 
 ## 1. 目标与实机线索
 
@@ -78,3 +78,12 @@ AUTO_ONLY=sign-claim ACTION=auto-loop MAX_CYCLES=1 AUTO_REQUEST_QUEUE_MIN_INTERV
 - 修改：`work/automation-settings-readers.mjs`（白名单/注释/`resolveSignClaimOnlyAutoLoop`/普通轮反向保护）、`work/inspect-garden-dryrun.mjs`（导入/runner/路由/导出）、`work/system/package-green.mjs`（L94 单行 `sign-claim-gate.mjs`，保留混合行尾：原 CRLF 588 + LF-only 12 → LF-only 13，未整文件转换）。
 
 建议提交信息：`feat(sign): add isolated AUTO_ONLY=sign-claim daily sign-in gate`
+
+## 10. lead 独立验收与实机结果（2026-12-25 22:09–22:20）
+
+- 提交 `181ea86 feat(sign): add isolated daily sign-in claim gate`；新增独立单次签到门、接线、打包与测试，未改默认值或旧签到线。
+- lead 复核并重跑：新门及相邻签到/vip-gift/daily-task等共 **96/96 pass**；`node --check`/`tools/check-all.mjs` exit 0；`tools/typecheck.mjs` exit 0、致命 0、基线 0。未跑全量（此前最新全量均为既有 24 红，无证据表明本门新增红）。
+- 实机一次 once（基础 env 两个 HANDLE=0 + 仅 AUTO_ONLY=sign-claim、ACTION=auto-loop、MAX_CYCLES=1、队列 min 3000/max 7）：退出 0；启动同步 3 条（gs.usr.lazySync→gs.usrLand.refresh→gs.usr.lazySync）；唯一业务 **gs.sign.sign {patchDay:null} 1 次、配对 sync 0**；无补签、累计档或其它奖励请求。
+- 回包已足够确认，独立读状态 attempts=1、phase=confirmed、iface/args 正确、error=null；验证 signedTodayAfter=true、signDayAfter=10、doneCountAfter=9、totalSignDaysAfter=9。随后只读 sign-scan 复核：登录1、业务0、signedToday=true、doneCount=9、signDay=10、totalSignDays=9、dailySignPending=false、patchCount=0。
+- **不编造金币增量**：实机门返回/状态没有 before/after 金币字段；追加只读扫描只保留签到白名单和水滴权威数，水仍648/130，其它资源实时值未落盘。本次只确认签到账本前进和真实领取成功；金币等资源到账差待后续常规快照补读，不按配置候选估算。
+- 收尾：worker 停止、两号 stopped、基础控制台仅两 HANDLE=0、主号未动。未 push。

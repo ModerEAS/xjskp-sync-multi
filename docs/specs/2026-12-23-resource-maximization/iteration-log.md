@@ -131,7 +131,7 @@
 
 - **60分VIP宝箱**：20:12一次 `AUTO_ONLY=roadgrow-box60` 唯一逻辑动作 `gs.roadGrow.recvBox{idx:2}`，独立 `.box60.json phase=confirmed/targetClaimed=true`；门不写完整status。20:18 `month-flower-scan` 只读登录确认 `vipActive=true`、元宝1315→1333(+18)，当前月花仍21700/buyCount1，窗至12/26 00:00。未重复购买。
 - **VIP每日礼包**：只读侦察最新旧快照 giftClaimedToday=false 但他处可能已自动领。紧急实现提交 `34c342a` 的 `AUTO_ONLY=vip-gift`（门默认不可用，须AUTO_VIP_TIMING=1+once+显式队列；只允许 `gs.rchgCard.recv{type:1}`，绝不用卡）。21:43实机登录后真实账本已 `giftClaimedToday=true`，门安全 skipped/requestAttempted=false；请求队列3/6仅启动同步，0业务、无vip-timing状态。最新资源元宝1333、水648/130，较10:39旧快照分别+18/+10，与日礼包[18元宝,10水]吻合，说明登录前已入账；**不冒充本次隔离门领取**。正向未领→1次recv待未来无礼包日实测。门6测、相关共23绿。
-- **签到只读扫描**：next-free-recon指出12/23后无签到记录、默认开关true，先实现只读 `AUTO_ONLY=sign-scan`（提交 `b0999fe`）：仅登录1、0同步/0业务/不写状态，复用sign-state账本；74相关测试绿、check-all727/0致命。21:48实机确认 `known=true/signedToday=false/doneCount=8/signDay=9/totalSignDays=8/dailySignPending=true/pendingActionCount=1`，即今日确未签，候补第9档金币约15,000（配置候选未发未计收入）；发现距零点约9分钟，无已审阅领取门，未冒险直发/不开普通整轮，记为遗漏缺口，零点后复扫再受控实现。
+- **签到只读扫描**：next-free-recon指出12/23后无签到记录、默认开关true，先实现只读 `AUTO_ONLY=sign-scan`（提交 `b0999fe`）：仅登录1、0同步/0业务/不写状态，复用sign-state账本；74相关测试绿、check-all727/0致命。21:48实机确认 `known=true/signedToday=false/doneCount=8/signDay=9/totalSignDays=8/dailySignPending=true/pendingActionCount=1`。**更正当日误记**：21:48距零点约2小时12分而非9分钟，仍可且应在零点前领取；不存在“仅剩9分钟而来不及”的客观阻塞。
 - 每次实机后基础控制台仅两个 HANDLE=0、两号Stopped、主号未动。VIP/签到只读与实机均未见可支配新到账的未记项；不 push。
 
 ## 2026-12-25 20:12–20:20 60分VIP卡窗口内领取并确认生效
@@ -146,3 +146,10 @@
 - 实机首验10:10: 一次once队列 **5/7**：启动同步3 + recvDailyFree1 + 配对lazySync1；无其它业务。**雇佣书80→82（+2）**、canRecvDailyFree true→false、日期更新为今日10:10:48；其它资源/等级经验未变，未重试。旧确认逻辑误用局部raw增量payload，导致gate记 verification-unknown/confirmed=false、字段null；实际已到账。lead据实证把唯一状态attempt对账confirmed（关键后置值：今日已领true、奖励82/delta2、日期；备份runtime/tmp），对账后reader ok，不重发。
 - 修复提交 **86e8140**：确认改用 `refreshLazySync.returnDetails.syncValue` 完整合并快照并加增量形态回归；默认输出白名单审计摘要。全量 **2684 tests / 2660 pass / 24 fail / 0 cancelled**，与原始失败名比较只少1条已知偶发、无新增；check-all724文件/0致命。
 - 修复后复验10:39：已领状态一次once仅队列3/7启动同步、recvDailyFree **0次**、0业务，attempts仍1/confirmed未增、资源/账本/经验未变；基础控制台两个HANDLE=0、两号stopped、主号未动、git干净。修复版对全新可领自然日的正向自动confirmed尚待下次复验，未把它虚报为已全链路通过；未push。
+
+## 2026-12-25 22:09–22:26 签到单次隔离门自动确认首验成功；VIP时点事故复盘
+
+- 提交 `181ea86 feat(sign): add isolated daily sign-in claim gate`。lead 独立重跑新门+相邻 **96/96 pass**，check-all 语法730文件/类型致命0 exit0，typecheck exit0；工作树干净后才实机（文档本轮验收另记）。
+- 22:16 测试号一次 `AUTO_ONLY=sign-claim`+once+min3000/max7（基础env两个HANDLE=0）：退出0。请求序列仅启动同步3 + **gs.sign.sign {patchDay:null} 1**，配对sync 0、补签/累计档/其它奖励0。门独立状态 attempts=1、confirmed、error=null；signedToday false→true、doneCount 8→9、signDay 9→10、totalSignDays 8→9、patchCount0；随后sign-scan只读复核 signedToday=true、dailySignPending=false、pendingActionCount0、grade可领仍0。
+- 资源口径：签到前后的金币等完整资源未由门返回，追加只读扫描仅保留签到白名单/水，不把配置候选金额当实收；水仍648/130、元宝1333未测得变化，待常规快照补读金币。未重试、未push；收尾基础env两号stopped。同时确认21:48误记“距零点9分钟”错误，实际约2h12，仍可领取，已更正。
+- **事故复盘**见 `vip-timing-incident-and-fix-plan.md`：根因是12/24提前领25分VIP宝箱当场激活、而非月花缺手动开关；操作把资格当正确时点、出错后改计划合理化、又错误提出默认关闭。用户明确不接受因噎废食，后续实现应自动计算安全时点并按时完成VIP领取+两款月花购买，手动仅额外选项。当前第二张VIP已生效，不重复领，零点后只对新款按真实账本核实后买一次。
