@@ -69,3 +69,12 @@
 - 核心确认依赖配置 `dailyFree` 的 `[itemId,count]` 形状与显式背包字段；首验已证实真实到账与字段变化，后续仍应保留显式字段检查，缺失不默认 0。未把 1003/+2 写死进核心。
 - `confirmed` 后若最后状态落盘失败，本轮返回 `confirmed` 且 `statePersisted:false`，磁盘仍保留 `in-flight`，后续会被阻断（安全但需人工审计）。
 - 建议提交信息：`feat(pearl): add isolated pearl daily free once gate`。未执行 git add/commit/push，未建分支或工作树，仅 main。
+
+## 8. lead 复核、实机对账、确认修复与零重复复验（2026-12-25）
+
+- **提交/门禁**：lead 复核并提交 `2c3681f`；首验缺陷修复提交 **`86e8140`**。lead 亲跑新门（修复后14条）+旧pearl门/state/sync-water/hire等共 **36/36 通过**；`tools/check-all.mjs` 724 文件语法通过、类型致命0/基线0。全量：修复前 2683 tests / 2658 pass / 25 fail；修复新增1条回归后 **2684 tests / 2660 pass / 24 fail / 0 cancelled / 0 skipped**，24条失败名均属于原25条已知红（其中 system-server-api-runtime 偶发本次通过），无新增失败。
+- **实机首验（旧确认代码）**：仅一次 `gs.pearl.recvDailyFree {}`，队列 **5/7 全ok**（启动同步3 + 领取1 + 配对 lazySync1），间隔最小3002ms，无 recvOneKey/refresh/hire 等其它业务。实际奖励：雇佣书 **80→82（+2）**、canRecvDailyFree **true→false**、recvDailyDate 由前日值变为 **2026-12-25 10:10:48** 当地今日；金币93065、元宝1315、水滴638/130、珍珠7940、花坊币609、丝缎50、建材0、花材21/16/2、等级15/经验28117均未变。未重试。
+- **确认缺陷与人工对账**：旧版把配对 `lazySync` 的原始增量 `authoritativePayload`（缺完整 pearlTot/背包结构）当完整账本，state误落 `verification-unknown/confirmed:false` 且后置字段全null；不是没领到。lead 用实际服务端已领证据将该唯一 attempt 对账为 confirmed：`confirmed=true`、`canRecvDailyFreeAfter=false`、`receivedTodayAfter=true`、`recvDailyDateAfterMs=今日首验实际时间戳`、`rewardItemCountAfter=82`、`rewardDelta=2`、error=null；未加非白名单字段（状态严格键校验），原文件备份在 runtime/tmp，无新attempt、未把旧账本重发。经该门reader回读 ok=true/attempts=1/confirmed。
+- **修复 `86e8140`**：`evaluatePearlDailyFreeVerification` 改传入 `refreshLazySync(...returnDetails).syncValue` 的完整合并refreshed快照，不再用原始局部增量；完整快照仍旧账本仍保守未确认。补回归模拟 raw增量局部/为空而refreshed有更新状态，修复前1红后绿；默认wrapper输出白名单摘要。
+- **修复后复验（MAX=7、已领状态）**：一次 once exit0，队列仅 **3/7 启动同步**，`gs.pearl.recvDailyFree` **0次**、无其它业务；计划 blocked reason=pearl-daily-free-already-received-today；state attempts仍1、confirmed及数值未变，资源/账本/经验均未变；两号 stopped、基础控制台仅两个 HANDLE=0、主号未动、工作区干净。
+- **剩余验证边界**：修复版在“今日已领零重复”已实机验证；**MAX=7下全新可领自然日自动 confirmation 的端到端正向链路尚未再观测**（旧版实际到账并人工对账已证实）。下一次达到新自然日可领条件时按同门只读先核对日期/状态，再受控 once，不以单测代替实机。未 push。

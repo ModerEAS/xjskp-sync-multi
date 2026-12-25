@@ -126,3 +126,10 @@
 - 首验暴露预算缺陷：经验保护在recv路径重入额外1次lazySync占去第5格，门内配对sync成为第6次被 `REQUEST_QUEUE_BUDGET_EXCEEDED` 拒绝，attempt落 verification-unknown；实际已领到账。lead只读核实后依据已领账本对账该唯一attempt为confirmed（未观察字段不补数，原文件备份runtime/tmp），不重发。
 - 修复：MAX_PER_CYCLE 只能显式6、预检剩余≥3。聚焦34/34、check-all722/0致命；修复后全量2670/2645pass/25红与原始基线失败名集合一致无新增。修复后复验：已无待领任务时MAX=6一次once仅3条启动同步、0 recv、0业务，账本/资源/exp不变、attempt次数和confirmed状态不重复；MAX6下全新领取的自动确认链仍待下一次达标任务实测。
 - 日常门首验异常由实机代理只读轨迹定位；基础控制台/两号 stopped/主号未动，未 push。
+
+## 2026-12-25 10:10–10:39 珍珠每日免费隔离门首验与确认修复
+
+- 只读侦察的下一确定收益：测试号 canRecvDailyFree=true、每日免费奖励配置[1003,2]、雇佣书80；现有 AUTO_ONLY=pearl recv-only不含daily free，完整线会顺带其它操作，不能开普通轮。新增独立 `AUTO_ONLY=pearl-daily-free`（提交2c3681f），只允许一次 `gs.pearl.recvDailyFree {}` + 配对lazySync，两阶段状态/失败阻断/显式队列min>=3000,max∈{7,8}留4名额；旧pearl与默认未改。聚焦14条（修后）、相关旧回归总36绿；全量无新增红。
+- 实机首验10:10: 一次once队列 **5/7**：启动同步3 + recvDailyFree1 + 配对lazySync1；无其它业务。**雇佣书80→82（+2）**、canRecvDailyFree true→false、日期更新为今日10:10:48；其它资源/等级经验未变，未重试。旧确认逻辑误用局部raw增量payload，导致gate记 verification-unknown/confirmed=false、字段null；实际已到账。lead据实证把唯一状态attempt对账confirmed（关键后置值：今日已领true、奖励82/delta2、日期；备份runtime/tmp），对账后reader ok，不重发。
+- 修复提交 **86e8140**：确认改用 `refreshLazySync.returnDetails.syncValue` 完整合并快照并加增量形态回归；默认输出白名单审计摘要。全量 **2684 tests / 2660 pass / 24 fail / 0 cancelled**，与原始失败名比较只少1条已知偶发、无新增；check-all724文件/0致命。
+- 修复后复验10:39：已领状态一次once仅队列3/7启动同步、recvDailyFree **0次**、0业务，attempts仍1/confirmed未增、资源/账本/经验未变；基础控制台两个HANDLE=0、两号stopped、主号未动、git干净。修复版对全新可领自然日的正向自动confirmed尚待下次复验，未把它虚报为已全链路通过；未push。
