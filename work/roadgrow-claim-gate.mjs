@@ -1,12 +1,13 @@
 // AUTO_ONLY=roadgrow-claim：成长之路候选单次领取门（默认关，仅 once）。
 //
 // 依据：docs/specs/2026-12-23-resource-maximization/roadgrow-recon.md §2/§3
-// 与 lead 2026-12-24 11:33 实机扫描的 20 个达标未领免费候选（score=34、gradeRecord=[0,1]）。
+// 与 lead 2026-12-24 11:33 实机扫描的 20 个达标未领免费候选（score=34、gradeRecord=[0,1]）
+// 及 2026-12-26 回合33 实机只读 roadgrow-scan 新确认的 3 个候选（10060004、20040001、20080001）。
 // 约束：
 //   - 只有 AUTO_ONLY=roadgrow-claim + ACTION=auto-loop + MAX_CYCLES=1 才由主入口路由到这里。
 //   - 只读登录回包（syncValue.roadGrow / $roadGrow）的 progress / recvMap；
 //     不调用 gs.usr.lazySync 或任何其它同步接口。
-//   - 当前激活配置 c_task_roadGrow 必须可读，且白名单 20 条全部存在、type 明确且非 4、
+//   - 当前激活配置 c_task_roadGrow 必须可读，且白名单 23 条全部存在、type 明确且非 4、
 //     value / score 为有限数值、bucket 与 id 一致；progress 里每个白名单桶必须是有限数值。
 //     任一不明确 → 零请求。
 //   - 只在白名单内选 progress[bucket] >= value 且 recvMap[id] 为假的任务；按 score 降序、
@@ -36,13 +37,15 @@ export const ROADGROW_CLAIM_IFACE = "gs.roadGrow.recv";
 export const ROADGROW_CLAIM_STATE_VERSION = 1;
 export const ROADGROW_CLAIM_STATE_FILE_SUFFIX = ".claims.json";
 
-// lead 2026-12-24 11:33 实机只读扫描的 candidateTaskIds（20 个，已排除 type=4，合计 44 分）。
+// 白名单 = lead 2026-12-24 11:33 实机只读扫描的 20 个 candidateTaskIds（已排除 type=4，合计 44 分）
+// + 2026-12-26 回合33 实机只读 roadgrow-scan 的 3 个新候选（score 各 2，合计 6 分：
+//   10060004/20040001/20080001，progress 已达标、recvMap 未领、type 1006/2004/2008 非 4）。
 // 静态白名单只用来说明「哪些任务允许被这个门选中」；是否达标/已领每次都用新的登录 sync 重算，
 // 绝不信任旧扫描缓存或旧状态里的候选列表。
 export const ROADGROW_CLAIM_WHITELIST = Object.freeze([
-  10000002, 10000003, 10000004, 10010001, 10060001, 10060002, 10080001,
-  10090001, 20020001, 20050001, 20120001, 30060001, 30070001, 30100001,
-  30110001, 30150001, 30170001, 30230001, 30240001, 30280001,
+  10000002, 10000003, 10000004, 10010001, 10060001, 10060002, 10060004, 10080001,
+  10090001, 20020001, 20040001, 20050001, 20080001, 20120001, 30060001, 30070001,
+  30100001, 30110001, 30150001, 30170001, 30230001, 30240001, 30280001,
 ]);
 
 export const ROADGROW_CLAIM_PHASES = Object.freeze({

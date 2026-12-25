@@ -31,9 +31,9 @@ const MONTH_FLOWER_START_SEC = Math.floor(Date.parse("2026-11-26T00:00:00.000+08
 const MONTH_FLOWER_END_SEC = Math.floor(Date.parse("2026-12-26T00:00:00.000+08:00") / 1000);
 const TEST_PROFILE_ID = "cycle-test-account";
 const EXPECTED_WHITELIST = [
-  10000002, 10000003, 10000004, 10010001, 10060001, 10060002, 10080001,
-  10090001, 20020001, 20050001, 20120001, 30060001, 30070001, 30100001,
-  30110001, 30150001, 30170001, 30230001, 30240001, 30280001,
+  10000002, 10000003, 10000004, 10010001, 10060001, 10060002, 10060004, 10080001,
+  10090001, 20020001, 20040001, 20050001, 20080001, 20120001, 30060001, 30070001,
+  30100001, 30110001, 30150001, 30170001, 30230001, 30240001, 30280001,
 ];
 const THREE_POINT_IDS = new Set([10000002, 10000003, 10000004, 30100001]);
 let importSeq = 0;
@@ -168,7 +168,7 @@ function buildRealReachedSync() {
   const config = loadRoadGrowScanConfig();
   assert.equal(config.available, true, "bundled c_task_roadGrow must be readable");
   const tasks = ROADGROW_CLAIM_WHITELIST.map((id) => config.tasks.find((task) => task.id === id));
-  assert.equal(tasks.every(Boolean), true, "bundled c_task_roadGrow must contain all 20 whitelist ids");
+  assert.equal(tasks.every(Boolean), true, "bundled c_task_roadGrow must contain all 23 whitelist ids");
   const progress = {};
   for (const task of tasks) {
     assert.equal(typeof task.value, "number");
@@ -288,18 +288,19 @@ test("AUTO_ONLY=roadgrow-claim non-once fails before login and the regular cycle
 
 test("roadgrow-claim planner requires complete config/progress/ledger and picks the highest-score whitelist candidate", () => {
   assert.deepEqual([...ROADGROW_CLAIM_WHITELIST], EXPECTED_WHITELIST);
-  assert.equal(ROADGROW_CLAIM_WHITELIST.length, 20);
+  assert.equal(ROADGROW_CLAIM_WHITELIST.length, 23);
   assert.equal(ROADGROW_CLAIM_WHITELIST.includes(40001), false);
   const config = makeClaimConfig();
   const decision = planRoadGrowClaim(eligibleSync(), config, FIXED_NOW_MS);
   assert.equal(decision.action, "recv");
   assert.equal(decision.phase, "eligible");
   assert.equal(decision.selectedTaskId, 10000002);
-  assert.equal(decision.eligibleCount, 20);
+  assert.equal(decision.eligibleCount, 23);
   assert.deepEqual(decision.eligibleTaskIds, [
     10000002, 10000003, 10000004, 30100001, 10010001, 10060001, 10060002,
-    10080001, 10090001, 20020001, 20050001, 20120001, 30060001, 30070001,
-    30110001, 30150001, 30170001, 30230001, 30240001, 30280001,
+    10060004, 10080001, 10090001, 20020001, 20040001, 20050001, 20080001,
+    20120001, 30060001, 30070001, 30110001, 30150001, 30170001, 30230001,
+    30240001, 30280001,
   ]);
 
   for (const [label, sync, reason] of [
@@ -353,7 +354,7 @@ test("roadgrow-claim planner requires complete config/progress/ledger and picks 
   const claimedAll = planRoadGrowClaim(eligibleSync({ recvMap: allClaimedRecvMap() }), config);
   assert.equal(claimedAll.action, "none");
   assert.equal(claimedAll.phase, "all-claimed");
-  assert.equal(claimedAll.whitelistClaimedCount, 20);
+  assert.equal(claimedAll.whitelistClaimedCount, 23);
 });
 
 test("roadgrow-claim planner skips claimed ids to the next candidate and never selects type4 or non-whitelisted tasks", () => {
@@ -372,7 +373,7 @@ test("roadgrow-claim planner skips claimed ids to the next candidate and never s
   assert.equal(all.eligibleTaskIds.includes(40001), false);
   assert.equal(all.eligibleTaskIds.includes(30500001), false);
   assert.equal(all.eligibleTaskIds.every((id) => ROADGROW_CLAIM_WHITELIST.includes(id)), true);
-  assert.equal(all.eligibleCount, 20);
+  assert.equal(all.eligibleCount, 23);
 
   const firstClaimed = planRoadGrowClaim(eligibleSync({ progress, recvMap: { 10000002: 1 } }), config);
   assert.equal(firstClaimed.selectedTaskId, 10000003);
@@ -391,6 +392,48 @@ test("roadgrow-claim planner skips claimed ids to the next candidate and never s
   assert.equal(onlyNonWhitelistLeft.action, "none");
   assert.equal(onlyNonWhitelistLeft.selectedTaskId, null);
   assert.equal(onlyNonWhitelistLeft.phase, "all-claimed");
+});
+
+test("roadgrow-claim whitelist adds scanned candidates 10060004/20040001/20080001 while keeping the old 20 and exclusion rules", () => {
+  const oldIds = [
+    10000002, 10000003, 10000004, 10010001, 10060001, 10060002, 10080001,
+    10090001, 20020001, 20050001, 20120001, 30060001, 30070001, 30100001,
+    30110001, 30150001, 30170001, 30230001, 30240001, 30280001,
+  ];
+  const newIds = [10060004, 20040001, 20080001];
+  assert.equal(ROADGROW_CLAIM_WHITELIST.length, 23);
+  for (const id of oldIds) assert.equal(ROADGROW_CLAIM_WHITELIST.includes(id), true, "old " + id);
+  for (const id of newIds) assert.equal(ROADGROW_CLAIM_WHITELIST.includes(id), true, "new " + id);
+  const config = makeClaimConfig();
+  const all = planRoadGrowClaim(eligibleSync(), config, FIXED_NOW_MS);
+  assert.equal(all.action, "recv");
+  assert.equal(all.eligibleCount, 23);
+  assert.equal(all.selectedTaskId, 10000002);
+  for (const target of newIds) {
+    const index = all.eligibleTaskIds.indexOf(target);
+    assert.equal(index >= 4, true, "new id ranked after the old three-point candidates: " + target);
+    const before = all.eligibleTaskIds.slice(0, index);
+    const prefix = Object.fromEntries(before.map((id) => [id, 1]));
+    const reachable = planRoadGrowClaim(eligibleSync({ recvMap: prefix }), config, FIXED_NOW_MS);
+    assert.equal(reachable.action, "recv", "reachable " + target);
+    assert.equal(reachable.selectedTaskId, target);
+
+    const claimed = planRoadGrowClaim(eligibleSync({ recvMap: { ...prefix, [target]: 1 } }), config, FIXED_NOW_MS);
+    assert.notEqual(claimed.selectedTaskId, target);
+    assert.equal(claimed.eligibleTaskIds.includes(target), false);
+
+    const type4 = planRoadGrowClaim(eligibleSync(), makeClaimConfig({ overrides: { [target]: { type: 4 } } }), FIXED_NOW_MS);
+    assert.equal(type4.action, "none");
+    assert.equal(type4.reasons.includes("whitelist-config-consumption-task"), true);
+    const typeUnknown = planRoadGrowClaim(eligibleSync(), makeClaimConfig({ overrides: { [target]: { type: null } } }), FIXED_NOW_MS);
+    assert.equal(typeUnknown.action, "none");
+    assert.equal(typeUnknown.reasons.includes("whitelist-config-type-unknown"), true);
+    const progress = allReachedProgress();
+    delete progress[Math.floor(target / 10000)];
+    const progressUnknown = planRoadGrowClaim(eligibleSync({ progress }), config, FIXED_NOW_MS);
+    assert.equal(progressUnknown.action, "none");
+    assert.equal(progressUnknown.reasons.includes("whitelist-progress-unknown"), true);
+  }
 });
 
 test("generic roadgrow-claim gates immediate VIP rewardItemId 1008 before eligibility and resumes inside the safe window", async () => {
@@ -573,6 +616,60 @@ test("after a confirmed claim, a later once run may claim the next unclaimed whi
       [10000003, "confirmed"],
     ]);
   });
+});
+
+test("new whitelist ids each get one recv, confirm, and a confirmed ledger entry blocks resend", async () => {
+  for (const target of [10060004, 20040001, 20080001]) {
+    await withTempStatePath(async (statePath) => {
+      const overrides = {};
+      for (const id of ROADGROW_CLAIM_WHITELIST) {
+        if (id !== target) overrides[id] = { value: 999 };
+      }
+      const config = makeClaimConfig({ overrides });
+      const requestLog = [];
+      let stateAtRequest = null;
+      const request = async (iface, args) => {
+        requestLog.push({ iface, args });
+        stateAtRequest = readState(statePath);
+        return { value: { roadGrow: { recvMap: { [target]: 1 } } } };
+      };
+      const first = await runRoadGrowClaimOnly({
+        syncValue: eligibleSync(),
+        request,
+        statePath,
+        profileId: TEST_PROFILE_ID,
+        config,
+        nowMs: FIXED_NOW_MS,
+        log: () => {},
+      });
+      assert.equal(first.phase, "confirmed", "confirm " + target);
+      assert.equal(first.requestAttempted, true);
+      assert.equal(first.selectedTaskId, target);
+      assert.deepEqual(requestLog, [{ iface: ROADGROW_CLAIM_IFACE, args: { id: target } }]);
+      assert.equal(stateAtRequest.claims.length, 1);
+      assert.equal(stateAtRequest.claims[0].phase, "in-flight");
+      assert.equal(stateAtRequest.claims[0].taskId, target);
+      assert.deepEqual(stateAtRequest.claims[0].args, { id: target });
+      const after = readState(statePath);
+      assert.equal(after.claims.length, 1);
+      assert.equal(after.claims[0].phase, "confirmed");
+      assert.equal(after.claims[0].taskId, target);
+
+      const second = await runRoadGrowClaimOnly({
+        syncValue: eligibleSync(),
+        request,
+        statePath,
+        profileId: TEST_PROFILE_ID,
+        config,
+        nowMs: FIXED_NOW_MS + 1,
+        log: () => {},
+      });
+      assert.equal(second.requestAttempted, false);
+      assert.equal(second.phase, "state-blocked");
+      assert.equal(second.reasons.includes("state-ledger-conflict"), true);
+      assert.equal(requestLog.length, 1);
+    });
+  }
 });
 
 test("pending/in-flight/rejected/delivery-unknown residue and corrupt state block all further requests", async () => {
