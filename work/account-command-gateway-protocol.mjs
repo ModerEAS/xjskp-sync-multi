@@ -1,5 +1,9 @@
 // 账号命令网关的协议常量与花订单追踪摘要：不含任何网关实例状态。
 export const TRANSPORT_REQUEST_STATE = Symbol("xjskp.transport-request-state");
+// 标在“自己在真正调用底层发送前才置 started”的 transport 包装上（如 createStopGuardedWs）。
+// 网关 privateTransport 见到该标记时不得提前置 started：停止预检失败必须保持 not-sent，
+// 否则发前取消会被结算管线误判为“已发、结果未知”。
+export const TRANSPORT_MARKS_REQUEST_START = Symbol("xjskp.transport-marks-request-start");
 export const DEFAULT_TEAM_ORDER_ACTION_LOCK_MS = 300;
 export const TEAM_ORDER_ACTION_LOCK_IFACES = new Set([
   "gs.orderTeam.submitOrder",

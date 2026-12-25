@@ -8,6 +8,10 @@
 
 import fs from "node:fs";
 import { redactLogText } from "./system/privacy-redaction.mjs";
+import {
+  TRANSPORT_MARKS_REQUEST_START,
+  TRANSPORT_REQUEST_STATE,
+} from "./account-command-gateway-protocol.mjs";
 
 import {
   createUserStoppedError,
@@ -196,8 +200,13 @@ export function createStopGuardedWs(ws, options = {}) {
   const profileId = options.profileId || process.env.PROFILE_ID || null;
   return {
     ...ws,
+    // 本包装在真正调用底层 ws.request 前才置 requestContext 的 started；网关 privateTransport
+    // 不得在调用本包装前提前置位（否则发前停止检查失败会被误判成“已发、未知”）。
+    [TRANSPORT_MARKS_REQUEST_START]: true,
     async request(...args) {
       const [iface, arg] = args;
+      const requestContext = args[3];
+      const transportRequestState = requestContext?.[TRANSPORT_REQUEST_STATE] ?? null;
       // 停止已经生效：既不写记录也不发请求（边界函数内部还会再查一次，双保险）。
       await throwIfAutomationStopped(options);
       // 两阶段：先落盘「已发出、结果未知」的意图，再真正发请求。
@@ -205,7 +214,12 @@ export function createStopGuardedWs(ws, options = {}) {
       try {
         const value = await runAtAutomationRequestBoundary(
           options,
-          () => ws.request(...args),
+          () => {
+            // 所有发前停止预检通过、真正调底层发送的这一临界点才算 started。
+            // 此前任何停止检查抛错都必须保持 started=false → not-sent（取消保护意图）。
+            if (transportRequestState) transportRequestState.started = true;
+            return ws.request(...args);
+          },
           () => ws.close?.(),
         );
         // 回包已到：更新为 settled。此时调用方还没写账本，记录故意保留到会话结束才删。

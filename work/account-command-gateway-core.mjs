@@ -1,5 +1,8 @@
 import { createRateLimitGuard, isRequestRateLimitedError } from "./rate-limit-guard.mjs";
-import { TRANSPORT_REQUEST_STATE } from "./account-command-gateway-protocol.mjs";
+import {
+  TRANSPORT_MARKS_REQUEST_START,
+  TRANSPORT_REQUEST_STATE,
+} from "./account-command-gateway-protocol.mjs";
 import {
   emitFlowerOrderTrace,
   flowerOrderTraceChanged,
@@ -76,9 +79,12 @@ export function createAccountCommandGateway({
 
   const privateTransport = Object.freeze({
     async request(iface, args, requestToken = token, requestContext = {}) {
-      requestContext?.[TRANSPORT_REQUEST_STATE] && (
-        requestContext[TRANSPORT_REQUEST_STATE].started = true
-      );
+      // 普通 transport 仍按旧行为保守置 started=true；带停止守卫等自行在“真正调用底层发送前”
+      // 置位的 transport（TRANSPORT_MARKS_REQUEST_START）则由它负责，避免把发前停止误判成未知。
+      const transportRequestState = requestContext?.[TRANSPORT_REQUEST_STATE];
+      if (transportRequestState && transport?.[TRANSPORT_MARKS_REQUEST_START] !== true) {
+        transportRequestState.started = true;
+      }
       return transport.request(iface, args, requestToken, requestContext);
     },
     close() {
