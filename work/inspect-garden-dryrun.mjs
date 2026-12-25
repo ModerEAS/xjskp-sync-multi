@@ -1046,7 +1046,10 @@ async function runPearlDailyFreeOnlyAutoLoop(ws, gsToken, syncValue, options = {
     nowMs: Date.now(),
     ...(options.pearlConfig !== undefined ? { pearlConfig: options.pearlConfig } : {}),
     ...(options.configPath !== undefined ? { configPath: options.configPath } : {}),
-    log: options.pearlDailyFreeLog,
+    // 默认输出一行白名单标量摘要便于审计；入口不做原始对象/响应/路径/profileId 打印。
+    log: typeof options.pearlDailyFreeLog === "function"
+      ? options.pearlDailyFreeLog
+      : (entry) => console.log(JSON.stringify(entry)),
   });
   printSummary("cycleSummary", 1, result.syncValue, {
     autoOnly: "pearl-daily-free",

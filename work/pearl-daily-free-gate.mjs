@@ -4,8 +4,9 @@
 // 只读服务端同步账本：pearlTot.pearl 存在、summarizePearlStatus 的 canRecvDailyFree===true，
 // 且 recvDailyDate 是显式有效日期、不是本地今天，才生成唯一计划 {iface,args:{}}。
 // 唯一业务请求 gs.pearl.recvDailyFree {}，成功后最多一次配对 gs.usr.lazySync 核验。
-// 确认只看配对同步的本次实际载荷（不把旧同步字段合并进来冒充服务端变化）：明确今日已领，
-// 或配置奖励道具的背包显式计数恰好增加配置数量。缺失字段保持 null，绝不默认 0。
+// 确认读配对同步后的完整 refreshed 合并快照（含本次服务端回包与增量合并结果，不能用只含部分字段
+// 的原始 lazySync 增量单独判账）：明确今日已领，或配置奖励道具的背包显式计数恰好增加配置数量。
+// 缺失字段保持 null，绝不默认 0；旧状态本身不满足确认条件，不会因合并保留旧字段而误判。
 // pending/in-flight 发前落盘；非 confirmed 或损坏状态永远阻断，confirmed 同日也阻断。
 // 状态只含白名单数字、布尔、短码和阶段，不含 profileId、token、原始回包或错误文本。
 // 本模块没有模块级可变状态。
@@ -438,8 +439,8 @@ function emptyVerification(baseline) {
 }
 
 /**
- * 确认口径：afterSyncValue 必须是本次配对 lazySync 的实际服务端载荷。
- * 只采信显式有效日期/布尔或显式背包数值；缺失保持 null。
+ * 确认口径：afterSyncValue 必须是本次业务回包与配对 lazySync 合并后的完整 refreshed 快照。
+ * 不直接传仅含变化字段的原始增量；只采信显式有效日期/布尔或显式背包数值，缺失保持 null。
  */
 export function evaluatePearlDailyFreeVerification(baseline, afterSyncValue, options = {}) {
   const result = emptyVerification(baseline);
@@ -696,10 +697,10 @@ export async function runPearlDailyFreeClaim({
   }
 
   const refreshed = isPlainObject(details?.syncValue) ? details.syncValue : merged;
-  const authoritativePayload = isPlainObject(details?.authoritativePayload)
-    ? details.authoritativePayload
-    : null;
-  const verification = evaluatePearlDailyFreeVerification(plan.baseline, authoritativePayload, options);
+  // 实机首验：authoritativePayload 可能只有变化增量，缺 pearlTot/bag 完整结构；
+  // refreshed 才含本次服务端回包合并后的完整账本。残缺 raw 只作增量，不单独判账；
+  // 若完整 refreshed 仍保留发前旧账本，其 canRecvDailyFree=true/旧日期/旧数量不会满足确认条件。
+  const verification = evaluatePearlDailyFreeVerification(plan.baseline, refreshed, options);
   attempt.verification = verification;
   markAttemptState(
     state,

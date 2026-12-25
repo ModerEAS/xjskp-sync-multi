@@ -545,7 +545,75 @@ test("pending then in-flight are on disk before the business request; pending/in
   });
 });
 
-test("verification uses actual post-sync fields only: date-today or configured reward delta can confirm; reward id/count are not hardcoded", () => {
+test("confirmation uses the complete merged refresh when the paired lazySync raw payload is only a partial delta or completely lacks ledger fields", async () => {
+  await withIsolated(async (outDir) => {
+    configureEnv(outDir);
+    const baseline = planPearlDailyFreeClaim(pearlDailySync(), {
+      nowMs: FIXED_NOW_MS, pearlConfig: TEST_PEARL_CONFIG,
+    }).baseline;
+    const scenarios = [
+      ["partial-delta-only", {
+        // 配对懒同步只带背包增量；今日已领账本更新来自业务回包，须由完整 merged/refreshed 合并。
+        recvResponse: raw({ pearlTot: { pearl: { recvDailyDate: TODAY_ISO } } }),
+        pairedRawPayload: { $other: { ms: FIXED_NOW_MS }, itemAddChg: { itemMap: { 1003: 2 } } },
+      }],
+      ["empty-raw-payload", {
+        recvResponse: raw({
+          $usrTot: { data: { bag: { 1003: 82 } } },
+          pearlTot: { pearl: { recvDailyDate: TODAY_ISO } },
+        }),
+        pairedRawPayload: {},
+      }],
+    ];
+    for (const [name, { recvResponse, pairedRawPayload }] of scenarios) {
+      // 原始 lazySync 增量本身不足以确认；真实可核验账本在完整 merged/refreshed 中。
+      const rawOnly = evaluatePearlDailyFreeVerification(baseline, pairedRawPayload, {
+        nowMs: FIXED_NOW_MS, pearlConfig: TEST_PEARL_CONFIG,
+      });
+      assert.equal(rawOnly.confirmed, false, name);
+      assert.equal(rawOnly.canRecvDailyFreeAfter, null, name);
+      assert.equal(rawOnly.receivedTodayAfter, null, name);
+      assert.equal(rawOnly.rewardItemCountAfter, null, name);
+
+      const statePath = path.join(outDir, "merged-refresh-" + name + ".json");
+      const calls = [];
+      const result = await runPearlDailyFreeClaim({
+        ws: makeRecordingWs(calls, { recvResponse, post: pairedRawPayload }),
+        gsToken: TEST_TOKEN,
+        syncValue: pearlDailySync(),
+        statePath,
+        nowMs: FIXED_NOW_MS,
+        pearlConfig: TEST_PEARL_CONFIG,
+        log: () => {},
+      });
+      assert.deepEqual(calls.map((call) => call.iface), [
+        "gs.pearl.recvDailyFree", "gs.usr.lazySync",
+      ], name);
+      assert.equal(result.phase, "confirmed", name);
+      assert.equal(result.confirmed, true, name);
+      assert.equal(result.canRecvDailyFreeAfter, false, name);
+      assert.equal(result.receivedTodayAfter, true, name);
+      assert.equal(result.recvDailyDateAfterMs, Date.parse(TODAY_ISO), name);
+      assert.equal(result.rewardItemId, 1003, name);
+      assert.equal(result.rewardItemCountAfter, 82, name);
+      assert.equal(result.rewardDelta, 2, name);
+      assert.equal(result.syncValue.$usrTot.data.bag[1003], 82, name);
+      assert.equal(result.syncValue.pearlTot.pearl.recvDailyDate, TODAY_ISO, name);
+      const state = readPearlDailyFreeState(statePath).state;
+      assert.equal(state.attempts[0].phase, "confirmed", name);
+      assert.equal(state.attempts[0].verification.confirmed, true, name);
+      assert.equal(state.attempts[0].verification.canRecvDailyFreeAfter, false, name);
+      assert.equal(state.attempts[0].verification.receivedTodayAfter, true, name);
+      assert.equal(state.attempts[0].verification.recvDailyDateAfterMs, Date.parse(TODAY_ISO), name);
+      assert.equal(state.attempts[0].verification.rewardItemId, 1003, name);
+      assert.equal(state.attempts[0].verification.rewardItemCountAfter, 82, name);
+      assert.equal(state.attempts[0].verification.rewardDelta, 2, name);
+    }
+  });
+});
+
+
+test("verification uses explicit fields in a complete refreshed snapshot: date-today or configured reward delta can confirm; missing snapshot stays unknown; reward id/count are not hardcoded", () => {
   const plan = planPearlDailyFreeClaim(pearlDailySync({ bagCount: 10, itemId: 9003 }), {
     nowMs: FIXED_NOW_MS,
     pearlConfig: { ...TEST_PEARL_CONFIG, hireItemId: 9001, dailyFree: [9003, 3] },
@@ -578,6 +646,18 @@ test("verification uses actual post-sync fields only: date-today or configured r
   assert.equal(byToday.canRecvDailyFreeAfter, false);
   assert.equal(byToday.rewardItemCountAfter, null);
   assert.equal(byToday.rewardDelta, null);
+
+  const missing = evaluatePearlDailyFreeVerification(
+    baseline,
+    {},
+    { nowMs: FIXED_NOW_MS, pearlConfig: TEST_PEARL_CONFIG },
+  );
+  assert.equal(missing.confirmed, false);
+  assert.equal(missing.canRecvDailyFreeAfter, null);
+  assert.equal(missing.receivedTodayAfter, null);
+  assert.equal(missing.recvDailyDateAfterMs, null);
+  assert.equal(missing.rewardItemCountAfter, null);
+  assert.equal(missing.rewardDelta, null);
 });
 
 test("paired-sync failure or missing/unchanged/non-confirming post-sync payload becomes verification-unknown and blocks retry", async () => {
@@ -587,7 +667,7 @@ test("paired-sync failure or missing/unchanged/non-confirming post-sync payload 
     const scenarios = [
       ["sync-failure", { failLazy: new Error("fixture lazy transport message") }, "paired-sync-failed", "transport-or-unknown"],
       ["unchanged", { post: postPayload({ recvDailyDate: YESTERDAY_ISO, bagCount: 80 }) }, "ledger-not-confirmed"],
-      ["missing-ledger-and-bag", { post: {} }, "ledger-not-confirmed"],
+      ["empty-paired-delta-keeps-pre-ledger", { post: {} }, "ledger-not-confirmed"],
       ["missing-reward-count", { post: { pearlTot: { pearl: { recvDailyDate: YESTERDAY_ISO } }, $usrTot: { data: { bag: {} } } } }, "ledger-not-confirmed"],
       ["invalid-post-date-same-count", { post: { pearlTot: { pearl: { recvDailyDate: "fixture-not-date" } }, $usrTot: { data: { bag: { 1003: 80 } } } } }, "ledger-not-confirmed"],
       ["only-plus-one", { post: postPayload({ recvDailyDate: YESTERDAY_ISO, bagCount: 81 }) }, "ledger-not-confirmed"],
@@ -620,10 +700,12 @@ test("paired-sync failure or missing/unchanged/non-confirming post-sync payload 
         assert.equal(state.state.attempts[0].error.stage, "paired-sync", name);
         assert.equal(fs.readFileSync(statePath, "utf8").includes("fixture lazy transport message"), false);
       }
-      if (name === "missing-ledger-and-bag") {
-        assert.equal(state.state.attempts[0].verification.rewardItemCountAfter, null, name);
-        assert.equal(state.state.attempts[0].verification.rewardDelta, null, name);
-        assert.equal(state.state.attempts[0].verification.canRecvDailyFreeAfter, null, name);
+      if (name === "empty-paired-delta-keeps-pre-ledger") {
+        // 完整 refreshed 仍忠实反映发前未变账本：非 null，但也不满足任何确认条件。
+        assert.equal(state.state.attempts[0].verification.rewardItemCountAfter, 80, name);
+        assert.equal(state.state.attempts[0].verification.rewardDelta, 0, name);
+        assert.equal(state.state.attempts[0].verification.canRecvDailyFreeAfter, true, name);
+        assert.equal(state.state.attempts[0].verification.receivedTodayAfter, false, name);
       }
       const secondCalls = [];
       const second = await runPearlDailyFreeClaim({
