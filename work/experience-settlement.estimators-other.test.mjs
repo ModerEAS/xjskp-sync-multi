@@ -112,7 +112,8 @@ test("estimateExperienceAction calculates customer skill experience per componen
   });
 
   assert.equal(estimate.known, true);
-  assert.equal(estimate.maxExp, 656);
+  assert.equal(estimate.maxExp, 820);
+  assert.equal(estimate.details.nobleAdd, 0.25);
   assert.deepEqual(
     estimate.details.skillRows.map((row) => ({
       flowerId: row.flowerId,
@@ -325,4 +326,3 @@ test("estimateExperienceAction predicts cyclic story order experience from offic
   assert.equal(exhausted.known, true);
   assert.equal(exhausted.maxExp, 0);
 });
-

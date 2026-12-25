@@ -246,7 +246,7 @@ export function estimateCustomerOrder(arg, syncValue, config, nowMs) {
       skillExp: flowerSkillExp,
     });
   }
-  const total = Math.round((baseExp + skillExp) * quantity);
+  const total = Math.round((baseExp + skillExp) * quantity * (1 + nobleAdd));
   return known(total, "customer-order-config", {
     npcId: arg?.npcId ?? null,
     artId,
@@ -372,4 +372,3 @@ export function estimatePalaceOrder(arg, syncValue, config, nowMs) {
     suitReason: suit.reason,
   });
 }
-

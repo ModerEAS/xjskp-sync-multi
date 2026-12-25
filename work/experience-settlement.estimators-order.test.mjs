@@ -367,7 +367,7 @@ test("estimateExperienceAction matches calibrated satin and decorate server samp
   }
 });
 
-test("estimateExperienceAction keeps customer base cPrice[2] separate from noble skill bonus", () => {
+test("estimateExperienceAction applies noble bonus to customer order total", () => {
   const config = loadExperienceSettlementConfig(CONFIG_PATH);
   const syncValue = {
     ...syncWithAccount({ noble: true }),
@@ -399,12 +399,150 @@ test("estimateExperienceAction keeps customer base cPrice[2] separate from noble
   });
 
   assert.equal(estimate.known, true);
-  assert.equal(estimate.maxExp, 361);
+  assert.equal(estimate.minExp, 451);
+  assert.equal(estimate.maxExp, 451);
   assert.equal(estimate.source, "customer-order-config");
   assert.equal(estimate.details.baseExp, 361);
   assert.equal(estimate.details.skillExp, 0);
   assert.equal(estimate.details.quantity, 1);
   assert.equal(estimate.details.nobleAdd, 0.25);
+});
+
+test("estimateExperienceAction includes active VIP 0.25 bonus in customer order prediction", () => {
+  const config = loadExperienceSettlementConfig(CONFIG_PATH);
+  const estimate = estimateExperienceAction({
+    iface: "gs.orderCustomer.finishOrder",
+    arg: { npcId: 7 },
+    syncValue: {
+      ...syncWithAccount({ noble: true }),
+      orderCustomerTot: {
+        orderCustomer: {
+          orderMap: {
+            7: { npcId: 7, artId: 300101, num: 1 },
+          },
+        },
+      },
+    },
+    config,
+  });
+
+  assert.equal(estimate.known, true);
+  assert.equal(estimate.minExp, 141);
+  assert.equal(estimate.maxExp, 141);
+  assert.equal(estimate.details.baseExp, 113);
+  assert.equal(estimate.details.skillExp, 0);
+  assert.equal(estimate.details.nobleAdd, 0.25);
+});
+
+test("estimateExperienceAction recognizes an existing noble card by future expiry", () => {
+  const config = loadExperienceSettlementConfig(CONFIG_PATH);
+  const estimate = estimateExperienceAction({
+    iface: "gs.orderCustomer.finishOrder",
+    arg: { npcId: 7 },
+    syncValue: {
+      ...syncWithAccount(),
+      rchgTot: {
+        cardMap: {
+          1: { isMain: false, invalidTime: "2026-12-31T00:00:00Z" },
+        },
+      },
+      orderCustomerTot: {
+        orderCustomer: {
+          orderMap: {
+            7: { npcId: 7, artId: 300101, num: 1 },
+          },
+        },
+      },
+    },
+    config,
+    nowMs: Date.parse("2026-12-25T14:27:23Z"),
+  });
+
+  assert.equal(estimate.known, true);
+  assert.equal(estimate.maxExp, 141);
+  assert.equal(estimate.details.nobleAdd, 0.25);
+});
+
+test("estimateExperienceAction predicts no customer order bonus without an active card or configured add", () => {
+  const config = loadExperienceSettlementConfig(CONFIG_PATH);
+  const baseSync = {
+    ...syncWithAccount(),
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          7: { npcId: 7, artId: 300101, num: 1 },
+        },
+      },
+    },
+  };
+  const cases = [
+    { label: "no-card", syncValue: { ...baseSync, rchgTot: { cardMap: {} } }, config },
+    {
+      label: "expired-card",
+      syncValue: {
+        ...baseSync,
+        rchgTot: { cardMap: { 1: { isMain: false, invalidTime: "2025-12-24T00:00:00Z" } } },
+      },
+      config,
+    },
+    {
+      label: "zero-config-add",
+      syncValue: {
+        ...baseSync,
+        rchgTot: { cardMap: { 1: { isMain: true } } },
+      },
+      config: { ...config, monthCardExpAdd: 0 },
+    },
+  ];
+
+  for (const { label, syncValue, config: caseConfig } of cases) {
+    const estimate = estimateExperienceAction({
+      iface: "gs.orderCustomer.finishOrder",
+      arg: { npcId: 7 },
+      syncValue,
+      config: caseConfig,
+      nowMs: Date.parse("2026-12-25T14:27:23Z"),
+    });
+
+    assert.equal(estimate.known, true, label);
+    assert.equal(estimate.details.nobleAdd, 0, label);
+    assert.equal(estimate.maxExp, 113, label);
+  }
+});
+
+test("estimateExperienceAction applies customer order noble bonus to the total before rounding", () => {
+  const config = loadExperienceSettlementConfig(CONFIG_PATH);
+  const withQuantity = (noble) => ({
+    ...syncWithAccount({ noble }),
+    orderCustomerTot: {
+      orderCustomer: {
+        orderMap: {
+          7: { npcId: 7, artId: 300101, num: 3 },
+        },
+      },
+    },
+  });
+
+  const boosted = estimateExperienceAction({
+    iface: "gs.orderCustomer.finishOrder",
+    arg: { npcId: 7 },
+    syncValue: withQuantity(true),
+    config,
+  });
+  assert.equal(boosted.known, true);
+  assert.equal(boosted.details.quantity, 3);
+  assert.equal(boosted.minExp, 424);
+  assert.equal(boosted.maxExp, 424);
+
+  const plain = estimateExperienceAction({
+    iface: "gs.orderCustomer.finishOrder",
+    arg: { npcId: 7 },
+    syncValue: withQuantity(false),
+    config,
+  });
+  assert.equal(plain.known, true);
+  assert.equal(plain.minExp, 339);
+  assert.equal(plain.maxExp, 339);
 });
 
 test("estimateExperienceAction fails closed for customer order when noble state is absent", () => {
@@ -435,4 +573,3 @@ test("estimateExperienceAction fails closed for customer order when noble state 
   assert.equal(estimate.known, false);
   assert.equal(estimate.source, "customer-order-noble-state-unknown");
 });
-
