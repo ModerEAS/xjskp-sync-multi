@@ -55,6 +55,7 @@ const WORK_FILES = [
   "benefit-box-line.mjs",
   "benefit-box-only-gate.mjs",
   "daily-task-only-gate.mjs",
+  "pearl-daily-free-gate.mjs",
   "automation-state.mjs",
   "act-yz-call-line.mjs",
   "request-queue.mjs",

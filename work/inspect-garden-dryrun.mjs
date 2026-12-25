@@ -100,6 +100,10 @@ import {
   resolveDailyTaskOnlyStatePath,
   runDailyTaskOnlyClaim,
 } from "./daily-task-only-gate.mjs";
+import {
+  resolvePearlDailyFreeStatePath,
+  runPearlDailyFreeClaim,
+} from "./pearl-daily-free-gate.mjs";
 // 视频/分享奖励（gs.usr.share / gs.shopGiftbag.enter）—— 纯函数 + 注入式 request，
 // 证据与风险说明见 work/video-reward.mjs 头部。所有开关默认关闭。
 import {
@@ -158,6 +162,7 @@ import {
   resolveFlowerUpgradeOnlyAutoLoop,
   resolveBenefitBoxOnlyAutoLoop,
   resolveDailyTaskOnlyAutoLoop,
+  resolvePearlDailyFreeOnlyAutoLoop,
   assertRegularGardenCycleAllowed,
   readVideoRewardAutomationSettings,
   getCustomerOrderGenerationDuringWaitRetryIntervalMs,
@@ -1012,6 +1017,43 @@ async function runDailyTaskOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
     dailyTaskOnlyPairedSyncRequests: result.pairedSyncRequests,
     dailyTaskOnlyCandidateId: result.candidateId,
     dailyTaskOnlyConfirmed: result.confirmed === true,
+    cycleErrors: [],
+  }, automationState);
+  return result;
+}
+
+// AUTO_ONLY=pearl-daily-free：专用最小隔离门。只读启动同步账本，至多一次每日免费；
+// 成功后仅一次配对 gs.usr.lazySync 确认；不进入旧珍珠线或 runGardenCycle。
+async function runPearlDailyFreeOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
+  const gate = resolvePearlDailyFreeOnlyAutoLoop();
+  if (!gate.enabled) {
+    const error = new Error(
+      "Refusing pearl-daily-free-only cycle: AUTO_ONLY=pearl-daily-free once gate is not enabled",
+    );
+    error.code = "AUTO_ONLY_PEARL_DAILY_FREE_GATE_REQUIRED";
+    throw error;
+  }
+  await throwIfAutomationStopped(options);
+  const statePath = resolvePearlDailyFreeStatePath({
+    settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+    profileId: process.env.PROFILE_ID || null,
+  });
+  const result = await runPearlDailyFreeClaim({
+    ws,
+    gsToken,
+    syncValue,
+    statePath,
+    nowMs: Date.now(),
+    ...(options.pearlConfig !== undefined ? { pearlConfig: options.pearlConfig } : {}),
+    ...(options.configPath !== undefined ? { configPath: options.configPath } : {}),
+    log: options.pearlDailyFreeLog,
+  });
+  printSummary("cycleSummary", 1, result.syncValue, {
+    autoOnly: "pearl-daily-free",
+    pearlDailyFreeOnlyPhase: result.phase,
+    pearlDailyFreeOnlyClaimRequests: result.claimRequests,
+    pearlDailyFreeOnlyPairedSyncRequests: result.pairedSyncRequests,
+    pearlDailyFreeOnlyConfirmed: result.confirmed === true,
     cycleErrors: [],
   }, automationState);
   return result;
@@ -2874,6 +2916,7 @@ async function mainInternal(options = {}) {
   const flowerUpgradeOnlyRoute = resolveFlowerUpgradeOnlyAutoLoop();
   const benefitBoxOnlyRoute = resolveBenefitBoxOnlyAutoLoop();
   const dailyTaskOnlyRoute = resolveDailyTaskOnlyAutoLoop();
+  const pearlDailyFreeOnlyRoute = resolvePearlDailyFreeOnlyAutoLoop();
   if (flowerRackOnlyRoute.enabled) resolveFlowerRackOnlyStage(process.env);
   await recoverInflightOnStartup(options);
   const moduleHealth = options.moduleHealth || createAutomationModuleHealthRegistry();
@@ -3263,6 +3306,17 @@ async function mainInternal(options = {}) {
     return;
   }
 
+  // AUTO_ONLY=pearl-daily-free：只允许启动同步后一次 gs.pearl.recvDailyFree {} 与
+  // 一次配对 gs.usr.lazySync 核验；不进入旧珍珠线、常规整轮或任何其它模块。
+  if (pearlDailyFreeOnlyRoute.enabled) {
+    try {
+      await runPearlDailyFreeOnlyAutoLoop(ws, gsToken, syncValue, options);
+    } finally {
+      ws.close();
+    }
+    return;
+  }
+
   if (process.env.ACTION === "orders-status") {
     await runOrdersStatusCommand(ws, gsToken, syncValue, options, automationState);
     return;
@@ -3518,6 +3572,7 @@ export {
   runFlowerRackOnlyAutoLoop,
   runBenefitBoxOnlyAutoLoop,
   runDailyTaskOnlyAutoLoop,
+  runPearlDailyFreeOnlyAutoLoop,
   autoReceiveOrderMilestones,
   autoHandleCyclicNote,
   autoUpgradeFlowers,
