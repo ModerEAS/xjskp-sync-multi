@@ -1,6 +1,9 @@
 import path from "node:path";
 
 export const WATERWHEEL_BUCKET_STATE_VERSION = 1;
+export const WATERWHEEL_RECEIVE_FAILURE_BASE_MS = 60_000;
+export const WATERWHEEL_RECEIVE_FAILURE_MAX_MS = 30 * 60_000;
+export const WATERWHEEL_RECEIVE_FAILURE_MAX_ATTEMPTS = 3;
 
 export const PROFILE_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 
@@ -133,6 +136,21 @@ export function isValidUpdatedAt(value) {
   return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
 
+export function hasValidReceiveFailureState(value) {
+  const fields = ["receiveFailureDayKey", "receiveFailureBucketNo", "receiveFailureCount", "receiveFailureRetryAfterMs"];
+  if (fields.every((key) => value[key] == null)) return true;
+  return typeof value.receiveFailureDayKey === "string"
+    && /^\d{4}-\d{2}-\d{2}$/.test(value.receiveFailureDayKey)
+    && Number.isSafeInteger(value.receiveFailureBucketNo)
+    && value.receiveFailureBucketNo > 0
+    && Number.isSafeInteger(value.receiveFailureCount)
+    && value.receiveFailureCount >= 1
+    && value.receiveFailureCount <= WATERWHEEL_RECEIVE_FAILURE_MAX_ATTEMPTS
+    && (value.receiveFailureCount === WATERWHEEL_RECEIVE_FAILURE_MAX_ATTEMPTS
+      ? value.receiveFailureRetryAfterMs == null
+      : Number.isSafeInteger(value.receiveFailureRetryAfterMs) && value.receiveFailureRetryAfterMs >= 0);
+}
+
 export function isValidWaterwheelBucketState(value, {
   profileId,
   accountUid = null,
@@ -166,6 +184,7 @@ export function isValidWaterwheelBucketState(value, {
         && typeof value.claimedBucketDayKey === "string"
         && /^\d{4}-\d{2}-\d{2}$/.test(value.claimedBucketDayKey))
     )
+    && hasValidReceiveFailureState(value)
     && isValidUpdatedAt(value.updatedAt),
   );
 }

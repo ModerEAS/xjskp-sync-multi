@@ -7,6 +7,8 @@ import { getWaterDropStatus } from "./garden-state.mjs";
 import { getDefaultStaticConfigPath } from "./static-config-path.mjs";
 import {
   readAndAdvanceWaterwheelBucketState,
+  getWaterwheelBucketDayKey,
+  WATERWHEEL_RECEIVE_FAILURE_MAX_ATTEMPTS,
 } from "./waterwheel-bucket-state.mjs";
 
 export const WATERWHEEL_IFACES = {
@@ -150,6 +152,17 @@ export function summarizeWaterwheelStatus(sync, options = {}) {
     : null;
   const videoBucketList = normalizeNumberList(state.advList);
   const nextBucketIsVideo = nextBucketNo != null && videoBucketList.includes(nextBucketNo);
+  const receiveFailureState = bucketState.state || {};
+  const receiveFailureSameBucket = nextBucketNo != null
+    && receiveFailureState.receiveFailureDayKey === getWaterwheelBucketDayKey(nowMs)
+    && receiveFailureState.receiveFailureBucketNo === nextBucketNo
+    && Number.isSafeInteger(receiveFailureState.receiveFailureCount)
+    && receiveFailureState.receiveFailureCount > 0;
+  const receiveFailureExhausted = receiveFailureSameBucket
+    && (receiveFailureState.receiveFailureCount >= WATERWHEEL_RECEIVE_FAILURE_MAX_ATTEMPTS
+      || receiveFailureState.receiveFailureRetryAfterMs == null);
+  const receiveFailurePending = receiveFailureSameBucket
+    && (receiveFailureExhausted || nowMs < receiveFailureState.receiveFailureRetryAfterMs);
   // 注意 displayLimit(65) 只是自然恢复的显示上限，实际水滴可以超过（历史出现过 281），
   // 所以这里不做「满了就停」，真被服务端拒绝时领取循环会自己 break。
   const waterDropLow = forceReceive
@@ -188,6 +201,11 @@ export function summarizeWaterwheelStatus(sync, options = {}) {
   } else if (storedBucketCount <= 0) {
     reason = "no-generated-bucket";
     reasonText = "暂无已生成水桶，等待本地生成";
+  } else if (receiveFailurePending) {
+    reason = receiveFailureExhausted ? "receive-failure-blocked-today" : "receive-failure-cooldown";
+    reasonText = receiveFailureExhausted
+      ? `第${nextBucketNo}桶今日已失败${receiveFailureState.receiveFailureCount}次，暂停至次日再试`
+      : `第${nextBucketNo}桶失败后退避，等待至${new Date(receiveFailureState.receiveFailureRetryAfterMs).toISOString()}`;
   } else if (nextBucketIsVideo && !skipVideoBucketsEnabled) {
     reason = "next-bucket-video-retained";
     reasonText = "下一桶是视频桶，保留不领取";
@@ -253,6 +271,13 @@ export function summarizeWaterwheelStatus(sync, options = {}) {
     nextBucketNo,
     nextBucketIsVideo,
     nextBucketVideoText: nextBucketNo == null ? "-" : nextBucketIsVideo ? "是" : "否",
+    receiveFailurePending,
+    receiveFailureExhausted: receiveFailurePending && receiveFailureExhausted,
+    receiveFailureBucketNo: receiveFailurePending ? nextBucketNo : null,
+    receiveFailureCount: receiveFailurePending ? receiveFailureState.receiveFailureCount : 0,
+    receiveFailureRetryAfterMs: receiveFailurePending && !receiveFailureExhausted
+      ? receiveFailureState.receiveFailureRetryAfterMs
+      : null,
     videoBucketList,
     plantWaterRefill,
     bucketWaterRangeText: config.bucketWaterRangeText || "-",

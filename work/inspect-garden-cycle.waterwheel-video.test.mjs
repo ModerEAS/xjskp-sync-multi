@@ -77,17 +77,15 @@ test("runGardenCycle does not recv when video bucket skip fails", async () => {
     assert.equal(statusJson.waterwheel.configuredSkipVideoBucketsEnabled, true);
     assert.equal(statusJson.waterwheel.effectiveSkipVideoBucketsEnabled, true);
     assert.equal(statusJson.waterwheel.skipVideoBucketsEnabled, true);
-    assert.deepEqual(statusJson.waterwheel.pendingWaterwheelActions, [{
-      type: "receiveWaterwheelVideoBucketBase",
-      nextBucketNo: 3,
-      steps: [
-        { stage: "skip-video-requirement", iface: "gs.waterwheel.skip", args: {} },
-        { stage: "receive-base-reward", iface: "gs.waterwheel.recv", args: {} },
-      ],
-    }]);
+    // 新行为：失败后同桶进入持久退避；仍在冷却时不展示为可执行动作，避免下一轮重发。
+    assert.deepEqual(statusJson.waterwheel.pendingWaterwheelActions, []);
+    assert.equal(statusJson.waterwheel.receiveFailurePending, true);
+    assert.equal(statusJson.waterwheel.receiveFailureBucketNo, 3);
+    assert.equal(statusJson.waterwheel.receiveFailureCount, 1);
+    assert.ok(statusJson.waterwheel.receiveFailureRetryAfterMs > Date.now());
     const waterwheelQueueRow = statusJson.automationQueue.rows.find((row) => row.area === "水车水桶");
-    assert.equal(waterwheelQueueRow?.pending, 1);
-    assert.match(waterwheelQueueRow?.status || "", /跳过视频并领取当前桶基础水滴/);
+    assert.equal(waterwheelQueueRow?.pending, 0);
+    assert.match(waterwheelQueueRow?.status || "", /第3桶失败后退避/);
     assert.match(waterwheelQueueRow?.rule || "", /跳过视频并领取基础水滴/);
     const errorLog = logs
       .map((line) => {
@@ -95,6 +93,9 @@ test("runGardenCycle does not recv when video bucket skip fails", async () => {
       })
       .find((entry) => entry?.step === "waterwheelReceiveError");
     assert.equal(errorLog?.failureStage, "skip-video-requirement");
+    assert.equal(errorLog?.failureCount, 1);
+    assert.equal(errorLog?.failureStatePersisted, true);
+    assert.equal(typeof errorLog?.retryAfterAt, "string");
   } finally {
     console.log = oldLog;
     process.env = oldEnv;

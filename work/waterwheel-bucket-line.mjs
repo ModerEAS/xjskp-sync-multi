@@ -39,7 +39,7 @@ import {
   waitForWaterwheelReceiveSync,
 } from "./garden-waterwheel-state.mjs";
 import { VIDEO_SHARE_IDS } from "./video-reward.mjs";
-import { consumeWaterwheelBucket, readAndAdvanceWaterwheelBucketState } from "./waterwheel-bucket-state.mjs";
+import { consumeWaterwheelBucket, readAndAdvanceWaterwheelBucketState, recordWaterwheelReceiveFailure } from "./waterwheel-bucket-state.mjs";
 import {
   WATERWHEEL_IFACES,
   getAutoWaterwheelActions,
@@ -594,12 +594,38 @@ export async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle
       action.failed = true;
       action.failureStage = failureStage;
       action.message = err.message;
+      let failureCooldown = null;
+      try {
+        failureCooldown = recordWaterwheelReceiveFailure(next, {
+          ...actionTimeOptions,
+          nowMs: actionTimeOptions.actionTime.nowMs,
+          config: {
+            bucketCreateCd: status.bucketCreateCd,
+            bucketExistMax: status.storedBucketMax,
+            bucketGetMax: status.maxBucketCount,
+          },
+          bucketNo: planned.nextBucketNo,
+        });
+        action.failureCount = failureCooldown.count;
+        action.failureRetryAfterMs = failureCooldown.retryAfterMs;
+        action.failureExhausted = failureCooldown.exhausted;
+        action.failureStatePersisted = failureCooldown.persisted === true;
+      } catch (recordErr) {
+        action.failureStatePersisted = false;
+        action.failureStateError = recordErr.message;
+      }
       actions.push(action);
       console.log(JSON.stringify({
         step: "waterwheelReceiveError",
         cycle,
         bucketNo: planned.nextBucketNo,
         failureStage,
+        failureCount: action.failureCount ?? null,
+        failureExhausted: action.failureExhausted === true,
+        failureStatePersisted: action.failureStatePersisted === true,
+        retryAfterAt: Number.isSafeInteger(action.failureRetryAfterMs)
+          ? new Date(action.failureRetryAfterMs).toISOString()
+          : null,
         message: err.message,
       }));
       break;
