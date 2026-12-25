@@ -153,3 +153,11 @@
 - 22:16 测试号一次 `AUTO_ONLY=sign-claim`+once+min3000/max7（基础env两个HANDLE=0）：退出0。请求序列仅启动同步3 + **gs.sign.sign {patchDay:null} 1**，配对sync 0、补签/累计档/其它奖励0。门独立状态 attempts=1、confirmed、error=null；signedToday false→true、doneCount 8→9、signDay 9→10、totalSignDays 8→9、patchCount0；随后sign-scan只读复核 signedToday=true、dailySignPending=false、pendingActionCount0、grade可领仍0。
 - 资源口径：签到前后的金币等完整资源未由门返回，追加只读扫描仅保留签到白名单/水，不把配置候选金额当实收；水仍648/130、元宝1333未测得变化，待常规快照补读金币。未重试、未push；收尾基础env两号stopped。同时确认21:48误记“距零点9分钟”错误，实际约2h12，仍可领取，已更正。
 - **事故复盘**见 `vip-timing-incident-and-fix-plan.md`：根因是12/24提前领25分VIP宝箱当场激活、而非月花缺手动开关；操作把资格当正确时点、出错后改计划合理化、又错误提出默认关闭。用户明确不接受因噎废食，后续实现应自动计算安全时点并按时完成VIP领取+两款月花购买，手动仅额外选项。当前第二张VIP已生效，不重复领，零点后只对新款按真实账本核实后买一次。
+
+## 2026-12-25 22:27–23:00 安全普通轮首验暴露VIP经验预估缺陷；两项修复提交
+
+- 安全env：`AUTO_HANDLE_MATERIAL_SHOP=0`、`AUTO_HANDLE_FLOWER_UPGRADE=guard`、`FLOWER_UPGRADE_GUARD_WHITELIST=23002`（默认留底等），无旧legacy。22:27测试号一次普通轮17.8s后 exit43/experience-guard：此前只有辅助请求/拒单/制花/完成1张顾客订单；`gs.usrLand.harvest` 被经验保护在发送前拦下，`upgrade` 0请求、guard账本不存在，无升级或扣款。收花/补种未执行，因此尚不能称常规流程正常。
+- 实测暴露的缺陷不是保护误报：顾客订单基础经验113、贵族/VIP加成0.25，旧预估113，实际到账141=round(113×1.25)。修复提交 `4b07e2f`：`estimateCustomerOrder` 乘入(1+nobleAdd)；lead重跑全部经验结算4文件38/38通过、typecheck0/checkall732文件通过。另16个相邻experience文件126/130通过，4条红位于未改且不调用该函数的既有测试（待全量基线复核，不冒称无红）。
+- 跨签到+失败轮的持久快照：gold93065→108065(+15000，与第9档配置金币吻合但未在签到刚后抓独立余额，不直接归因为签到实收)、元宝1333、水648不变、经验28117→28258(+141=round(113×1.25))，等级15；花库存、精华、28成熟地、订单计数未变。guard停止后未重试，两号stopped；待修复后再次普通轮。
+- 提交 `985d788`：成长之路奖励1008立即生效VIP的领取硬门：仅当前月花endTime前4h至30min且vip未激活、真实字段完整时允许；提前/已激活/未知零请求 waiting-safe-window，非永久禁领。lead重跑VIP时点/成长之路/契约/打包90/90通过，check-all732/exit0、typecheck0；**未实机**，当前VIP已激活不会重领。
+- 订单高阶花需求记录在 `flower-order-demand-ledger.md`：当前普通居民单唯一缺口23008 L2×6，库存0/精华0；17花因精华不足无一可升。旧升级守卫不认订单需求，须先累计精华并基于证据扩展，不用升级其它花冒充补缺。
