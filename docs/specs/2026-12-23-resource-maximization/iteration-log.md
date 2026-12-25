@@ -277,3 +277,9 @@
 - 最终设置skip=false/claimWaterwheelVideoReward=true、全量40键等于备份、主号设置未动；PID15204原env仅测试号running guard三false；默认/代码未改。后续若再做，必须先彻底停常驻再CAS、立刻启动单轮且只在真实缺水/缺口条件；避免热读导致移动目标。05:53–06:01常驻正常，06:01 L17 exp31453金135108元宝1270水4珠10480花坊655、VIP enabled true/out-of-window。
 
 - 06:06补核：third实验启动前water28并非受控skip/recv，也无日志支持记作share9收益。普通原配置日志确有`videoShareClaim shareId9 ok:true`，但逐个紧随的cycleSummary水位仍1→2自然恢复、无+30证据；接口ok不能当到账。水28的具体来源未完全归因，不把任何自动波动算实验成功。恢复原常驻后普通规则真实新桶31/32/33/34：+3/+7/+8/+6=24水，均日志明确bucket/水量/next递进；但experiment bucket30没有skip/recv日志，不归因实验。当前设置skipfalse/claimtrue、PID15204仅test running guard正常。
+
+## 2026-12-26 06:09–06:17 回合30：核对share9是否实际到账，证据不足；普通水轮继续实收
+
+- 为判定水轮视频分享是否值得启用，回看本地03:30–06:10日志：3次videoShareClaim均cycle1/shareId9/ok:true，随后同shareId失败freeWater_tips1(水滴已领取)。响应仅记录顶层同步键，没有奖励数值/water delta，因此接口ok不能当30水到账。
+- 三次会话对水：A登录9→末1浇水8水轮0，无+30；C登录1→末1无；B登录4→末3737表面升水同时benefitBox.draw且水账不闭合(4+自然3−浇水4=3 vs37)，无福利箱奖励明细，不能把差归share9。同期32次waterwheelReceive均普通桶3–9水，creditedWaterDropCount全0、videoBaseReceived全0、videoBucketSkip0，无视频桶30水到账证据。结论：标证据不足，不宣称180水/日，不据此启用。要证需另授权单次share9并隔离其它收益的紧邻权威到账审计。
+- 06:13–06:15常驻正常：PID15204仅测试号、健康guard三false；claimed37→?普通水轮 buckets继续收，water2/130，低水仍节流；AUTO_VIP_TIMING1启out-of-window，无新请求。目标继续active。
