@@ -164,6 +164,7 @@ import {
   resolveFlowerUpgradeOnlyAutoLoop,
   resolveBenefitBoxOnlyAutoLoop,
   resolveDailyTaskOnlyAutoLoop,
+  resolveVipGiftOnlyAutoLoop,
   resolvePearlDailyFreeOnlyAutoLoop,
   assertRegularGardenCycleAllowed,
   readVideoRewardAutomationSettings,
@@ -985,6 +986,43 @@ async function runBenefitBoxOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
     cycleErrors: [],
   }, automationState);
   return result;
+}
+
+// AUTO_ONLY=vip-gift：启动并同步到可得状态后，只允许 maybeVipTimingAction({giftOnly:true})。
+// 仅可能发 1 次 gs.rchgCard.recv {type:1}；绝不调用 planVipCardUse / gs.bag.use 或 runGardenCycle。
+async function runVipGiftOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
+  const gate = resolveVipGiftOnlyAutoLoop();
+  if (!gate.enabled) {
+    const error = new Error(
+      "Refusing vip-gift-only cycle: AUTO_ONLY=vip-gift once gate is not enabled",
+    );
+    error.code = "AUTO_ONLY_VIP_GIFT_GATE_REQUIRED";
+    throw error;
+  }
+  await throwIfAutomationStopped(options);
+  const outcome = await maybeVipTimingAction(ws, gsToken, syncValue, 1, automationState, { giftOnly: true });
+  const result = outcome?.result ?? {};
+  const phase = result.confirmed === true ? "confirmed"
+    : result.accepted === false ? "failed" : result.accepted === true ? "unconfirmed" : "skipped";
+  console.log(JSON.stringify({
+    step: "vipGiftOnlyResult",
+    autoOnly: "vip-gift",
+    phase,
+    reason: result.reason ?? null,
+    iface: result.iface ?? null,
+    requestAttempted: result.accepted === true || result.accepted === false,
+    confirmed: result.confirmed === true,
+    ledgerGiftClaimedToday: result.ledgerGiftClaimedToday ?? null,
+  }));
+  printSummary("cycleSummary", 1, outcome?.syncValue ?? syncValue, {
+    autoOnly: "vip-gift",
+    vipGiftOnlyPhase: phase,
+    vipGiftOnlyReason: result.reason ?? null,
+    vipGiftOnlyRequestAttempted: result.accepted === true || result.accepted === false,
+    vipGiftOnlyConfirmed: result.confirmed === true,
+    cycleErrors: [],
+  }, automationState);
+  return outcome;
 }
 
 // AUTO_ONLY=daily-task 最小隔离门：只在启动并同步到可得状态后、常规整轮之前路由。
@@ -2937,6 +2975,7 @@ async function mainInternal(options = {}) {
   const flowerUpgradeOnlyRoute = resolveFlowerUpgradeOnlyAutoLoop();
   const benefitBoxOnlyRoute = resolveBenefitBoxOnlyAutoLoop();
   const dailyTaskOnlyRoute = resolveDailyTaskOnlyAutoLoop();
+  const vipGiftOnlyRoute = resolveVipGiftOnlyAutoLoop();
   const pearlDailyFreeOnlyRoute = resolvePearlDailyFreeOnlyAutoLoop();
   if (flowerRackOnlyRoute.enabled) resolveFlowerRackOnlyStage(process.env);
   await recoverInflightOnStartup(options);
@@ -3326,6 +3365,17 @@ async function mainInternal(options = {}) {
     return;
   }
 
+  // AUTO_ONLY=vip-gift：启动并同步到可得状态后，只可能发 1 次 gs.rchgCard.recv {type:1}；
+  // 无 bag.use/配对同步，确认仅看合并回包后的 giftClaimedToday，非 confirmed 留 unknown 同日阻断。
+  if (vipGiftOnlyRoute.enabled) {
+    try {
+      await runVipGiftOnlyAutoLoop(ws, gsToken, syncValue, options);
+    } finally {
+      ws.close();
+    }
+    return;
+  }
+
   // AUTO_ONLY=pearl：启动并同步到可得状态后只跑一次现有珍珠线；
   // 不进入 ensureMailList / runGardenCycle / 常规循环。任何异常直接抛出，绝不退回整轮。
   if (pearlOnlyRoute.enabled) {
@@ -3578,6 +3628,7 @@ export {
   resolveCollectionScanAutoLoop,
   resolveSignScanAutoLoop,
   resolveRoadGrowBoxAutoLoop,
+  resolveVipGiftOnlyAutoLoop,
   resolveRoadGrowClaimAutoLoop,
   resolveFlowerRackOnlyStage,
   assertFlowerRackOnlyPlan,
@@ -3605,6 +3656,7 @@ export {
   runFlowerRackOnlyAutoLoop,
   runBenefitBoxOnlyAutoLoop,
   runDailyTaskOnlyAutoLoop,
+  runVipGiftOnlyAutoLoop,
   runPearlDailyFreeOnlyAutoLoop,
   autoReceiveOrderMilestones,
   autoHandleCyclicNote,

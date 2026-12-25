@@ -11,8 +11,11 @@ import { requestSync } from "./game-protocol-gateway.mjs";
 import { mergeGameSync } from "./garden-state.mjs";
 import {
   VIP_TIMING_FAILURE_COOLDOWN_MS,
+  VIP_TIMING_GIFT_IFACE,
+  VIP_TIMING_GIFT_TYPE,
   VIP_TIMING_STATE_PATH_ENV_KEY,
   beginVipTimingAttempt,
+  extractVipLedger,
   finishVipTimingAttempt,
   isVipTimingEnabled,
   loadVipTimingState,
@@ -75,12 +78,78 @@ async function executePlan(ws, gsToken, syncValue, plan, pendingState, { statePa
   };
 }
 
+// AUTO_ONLY=vip-gift 专用：只执行 planVipDailyGift；不碰 planVipCardUse / gs.bag.use。
+// 只有“请求返回成功 + 合并回包后的 cardMap.receiveTime 明确落在今天”才记 success；
+// 回包缺账本/时间非法/仍是旧日期一律 unknown（同日 hasBlockingAttemptToday 阻断重发）。
+async function executeGiftOnlyPlan(ws, gsToken, syncValue, plan, pendingState, { statePath, nowMs, at, request }) {
+  if (plan.action !== "gift" || plan.iface !== VIP_TIMING_GIFT_IFACE
+    || !plan.args || plan.args.type !== VIP_TIMING_GIFT_TYPE || Object.keys(plan.args).length !== 1) {
+    return { result: skipResult("invalid-gift-plan"), syncValue };
+  }
+  const savedPending = trySaveVipTimingState({ statePath, state: pendingState });
+  if (!savedPending) {
+    return { result: skipResult("state-write-failed", { iface: plan.iface, args: plan.args }), syncValue };
+  }
+  let requestAccepted = false;
+  let error = null;
+  let responseValue = null;
+  let responseKeys = null;
+  const send = request || ((iface, args, message) => requestSync(ws, gsToken, iface, args, message));
+  try {
+    const response = await send(plan.iface, plan.args, "vip gift request failed");
+    responseValue = response?.value ?? null;
+    const value = responseValue && typeof responseValue === "object" && !Array.isArray(responseValue) ? responseValue : null;
+    responseKeys = value ? Object.keys(value).slice(0, 24) : null;
+    requestAccepted = true;
+  } catch (requestError) {
+    error = sanitizeVipError(requestError);
+  }
+  let confirmed = false;
+  let ledgerGiftClaimedToday = null;
+  if (requestAccepted && responseValue && typeof responseValue === "object" && !Array.isArray(responseValue)) {
+    try {
+      syncValue = mergeGameSync(syncValue, responseValue);
+    } catch {
+      // 合并失败不能算确认；按 unknown 结案。
+    }
+    try {
+      const ledger = extractVipLedger(syncValue, { nowMs });
+      ledgerGiftClaimedToday = ledger.giftClaimedToday;
+      confirmed = ledger.vipKnown === true && ledger.giftClaimedToday === true;
+    } catch {
+      confirmed = false;
+    }
+  }
+  if (requestAccepted && !confirmed && !error) error = "gift-not-confirmed-by-ledger";
+  const acceptedFlag = confirmed ? true : requestAccepted ? null : false;
+  const finished = finishVipTimingAttempt(pendingState, {
+    action: "gift", at, atMs: nowMs, accepted: acceptedFlag, error,
+    cooldownMs: VIP_TIMING_FAILURE_COOLDOWN_MS,
+  });
+  trySaveVipTimingState({ statePath, state: finished });
+  return {
+    result: {
+      action: "gift",
+      reason: confirmed ? "confirmed" : requestAccepted ? "unconfirmed" : "request-failed",
+      iface: plan.iface,
+      args: plan.args,
+      accepted: requestAccepted,
+      confirmed,
+      ledgerGiftClaimedToday,
+      error,
+      responseKeys,
+    },
+    syncValue,
+  };
+}
+
 /**
  * 一轮入口：返回 { result, syncValue }；result 写入 automationState.vipTiming（脱敏，不含原始回包）。
  */
 export async function maybeVipTimingAction(ws, gsToken, syncValue, cycle, automationState = null, options = {}) {
   const at = new Date().toISOString();
   const env = options.env ?? process.env;
+  const giftOnly = options.giftOnly === true;
   const nowMs = options.nowMs === undefined ? Date.now() : options.nowMs;
   const enabled = options.enabled === undefined ? isVipTimingEnabled(env) : options.enabled === true;
   let outcome = { result: skipResult("internal-error"), syncValue };
@@ -113,6 +182,24 @@ export async function maybeVipTimingAction(ws, gsToken, syncValue, cycle, automa
               syncValue,
             };
           } else {
+            if (giftOnly) {
+              // 本门比普通线更保守：当日已有 failed 也视为“非 confirmed”，跨过 30 分钟后仍不重试。
+              const giftFailedToday = (recovered.state?.gift?.attempts ?? []).some((attempt) =>
+                attempt.day === localDayKey(nowMs) && attempt.outcome === "failed");
+              const giftPlan = planVipDailyGift({ sync: syncValue, state: recovered.state, nowMs, enabled: true });
+              if (giftFailedToday) {
+                outcome = { result: skipResult("failed-today-no-retry"), syncValue };
+              } else if (giftPlan.action !== "gift") {
+                outcome = { result: skipResult(giftPlan.reason), syncValue };
+              } else {
+                const pendingState = beginVipTimingAttempt(recovered.state, {
+                  action: "gift", at, atMs: nowMs, day: localDayKey(nowMs),
+                });
+                outcome = await executeGiftOnlyPlan(ws, gsToken, syncValue, giftPlan, pendingState, {
+                  statePath, nowMs, at, request: options.request,
+                });
+              }
+            } else {
             const usePlan = planVipCardUse({ sync: syncValue, state: recovered.state, nowMs, enabled: true, window });
             const giftPlan = usePlan.action === "use"
               ? null
@@ -129,6 +216,7 @@ export async function maybeVipTimingAction(ws, gsToken, syncValue, cycle, automa
               outcome = await executePlan(ws, gsToken, syncValue, plan, pendingState, {
                 statePath, nowMs, at, automationState, request: options.request, cycle,
               });
+            }
             }
           }
         }

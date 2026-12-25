@@ -33,6 +33,7 @@ import {
 import { DEFAULT_MAX_SIGN_CLAIMS_PER_ROUND } from "./sign-claim.mjs";
 import { DEFAULT_MAX_CLAIMS_PER_ROUND as DEFAULT_TASK_EXTRA_MAX_PER_ROUND } from "./task-extra-state.mjs";
 import { resolveVideoRewardSettings } from "./video-reward.mjs";
+import { isVipTimingEnabled } from "./vip-timing-state.mjs";
 
 export function getOrdinaryResidentAutoSubmitSetting() {
   const singleSampleValidation = resolveOrdinaryResidentSingleSampleValidation();
@@ -269,7 +270,7 @@ export const ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS = [
 ];
 
 // 未知 AUTO_ONLY 的安全契约：只有「未设置或空字符串」保持旧行为；
-// 任何非空且非 pearl/flower-rack/roadgrow/roadgrow-scan/roadgrow-box/roadgrow-box60/roadgrow-claim/month-flower-scan/month-flower-buy/flower-upgrade/benefit-box/collection-scan/sign-scan/daily-task/pearl-daily-free 的值都在启动路由（读配置/登录前）明确拒绝，
+// 任何非空且非 pearl/flower-rack/roadgrow/roadgrow-scan/roadgrow-box/roadgrow-box60/roadgrow-claim/month-flower-scan/month-flower-buy/flower-upgrade/benefit-box/collection-scan/sign-scan/daily-task/pearl-daily-free/vip-gift 的值都在启动路由（读配置/登录前）明确拒绝，
 // 不能因为拼错值就静默退回普通整轮。
 export function assertAutoOnlyValueKnown(env = process.env) {
   const value = env?.AUTO_ONLY;
@@ -279,9 +280,9 @@ export function assertAutoOnlyValueKnown(env = process.env) {
     || value === "roadgrow-claim" || value === "month-flower-scan"
     || value === "month-flower-buy" || value === "flower-upgrade"
     || value === "benefit-box" || value === "collection-scan" || value === "sign-scan" || value === "daily-task"
-    || value === "pearl-daily-free") return;
+    || value === "pearl-daily-free" || value === "vip-gift") return;
   const error = new Error(
-    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack, roadgrow, roadgrow-scan, roadgrow-box, roadgrow-box60, roadgrow-claim, month-flower-scan, month-flower-buy, flower-upgrade, benefit-box, collection-scan, sign-scan, daily-task or pearl-daily-free) `,
+    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack, roadgrow, roadgrow-scan, roadgrow-box, roadgrow-box60, roadgrow-claim, month-flower-scan, month-flower-buy, flower-upgrade, benefit-box, collection-scan, sign-scan, daily-task, pearl-daily-free or vip-gift) `,
   );
   error.code = "AUTO_ONLY_UNKNOWN";
   throw error;
@@ -782,6 +783,38 @@ export function resolveDailyTaskOnlyAutoLoop(env = process.env) {
   };
 }
 
+// VIP 每日礼包单功能隔离门：只有 AUTO_ONLY=vip-gift 且 once、并仍显式打开 AUTO_VIP_TIMING 才启用。
+// 该门在启动同步之后只走 maybeVipTimingAction(giftOnly:true)，绝不调用用卡分支或 gs.bag.use。
+// 队列预算：启动同步 3 条 + 唯一 gs.rchgCard.recv 1 条 = 4；只接受显式安全整数 5..8（留 1..4 条余量），
+// 0/缺省（不限量）、非整数与 >=9 的过宽预算都在登录前拒绝。
+export function resolveVipGiftOnlyAutoLoop(env = process.env) {
+  if (env?.AUTO_ONLY !== "vip-gift") {
+    return { requested: false, enabled: false, reason: null };
+  }
+  const unsafeReasons = [];
+  if (env.ACTION !== "auto-loop") unsafeReasons.push("ACTION must be auto-loop");
+  if (Number(env.MAX_CYCLES) !== 1) unsafeReasons.push("MAX_CYCLES must be 1");
+  if (!isVipTimingEnabled(env)) unsafeReasons.push("AUTO_VIP_TIMING must be explicitly enabled for vip-gift");
+  const minIntervalRaw = env.AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS;
+  const minIntervalMs = Number(minIntervalRaw);
+  if (minIntervalRaw == null || minIntervalRaw === "" || !Number.isSafeInteger(minIntervalMs) || minIntervalMs < 3000) {
+    unsafeReasons.push("AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS must be explicitly an integer >= 3000");
+  }
+  const maxRequestsRaw = env.AUTO_REQUEST_QUEUE_MAX_PER_CYCLE;
+  const maxRequestsPerCycle = Number(maxRequestsRaw);
+  if (maxRequestsRaw == null || maxRequestsRaw === "" || !Number.isSafeInteger(maxRequestsPerCycle)
+    || maxRequestsPerCycle < 5 || maxRequestsPerCycle > 8) {
+    unsafeReasons.push("AUTO_REQUEST_QUEUE_MAX_PER_CYCLE must be explicitly an integer in 5..8 (3 startup sync + 1 recv leaves headroom)");
+  }
+  if (unsafeReasons.length) {
+    const error = new Error(`Unsafe AUTO_ONLY=vip-gift runtime: ${unsafeReasons.join("; ")}`);
+    error.code = "AUTO_ONLY_VIP_GIFT_UNSAFE";
+    error.reasons = unsafeReasons;
+    throw error;
+  }
+  return { requested: true, enabled: true, reason: "vip-gift-only-single-cycle" };
+}
+
 // 珍珠每日免费单功能隔离门：只有 AUTO_ONLY=pearl-daily-free 且 once 才启用。
 // 队列 env 必须显式：最小间隔安全整数 >=3000；单轮 max 只允许 7 或 8。
 // 7 = 启动同步 3 + 领取 1 + 网关/经验保护可能自动附加的 lazySync 1 + 本门配对同步 1 + 额外保守余量 1；
@@ -924,6 +957,13 @@ export function assertRegularGardenCycleAllowed(env = process.env) {
       "AUTO_ONLY=daily-task forbids the regular garden cycle; only the daily-task once path may run",
     );
     error.code = "AUTO_ONLY_DAILY_TASK_REGULAR_CYCLE_FORBIDDEN";
+    throw error;
+  }
+  if (env.AUTO_ONLY === "vip-gift") {
+    const error = new Error(
+      "AUTO_ONLY=vip-gift forbids the regular garden cycle; only the vip-gift once path may run",
+    );
+    error.code = "AUTO_ONLY_VIP_GIFT_REGULAR_CYCLE_FORBIDDEN";
     throw error;
   }
   if (env.AUTO_ONLY === "pearl-daily-free") {
