@@ -1072,3 +1072,30 @@ DI-4b 已于同日完成，见下方第 21 批。
 - 本批同时把 4 个新模块登记进 `package-green.mjs`（`merge-pkg.mjs` closure +4、package.json +4 条 `node --check`）。
 
 详见 `docs/specs/2026-12-09-dryrun-state-di/progress.md` §18.22。
+
+
+## 第 26 批：AUTO_ONLY 一次性入口线整体搬出（2026-12-26）
+
+用户 2026-12-26 新判据（task-253 rev18）：「不追行数，拆不同功能域」；主文件当时 3785 行，仍一个文件容纳 24 个入口/功能域。
+本批先搬其中最独立的一条域：**17 个 AUTO_ONLY 一次性入口循环**（Pearl / FlowerRack / BenefitBox / VipGift / DailyTask / SignClaim / PearlDailyFree / RoadGrow / RoadGrowScan / CollectionScan / SignScan / RoadGrowBox / RoadGrowBox60 / RoadGrowClaim / MonthFlowerScan / MonthFlowerBuy / FlowerUpgrade）。
+
+| 项 | 读数 |
+| --- | --- |
+| 新模块 | `work/auto-only-entry-line.mjs` **609 行**（12 行头注释 + 50 行 import + 545 行搬出代码）；17 个 `export async function` |
+| 主文件 | **3785 → 3287 行**（−498；`git diff --numstat` = +30 / −528） |
+| 搬出区域 | 原 822–1366 行（545 行）；主文件保留 3 行说明注释 + 6 个同名薄壳（26 行）+ 21 行 import 块 |
+| 11 个无状态入口 | 逐字节搬出，仅声明行加 `export `（行级 diff = 1 行/函数） |
+| 6 个有状态入口 | 主文件保留原名 4 参薄壳、传同一个 `automationState`；新模块内实现函数尾参 `state`（字面名、无默认值），体内仅把 `automationState`→`state`（Pearl/Rack/Benefit/VipGift/DailyTask/PearlDailyFree 状态处数 2/2/1/2/1/1，行级 diff 3/3/2/3/2/2 行） |
+| 行为不变 | 导出块、`mainInternal` 调用点与 `mainInternal` 之后全文逐字节未改；`export` 仍 **81 个**；`automationState` 仍只在主文件 `createAutomationState()` 创建一次 |
+| 打包 | `merge-pkg.mjs` closure +1（WORK_FILES 605 → 606 行，`auto-only-entry-line.mjs` 位于第 24 行）；package.json 未改（helper 已加 check-all 守卫，不再追加 node --check） |
+| 门禁 | `node --check` 2/2；typecheck 致命 0；`tools/check-all.mjs` 741 文件语法通过 + 致命 0（exit 0）；`git diff --check` exit 0 |
+| 测试 | 同 36 文件：搬前 **370 / 370 / 0**、搬后 **370 / 370 / 0**；口径 = 13 个 auto-only + sign-claim-gate + vip-gift-auto-only + flower-upgrade-guard/state + month-flower-auto + vip-activation-bridge + flower-upgrade-and-order-milestone + dryrun-source-bundle + dryrun-callsite-arity + system-package-plan/check + 12 个直接 import 主文件的测试 |
+| 反向对照 | 移走新模块 → 8 文件里 25 条红（全为 `ERR_MODULE_NOT_FOUND`，78 tests/53 pass）→ 复原 81/81 |
+| arity | 自维护口径：尾参 `state` 函数 47 个全部形参=调用点实参；6 个新函数各 1 个调用点（薄壳传 5 实参）；`dryrun-callsite-arity.test.mjs` 通过 |
+| `_missing2` | checked 1 new module；2 个名字命中均为**注释**：`automationState`（新模块头说明 L10–11）、`runGardenCycle`（搬来的 7 行注释）；代码层 0 个外部主文件依赖（去注释/字符串复扫 + typecheck 为准） |
+| 导出/调用点 | 导出块逐字节不变；`mainInternal` 及之后全文逐字节不变；`flower-upgrade-guard` / `sign-claim-gate` / `auto-only-*` 的源码断言全部通过 |
+
+### 未做/风险
+- 未提交（由 lead 统一提交）；未实机、未碰 worker/env/网络/43722。
+- `waitWithOnlineHeartTick` / `finalizeUserStopped` / 2 个收尾小函数 / `runGardenCycle` / `mainInternal` 仍直接吃状态宿主，本批未搬（下一批「收尾共享线」需先决定薄壳或 DI 方案）。
+- `runtime/tmp/merge-pkg.mjs` 的 package.json 段已加 `tools/check-all.mjs` 守卫（未跟踪工具，不提交）。

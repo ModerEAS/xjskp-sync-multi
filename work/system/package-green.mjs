@@ -21,6 +21,7 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "auto-only-entry-line.mjs",
   "loop-measurements-runtime.mjs",
   "loop-measurements-store.mjs",
   "loop-measurements.mjs",
