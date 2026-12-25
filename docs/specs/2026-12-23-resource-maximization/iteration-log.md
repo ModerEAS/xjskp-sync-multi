@@ -289,3 +289,12 @@
 - 截至06:27:39滚动快照：claimedBucketCount43/next44普通/water状态由高水位推进；runtime/logs全部保留20份中waterwheelReceive51笔，均synced、received>0、单笔水滴3–9合计289；不同桶号41个=1–26、28–29、31–43。重复桶号1/2/4/5/6/7/8/9/11来自多次会话/重放链，不能简单当净到账；本笔对账仅证实可见日志汇总，不把289当最终净收益。
 - 差额恰是bucket27、bucket30，无对应waterwheelReceive证据；27仅见尝试前视频保留、30受控摘要targetRecv=false且ready前next已31normal。高水位消费仅在receipt sync已应用时+1，但投影claimed可能已包含本笔回包抬高的serverCount，存在潜在重复+1风险；现有日志不足以排他证明是代码多计、旧常驻在停窗/暂存设置期间真实领取且日志未保留、或服务端计数的其它含义。因此本轮不把27/30记实收、不按claimed×均值算增长，也不无证据修改已上线高水位。
 - 后续若复核或重做视频桶实验：应先彻底停常驻并验证不再新写状态、避免设置热读；对serverCount>本地已确认高水位单独留证（保存原始计数来源/读取时刻的最小白名单）再决定是否接受，不能默默跳过缺日志的桶。当前常驻仍正常健康，未改代码/设置/账本。
+
+## 2026-12-26 06:35–07:12 回合33：成长之路当前3个可达候选逐个确认，总3请求实领并恢复常驻
+
+- 只读扫描：测试号一次受控 `roadgrow-scan`（零业务请求）回读了当前 `recvMap` 与桶进度；configuredTaskCount64、recvMapKnown=true 36键、已领36、未领0，candidateCount3、scoreSum6。三候选（任务ID/配置type/score/静态奖励）为 `10060004`/1006/2/`[[954,2]]`、`20040001`/2004/2/`[[1002,5]]`、`20080001`/2008/2/`[[955,2]]`；均已有数值进度≥要求且非消费type4。旧白名单只含前一轮的历史20项，故扫描本身未领取任何东西，也不能据配置合计推定实际到账。
+- 代码 `2677182`：仅把 `ROADGROW_CLAIM_WHITELIST` 20→23、同步注释和既有测试期望，并新增三候选专项断言；不改选择、一次1请求、pending阻断、confirmed不重发等门控。代理回归5个成长路测试文件64/64；lead独立复跑专项16/16、typecheck退出0、check-all退出0并审diff后只提交己方2文件。
+- 实机预算与前置：最多3次、每次恰1条 `gs.roadGrow.recv {id}`；停前旧claims20条全confirmed/0 pending，原20条逐字段备份。旧常驻在第39轮loopSleep自然空档graceful停止，exit0/250ms/非extended、活动号0、guard无pending，主号未启。
+- 三次均为最新HEAD的独立单轮worker（仅测试号、`AUTO_ONLY=roadgrow-claim`、`ACTION=auto-loop`、`MAX_CYCLES=1`，沿用原安全env含`AUTO_VIP_TIMING=1`），每次exit0约3秒；各仅1次in-flight→1次confirmed，无失败/未知/状态冲突/其他业务接口。实际领取：① `10060004`，回包目标已领true、recvMap键36→37；②确认第①次落账后才发 `20040001`，键37→38；③确认第②次后才发 `20080001`，键38→39。各次白名单已确认20→21→22→23、可达候选3→2→1→0。
+- 实得证据边界：三个回包均明确目标 `claimed=true`，持久账本新增3条confirmed及唯一attemptId，均iface `gs.roadGrow.recv`、args为对应ID；旧20条保持equal、总23条全confirmed无pending。官方日志只保留同步键摘要，不保留奖励明细，因此不把静态奖励数字或预计库存增量冒称已逐项测得；最终score86/未领0是最后一次确认后的推算（80+3×2），第3次后未再启动第4次扫描。
+- 立即恢复：同一PID15204原安全env仅启动测试号，07:09:19就绪；07:11:12复核仅测试号running、主号stopped、legacy0、API ok、guard invalid/breached false/pending null、cycleError0，水0元宝1270；设置回到实验前、主号设置哈希未变，VIP enabled且gift/use仍1/0。测试号常驻继续。此次仅兑现成长之路一次性已达任务，不证明可日刷、成就A10仍无当前资格证据；水轮差额账目与次日VIP/升级回读等其余缺口保持未解。
