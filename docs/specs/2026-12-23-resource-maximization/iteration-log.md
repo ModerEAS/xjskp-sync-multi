@@ -283,3 +283,9 @@
 - 为判定水轮视频分享是否值得启用，回看本地03:30–06:10日志：3次videoShareClaim均cycle1/shareId9/ok:true，随后同shareId失败freeWater_tips1(水滴已领取)。响应仅记录顶层同步键，没有奖励数值/water delta，因此接口ok不能当30水到账。
 - 三次会话对水：A登录9→末1浇水8水轮0，无+30；C登录1→末1无；B登录4→末3737表面升水同时benefitBox.draw且水账不闭合(4+自然3−浇水4=3 vs37)，无福利箱奖励明细，不能把差归share9。同期32次waterwheelReceive均普通桶3–9水，creditedWaterDropCount全0、videoBaseReceived全0、videoBucketSkip0，无视频桶30水到账证据。结论：标证据不足，不宣称180水/日，不据此启用。要证需另授权单次share9并隔离其它收益的紧邻权威到账审计。
 - 06:13–06:15常驻正常：PID15204仅测试号、健康guard三false；claimed37、下一桶38为普通桶，water2/130，低水仍节流；AUTO_VIP_TIMING1启out-of-window，无新请求。目标继续active。
+
+## 2026-12-26 06:20–06:29 回合32：水轮claimed与可见日志差额对账（未定性，不虚记27/30到账）
+
+- 截至06:27:39滚动快照：claimedBucketCount43/next44普通/water状态由高水位推进；runtime/logs全部保留20份中waterwheelReceive51笔，均synced、received>0、单笔水滴3–9合计289；不同桶号41个=1–26、28–29、31–43。重复桶号1/2/4/5/6/7/8/9/11来自多次会话/重放链，不能简单当净到账；本笔对账仅证实可见日志汇总，不把289当最终净收益。
+- 差额恰是bucket27、bucket30，无对应waterwheelReceive证据；27仅见尝试前视频保留、30受控摘要targetRecv=false且ready前next已31normal。高水位消费仅在receipt sync已应用时+1，但投影claimed可能已包含本笔回包抬高的serverCount，存在潜在重复+1风险；现有日志不足以排他证明是代码多计、旧常驻在停窗/暂存设置期间真实领取且日志未保留、或服务端计数的其它含义。因此本轮不把27/30记实收、不按claimed×均值算增长，也不无证据修改已上线高水位。
+- 后续若复核或重做视频桶实验：应先彻底停常驻并验证不再新写状态、避免设置热读；对serverCount>本地已确认高水位单独留证（保存原始计数来源/读取时刻的最小白名单）再决定是否接受，不能默默跳过缺日志的桶。当前常驻仍正常健康，未改代码/设置/账本。
