@@ -101,6 +101,7 @@ import {
   resolveDailyTaskOnlyStatePath,
   runDailyTaskOnlyClaim,
 } from "./daily-task-only-gate.mjs";
+import { runSignClaimOnly } from "./sign-claim-gate.mjs";
 import {
   resolvePearlDailyFreeStatePath,
   runPearlDailyFreeClaim,
@@ -165,6 +166,7 @@ import {
   resolveBenefitBoxOnlyAutoLoop,
   resolveDailyTaskOnlyAutoLoop,
   resolveVipGiftOnlyAutoLoop,
+  resolveSignClaimOnlyAutoLoop,
   resolvePearlDailyFreeOnlyAutoLoop,
   assertRegularGardenCycleAllowed,
   readVideoRewardAutomationSettings,
@@ -1060,6 +1062,29 @@ async function runDailyTaskOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
     cycleErrors: [],
   }, automationState);
   return result;
+}
+
+// AUTO_ONLY=sign-claim：启动并同步到可得状态后只允许至多 1 次 gs.sign.sign {patchDay:null}，
+// 成功后至多 1 次配对 gs.usr.lazySync 核验；独立状态文件两阶段落盘，非 confirmed 阻断，
+// 不进入 runGardenCycle，也不调用旧 sign-line / sign-claim 批量动作或任何补签/累计档。
+async function runSignClaimOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
+  const gate = resolveSignClaimOnlyAutoLoop();
+  if (!gate.enabled) {
+    const error = new Error(
+      "Refusing sign-claim-only cycle: AUTO_ONLY=sign-claim once gate is not enabled",
+    );
+    error.code = "AUTO_ONLY_SIGN_CLAIM_GATE_REQUIRED";
+    throw error;
+  }
+  await throwIfAutomationStopped(options);
+  return runSignClaimOnly({
+    ws,
+    gsToken,
+    syncValue,
+    settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+    profileId: process.env.PROFILE_ID || null,
+    nowMs: Date.now(),
+  });
 }
 
 // AUTO_ONLY=pearl-daily-free：专用最小隔离门。只读启动同步账本，至多一次每日免费；
@@ -2976,6 +3001,7 @@ async function mainInternal(options = {}) {
   const benefitBoxOnlyRoute = resolveBenefitBoxOnlyAutoLoop();
   const dailyTaskOnlyRoute = resolveDailyTaskOnlyAutoLoop();
   const vipGiftOnlyRoute = resolveVipGiftOnlyAutoLoop();
+  const signClaimOnlyRoute = resolveSignClaimOnlyAutoLoop();
   const pearlDailyFreeOnlyRoute = resolvePearlDailyFreeOnlyAutoLoop();
   if (flowerRackOnlyRoute.enabled) resolveFlowerRackOnlyStage(process.env);
   await recoverInflightOnStartup(options);
@@ -3365,6 +3391,17 @@ async function mainInternal(options = {}) {
     return;
   }
 
+  // AUTO_ONLY=sign-claim：启动并同步到可得状态后只允许至多 1 次 gs.sign.sign {patchDay:null}，
+  // 成功后至多 1 次配对 gs.usr.lazySync 核验；独立状态文件两阶段落盘，不进入 runGardenCycle。
+  if (signClaimOnlyRoute.enabled) {
+    try {
+      await runSignClaimOnlyAutoLoop(ws, gsToken, syncValue, options);
+    } finally {
+      ws.close();
+    }
+    return;
+  }
+
   // AUTO_ONLY=vip-gift：启动并同步到可得状态后，只可能发 1 次 gs.rchgCard.recv {type:1}；
   // 无 bag.use/配对同步，确认仅看合并回包后的 giftClaimedToday，非 confirmed 留 unknown 同日阻断。
   if (vipGiftOnlyRoute.enabled) {
@@ -3629,6 +3666,7 @@ export {
   resolveSignScanAutoLoop,
   resolveRoadGrowBoxAutoLoop,
   resolveVipGiftOnlyAutoLoop,
+  resolveSignClaimOnlyAutoLoop,
   resolveRoadGrowClaimAutoLoop,
   resolveFlowerRackOnlyStage,
   assertFlowerRackOnlyPlan,
@@ -3657,6 +3695,7 @@ export {
   runBenefitBoxOnlyAutoLoop,
   runDailyTaskOnlyAutoLoop,
   runVipGiftOnlyAutoLoop,
+  runSignClaimOnlyAutoLoop,
   runPearlDailyFreeOnlyAutoLoop,
   autoReceiveOrderMilestones,
   autoHandleCyclicNote,

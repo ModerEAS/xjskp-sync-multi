@@ -91,6 +91,7 @@ const WORK_FILES = [
   "collection-status.mjs",
   "collection-scan.mjs",
   "sign-scan.mjs",
+  "sign-claim-gate.mjs",
   "customer-order-scheduler-helpers.mjs",
   "daily-task-config.mjs",
   "daily-task-state-snapshot.mjs",

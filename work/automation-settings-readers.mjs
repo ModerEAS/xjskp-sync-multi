@@ -270,7 +270,7 @@ export const ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS = [
 ];
 
 // 未知 AUTO_ONLY 的安全契约：只有「未设置或空字符串」保持旧行为；
-// 任何非空且非 pearl/flower-rack/roadgrow/roadgrow-scan/roadgrow-box/roadgrow-box60/roadgrow-claim/month-flower-scan/month-flower-buy/flower-upgrade/benefit-box/collection-scan/sign-scan/daily-task/pearl-daily-free/vip-gift 的值都在启动路由（读配置/登录前）明确拒绝，
+// 任何非空且非 pearl/flower-rack/roadgrow/roadgrow-scan/roadgrow-box/roadgrow-box60/roadgrow-claim/month-flower-scan/month-flower-buy/flower-upgrade/benefit-box/collection-scan/sign-scan/sign-claim/daily-task/pearl-daily-free/vip-gift 的值都在启动路由（读配置/登录前）明确拒绝，
 // 不能因为拼错值就静默退回普通整轮。
 export function assertAutoOnlyValueKnown(env = process.env) {
   const value = env?.AUTO_ONLY;
@@ -279,10 +279,10 @@ export function assertAutoOnlyValueKnown(env = process.env) {
     || value === "roadgrow-scan" || value === "roadgrow-box" || value === "roadgrow-box60"
     || value === "roadgrow-claim" || value === "month-flower-scan"
     || value === "month-flower-buy" || value === "flower-upgrade"
-    || value === "benefit-box" || value === "collection-scan" || value === "sign-scan" || value === "daily-task"
+    || value === "benefit-box" || value === "collection-scan" || value === "sign-scan" || value === "sign-claim" || value === "daily-task"
     || value === "pearl-daily-free" || value === "vip-gift") return;
   const error = new Error(
-    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack, roadgrow, roadgrow-scan, roadgrow-box, roadgrow-box60, roadgrow-claim, month-flower-scan, month-flower-buy, flower-upgrade, benefit-box, collection-scan, sign-scan, daily-task, pearl-daily-free or vip-gift) `,
+    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack, roadgrow, roadgrow-scan, roadgrow-box, roadgrow-box60, roadgrow-claim, month-flower-scan, month-flower-buy, flower-upgrade, benefit-box, collection-scan, sign-scan, sign-claim, daily-task, pearl-daily-free or vip-gift) `,
   );
   error.code = "AUTO_ONLY_UNKNOWN";
   throw error;
@@ -815,6 +815,39 @@ export function resolveVipGiftOnlyAutoLoop(env = process.env) {
   return { requested: true, enabled: true, reason: "vip-gift-only-single-cycle" };
 }
 
+// 每日签到单次隔离门：只有 AUTO_ONLY=sign-claim 且 once 才启用。
+// 启动同步（lazySync/refresh/经验保护刷新共 3）之后只允许 1 次 gs.sign.sign {patchDay:null}
+// 与成功后至多 1 次配对 gs.usr.lazySync；队列 env 必须显式：min 为安全整数 >=3000，
+// max 为安全整数 5..8（覆盖启动同步 3 + 签到 1 + 配对 sync 1，另留余量）；0/缺省（不限量）一律拒绝。
+export function resolveSignClaimOnlyAutoLoop(env = process.env) {
+  if (env?.AUTO_ONLY !== "sign-claim") {
+    return { requested: false, enabled: false, reason: null };
+  }
+  const unsafeReasons = [];
+  if (env.ACTION !== "auto-loop") unsafeReasons.push("ACTION must be auto-loop");
+  if (Number(env.MAX_CYCLES) !== 1) unsafeReasons.push("MAX_CYCLES must be 1");
+  const minIntervalRaw = env.AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS;
+  const minIntervalMs = Number(minIntervalRaw);
+  if (minIntervalRaw == null || minIntervalRaw === ""
+    || !Number.isSafeInteger(minIntervalMs) || minIntervalMs < 3000) {
+    unsafeReasons.push("AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS must be explicitly an integer >= 3000");
+  }
+  const maxRequestsRaw = env.AUTO_REQUEST_QUEUE_MAX_PER_CYCLE;
+  const maxRequestsPerCycle = Number(maxRequestsRaw);
+  if (maxRequestsRaw == null || maxRequestsRaw === ""
+    || !Number.isSafeInteger(maxRequestsPerCycle)
+    || maxRequestsPerCycle < 5 || maxRequestsPerCycle > 8) {
+    unsafeReasons.push("AUTO_REQUEST_QUEUE_MAX_PER_CYCLE must be explicitly an integer in 5..8 (3 startup sync + sign + paired sync leaves headroom)");
+  }
+  if (unsafeReasons.length) {
+    const error = new Error(`Unsafe AUTO_ONLY=sign-claim runtime: ${unsafeReasons.join("; ")}`);
+    error.code = "AUTO_ONLY_SIGN_CLAIM_UNSAFE";
+    error.reasons = unsafeReasons;
+    throw error;
+  }
+  return { requested: true, enabled: true, reason: "sign-claim-only-single-cycle" };
+}
+
 // 珍珠每日免费单功能隔离门：只有 AUTO_ONLY=pearl-daily-free 且 once 才启用。
 // 队列 env 必须显式：最小间隔安全整数 >=3000；单轮 max 只允许 7 或 8。
 // 7 = 启动同步 3 + 领取 1 + 网关/经验保护可能自动附加的 lazySync 1 + 本门配对同步 1 + 额外保守余量 1；
@@ -950,6 +983,13 @@ export function assertRegularGardenCycleAllowed(env = process.env) {
       "AUTO_ONLY=sign-scan forbids the regular garden cycle; only the sign-scan once path may run",
     );
     error.code = "AUTO_ONLY_SIGN_SCAN_REGULAR_CYCLE_FORBIDDEN";
+    throw error;
+  }
+  if (env.AUTO_ONLY === "sign-claim") {
+    const error = new Error(
+      "AUTO_ONLY=sign-claim forbids the regular garden cycle; only the sign-claim once path may run",
+    );
+    error.code = "AUTO_ONLY_SIGN_CLAIM_REGULAR_CYCLE_FORBIDDEN";
     throw error;
   }
   if (env.AUTO_ONLY === "daily-task") {
