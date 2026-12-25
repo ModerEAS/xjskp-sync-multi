@@ -275,3 +275,5 @@
 - 第2次：独立PID11432一轮exit0仅1 cycleSummary，waterDropText1≥required1，waterwheelReceiveSkip reason ready-video-base但before action plant-water-enough，水轮action0/无skip→recv；share9实际0（唯一share是share14公会失败），随后立即恢复两键与原env/原PID15204。
 - 第3次：前置05:54:23 water0<required1，但正式PID12080 21:58:52Z启动时已water28/130≥16、next31 normal，已无视频目标可动，仍0水轮动作；说明停窗/改设置/单轮之间与常驻存在竞态（可能旧worker热读设置先消费bucket30，但无受控日志可归因）。恢复后06:01 current claimed30/next31 normal/water4。三次均无waterwheelVideoBucketSkip成功/recv实验数据，不报视频桶基础水已到账；普通恢复期间bucket28/29各+4是由原worker日志确认，与实验严格分开。
 - 最终设置skip=false/claimWaterwheelVideoReward=true、全量40键等于备份、主号设置未动；PID15204原env仅测试号running guard三false；默认/代码未改。后续若再做，必须先彻底停常驻再CAS、立刻启动单轮且只在真实缺水/缺口条件；避免热读导致移动目标。05:53–06:01常驻正常，06:01 L17 exp31453金135108元宝1270水4珠10480花坊655、VIP enabled true/out-of-window。
+
+- 06:06补核：third实验启动前water28并非受控skip/recv，也无日志支持记作share9收益。普通原配置日志确有`videoShareClaim shareId9 ok:true`，但逐个紧随的cycleSummary水位仍1→2自然恢复、无+30证据；接口ok不能当到账。水28的具体来源未完全归因，不把任何自动波动算实验成功。恢复原常驻后普通规则真实新桶31/32/33/34：+3/+7/+8/+6=24水，均日志明确bucket/水量/next递进；但experiment bucket30没有skip/recv日志，不归因实验。当前设置skipfalse/claimtrue、PID15204仅test running guard正常。
