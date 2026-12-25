@@ -296,6 +296,7 @@
 - 缺口改为3/27/30，三者均在当前视频桶列表；今天waterwheelVideoBucketSkip=0、三者均无直接成功回执。claimed在2→3、26→27、29→30前各自会话首轮均有 `videoShareClaim shareId9 ok:true`（settingKey=claimWaterwheelVideoReward）；本轮会话同有成功而claimed仍48/49。最可能解释是服务端将成功share9计入claimed进度，但只有时序/成功顶层回执，无水滴+30、奖励明细或权威到账；不宣称这些水已领到，不据它开启视频skip或增加share请求。下一最小观测是等自然fresh登录只读看claimed是否48→49/50而静默无recv、waterwheel.state.count/advList49及日志，0新请求预算；未观察到前不改代码。
 - 高水位双加一复核：内存确定序列显示只有把已含本笔的serverCount直接传consume且无preClaim，或回包后刷新摘要先将投影持久成高水位，再以旧preClaim consume，才会max(projection,prev)+1多计。今天45笔全量观察 syncPoll=0、inventoryPoll=0，enter到receipt间无StatusRefresh/SyncPoll/StatusDocumentUpdated/CycleSummary；唯一生产consume显式传beforeStatus.claimedBucketCount，所有回执next=afterClaimed+1。当前未证实生产接线重复+1，也无证据将缺口归因此bug；不盲改上线高水位，保留纯函数风险及确定性测试设计。
 - 取证代理自报一次工具回显误带1个数字目录标识，已停止复述、不回执/落盘；实机与账本未动，测试号常驻继续。
+- 07:43:05与07:44:50两次后续零请求只读采样：仍同一登录会话（cycle49/51），claimed48/next49/serverCount48无新增receipt，今日share9成功共4次但最近成功仍在当前会话cycle1，尚未发生自然fresh。故未观察到share9成功后新登录claimed前进，假设未定论；不发请求催它、不改代码，等自然刷新后再读。
 
 ## 2026-12-26 06:35–07:12 回合33：成长之路当前3个可达候选逐个确认，总3请求实领并恢复常驻
 
