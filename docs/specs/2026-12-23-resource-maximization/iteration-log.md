@@ -185,6 +185,6 @@
 - 零点前常驻循环持续到cycle72仍healthy/L16 exp14101，金币122891、水672。00:02:55为月花切换发出停止时，一个gs.usrLand.harvest在途被中断，持久pending settlement=unknown；随后系统正确进入experience-guard-settlement-unresolved（breached=false），不是拍卖/新HEAD代码回归。**操作教训：运行中worker变更环境前须等当前动作/收尾边界或支持优雅停止，不能中途硬停。**
 - 00:08:57只读扫描完成：新一期flowerId=21713、buyCount=0、VIP active、元宝1361、价格168（币种1）、唯一在售，旧21700未重买。00:11:30唯一一次month-flower-buy{} completed，attemptPhase=confirmed、confirmation=buyCount 0→1，账本两条confirmed（21700、21713）各预算1，无pending残留。未重试。
 - 未决收花按官方流程恢复，未手改/删状态、未重发购买或收花：GET经验守卫取得pendingRequestId/stateRevision=3744；POST `/recover-settlement` {confirm:true,pendingRequestId,expectedStateRevision} 返回202 pending-authoritative；随后最终安全env仅启动测试号loop，权威土地刷新自动清invalid并清pending/recovery，stateRevision3787、breached=false。
-- 恢复后实测00:19:10：statusMode=loop-refresh、cycle1、healthy/unhealthy0、guard blocked/breached/uncertain全false；L16 exp15035/43900，金币123391（相对122891+500）、元宝1216（1361−168后短时1193，恢复新轮又增23）、水620、珍珠10060、花坊币614、雇佣书83。持续运行保留，测试号desired running、主号stopped。
+- 恢复后实测00:19:10：statusMode=loop-refresh、cycle1、healthy/unhealthy0、guard blocked/breached/uncertain全false；L16 exp15035/43900，金币123391（相对122891+500）、元宝1216、水620、珍珠10060、花坊币614、雇佣书83。元宝买前实测1361，购买回包只含买前值且bagCountAfter=null，**无购后即时余额**；恢复后实测1216为净−145，其中唯一购买实扣168、同期普通自动奖励轧差+23，不把+23逐项硬归因，也不把未观测的1193当实读。持续运行保留，测试号desired running、主号stopped。
 - 安全env现含AUTO_HANDLE_FML_LAND=0（审计发现24轮37次全失败且0成功，仅停无收益失败源；水轮/分享不动）。普通loop中观测到转型前的3条gs.roadGrow.recvBox=false需继续归因，不得据此声称领到任何新VIP。
 - 已将`AUTO_HANDLE_FML_LAND=0`补入00:03:30定时指令的恢复env（此前23:37写入文档时定时文案尚未同步，现已在23:38更新任务清单实际写入，文档陈述成立）。
