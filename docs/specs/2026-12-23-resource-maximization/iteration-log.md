@@ -236,3 +236,10 @@
 - 拆分87e4fb8：dryrun-integrator按批准方案把17个AUTO_ONLY入口整域移至work/auto-only-entry-line.mjs（609行，11无状态仅export，6有状态尾参state且原4参薄壳传同一个automationState），主文件3287行；WORK_FILES+1、导出仍81、package.json未改。lead独立复跑新模块node --check0、typecheck0、check-all0、同36文件370/370；已仅提交四文件，不动其他WIP。还剩共享收尾/周期入口未拆。
 - task-260已重开交terminal-dedup-fix：对确定已领终态做持久安全键去重，保留成功/未知错误原语义；尚在调查，无提交。
 - 终态去重913f639（terminal-dedup-fix task-260，未提交前由lead独立跑82/82、typecheck致命0、check-all退出0）：新增claim-terminal-ledger.mjs仅存SHA-256哈希、原子写/写前合并，状态在runtime/system/<domain>/<profile>.json；邮件只认$mail_hasPicked终态、周任务只认taskMission_<n>已领取并按本地周起点分代。持久终态跨冷却/重启仍跳过同项，其它邮件/周任务档位、成功路径、临时/未知错误10分钟冷却与到期重试、宝箱和上限顺序均保留。损坏/不可读账本不改写、普通领取照常；落盘失败terminalPersisted=false且本进程内存终态兜底、重启回退原语义。红→绿：mail-line 11/2→13/0；task-extra-state 34/3→37/0；5文件最终82/82。新增哈希测试断言账本中不存在原始mailKey，未做真实新失败事件/重启实机；当前worker仍加载0cf不含本修复，不宣称已实机。
+
+## 2026-12-26 04:05–04:13 新HEAD edf382a加载；水轮桶4–6实际到账
+
+- live-preflight在04:04:50旧0cf worker loopSleep cycle108自然空档单号stop exit0/graceful168ms，停后无pending/invalid；04:05:13同PID10596同安全env仅start测试号，04:05:17 ready，主号stopped。新HEAD包含87e4fb8拆分、416b57d失败退避、913f639终态去重与文档edf382a。
+- lead独立只读新日志：cycle1–12健康guard三false、unhealthy0。cycle1曾见水22随后自动浇水降至0，非幽灵收益。之后cycle9/10/11三条waterwheelReceive：bucket4/5/6分别+7/+8/+5水滴（合计20）、0→7→0、0→8→0、0→5→0，均sync synced、before stored8→after7/7→6/8→7、storedBucketConsumed=true、storedBucketPersisted=true；audit recv3条与日志相符，errors0。cycle12状态claimedBucketCount6、remaining54、next7非视频、water1、empty8。高水位修复实现后第一次有新普通桶实机领取，证明成功推进/持久消费；此前旧版仅bucket1/2成功后死循环。
+- 注意新进程cycle1读回claimed3（旧停前为2），更新state20:05:16且旧/新日志皆无bucket3 receive/skip或recv审计；源因尚未定，不把bucket3算成收益，也不以claimed自增替证据。只确认有明确回包的三桶20水；416异常退避路径无错误可验，仍标待真实失败。
+- 04:13 L17 exp19542、金币132992、元宝1252、珍珠10354、花坊币645；较03:59 exp+1974、金+782等，常驻滚动继续，不能替代理宣称最终重载验收已结束。
