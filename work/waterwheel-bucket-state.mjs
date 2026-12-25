@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { positiveMilliseconds, resolveNowMs } from "./waterwheel-bucket-state-model.mjs";
+import { getWaterwheelBucketDayKey, positiveMilliseconds, resolveNowMs } from "./waterwheel-bucket-state-model.mjs";
 import { saveWaterwheelBucketState, readAndAdvanceWaterwheelBucketState } from "./waterwheel-bucket-state-persist.mjs";
 export { WATERWHEEL_BUCKET_STATE_VERSION, normalizeWaterwheelProfileId, getWaterwheelAccountUid, resolveWaterwheelBucketStatePath, createWaterwheelBucketState, isValidWaterwheelBucketState, advanceWaterwheelBucketState } from "./waterwheel-bucket-state-model.mjs";
 export { saveWaterwheelBucketState, readAndAdvanceWaterwheelBucketState } from "./waterwheel-bucket-state-persist.mjs";
@@ -34,6 +34,8 @@ export function consumeWaterwheelBucket(sync, {
   const nextState = {
     ...projection.state,
     storedBucketCount: nextStoredBucketCount,
+    claimedBucketCount: Math.max(projection.claimedBucketCount, projection.state?.claimedBucketCount ?? 0) + 1,
+    claimedBucketDayKey: getWaterwheelBucketDayKey(normalizedNowMs),
     nextGenerationAtMs: canKeepScheduledGeneration
       ? projection.state.nextGenerationAtMs
       : createCdMs == null || nextStoredBucketCount >= projection.storageCapacity

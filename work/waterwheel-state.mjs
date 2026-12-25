@@ -131,15 +131,16 @@ export function summarizeWaterwheelStatus(sync, options = {}) {
   const plantWaterRefill = options.plantWaterRefill || null;
   const requiresPlantWaterRefill = Boolean(plantWaterRefill);
   const hasPlantWaterNeed = !requiresPlantWaterRefill || Boolean(plantWaterRefill.needsPlanting);
-  const claimedBucketCount = Math.max(0, toNumber(state.count, 0));
+  const serverClaimedBucketCount = Math.max(0, toNumber(state.count, 0));
   const maxBucketCount = Math.max(0, toNumber(config.bucketGetMax, 0));
-  const remainingDailyBucketCount = Math.max(0, maxBucketCount - claimedBucketCount);
   const bucketState = readAndAdvanceWaterwheelBucketState(sync, {
     ...options,
     config,
-    claimedBucketCount,
+    claimedBucketCount: serverClaimedBucketCount,
     nowMs,
   });
+  const claimedBucketCount = Math.max(0, toNumber(bucketState.claimedBucketCount, serverClaimedBucketCount));
+  const remainingDailyBucketCount = Math.max(0, maxBucketCount - claimedBucketCount);
   const storedBucketCount = Math.max(0, toNumber(bucketState.storedBucketCount, 0));
   const storedBucketMax = Math.max(0, toNumber(config.bucketExistMax, 0));
   const storedBucketCapacity = Math.max(0, toNumber(bucketState.storageCapacity, 0));

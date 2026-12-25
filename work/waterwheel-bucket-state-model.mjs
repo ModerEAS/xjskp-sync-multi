@@ -31,6 +31,12 @@ export function resolveNowMs(value) {
   return Number.isSafeInteger(nowMs) && nowMs >= 0 ? nowMs : Date.now();
 }
 
+export function getWaterwheelBucketDayKey(nowMs = Date.now()) {
+  const value = new Date(resolveNowMs(nowMs));
+  const pad = (number) => String(number).padStart(2, "0");
+  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
+}
+
 export function normalizeAccountUid(value) {
   if (value == null || value === "") return null;
   if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint") {
@@ -153,6 +159,13 @@ export function isValidWaterwheelBucketState(value, {
     )
     && Number.isSafeInteger(value.lastObservedAtMs)
     && value.lastObservedAtMs >= 0
+    && (
+      (value.claimedBucketCount == null && value.claimedBucketDayKey == null)
+      || (Number.isSafeInteger(value.claimedBucketCount)
+        && value.claimedBucketCount >= 0
+        && typeof value.claimedBucketDayKey === "string"
+        && /^\d{4}-\d{2}-\d{2}$/.test(value.claimedBucketDayKey))
+    )
     && isValidUpdatedAt(value.updatedAt),
   );
 }
@@ -164,6 +177,8 @@ export function stateNeedsUpdate(before, after) {
     "storedBucketCount",
     "nextGenerationAtMs",
     "lastObservedAtMs",
+    "claimedBucketCount",
+    "claimedBucketDayKey",
     "updatedAt",
   ].some((key) => before?.[key] !== after?.[key]);
 }
@@ -218,7 +233,14 @@ export function advanceWaterwheelBucketState({
         nowMs: normalizedNowMs,
         config,
       });
-  const limits = getStorageLimits(config, claimedBucketCount);
+  const dayKey = getWaterwheelBucketDayKey(normalizedNowMs);
+  const previousHighwater = current.claimedBucketDayKey === dayKey
+    && Number.isSafeInteger(current.claimedBucketCount)
+    ? Math.max(0, current.claimedBucketCount)
+    : 0;
+  const observedClaimed = Math.max(0, safeInteger(claimedBucketCount, 0));
+  const effectiveClaimedBucketCount = Math.max(previousHighwater, observedClaimed);
+  const limits = getStorageLimits(config, effectiveClaimedBucketCount);
   const createCdMs = positiveMilliseconds(config.bucketCreateCd);
   const beforeStoredBucketCount = current.storedBucketCount;
   let storedBucketCount = Math.min(beforeStoredBucketCount, limits.storageCapacity);
@@ -245,8 +267,15 @@ export function advanceWaterwheelBucketState({
   const lastObservedAtMs = clockRolledBack || generatedBucketCount === 0
     ? current.lastObservedAtMs
     : Math.max(current.lastObservedAtMs, normalizedNowMs);
+  const keepClaimState = effectiveClaimedBucketCount > 0
+    || current.claimedBucketCount != null
+    || current.claimedBucketDayKey != null;
+  const claimedState = keepClaimState
+    ? { claimedBucketCount: effectiveClaimedBucketCount, claimedBucketDayKey: dayKey }
+    : {};
   const changed = stateNeedsUpdate(current, {
     ...current,
+    ...claimedState,
     storedBucketCount,
     nextGenerationAtMs,
     lastObservedAtMs,
@@ -256,6 +285,7 @@ export function advanceWaterwheelBucketState({
     version: WATERWHEEL_BUCKET_STATE_VERSION,
     profileId: normalizedProfileId,
     accountUid: normalizedAccountUid,
+    ...claimedState,
     storedBucketCount,
     nextGenerationAtMs,
     lastObservedAtMs,
