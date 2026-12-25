@@ -1129,3 +1129,23 @@ lead 批准整体搬进 `work/cycle-wait-finish-line.mjs`；不搬 `runGardenCyc
 - `writeExperienceGuardStopStatus` 全仓 0 调用（死代码）本批按 lead 决定原样搬、保留薄壳，未删。
 - `waitWithOnlineHeartTick` 的 6 条 known-red 未修（本批只搬位置；搬前/搬后同名同序）。`claim-terminal-ledger.mjs` 补登是 HEAD 既有缺口，由 merge-pkg closure 顺带修掉。
 - 主文件只剩：状态宿主/import/export + 10 个薄壳 + `runGardenCycle`（1596 行，周期编排）+ `main`（24 行）+ `mainInternal`（约 690 行，入口/接线 + AUTO_ONLY 路由分发）+ 4 个新薄壳。纯搬迁候选已尽；再往下需结构改造（mainInternal 路由分发抽函数、runGardenCycle 内部步骤化）或单独立项。
+
+
+## 第 28 批：AUTO_ONLY 双阶段入口调度搬出（2026-12-26，task-253 rev36 已批准，lead复核并提交32a03b1）
+
+- **批准边界（lead round34/rev36）**：只把 `mainInternal` 的 17 个同形 AUTO_ONLY 门块迁到新纯调度模块 `work/auto-only-route-dispatch-line.mjs`（有序门表 + `dispatchAutoOnlyGates(...) → boolean`），main 保留 17 个 resolver 原位/顺序，只留两次 dispatch 调用（命中 `return`）；状态宿主 `automationState` 不动，仍由主文件 6 个薄壳捕获；不搬 runner、不碰业务模块/默认值/接口。
+- **早段 10 门（登录后、月花 bridge/首条 lazySync 前，原 2305–2404）**：sign-scan → collection-scan → roadgrow → roadgrow-scan → roadgrow-box → roadgrow-box60 → roadgrow-claim → month-flower-scan → month-flower-buy → flower-upgrade。
+- **晚段 7 门（首条 lazySync/土地/经验布防/状态文档后、orders-status 与常规 while 前，原 2514–2590）**：flower-rack → benefit-box → daily-task → sign-claim → vip-gift → pearl → pearl-daily-free。
+- **必须等价**：早/晚原位置与相对先后；首 enabled 才执行且只执行它；success/throw 都 `finally ws.close()` 一次、throw 原样上抛且不再试后续门；`options` 原样透传；调度层零可变状态、不碰 automationState、不改任何 runner；17 个 resolver 调用顺序及 `resolveFlowerRackOnlyStage(process.env)` 副作用不动。
+- **可改范围**：`work/auto-only-route-dispatch-line.mjs`（新）、`work/inspect-garden-dryrun.mjs`、`work/system/package-green.mjs`（经 `runtime/tmp/merge-pkg.mjs` 登记）、1 个新 dispatch 单测、11 个原本读取 `if (xRoute.enabled)` 的源码定位测试；禁止靠删断言/降强度迁就搬移，必须改为等价或更强的「表阶段 + 表内顺序 + runner 对应」断言。
+- **顺序**：先记录本节并固定搬前基线 → 写 dispatch 纯单测红测 → 改 main/新模块/源码断言 → 门禁与回归；不提交、不实机。
+- **完成结果（2026-12-26）**：
+  - 新模块 `work/auto-only-route-dispatch-line.mjs` **124 行**：导出 `AUTO_ONLY_EARLY_ROUTE_GATES`（10 门）/ `AUTO_ONLY_LATE_ROUTE_GATES`（7 门）/ `AUTO_ONLY_STATELESS_RUNNERS`（11 个无状态 runner，直接 import 自 auto-only-entry-line.mjs）/ `dispatchAutoOnlyGates`；原 17 块注释、route、runner 按原序逐项搬入并冻结；零可变状态，不接 state。
+  - 主文件 **2898 → 2751 行**（−147；`git diff --numstat` = +29 / −176）：新增 import 7 行+2 注释；`mainInternal` 内 `autoOnlyStatefulRunners`（6 个原生薄壳引用，9 行）；原早 100 行/晚 76 行共 17 门替换为两次 `if (await dispatchAutoOnlyGates(...)) return;`（各带 2 行注释）；17 个 resolver 调用顺序与 `resolveFlowerRackOnlyStage` 原位不动；`export` 仍 **81** 个。
+  - 11 个源码定位测试全部改为「表阶段 + 表内顺序/相邻 + runner 对应 + main 调用原位」的等价/更强断言（保留原负断言；无删断言）：flower-upgrade-guard、auto-only-benefit-box、collection-scan、month-flower、roadgrow-box、roadgrow-box60、roadgrow-claim、roadgrow-scan、roadgrow、sign-scan、sign-claim-gate；合计 +69 / −39。
+  - 新测 `work/auto-only-route-dispatch-line.test.mjs` **143 行**、4 用例：精确早/晚 17 门顺序+runner 映射（stateless 引用逐个 === 实际 import，stateful 6 归属 late）、无 enabled→false 且不 close / 逐位置首 enabled 只执行它+透传 4 实参+close 恰一次、runner 抛错→close 一次且原错上抛不再试后续、mainInternal 恰 2 次 dispatch 且无旧 `if (xRoute.enabled) {` 门、位置 before lazySync/after lazySync-before orders-status。
+  - `work/system/package-green.mjs` 608 → 609 行（+1）：merge-pkg closure 仅新增 `auto-only-route-dispatch-line.mjs`，复跑 +0；package.json 未改。
+  - 红绿：固定 36 文件搬前 **372 / 372 / 0**（`_rgd-before.out.txt`）→ 新测先红（修正自写测试正则转义笔误后 `ERR_MODULE_NOT_FOUND`）→ 仅改 main+tests 后 36 文件 **371 / 372 / 1**（唯一红 `buildPackagePlan closes over relative runtime imports`，因新模块尚未登记 package-green）+ 新测 4/4 → `merge-pkg` 后 36 文件 **372 / 372 / 0**（`_rgd-after.out.txt`）+ 新测 **4 / 4 / 0**（`_rgd-new-green.out.txt`）。
+  - 门禁：`node --check` 3 个改/新 JS exit 0；`tools/typecheck.mjs` exit 0 致命 0；`tools/check-all.mjs` exit 0（语法 746 文件，致命 0）；`git diff --check` exit 0；`_missing2`：checked 1 new module，4 个命中 `runGardenCycle/main/mainInternal/ensureMailList` **全部仅在搬来的注释中**（去注释/字符串后代码层 0 命中）；导出 81。
+  - 未做：不提交、不实机/不碰账号、env、worker、网络；其它在途 WIP 未触碰。
+  - lead独立复核：亲读新模块/主文件接线diff与11个测试增删，未见状态迁移或断言降强度；独立复跑固定36文件 **372/372/0**、新测 **4/4/0**、`typecheck` exit0、`check-all` exit0、`node --check` exit0、`git diff --check` exit0。`_missing2`命中4名仅在注释；未跑全目录大集成，不把其当已收尾。后续剩runGardenCycle内部结构/常规driver，须另证等价；本次仅拆入口调度域。
