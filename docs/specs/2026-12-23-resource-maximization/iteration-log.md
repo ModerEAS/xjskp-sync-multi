@@ -254,3 +254,10 @@
 - 到账：受控worker即时权威水2→12(+10)，恢复后元宝1252→1270(+18)；动作planted/watered/harvested/freeWater/materialShop/waterwheel均0，无额外收益混入。恢复后water1是常驻正常活动消耗，不否定即时+10。
 - 恢复仅测试号官方start，同PID10596原安全env（未带AUTO_ONLY/AUTO_VIP_TIMING），ready automationReady，vip.enabled=false/恢复首轮skip disabled但giftClaimedToday=true；running1主号stopped、guard无异常、后续cycle2健康。功能已取得单次正例但不把隔离验证等同全自动跨零点：常驻仍不自动领每日礼包，是否开启及跨日继续观测另评估；不修改默认。
 - 隐私：本次子代理工具/异常回显曾带出测试号内部标识/状态目录或API profileId片段，未暴露token/cookie；lead不复述原值，仅记事故并后续避免。
+## 2026-12-26 04:52–05:10 VIP每日礼包受控正例后仅测试号显式启用自动时点
+
+- 仅有已生效VIP的每日礼包走隔离AUTO_ONLY=vip-gift：04:52安全停原worker loopSleep cycle68，exit0/graceful163ms、pending/invalid无；独立同源env单次worker只加既定ACTION/MAX_CYCLES/AUTO_ONLY/AUTO_VIP_TIMING/队列3000ms/预算5。04:54唯一gs.rchgCard.recv{type:1} confirmed，gift attempts1/success1/failed0/unknown0/pendingnull，useAttempt0、无gs.bag.use/1008。即时水2→12(+10)，元宝1252→1270(+18)，该轮planted/watered/harvested/其它业务动作全0。代码/默认未改；恢复原env后giftClaimedToday true，不会再领。
+- 既往用卡后次日0点领礼包是原方案合法收益，不应用20–23窗口锁礼包；用卡/1008门保持原样。
+- 05:04 graceful停旧worker/旧控制器，新控制器PID15204同安全env仅新增AUTO_VIP_TIMING=1，只start测试号(running1/main stopped)，05:07 ready。lead独立05:09:43看cycle4健康guard三false，vip.enabledtrue/envDisabledfalse、bagCardCount0/vipActive true/giftClaimedTodaytrue、giftAttempts1/success1/use0、lastRound out-of-window；新日志4轮gs.rchgCard.recv0、gs.bag.use0。即已显式启用于测试号但当前窗外且已领，首启零误发；次日是否自然自动领得看VIP仍有效与后续回合正例，未当已成。
+- 新控制器恢复后水已回升到38、empty0、exp27710、金133984、元宝1270、珍珠10417、花坊币650；水轮claimed26/next27视频保留。此前低水因自然回水/水轮恢复而缓解，非此次礼包直接导致。
+- task-256重开用于上述受控测试与启用；待代理最终回执再由Timeline收束。代价：本轮较前停窗两次，均在loopSleep安全取消、无重复/错误请求，主号始终零操作。
