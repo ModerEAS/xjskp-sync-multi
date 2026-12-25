@@ -269,7 +269,7 @@ export const ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS = [
 ];
 
 // 未知 AUTO_ONLY 的安全契约：只有「未设置或空字符串」保持旧行为；
-// 任何非空且非 pearl/flower-rack/roadgrow/roadgrow-scan/roadgrow-box/roadgrow-box60/roadgrow-claim/month-flower-scan/month-flower-buy/flower-upgrade/benefit-box/collection-scan 的值都在启动路由（读配置/登录前）明确拒绝，
+// 任何非空且非 pearl/flower-rack/roadgrow/roadgrow-scan/roadgrow-box/roadgrow-box60/roadgrow-claim/month-flower-scan/month-flower-buy/flower-upgrade/benefit-box/collection-scan/daily-task 的值都在启动路由（读配置/登录前）明确拒绝，
 // 不能因为拼错值就静默退回普通整轮。
 export function assertAutoOnlyValueKnown(env = process.env) {
   const value = env?.AUTO_ONLY;
@@ -278,9 +278,9 @@ export function assertAutoOnlyValueKnown(env = process.env) {
     || value === "roadgrow-scan" || value === "roadgrow-box" || value === "roadgrow-box60"
     || value === "roadgrow-claim" || value === "month-flower-scan"
     || value === "month-flower-buy" || value === "flower-upgrade"
-    || value === "benefit-box" || value === "collection-scan") return;
+    || value === "benefit-box" || value === "collection-scan" || value === "daily-task") return;
   const error = new Error(
-    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack, roadgrow, roadgrow-scan, roadgrow-box, roadgrow-box60, roadgrow-claim, month-flower-scan, month-flower-buy, flower-upgrade, benefit-box or collection-scan) `,
+    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack, roadgrow, roadgrow-scan, roadgrow-box, roadgrow-box60, roadgrow-claim, month-flower-scan, month-flower-buy, flower-upgrade, benefit-box, collection-scan or daily-task) `,
   );
   error.code = "AUTO_ONLY_UNKNOWN";
   throw error;
@@ -698,7 +698,58 @@ export function resolveBenefitBoxOnlyAutoLoop(env = process.env) {
   };
 }
 
-// 反向保护：只要 AUTO_ONLY=pearl、flower-rack、roadgrow、roadgrow-scan、roadgrow-box、roadgrow-box60、roadgrow-claim、month-flower-scan、month-flower-buy、flower-upgrade、benefit-box 或 collection-scan 已设置，
+// 每日任务单条受控领取门：只有 AUTO_ONLY=daily-task 且 once(auto-loop + MAX_CYCLES=1) 才启用；
+// 其它值返回未启用；daily-task 但非 once、既有 AUTO_DAILY_TASKS=0 开关被关闭、
+// 或请求队列策略缺失/不安全时，都在登录前直接拒绝（AUTO_ONLY_DAILY_TASK_UNSAFE），零业务请求。
+export function resolveDailyTaskOnlyAutoLoop(env = process.env) {
+  if (env?.AUTO_ONLY !== "daily-task") {
+    return {
+      requested: false,
+      enabled: false,
+      reason: null,
+    };
+  }
+
+  const unsafeReasons = [];
+  if (env.ACTION !== "auto-loop") unsafeReasons.push("ACTION must be auto-loop");
+  if (Number(env.MAX_CYCLES) !== 1) unsafeReasons.push("MAX_CYCLES must be 1");
+  if (env.AUTO_DAILY_TASKS === "0") {
+    unsafeReasons.push("AUTO_DAILY_TASKS=0 disables the daily task line and must not be bypassed");
+  }
+  // 请求纪律：最小间隔必须显式 >=3000ms；单轮队列预算必须显式给 5 或 6。
+  // 5 = 启动同步 3 次（lazySync 1 + usrLand.refresh 1 + 经验保护刷新 lazySync 1）
+  //   + gs.taskDly.recv 1 + 成功后配对 lazySync 1 的实需；6 只多留 1 个名额。
+  // AUTO_REQUEST_QUEUE_* 未设置时队列策略是 0/0（不限流/不限量），所以必须显式有效值。
+  const minIntervalRaw = env.AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS;
+  const minIntervalMs = Number(minIntervalRaw);
+  if (minIntervalRaw == null || minIntervalRaw === "" || !Number.isFinite(minIntervalMs)
+    || minIntervalMs < 3000) {
+    unsafeReasons.push("AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS must be explicitly >= 3000");
+  }
+  const maxRequestsRaw = env.AUTO_REQUEST_QUEUE_MAX_PER_CYCLE;
+  const maxRequestsPerCycle = Number(maxRequestsRaw);
+  if (maxRequestsRaw == null || maxRequestsRaw === ""
+    || !Number.isSafeInteger(maxRequestsPerCycle)
+    || maxRequestsPerCycle < 5 || maxRequestsPerCycle > 6) {
+    unsafeReasons.push("AUTO_REQUEST_QUEUE_MAX_PER_CYCLE must be explicitly 5 or 6");
+  }
+  if (unsafeReasons.length) {
+    const error = new Error(
+      `Unsafe AUTO_ONLY=daily-task runtime: ${unsafeReasons.join("; ")}`,
+    );
+    error.code = "AUTO_ONLY_DAILY_TASK_UNSAFE";
+    error.reasons = unsafeReasons;
+    throw error;
+  }
+
+  return {
+    requested: true,
+    enabled: true,
+    reason: "daily-task-only-single-cycle",
+  };
+}
+
+// 反向保护：只要 AUTO_ONLY=pearl、flower-rack、roadgrow、roadgrow-scan、roadgrow-box、roadgrow-box60、roadgrow-claim、month-flower-scan、month-flower-buy、flower-upgrade、benefit-box、collection-scan 或 daily-task 已设置，
 // 任何意外回到常规整轮的路径都必须在发出第一条周期请求前失败，绝不允许隔离实验串到其它模块。
 export function assertRegularGardenCycleAllowed(env = process.env) {
   if (env.AUTO_ONLY === "pearl") {
@@ -783,6 +834,13 @@ export function assertRegularGardenCycleAllowed(env = process.env) {
       "AUTO_ONLY=collection-scan forbids the regular garden cycle; only the collection-scan once path may run",
     );
     error.code = "AUTO_ONLY_COLLECTION_SCAN_REGULAR_CYCLE_FORBIDDEN";
+    throw error;
+  }
+  if (env.AUTO_ONLY === "daily-task") {
+    const error = new Error(
+      "AUTO_ONLY=daily-task forbids the regular garden cycle; only the daily-task once path may run",
+    );
+    error.code = "AUTO_ONLY_DAILY_TASK_REGULAR_CYCLE_FORBIDDEN";
     throw error;
   }
 }

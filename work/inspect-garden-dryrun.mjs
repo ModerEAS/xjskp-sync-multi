@@ -96,6 +96,10 @@ import {
   resolveBenefitBoxOnlyStatePath,
   runBenefitBoxOnlyClaim,
 } from "./benefit-box-only-gate.mjs";
+import {
+  resolveDailyTaskOnlyStatePath,
+  runDailyTaskOnlyClaim,
+} from "./daily-task-only-gate.mjs";
 // 视频/分享奖励（gs.usr.share / gs.shopGiftbag.enter）—— 纯函数 + 注入式 request，
 // 证据与风险说明见 work/video-reward.mjs 头部。所有开关默认关闭。
 import {
@@ -153,6 +157,7 @@ import {
   resolveMonthFlowerBuyAutoLoop,
   resolveFlowerUpgradeOnlyAutoLoop,
   resolveBenefitBoxOnlyAutoLoop,
+  resolveDailyTaskOnlyAutoLoop,
   assertRegularGardenCycleAllowed,
   readVideoRewardAutomationSettings,
   getCustomerOrderGenerationDuringWaitRetryIntervalMs,
@@ -970,6 +975,43 @@ async function runBenefitBoxOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
     benefitBoxOnlyPairedSyncRequests: result.pairedSyncRequests,
     benefitBoxOnlyAvailableBefore: result.availableBefore ?? null,
     benefitBoxOnlyAvailableAfter: result.availableAfter ?? null,
+    cycleErrors: [],
+  }, automationState);
+  return result;
+}
+
+// AUTO_ONLY=daily-task 最小隔离门：只在启动并同步到可得状态后、常规整轮之前路由。
+// 只允许 1 次 gs.taskDly.recv {id} 与成功后 1 次配对 gs.usr.lazySync 核验；
+// 不进入 runGardenCycle，也不触碰 taskDly.enter / recvBox / 其它任务/宝箱模块。
+async function runDailyTaskOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
+  const gate = resolveDailyTaskOnlyAutoLoop();
+  if (!gate.enabled) {
+    const error = new Error(
+      "Refusing daily-task-only cycle: AUTO_ONLY=daily-task once gate is not enabled",
+    );
+    error.code = "AUTO_ONLY_DAILY_TASK_GATE_REQUIRED";
+    throw error;
+  }
+  await throwIfAutomationStopped(options);
+  const statePath = resolveDailyTaskOnlyStatePath({
+    settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+    profileId: process.env.PROFILE_ID || null,
+  });
+  const result = await runDailyTaskOnlyClaim({
+    ws,
+    gsToken,
+    syncValue,
+    statePath,
+    profileId: process.env.PROFILE_ID || null,
+    nowMs: Date.now(),
+  });
+  printSummary("cycleSummary", 1, result.syncValue, {
+    autoOnly: "daily-task",
+    dailyTaskOnlyPhase: result.phase,
+    dailyTaskOnlyClaimRequests: result.claimRequests,
+    dailyTaskOnlyPairedSyncRequests: result.pairedSyncRequests,
+    dailyTaskOnlyCandidateId: result.candidateId,
+    dailyTaskOnlyConfirmed: result.confirmed === true,
     cycleErrors: [],
   }, automationState);
   return result;
@@ -2831,6 +2873,7 @@ async function mainInternal(options = {}) {
   const monthFlowerBuyRoute = resolveMonthFlowerBuyAutoLoop();
   const flowerUpgradeOnlyRoute = resolveFlowerUpgradeOnlyAutoLoop();
   const benefitBoxOnlyRoute = resolveBenefitBoxOnlyAutoLoop();
+  const dailyTaskOnlyRoute = resolveDailyTaskOnlyAutoLoop();
   if (flowerRackOnlyRoute.enabled) resolveFlowerRackOnlyStage(process.env);
   await recoverInflightOnStartup(options);
   const moduleHealth = options.moduleHealth || createAutomationModuleHealthRegistry();
@@ -3198,6 +3241,17 @@ async function mainInternal(options = {}) {
     return;
   }
 
+  // AUTO_ONLY=daily-task：启动并同步到可得状态后只允许至多 1 次 gs.taskDly.recv {id}；
+  // 成功后只允许 1 次配对 gs.usr.lazySync 核验；不进入 runGardenCycle，也不触碰其它模块。
+  if (dailyTaskOnlyRoute.enabled) {
+    try {
+      await runDailyTaskOnlyAutoLoop(ws, gsToken, syncValue, options);
+    } finally {
+      ws.close();
+    }
+    return;
+  }
+
   // AUTO_ONLY=pearl：启动并同步到可得状态后只跑一次现有珍珠线；
   // 不进入 ensureMailList / runGardenCycle / 常规循环。任何异常直接抛出，绝不退回整轮。
   if (pearlOnlyRoute.enabled) {
@@ -3463,6 +3517,7 @@ export {
   runFlowerUpgradeOnlyAutoLoop,
   runFlowerRackOnlyAutoLoop,
   runBenefitBoxOnlyAutoLoop,
+  runDailyTaskOnlyAutoLoop,
   autoReceiveOrderMilestones,
   autoHandleCyclicNote,
   autoUpgradeFlowers,
