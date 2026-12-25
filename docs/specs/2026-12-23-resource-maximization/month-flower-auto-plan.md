@@ -1,6 +1,6 @@
 # 月花自动按时购买：实现计划（2026-12-25）
 
-- 任务：`task-261`；状态：自动购买阶段基础（纯规划/包装/共享锁/单测/dryrun 补丁）已完成；VIP 领取未接入，未接运行中 worker、未实机、未 commit。
+- 任务：`task-261`；状态：自动购买阶段基础（纯规划/包装/共享锁/单测/dryrun 补丁）已提交 `d5bf3cf`，lead重跑66/66 pass、check-all735文件/类型致命0。**VIP领取未接入、未接运行中worker、未实机、未push**；不得称完整流程已交付。
 - 目标：不再靠默认关闭或转交用户规避；按真实时点自动完成先买当期、换档后买新款。
 - 依据：`work/vip-flower-timing.mjs` 安全窗 `[endTime-4h, endTime-30min]`；`work/month-flower-gate.mjs` 单次购买门与独立账本；`docs/specs/2026-12-23-resource-maximization/vip-timing-incident-and-fix-plan.md`。
 

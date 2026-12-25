@@ -171,3 +171,10 @@
 - **常驻后续健康观察**：单号start后实际进入loop，观察到23:09:01 cycle2/cycleSummary、23:10:27 cycle3、23:10:57 cycle4/23:11:27刷新、23:12:31 cycle5；status ok=true、step=loopStatusRefresh、guard blocked/breached/settlementUncertain均false、currentExp31699、moduleHealth.unhealthyCount0。观察窗内cycleSummary6次、experienceUnexpectedSettlement0、cycleError0、guardActionSkip0、升级接口0。最新会话快照（非本轮独立前后对账）：金币111913、元宝1349、水749、珍珠8945、花坊币610、雇佣书81、等级15经验31699；说明持续自动流程仍在产生资产变化。存在非致命游戏拒单/邮件/分享冷却，无异常退出；232条经验审计vs队列239条差额未逐条归因。
 - **持续运行已实际启用**：单号 start 成功，仅测试号 desired=running、worker mode=loop、startupState=ready、readyStep=automationReady；主号desired=stopped、无active。控制器PID21164保持安全env（材料商店0、升级guard+白名单23002），未恢复为停止。此前“普通流程一直没跑”的缺口现已有真实收获/补种证据，不以代码存在冒充。
 - 注意：签到金币+15000仍只是较早108065相对93065的差值，缺签到后独立余额，不能完全归因；本轮108065→111025的+2960为紧邻普通轮前后快照，可单独对账。
+
+## 2026-12-25 23:16–23:38 常驻仍在增长；月花自动购买基础与请求审计落地
+
+- 常驻无干预继续运行：23:18快照cycle14、23:22 cycle19、23:30 cycle28、23:36 cycle36均健康(unhealthy0、经验guard blocked/breached false)，最新经验34888→接近升级线，金币112501等继续变化；快照mtime秒级新鲜。未发生异常终止，未重启常驻。
+- 提交 `d5bf3cf`（task-261）：月花自动购买阶段基础——纯规划`month-flower-auto-plan.mjs`、验证期显式`MONTH_FLOWER_AUTO_ENABLED=1`包装、共享独立账本与购买锁、旧门兼容、打包、单测与方案文档；lead重跑66/66、checkall735文件/exit0、typecheck0致命。**明确未完成**：包装器仅在buy阶段调用旧购花门，`vip-activation-window`只是等待输出，没有自动领1008/激活，也没有到点重登调度；尚未接运行worker/未实机/不默认启用。不能把它说成全自动已解决。dryrun接线仅在runtime/tmp补丁待integrator。
+- `cycle-efficiency-audit-2026-12-25.md`：24轮切片1017审计；fml.enter37次全部失败/0收益，已有`AUTO_HANDLE_FML_LAND=0`可停，安排下次安全重启（00:03月花任务恢复常驻时）加入；state刷新默认30s及队列无全局限流待评估，先前harvest/订单等有正经验保留，水轮/分享等未证实前不盲关。已更新00:03定时提醒要求恢复时追加此开关。
+- 零点任务仍未执行；当前VIP生效、21700已购，等到00:03:30停worker→新登录只读新款→满足才买一次→恢复常驻。不许把本轮代码/自动购买基础当已完成全流程。
