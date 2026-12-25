@@ -58,3 +58,10 @@ Goal: `goal-c129e6fb-793b-4421-982c-f2981c4e6824`，最多 3000 轮。
 - 签到门181ea86已实机confirmed：1次gs.sign.sign，signedToday true、doneCount9、signDay10、totalSignDays9，无其它业务/无补签。金币+15000与签到奖励候选吻合但缺动作前后独立余额，不硬归因；23:05紧邻普通轮+2960则可直接对账。
 - 新增硬门985d788：立即生效VIP奖励仅在月花换档前安全窗(20:00–23:30对当前offer)且未激活时允许，提前零请求；单测90绿、未实机。经验预估缺陷4b07e2f已修并实机普通轮验证通过。用户要求后续自动正确安排VIP与月花时点，手动仅额外选项；不能默认停用。
 - 订单高花需求见flower-order-demand-ledger.md：当前真实缺口23008×6，其他要求≤L9；升级按guard当前0可升，后续须在精华到门槛后实测正例并基于需求扩展。
+
+## 2026-12-26 00:22 零点月花购买与持续循环最新状态
+
+- **新款21713已唯一一次购买confirmed**：00:08:57只读scan确认旧21700换为新款21713、buyCount0、VIP active、价168元宝、余额1361、窗口新一期；00:11:30唯一month-flower-buy成功buyCount0→1，共享账本21700/21713各confirmed无pending/非confirmed残留，旧款未重买。恢复新轮后实测元宝1216（1361−168，后续新轮正常收入+23）；未把未知当到账。
+- 停旧worker发生在途收花，导致guard settlementUncertain（breached=false）。严格走官方GET+POST recover-settlement(confirm:true,expectedStateRevision等)+新登录权威土地刷新自动解除，无手改状态、无重发buy/harvest；恢复后00:22 cycle5 healthy、guard blocked/breached/uncertain false、L16 exp15035、金币123391、元宝1216、水620、珍珠10060。
+- 持续运行保留：最终安全env包含AUTO_HANDLE_FML_LAND=0（全失败无收益项已停），材料商店0、升级guard白名单23002；只有测试号running，主号stopped。以后改环境不得在中途硬停worker，应在动作间隙/优雅收尾后切换。
+- 自动月花基础d5bf3cf已提交但完整自动调度/领VIP仍未接通、未实机；当前零点购新款是受控实机动作，不冒称自动调度已上线。下一步关注新花21713到账利用、16级新种子23016入种、订单高阶花23016/23012/23014与普通23008缺料来源，以及升级正例。
