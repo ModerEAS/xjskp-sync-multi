@@ -232,8 +232,8 @@ test("automation session shares one AccountCommandGateway across cycle, wait, te
     /async function runGardenCycle\([^)]*\)\s*\{/,
   );
   const waitSource = extractFunctionSource(
-    readDeclaringModule("async function waitWithOnlineHeartTick("),
-    /async function waitWithOnlineHeartTick\([^)]*\)\s*\{/,
+    readDeclaringModule("async function waitWithOnlineHeartTickWithState("),
+    /async function waitWithOnlineHeartTickWithState\([^)]*\)\s*\{/,
   );
   // 调用点切片：边界只在「声明这个调用点的那个模块」里找，不再依赖别的函数刚好没搬走。
   const callModule = readDeclaringModule("syncValue = await runGardenCycle(");

@@ -21,6 +21,8 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "claim-terminal-ledger.mjs",
+  "cycle-wait-finish-line.mjs",
   "auto-only-entry-line.mjs",
   "loop-measurements-runtime.mjs",
   "loop-measurements-store.mjs",

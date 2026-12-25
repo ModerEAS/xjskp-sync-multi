@@ -1099,3 +1099,33 @@ DI-4b 已于同日完成，见下方第 21 批。
 - 未提交（由 lead 统一提交）；未实机、未碰 worker/env/网络/43722。
 - `waitWithOnlineHeartTick` / `finalizeUserStopped` / 2 个收尾小函数 / `runGardenCycle` / `mainInternal` 仍直接吃状态宿主，本批未搬（下一批「收尾共享线」需先决定薄壳或 DI 方案）。
 - `runtime/tmp/merge-pkg.mjs` 的 package.json 段已加 `tools/check-all.mjs` 守卫（未跟踪工具，不提交）。
+
+
+## 第 27 批：等待/收尾共享线整体搬出（2026-12-26，task-253 rev22）
+
+用户判据不变（不追行数，拆不同功能域）；主文件 3287 行里剩「等待/收尾共享线」4 个函数（原 428–841 行，414 行）。
+lead 批准整体搬进 `work/cycle-wait-finish-line.mjs`；不搬 `runGardenCycle` / `mainInternal`。
+
+| 项 | 读数 |
+| --- | --- |
+| 新模块 | `work/cycle-wait-finish-line.mjs` **466 行**（10 行头注释 + 1 空 + `node:path` 1 行 + 1 空 + 38 行 import + 1 空 + 414 行代码）；4 个 `export function` |
+| 主文件 | **3287 → 2898 行**（−389；`git diff --numstat` = +14 / −403，git 把部分搬移识别为复用行） |
+| 搬出区域 | 原 428–841 行（414 行：emitAutomationReady 24、writeExperienceGuardStopStatus 10、waitWithOnlineHeartTick 357、finalizeUserStopped 20，夹 3 空行）→ 主文件原地 17 行（2 行说明注释 + 4 个同名薄壳，夹 3 空行）+ 8 行 import（第 419–426 行） |
+| 逐字差异 | 4 个实现函数尾参 `state`（字面名、无默认值）；体内仅 `automationState`→`state`：emit 3 行（签名+2）、writeExp 2 行（签名+1）、wait 7 行（签名+6）、finalize 3 行（签名+2），合计 **15 行**；其余逐行相同（逐函数行级校验） |
+| 薄壳 | 主文件保留 4 个原名薄壳，签名与同步性不变：emit 同步 2 参、writeExp 同步 2 参（原样搬、不删死代码）、wait async 5 参、finalize async 3 参；都传同一个 `automationState`（仍只在主文件创建一次） |
+| 行为不变 | `mainInternal` 至文件末尾（含调用点与 export 块）逐字节未改；4 个函数原引用次数不变；对外导出仍 **81 个** |
+| 测试定位片段（唯一测试改动） | `work/account-command-gateway-lifecycle.test.mjs` 2 行：`readDeclaringModule("async function waitWithOnlineHeartTick(")` + 对应正则 → `...WithState(`（断言本身一字未改；否则会改去检查 3 行薄壳、断言变弱）。diff = +2/−2 |
+| 打包 | `merge-pkg.mjs` closure **+2**：`cycle-wait-finish-line.mjs`（本批）+ `claim-terminal-ledger.mjs`（HEAD `913f639` 漏登记，属集成缺口）；WORK_FILES 606 → 608 行；package.json 未改；复跑 +0 |
+| 门禁 | `node --check` 2/2；typecheck 致命 0；`tools/check-all.mjs` 语法 744 文件 + 致命 0（exit 0）；`git diff --check` exit 0 |
+| 47 文件测试（搬前） | **427 / 420 / 7**：6 条 known-red（waitWithOnlineHeartTick 六条）+ 1 条 `buildPackagePlan closes over relative runtime imports`（HEAD 上 claim-terminal-ledger 漏登记导致） |
+| 47 文件测试（仅搬代码、merge-pkg 前） | **427 / 420 / 7**，7 条红名与顺序逐条一致 |
+| 47 文件测试（merge-pkg 后，最终） | **427 / 421 / 6**：唯一转绿的是 `buildPackagePlan`（补登缺失的 claim-terminal-ledger，不是放宽测试）；6 条 known-red 逐条一致 |
+| 反向对照 | 移走新模块 → 8 文件 17 tests / 10 pass / 7 fail、18 行 ERR_MODULE_NOT_FOUND → 复原 53/53 |
+| arity | 自维护口径：当前尾参 `state` 函数 **50** 个，全部形参=调用点实参、不匹配 0（第 26 批 47；HEAD `913f639` 给 `claimTaskExtraRewardsOnce` 加尾参 `options = {}` 使 `state` 不再是尾参 → −1；本批 +4 个 WithState → 47−1+4=50）；4 个新函数各 1 调用点：emit 3、writeExp 3、wait 6、finalize 4；`dryrun-callsite-arity.test.mjs` 通过 |
+| `_missing2` | checked 1 new module；命中 6 个名字（automationState / emitAutomationReady / writeExperienceGuardStopStatus / waitWithOnlineHeartTick / finalizeUserStopped / createAutomationState）**全部只在头注释**；去注释/字符串后代码层 0 个主文件顶层名字引用；`check-imports` 假阳性说明同第 26 批 |
+
+### 未做/风险
+- 未提交（由 lead 统一提交）；未实机、未碰 worker/env/网络/43722。
+- `writeExperienceGuardStopStatus` 全仓 0 调用（死代码）本批按 lead 决定原样搬、保留薄壳，未删。
+- `waitWithOnlineHeartTick` 的 6 条 known-red 未修（本批只搬位置；搬前/搬后同名同序）。`claim-terminal-ledger.mjs` 补登是 HEAD 既有缺口，由 merge-pkg closure 顺带修掉。
+- 主文件只剩：状态宿主/import/export + 10 个薄壳 + `runGardenCycle`（1596 行，周期编排）+ `main`（24 行）+ `mainInternal`（约 690 行，入口/接线 + AUTO_ONLY 路由分发）+ 4 个新薄壳。纯搬迁候选已尽；再往下需结构改造（mainInternal 路由分发抽函数、runGardenCycle 内部步骤化）或单独立项。
