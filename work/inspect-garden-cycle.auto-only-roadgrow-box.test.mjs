@@ -21,7 +21,11 @@ import {
   raw,
 } from "./fixtures/cycle-test-helpers.mjs";
 
-const FIXED_NOW_MS = Date.parse("2026-12-24T12:00:00.000Z");
+// 安全窗口内：2026-12-25 20:30 Asia/Shanghai（endTime=2026-12-26 00:00，窗口 20:00~23:30）。
+const FIXED_NOW_MS = Date.parse("2026-12-25T12:30:00.000Z");
+const MONTH_FLOWER_ID = 21700;
+const MONTH_FLOWER_START_SEC = Math.floor(Date.parse("2026-11-26T00:00:00.000+08:00") / 1000);
+const MONTH_FLOWER_END_SEC = Math.floor(Date.parse("2026-12-26T00:00:00.000+08:00") / 1000);
 const TEST_PROFILE_ID = "cycle-test-account";
 const BOX_CONFIG = {
   available: true,
@@ -32,6 +36,14 @@ let importSeq = 0;
 
 function roadGrowSync(roadGrow = undefined) {
   const sync = makeSync({}, 0);
+  sync.monthFlower = { flowerId: MONTH_FLOWER_ID, buyCount: 0 };
+  sync.$usrTot.openMap = {
+    shop_item_5: {
+      ext: {
+        [String(MONTH_FLOWER_ID)]: ["1,168", MONTH_FLOWER_START_SEC, MONTH_FLOWER_END_SEC],
+      },
+    },
+  };
   if (roadGrow !== undefined) sync.roadGrow = roadGrow;
   return sync;
 }
@@ -215,7 +227,7 @@ test("AUTO_ONLY=roadgrow-box non-once fails before login and the regular cycle i
 });
 
 test("box planner strictly requires numeric score, explicit numeric gradeRecord without 1, and 25 to 1008x1 config", () => {
-  const eligible = planRoadGrowBoxClaim(readySync(), BOX_CONFIG);
+  const eligible = planRoadGrowBoxClaim(readySync(), BOX_CONFIG, FIXED_NOW_MS);
   assert.equal(eligible.action, "recvBox");
   assert.equal(eligible.phase, "eligible");
   assert.equal(eligible.score, 34);
@@ -239,14 +251,14 @@ test("box planner strictly requires numeric score, explicit numeric gradeRecord 
     ["gradeRecord bad member", roadGrowSync({ score: 34, gradeRecord: [0, "1"] }), "grade-record-unknown"],
   ];
   for (const [label, sync, reason] of blockedCases) {
-    const decision = planRoadGrowBoxClaim(sync, BOX_CONFIG);
+    const decision = planRoadGrowBoxClaim(sync, BOX_CONFIG, FIXED_NOW_MS);
     assert.equal(decision.action, "none", label);
     assert.equal(decision.phase, "preflight-blocked", label);
     assert.equal(decision.reasons.includes(reason), true, `${label}: ${decision.reasons.join(",")}`);
   }
 
   for (const score of [34, 24, 0]) {
-    const decision = planRoadGrowBoxClaim(roadGrowSync({ score, gradeRecord: [0, 1] }), BOX_CONFIG);
+    const decision = planRoadGrowBoxClaim(roadGrowSync({ score, gradeRecord: [0, 1] }), BOX_CONFIG, FIXED_NOW_MS);
     assert.equal(decision.action, "none");
     assert.equal(decision.phase, "already-claimed");
     assert.equal(decision.targetClaimed, true);
@@ -260,7 +272,7 @@ test("box planner strictly requires numeric score, explicit numeric gradeRecord 
     ["reward item mismatch", { ...BOX_CONFIG, gradeRewards: [[11, 10000], [11, 10000], [1008, 1], [21282, 1]] }, "box-reward-mismatch"],
   ];
   for (const [label, config, reason] of configCases) {
-    const decision = planRoadGrowBoxClaim(readySync(), config);
+    const decision = planRoadGrowBoxClaim(readySync(), config, FIXED_NOW_MS);
     assert.equal(decision.action, "none", label);
     assert.equal(decision.reasons.includes(reason), true, `${label}: ${decision.reasons.join(",")}`);
   }
@@ -268,12 +280,14 @@ test("box planner strictly requires numeric score, explicit numeric gradeRecord 
   const syncThresholdMismatch = planRoadGrowBoxClaim(
     roadGrowSync({ score: 34, gradeRecord: [0], gradeThresholds: [10, 30, 60, 100] }),
     BOX_CONFIG,
+    FIXED_NOW_MS,
   );
   assert.equal(syncThresholdMismatch.action, "none");
   assert.equal(syncThresholdMismatch.reasons.includes("sync-grade-threshold-mismatch"), true);
   const syncRewardMismatch = planRoadGrowBoxClaim(
     roadGrowSync({ score: 34, gradeRecord: [0], gradeReward: [[11, 10000], [1008, 2]] }),
     BOX_CONFIG,
+    FIXED_NOW_MS,
   );
   assert.equal(syncRewardMismatch.action, "none");
   assert.equal(syncRewardMismatch.reasons.includes("sync-grade-reward-mismatch"), true);
@@ -285,8 +299,73 @@ test("box planner strictly requires numeric score, explicit numeric gradeRecord 
       gradeReward: [[11, 10000], [1008, 1], [1008, 1], [21282, 1]],
     }),
     BOX_CONFIG,
+    FIXED_NOW_MS,
   );
   assert.equal(matchingSyncFields.action, "recvBox");
+});
+
+test("box timing hard gate waits inside safe window boundaries and refuses early/active/unknown with zero requests", async () => {
+  const CONFIG = BOX_CONFIG;
+  const early = planRoadGrowBoxClaim(readySync(), CONFIG, Date.parse("2026-12-24T12:00:00.000Z"));
+  assert.equal(early.action, "none");
+  assert.equal(early.phase, "preflight-blocked");
+  assert.equal(early.reasons.includes("waiting-safe-window"), true);
+  assert.equal(early.vipTiming.reason, "before-safe-window");
+
+  const windowStart = planRoadGrowBoxClaim(readySync(), CONFIG, Date.parse("2026-12-25T12:00:00.000Z"));
+  assert.equal(windowStart.action, "recvBox");
+  const windowEnd = planRoadGrowBoxClaim(readySync(), CONFIG, Date.parse("2026-12-25T15:30:00.000Z"));
+  assert.equal(windowEnd.action, "recvBox");
+  const afterEnd = planRoadGrowBoxClaim(readySync(), CONFIG, Date.parse("2026-12-25T15:30:00.001Z"));
+  assert.equal(afterEnd.action, "none");
+  assert.equal(afterEnd.reasons.includes("waiting-safe-window"), true);
+
+  const activeSync = readySync();
+  activeSync.rchgTot.cardMap = {
+    1: { type: 1, isMain: false, invalidTime: new Date(FIXED_NOW_MS + 60 * 60 * 1000).toISOString() },
+  };
+  const active = planRoadGrowBoxClaim(activeSync, CONFIG, FIXED_NOW_MS);
+  assert.equal(active.action, "none");
+  assert.equal(active.reasons.includes("waiting-safe-window"), true);
+  assert.equal(active.vipTiming.reason, "vip-already-active");
+
+  const unknownVip = readySync();
+  delete unknownVip.rchgTot.cardMap;
+  const vipUnknown = planRoadGrowBoxClaim(unknownVip, CONFIG, FIXED_NOW_MS);
+  assert.equal(vipUnknown.action, "none");
+  assert.equal(vipUnknown.reasons.includes("waiting-safe-window"), true);
+  assert.equal(vipUnknown.vipTiming.reason, "vip-unknown");
+
+  const missingEnd = readySync();
+  delete missingEnd.monthFlower;
+  const noEnd = planRoadGrowBoxClaim(missingEnd, CONFIG, FIXED_NOW_MS);
+  assert.equal(noEnd.action, "none");
+  assert.equal(noEnd.reasons.includes("waiting-safe-window"), true);
+
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "auto-only-roadgrow-box-timing-"));
+  try {
+    const statePath = path.join(outDir, "box.json");
+    const requestLog = [];
+    const result = await runRoadGrowBoxOnlyClaim({
+      syncValue: readySync(),
+      statePath,
+      profileId: TEST_PROFILE_ID,
+      nowMs: Date.parse("2026-12-24T12:00:00.000Z"),
+      config: CONFIG,
+      request: async (iface, args) => {
+        requestLog.push({ iface, args });
+        return raw({});
+      },
+      log: () => {},
+    });
+    assert.equal(result.phase, "preflight-blocked");
+    assert.equal(result.reasons.includes("waiting-safe-window"), true);
+    assert.equal(requestLog.length, 0);
+    const saved = readState(statePath);
+    assert.equal(saved.probe ?? null, null);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
 });
 
 test("eligible box sends exactly one recvBox {idx:1} after pending, confirms, and never repeats; old roadgrow confirmed is independent", async () => {

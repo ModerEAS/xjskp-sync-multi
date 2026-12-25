@@ -24,7 +24,11 @@ import {
   raw,
 } from "./fixtures/cycle-test-helpers.mjs";
 
-const FIXED_NOW_MS = Date.parse("2026-12-24T12:00:00.000Z");
+// 安全窗口内：2026-12-25 20:30 Asia/Shanghai（endTime=2026-12-26 00:00，窗口 20:00~23:30）。
+const FIXED_NOW_MS = Date.parse("2026-12-25T12:30:00.000Z");
+const MONTH_FLOWER_ID = 21700;
+const MONTH_FLOWER_START_SEC = Math.floor(Date.parse("2026-11-26T00:00:00.000+08:00") / 1000);
+const MONTH_FLOWER_END_SEC = Math.floor(Date.parse("2026-12-26T00:00:00.000+08:00") / 1000);
 const TEST_PROFILE_ID = "cycle-test-account";
 const EXPECTED_WHITELIST = [
   10000002, 10000003, 10000004, 10010001, 10060001, 10060002, 10080001,
@@ -67,6 +71,14 @@ function allClaimedRecvMap() {
 
 function roadGrowSync(roadGrow = undefined) {
   const sync = makeSync({}, 0);
+  sync.monthFlower = { flowerId: MONTH_FLOWER_ID, buyCount: 0 };
+  sync.$usrTot.openMap = {
+    shop_item_5: {
+      ext: {
+        [String(MONTH_FLOWER_ID)]: ["1,168", MONTH_FLOWER_START_SEC, MONTH_FLOWER_END_SEC],
+      },
+    },
+  };
   if (roadGrow !== undefined) sync.roadGrow = roadGrow;
   return sync;
 }
@@ -279,7 +291,7 @@ test("roadgrow-claim planner requires complete config/progress/ledger and picks 
   assert.equal(ROADGROW_CLAIM_WHITELIST.length, 20);
   assert.equal(ROADGROW_CLAIM_WHITELIST.includes(40001), false);
   const config = makeClaimConfig();
-  const decision = planRoadGrowClaim(eligibleSync(), config);
+  const decision = planRoadGrowClaim(eligibleSync(), config, FIXED_NOW_MS);
   assert.equal(decision.action, "recv");
   assert.equal(decision.phase, "eligible");
   assert.equal(decision.selectedTaskId, 10000002);
@@ -379,6 +391,77 @@ test("roadgrow-claim planner skips claimed ids to the next candidate and never s
   assert.equal(onlyNonWhitelistLeft.action, "none");
   assert.equal(onlyNonWhitelistLeft.selectedTaskId, null);
   assert.equal(onlyNonWhitelistLeft.phase, "all-claimed");
+});
+
+test("generic roadgrow-claim gates immediate VIP rewardItemId 1008 before eligibility and resumes inside the safe window", async () => {
+  const config = makeClaimConfig({ overrides: { 10000002: { rewardItemId: 1008 } } });
+  const earlyNow = Date.parse("2026-12-24T12:00:00.000Z");
+  const early = planRoadGrowClaim(eligibleSync(), config, earlyNow);
+  assert.equal(early.action, "none");
+  assert.equal(early.phase, "preflight-blocked");
+  assert.equal(early.reasons.includes("waiting-safe-window"), true);
+  assert.equal(early.vipTiming.reason, "before-safe-window");
+  assert.equal(early.selectedTaskId, null);
+
+  const atWindowStart = planRoadGrowClaim(
+    eligibleSync(),
+    config,
+    Date.parse("2026-12-25T12:00:00.000Z"),
+  );
+  assert.equal(atWindowStart.action, "recv");
+  assert.equal(atWindowStart.phase, "eligible");
+  assert.equal(atWindowStart.selectedTaskId, 10000002);
+  assert.equal(atWindowStart.vipTiming.allowed, true);
+
+  const atWindowEnd = planRoadGrowClaim(
+    eligibleSync(),
+    config,
+    Date.parse("2026-12-25T15:30:00.000Z"),
+  );
+  assert.equal(atWindowEnd.action, "recv");
+
+  const late = planRoadGrowClaim(
+    eligibleSync(),
+    config,
+    Date.parse("2026-12-25T15:30:00.001Z"),
+  );
+  assert.equal(late.action, "none");
+  assert.equal(late.reasons.includes("waiting-safe-window"), true);
+
+  const activeSync = eligibleSync();
+  activeSync.rchgTot.cardMap = { 1: { type: 1, isMain: true } };
+  const vipActive = planRoadGrowClaim(activeSync, config, FIXED_NOW_MS);
+  assert.equal(vipActive.action, "none");
+  assert.equal(vipActive.reasons.includes("waiting-safe-window"), true);
+  assert.equal(vipActive.vipTiming.reason, "vip-already-active");
+
+  const missingEnd = eligibleSync();
+  delete missingEnd.monthFlower;
+  const unknownEnd = planRoadGrowClaim(missingEnd, config, FIXED_NOW_MS);
+  assert.equal(unknownEnd.action, "none");
+  assert.equal(unknownEnd.reasons.includes("waiting-safe-window"), true);
+
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "auto-only-roadgrow-claim-timing-"));
+  try {
+    const requestLog = [];
+    const result = await runRoadGrowClaimOnly({
+      syncValue: eligibleSync(),
+      config,
+      statePath: path.join(outDir, "claims.json"),
+      profileId: TEST_PROFILE_ID,
+      nowMs: earlyNow,
+      request: async (iface, args) => {
+        requestLog.push({ iface, args });
+        return raw({});
+      },
+      log: () => {},
+    });
+    assert.equal(result.phase, "preflight-blocked");
+    assert.equal(result.reasons.includes("waiting-safe-window"), true);
+    assert.equal(requestLog.length, 0);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
 });
 
 test("claim runner writes pending then in-flight, sends exactly one recv {id}, confirms from response recvMap, and never repeats a confirmed id", async () => {

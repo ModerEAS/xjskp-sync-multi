@@ -22,6 +22,7 @@ import {
   readRoadGrowObject,
 } from "./roadgrow-only-gate.mjs";
 import { loadRoadGrowScanConfig } from "./roadgrow-scan.mjs";
+import { evaluateVipFlowerTimingGate } from "./vip-flower-timing.mjs";
 
 export const ROADGROW_BOX_IFACE = "gs.roadGrow.recvBox";
 export const ROADGROW_BOX_TARGET_INDEX = 1;
@@ -146,7 +147,17 @@ const ROADGROW_STATUS_REASONS = Object.freeze({
  * 纯判定：能否对 idx=1 发唯一一次 gs.roadGrow.recvBox。
  * 只有 action=recvBox（phase=eligible）才允许发请求；其余全部是零请求。
  */
-export function planRoadGrowBoxClaim(syncValue, config) {
+function resolvePlanNowMs(nowMsOrOptions) {
+  if (nowMsOrOptions === undefined) return Date.now();
+  if (typeof nowMsOrOptions === "number") return nowMsOrOptions;
+  if (nowMsOrOptions && typeof nowMsOrOptions === "object" && !Array.isArray(nowMsOrOptions)) {
+    return nowMsOrOptions.nowMs;
+  }
+  return NaN;
+}
+
+export function planRoadGrowBoxClaim(syncValue, config, nowMsOrOptions = undefined) {
+  const nowMs = resolvePlanNowMs(nowMsOrOptions);
   const decision = {
     action: "none",
     phase: "preflight-blocked",
@@ -159,6 +170,7 @@ export function planRoadGrowBoxClaim(syncValue, config) {
     rewardItemId: null,
     rewardCount: null,
     configKnown: Boolean(config && config.available === true),
+    vipTiming: null,
   };
 
   const thresholds = Array.isArray(config?.gradeThresholds) ? config.gradeThresholds : [];
@@ -233,6 +245,18 @@ export function planRoadGrowBoxClaim(syncValue, config) {
     return decision;
   }
   if (decision.reasons.length > 0) return decision;
+
+  // 领取即激活 1 天 VIP 的奖励（1008）必须落在月花换档前的安全窗口内：提前/已激活/字段不明零请求。
+  if (decision.rewardItemId === ROADGROW_BOX_TARGET_ITEM_ID) {
+    decision.vipTiming = evaluateVipFlowerTimingGate(syncValue, {
+      nowMs,
+      rewardItemId: decision.rewardItemId,
+    });
+    if (!decision.vipTiming.allowed) {
+      decision.reasons.push("waiting-safe-window");
+      return decision;
+    }
+  }
 
   decision.action = "recvBox";
   decision.phase = "eligible";
@@ -316,7 +340,7 @@ export async function runRoadGrowBoxOnlyClaim({
 } = {}) {
   const at = new Date(nowMs).toISOString();
   const resolvedConfig = config === undefined ? loadRoadGrowScanConfig() : config;
-  const decision = planRoadGrowBoxClaim(syncValue, resolvedConfig);
+  const decision = planRoadGrowBoxClaim(syncValue, resolvedConfig, nowMs);
   const base = baseLogEntry(decision);
 
   if (decision.action !== "recvBox") {

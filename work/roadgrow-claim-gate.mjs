@@ -27,6 +27,10 @@ import {
   readRoadGrowObject,
 } from "./roadgrow-only-gate.mjs";
 import { loadRoadGrowScanConfig } from "./roadgrow-scan.mjs";
+import {
+  evaluateVipFlowerTimingGate,
+  isImmediateVipRewardItemId,
+} from "./vip-flower-timing.mjs";
 
 export const ROADGROW_CLAIM_IFACE = "gs.roadGrow.recv";
 export const ROADGROW_CLAIM_STATE_VERSION = 1;
@@ -171,7 +175,17 @@ export function writeRoadGrowClaimObservation(statePath, profileId, observation,
  * 只有 action=recv（phase=eligible）才允许发请求；其余全部是零请求。
  * 返回内容只含字段名/计数/配置任务 ID，便于脱敏日志。
  */
-export function planRoadGrowClaim(syncValue, config) {
+function resolvePlanNowMs(nowMsOrOptions) {
+  if (nowMsOrOptions === undefined) return Date.now();
+  if (typeof nowMsOrOptions === "number") return nowMsOrOptions;
+  if (nowMsOrOptions && typeof nowMsOrOptions === "object" && !Array.isArray(nowMsOrOptions)) {
+    return nowMsOrOptions.nowMs;
+  }
+  return NaN;
+}
+
+export function planRoadGrowClaim(syncValue, config, nowMsOrOptions = undefined) {
+  const nowMs = resolvePlanNowMs(nowMsOrOptions);
   const decision = {
     action: "none",
     phase: "preflight-blocked",
@@ -189,6 +203,7 @@ export function planRoadGrowClaim(syncValue, config) {
     eligibleTaskIds: [],
     eligibleCount: 0,
     selectedTaskId: null,
+    vipTiming: null,
   };
 
   const whitelistTasks = [];
@@ -310,6 +325,19 @@ export function planRoadGrowClaim(syncValue, config) {
     decision.phase = "no-eligible";
     return decision;
   }
+
+  // 候选若带「领取即激活 1 天 VIP」的 rewardItemId 1008，到期权资格判断前先过安全窗口硬门：
+  // 未到窗口 / 已激活 / 字段不明一律零请求，只返回 waiting-safe-window，不写入 claim，之后到点仍可领。
+  if (eligible.some((task) => isImmediateVipRewardItemId(task.rewardItemId))) {
+    decision.vipTiming = evaluateVipFlowerTimingGate(syncValue, {
+      nowMs,
+      rewardItemId: 1008,
+    });
+    if (!decision.vipTiming.allowed) {
+      addReason(decision, "waiting-safe-window");
+      return decision;
+    }
+  }
   decision.action = "recv";
   decision.phase = "eligible";
   decision.selectedTaskId = eligible[0].id;
@@ -405,7 +433,7 @@ export async function runRoadGrowClaimOnly({
 } = {}) {
   const at = new Date(nowMs).toISOString();
   const resolvedConfig = config === undefined ? loadRoadGrowScanConfig() : config;
-  const decision = planRoadGrowClaim(syncValue, resolvedConfig);
+  const decision = planRoadGrowClaim(syncValue, resolvedConfig, nowMs);
   const base = baseLogEntry(decision);
 
   if (decision.action !== "recv") {
