@@ -267,3 +267,11 @@
 - 只读核对最新主日志（05:14本地）、近3小时存档、旧roadgrow-gate：A10成就无真实taskTot.ach业务回包、键数/进度/领取标记→当前资格未知，奖励不计入。A7成长路由最新日志只剩任务路径字面量，无raw roadGrow.progress/recvMap；旧存档12-24曾progressKnown=true/recvMap keys35/claimed35/unclaimed0，另有20条confirmed历史领取，证明历史阶段有收益但不能作约24小时后当前可领证据。
 - 旧配置含消费型，A10视频/好友等不做；无确定今日可直接领免费项，未发探针/请求/改代码。若继续，只需0业务请求的fresh登录原始sync内存只读解析（roadGrow进度/recvMap、taskTot.ach键数与计数），发现确定已达成未领再单条测试；不要用旧存档或status投影补领。
 - 同时只读确认常驻 PID15204、测试号running主号stopped；05:18 cycle17健康/guard三false，AUTO_VIP_TIMING=1仍out-of-window且无新VIP请求。水3/130、empty11、L17 exp28564、金币133984、元宝1270、珍珠10417、花坊币650、水轮claimed26/next27视频保留。
+
+## 2026-12-26 05:20–06:02 回合29：水轮视频桶基础水三次受控准备未获正例，全部还原不冒功
+
+- 只读评估：账号设置skipWaterwheelVideoBuckets默认false、claimWaterwheelVideoReward当前true；可显式关share9，WATERWHEEL_MAX_RECEIVES_PER_CYCLE=1按完成动作≤1，独立worker另加ACTION=auto-loop/MAX_CYCLES=1只一轮。历史share9 23次0成功/已领取拒绝，故只试基础水不发share9。
+- 第1次：停旧worker后CAS改skip=true/claim=false并备份，lead见stopped误催立即恢复，独立worker尚未spawn即中止；恢复全部逐键等于备份。教训：获准连续实验期间不要用pending进程数量猜卡住打断。
+- 第2次：独立PID11432一轮exit0仅1 cycleSummary，waterDropText1≥required1，waterwheelReceiveSkip reason ready-video-base但before action plant-water-enough，水轮action0/无skip→recv；share9实际0（唯一share是share14公会失败），随后立即恢复两键与原env/原PID15204。
+- 第3次：前置05:54:23 water0<required1，但正式PID12080 21:58:52Z启动时已water28/130≥16、next31 normal，已无视频目标可动，仍0水轮动作；说明停窗/改设置/单轮之间与常驻存在竞态（可能旧worker热读设置先消费bucket30，但无受控日志可归因）。恢复后06:01 current claimed30/next31 normal/water4。三次均无waterwheelVideoBucketSkip成功/recv实验数据，不报视频桶基础水已到账；普通恢复期间bucket28/29各+4是由原worker日志确认，与实验严格分开。
+- 最终设置skip=false/claimWaterwheelVideoReward=true、全量40键等于备份、主号设置未动；PID15204原env仅测试号running guard三false；默认/代码未改。后续若再做，必须先彻底停常驻再CAS、立刻启动单轮且只在真实缺水/缺口条件；避免热读导致移动目标。05:53–06:01常驻正常，06:01 L17 exp31453金135108元宝1270水4珠10480花坊655、VIP enabled true/out-of-window。
