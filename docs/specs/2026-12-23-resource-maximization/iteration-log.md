@@ -247,3 +247,10 @@
 - 终态去重自然正例：新HEAD仅cycle1出现mailClaimFailed($mail_hasPicked)，terminal=true、terminalPersisted=true；hash账本创建于20:05:31.552Z，version1、entries4均唯一64位SHA256、无原始ID字段。到cycle26超过10分钟冷却仍无第二次同键请求，mailPlan26次ok，其它可领不受阻。周任务“已领”终态自然未出现，不制造、不称週任务已实机。初始claimed3来源仍未确证，不把bucket3当收益；水轮异常退避无真实错误可验，保留unit证据。
 - 04:31持续实机：新HEAD cycle37健康guard三false，水轮累计9次真实成功bucket4–12分别+7/+8/+5/+4/+5/+4/+4/+7/+6=50水，全synced、next逐桶5…13，recv错0；current claimed12/next13、水2、empty28、L17 exp21648、金币132992、元宝1252、珍珠10375、花坊币645、23002仍L10。邮件终态日志仍只有cycle1一条成功去重证据，没有二次重撞；周任务自然错误仍未出现。
 - 拆分第二批056b967（dryrun-integrator，lead独立验收后提交）：4个等待/收尾共享函数整体移至work/cycle-wait-finish-line.mjs（466行），主文件3287→2898行；4实现尾参state、主文件4同名薄壳传同一个automationState，writeExperienceGuardStopStatus死代码原样搬；只改lifecycle测试2行定位到WithState真实现，断言未放宽。lead复跑新模块语法0、typecheck致命0、check-all0，47文件427/421/6，6红逐一名称为既有waitWithOnlineHeartTick known-red；与搬前7红相比唯一转绿buildPackagePlan，因为merge-pkg补登了913f639漏掉的claim-terminal-ledger.mjs模块到WORK_FILES（同时加本批新模块，package.json未改），属修复打包遗漏非放宽。纯搬迁候选基本尽，余runGardenCycle/mainInternal/薄壳宿主需单独立项做结构改造。
+## 2026-12-26 04:52–04:55 测试号受控单次VIP每日礼包giftOnly实机正例
+
+- 选源只读复核当前VIP有效且礼包今日未领；沿用既有隔离入口AUTO_ONLY=vip-gift、once、显式AUTO_VIP_TIMING=1，独立单进程测试号；常驻先按loopSleep空档正常单号stop（exit0仅graceful约163ms、无pending/invalid），其他时段保持原常驻。参数只额外含ACTION=auto-loop、MAX_CYCLES=1、队列min3000/max5；FML0、材料0、守卫guard23002默认底线、MONTH_FLOWER_AUTO_ENABLED1保留。
+- 结果：唯一一次gs.rchgCard.recv{type:1}即confirmed/requestAttempted=true/账本giftClaimedToday=true；日志明确gift attempts1 success1 failed0 unknown0、pendingnull、useAttemptCount0；无gs.bag.use、无1008领取/用卡。受控worker退出code0/signalnull；排除继承stop标记未发网络的首次启动后仅成功执行1次业务周期，未重试/补发。经验审计1条gs.rchgCard.recv settlementKindnone、delta0、conflictfalse。
+- 到账：受控worker即时权威水2→12(+10)，恢复后元宝1252→1270(+18)；动作planted/watered/harvested/freeWater/materialShop/waterwheel均0，无额外收益混入。恢复后water1是常驻正常活动消耗，不否定即时+10。
+- 恢复仅测试号官方start，同PID10596原安全env（未带AUTO_ONLY/AUTO_VIP_TIMING），ready automationReady，vip.enabled=false/恢复首轮skip disabled但giftClaimedToday=true；running1主号stopped、guard无异常、后续cycle2健康。功能已取得单次正例但不把隔离验证等同全自动跨零点：常驻仍不自动领每日礼包，是否开启及跨日继续观测另评估；不修改默认。
+- 隐私：本次子代理工具/异常回显曾带出测试号内部标识/状态目录或API profileId片段，未暴露token/cookie；lead不复述原值，仅记事故并后续避免。
