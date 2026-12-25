@@ -14,22 +14,33 @@
 // （gs.roadGrow.recvBox {idx}）—— 因为任务/节点领奖会抬高成长积分。
 // 成长之路**节点**领取已由等级奖励轮次负责，这里不重复。
 
-import { runTaskExtraClaimRound } from "./task-extra-state.mjs";
+import { runTaskExtraClaimRound, TASK_WEEK_TERMINAL_LEDGER_DIR } from "./task-extra-state.mjs";
+import { createTerminalClaimStore } from "./claim-terminal-ledger.mjs";
 import { getTaskExtraClaimMaxPerRound } from "./automation-settings-readers.mjs";
 import { readProfileAutomationSettings } from "./automation-settings-normalize.mjs";
 import { isSessionExpiredError, isWsRequestTimeoutError } from "./automation-errors.mjs";
 import { requestSync } from "./game-protocol-gateway.mjs";
 import { mergeGameSync as mergeLandSync } from "./garden-state.mjs";
 
-export async function claimTaskExtraRewardsOnce(ws, gsToken, syncValue, cycle, state) {
+export async function claimTaskExtraRewardsOnce(ws, gsToken, syncValue, cycle, state, options = {}) {
   // 取状态放在 try 外面：漏传 state 必须当场 TypeError，不能被下面的 catch 吞成「记条日志、返回 null」。
   const tracker = state.taskExtraClaimTracker;
   try {
+    const terminalStore = createTerminalClaimStore({
+      statePath: options.statePath,
+      settingsPath: options.settingsPath,
+      profileId: options.profileId,
+      dirName: TASK_WEEK_TERMINAL_LEDGER_DIR,
+    });
+    if (terminalStore.status !== "ready" && terminalStore.status !== "disabled") {
+      console.log(JSON.stringify({ step: "taskWeekTerminalLedgerUnavailable", cycle, reason: terminalStore.error }));
+    }
     return await runTaskExtraClaimRound({
       sync: syncValue,
       cycle,
       settings: readProfileAutomationSettings(),
       tracker,
+      terminalStore,
       maxPerRound: getTaskExtraClaimMaxPerRound(),
       request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
       mergeSync: mergeLandSync,

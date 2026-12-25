@@ -23,6 +23,7 @@ export const PEARL_ITEM_ID = 1006;
 export const DEFAULT_EXPIRING_SOON_HOURS = 24;
 export const DEFAULT_MAX_ACTIONS_PER_CYCLE = 8;
 export const DEFAULT_MAIL_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
+const MAIL_HAS_PICKED_PATTERN = /(?:^|[^A-Za-z0-9_])mail_hasPicked(?:$|[^A-Za-z0-9_])/;
 // 带这些字段说明"要先付费/充值才能领"。协议层目前不存在（pick 的 IArg 只有 msId/allId），
 // 属防御性规则：将来若服务端下发价格字段，一律跳过并留日志，绝不盲领。
 const PAYMENT_FIELDS = ["cost", "price", "needRchg", "rchgId", "needPay", "payCost", "payReward"];
@@ -320,15 +321,35 @@ export function getMailClaimActions(plan, options = {}) {
 /** 失败冷却：按 mailKey 记账，冷却期内不再重试同一封（参照 benefitBoxFailureUntil）。 */
 export function createMailFailureCooldown({ cooldownMs = DEFAULT_MAIL_FAILURE_COOLDOWN_MS } = {}) {
   const until = new Map();
+  const terminal = new Set();
   const windowMs = Math.max(0, toNumber(cooldownMs, DEFAULT_MAIL_FAILURE_COOLDOWN_MS));
   return {
     windowMs,
     get size() { return until.size; },
+    get terminalSize() { return terminal.size; },
     isBlocked(mailKey, nowMs = Date.now()) {
       const blockedUntil = until.get(String(mailKey));
       return Boolean(blockedUntil && blockedUntil > nowMs);
     },
     markFailure(mailKey, nowMs = Date.now()) { until.set(String(mailKey), nowMs + windowMs); },
     clear(mailKey) { until.delete(String(mailKey)); },
+    // 已确认的终态只在本进程兜底（持久化在独立哈希账本）；成功领取不会清除它。
+    isTerminal(mailKey) { return terminal.has(String(mailKey)); },
+    markTerminal(mailKey) { terminal.add(String(mailKey)); },
   };
+}
+
+function collectMailErrorText(error) {
+  const parts = [];
+  if (typeof error?.message === "string") parts.push(error.message);
+  if (typeof error?.errMsg === "string") parts.push(error.errMsg);
+  else if (error?.errMsg && typeof error.errMsg === "object") {
+    try { parts.push(JSON.stringify(error.errMsg)); } catch {}
+  }
+  return parts.join("\n");
+}
+
+// 只认服务器明确的「邮件附件已领取」终态（$mail_hasPicked）；网络/未知/泛化失败一律不算。
+export function isMailAlreadyPickedError(error) {
+  return MAIL_HAS_PICKED_PATTERN.test(collectMailErrorText(error));
 }

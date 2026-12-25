@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
@@ -19,6 +22,7 @@ import {
   runTaskExtraClaimRound,
   summarizeTaskExtraStatus,
 } from "./task-extra-state.mjs";
+import { createTerminalClaimStore } from "./claim-terminal-ledger.mjs";
 
 // 行为类用例统一显式开启两个开关（生产默认关闭，见 resolveTaskExtraSettings 注释）。
 const BOTH_ON = Object.freeze({ claimTaskWeekReward: true, claimRoadGrowBoxReward: true });
@@ -27,6 +31,8 @@ const BOTH_ON = Object.freeze({ claimTaskWeekReward: true, claimRoadGrowBoxRewar
 const NOW = new Date(2026, 11, 9, 10, 0, 0).getTime();
 const THIS_WEEK_UTIME = new Date(2026, 11, 8, 12, 0, 0).getTime();
 const LAST_WEEK_UTIME = new Date(2026, 10, 30, 12, 0, 0).getTime();
+const NEXT_WEEK_UTIME = new Date(2026, 11, 16, 12, 0, 0).getTime();
+const NEXT_WEEK_NOW = NOW + 7 * 24 * 60 * 60 * 1000;
 
 // 合成配置：与 c_task_week / c_task_roadGrow 的实解结构同形。
 function makeConfig({
@@ -635,4 +641,193 @@ test("local week helpers follow a Monday 00:00 boundary", () => {
   assert.equal(progress.week.resetByWeek, false);
   assert.equal(progress.roadGrow.score, 11);
   assert.deepEqual([...progress.roadGrow.claimedIdx], [0]);
+});
+
+function makeTerminalStatePath(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "task-week-terminal-claim-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return path.join(dir, "task-week-terminal-claims.json");
+}
+
+function taskWeekAlreadyClaimedError() {
+  return Object.assign(new Error('gs.taskWeek.recv failed: "taskMission_1已领取"'), {
+    errMsg: { msg: "taskMission_1已领取" },
+  });
+}
+
+test("周任务：taskMission_1已领取 为终态，冷却到期且重建 tracker 后不再撞；其他档位仍领", async (t) => {
+  const statePath = makeTerminalStatePath(t);
+  const sync = makeSync({ week: makeWeek({ activity: 350 }) });
+  const tracker1 = createTaskExtraClaimTracker();
+  const store1 = createTerminalClaimStore({ statePath });
+  const calls1 = [];
+  const logs1 = [];
+  const first = await runTaskExtraClaimRound({
+    sync, config: makeConfig(), settings: BOTH_ON, tracker: tracker1, terminalStore: store1,
+    nowMs: NOW,
+    request: async (iface, args) => {
+      calls1.push({ iface, args });
+      if (args.id === 30260001) throw taskWeekAlreadyClaimedError();
+      return { value: null };
+    },
+    mergeSync: (base, update) => ({ ...base, ...update }),
+    log: (entry) => logs1.push(entry),
+  });
+  assert.deepEqual(calls1.map((call) => call.args.id), [30260001, 30260002, 30260003]);
+  assert.equal(first.weekClaimedCount, 2);
+  assert.equal(first.failedCount, 1);
+  assert.equal(logs1.find((entry) => entry.step === "taskWeekTerminalClaim")?.persisted, true);
+
+  const raw = fs.readFileSync(statePath, "utf8");
+  assert.equal(raw.includes("30260001"), false, "账本不得保存原始 taskId");
+  const saved = JSON.parse(raw);
+  assert.equal(saved.version, 1);
+  assert.equal(saved.entries.length, 1);
+  assert.match(saved.entries[0], /^[0-9a-f]{64}$/);
+
+  // 重建 tracker + store 等价于重启且冷却已过：30260001 不再发，其余档位照旧。
+  const tracker2 = createTaskExtraClaimTracker();
+  const store2 = createTerminalClaimStore({ statePath });
+  const calls2 = [];
+  const second = await runTaskExtraClaimRound({
+    sync, config: makeConfig(), settings: BOTH_ON, tracker: tracker2, terminalStore: store2,
+    nowMs: NOW + TASK_EXTRA_FAILURE_COOLDOWN_MS + 1,
+    request: async (iface, args) => { calls2.push({ iface, args }); return { value: null }; },
+    mergeSync: (base, update) => ({ ...base, ...update }),
+    log: () => {},
+  });
+  assert.deepEqual(calls2.map((call) => call.args.id), [30260002, 30260003]);
+  assert.equal(second.weekClaimedCount, 2);
+  assert.equal(second.failedCount, 0);
+});
+
+test("周任务：临时/网络错误仍按原 10 分钟冷却并到期重试，不写终态哈希", async (t) => {
+  const statePath = makeTerminalStatePath(t);
+  const sync = makeSync({ week: makeWeek({ activity: 100 }) });
+  const tracker = createTaskExtraClaimTracker();
+  const store = createTerminalClaimStore({ statePath });
+  const calls = [];
+  const options = {
+    sync, config: makeConfig(), settings: BOTH_ON, tracker, terminalStore: store, nowMs: NOW,
+    request: async (iface, args) => { calls.push({ iface, args }); return { value: null }; },
+    mergeSync: (base, update) => ({ ...base, ...update }),
+    log: () => {},
+  };
+  const first = await runTaskExtraClaimRound({
+    ...options,
+    request: async () => { calls.push("fail"); throw new Error("network down"); },
+  });
+  assert.equal(first.failedCount, 1);
+  assert.equal(tracker.cooldownUntil.get("taskWeek:30260001"), NOW + TASK_EXTRA_FAILURE_COOLDOWN_MS);
+  assert.equal(fs.existsSync(statePath), false);
+
+  const inCooldown = await runTaskExtraClaimRound({ ...options, nowMs: NOW + 60 * 1000 });
+  assert.equal(calls.filter((c) => c !== "fail").length, 0);
+  assert.equal(inCooldown.claimedCount, 0);
+
+  const retried = await runTaskExtraClaimRound({ ...options, nowMs: NOW + TASK_EXTRA_FAILURE_COOLDOWN_MS + 1 });
+  assert.equal(calls.filter((c) => c !== "fail").length, 1);
+  assert.equal(retried.claimedCount, 1);
+  assert.equal(fs.existsSync(statePath), false);
+
+  const freshTracker = createTaskExtraClaimTracker();
+  const freshStore = createTerminalClaimStore({ statePath });
+  const again = await runTaskExtraClaimRound({ ...options, tracker: freshTracker, terminalStore: freshStore });
+  assert.equal(again.claimedCount, 1, "临时错误不得跨重启变成已领");
+});
+
+test("周任务：跨周后旧终态哈希不匹配，新一周仍可发请求（不永久静音）", async (t) => {
+  const statePath = makeTerminalStatePath(t);
+  const tracker1 = createTaskExtraClaimTracker();
+  const store1 = createTerminalClaimStore({ statePath });
+  const oldSync = makeSync({ week: makeWeek({ activity: 350 }) });
+  await runTaskExtraClaimRound({
+    sync: oldSync, config: makeConfig(), settings: BOTH_ON, tracker: tracker1, terminalStore: store1,
+    nowMs: NOW,
+    request: async (iface, args) => {
+      if (args.id === 30260001) throw taskWeekAlreadyClaimedError();
+      return { value: null };
+    },
+    mergeSync: (base, update) => ({ ...base, ...update }),
+    log: () => {},
+  });
+  assert.equal(fs.existsSync(statePath), true);
+
+  const nextWeekSync = makeSync({ week: makeWeek({ activity: 350, uTime: NEXT_WEEK_UTIME }) });
+  const tracker2 = createTaskExtraClaimTracker();
+  const store2 = createTerminalClaimStore({ statePath });
+  const calls = [];
+  const next = await runTaskExtraClaimRound({
+    sync: nextWeekSync, config: makeConfig(), settings: BOTH_ON, tracker: tracker2, terminalStore: store2,
+    nowMs: NEXT_WEEK_NOW,
+    request: async (iface, args) => { calls.push(args); return { value: null }; },
+    mergeSync: (base, update) => ({ ...base, ...update }),
+    log: () => {},
+  });
+  assert.deepEqual(calls.map((args) => args.id), [30260001, 30260002, 30260003]);
+  assert.equal(next.weekClaimedCount, 3);
+});
+
+test("周任务：终态账本损坏时回退原行为，不提前阻断，也不覆盖损坏文件", async (t) => {
+  const statePath = makeTerminalStatePath(t);
+  fs.mkdirSync(path.dirname(statePath), { recursive: true });
+  fs.writeFileSync(statePath, "{bad", "utf8");
+  const store = createTerminalClaimStore({ statePath });
+  assert.equal(store.status, "invalid");
+  const calls = [];
+  const result = await runTaskExtraClaimRound({
+    sync: makeSync({ week: makeWeek({ activity: 100 }) }), config: makeConfig(), settings: BOTH_ON,
+    tracker: createTaskExtraClaimTracker(), terminalStore: store, nowMs: NOW,
+    request: async (iface, args) => { calls.push(args); return { value: null }; },
+    log: () => {},
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(result.weekClaimedCount, 1);
+  assert.equal(fs.readFileSync(statePath, "utf8"), "{bad");
+});
+
+test("周任务：终态落盘失败不抛错、不伪称已持久化；本进程用内存哈希兜底，重建后回退原语义", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "task-week-terminal-write-fail-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const blocker = path.join(dir, "blocker");
+  fs.writeFileSync(blocker, "x", "utf8");
+  const statePath = path.join(blocker, "task-week-terminal-claims.json");
+  const sync = makeSync({ week: makeWeek({ activity: 100 }) });
+  const tracker = createTaskExtraClaimTracker();
+  const store = createTerminalClaimStore({ statePath });
+  const logs = [];
+  const first = await runTaskExtraClaimRound({
+    sync, config: makeConfig(), settings: BOTH_ON, tracker, terminalStore: store, nowMs: NOW,
+    request: async () => { throw taskWeekAlreadyClaimedError(); },
+    log: (entry) => logs.push(entry),
+  });
+  assert.equal(first.failedCount, 1);
+  assert.equal(logs.find((entry) => entry.step === "taskWeekTerminalClaim")?.persisted, false);
+  assert.equal(tracker.cooldownUntil.get("taskWeek:30260001"), NOW + TASK_EXTRA_FAILURE_COOLDOWN_MS);
+
+  tracker.cooldownUntil.delete("taskWeek:30260001");
+  const calls = [];
+  const second = await runTaskExtraClaimRound({
+    sync, config: makeConfig(), settings: BOTH_ON, tracker, terminalStore: store,
+    nowMs: NOW + TASK_EXTRA_FAILURE_COOLDOWN_MS + 1,
+    request: async (iface, args) => { calls.push(args); return { value: null }; },
+    log: () => {},
+  });
+  assert.equal(calls.length, 0, "本进程内存终态必须防止重撞");
+  assert.equal(second.claimedCount, 0);
+
+  const freshTracker = createTaskExtraClaimTracker();
+  const freshStore = createTerminalClaimStore({ statePath });
+  const calls3 = [];
+  await runTaskExtraClaimRound({
+    sync, config: makeConfig(), settings: BOTH_ON, tracker: freshTracker, terminalStore: freshStore,
+    nowMs: NOW,
+    request: async (iface, args) => {
+      calls3.push(args);
+      if (args.id === 30260001) throw taskWeekAlreadyClaimedError();
+      return { value: null };
+    },
+    log: () => {},
+  });
+  assert.equal(calls3.length, 1, "写失败就没有跨重启记录，不能假装已持久化");
 });

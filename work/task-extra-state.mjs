@@ -1,11 +1,14 @@
 import { createActionTracker, runActions } from "./action-executor.mjs";
-import { toNumber, isPlainObject, loadTaskExtraConfig } from "./task-extra-config.mjs";
+import { toNumber, isPlainObject, loadTaskExtraConfig, getLocalWeekStartMs } from "./task-extra-config.mjs";
 import { getTaskExtraProgress, buildWeekEntries, buildBoxEntries, toWeekAction, toBoxAction } from "./task-extra-progress.mjs";
+import { hashClaimTerminalKey } from "./claim-terminal-ledger.mjs";
 export { TASK_EXTRA_IFACES, TASK_EXTRA_TABLES, DEFAULT_TASK_WEEK_PROGRESS_TYPE, getLocalWeekStartMs, isSameLocalWeek, describeTaskExtraItems, createTaskExtraConfig, loadTaskExtraConfig } from "./task-extra-config.mjs";
 export { getTaskExtraProgress } from "./task-extra-progress.mjs";
 
 export const DEFAULT_MAX_CLAIMS_PER_ROUND = 5;
 export const TASK_EXTRA_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
+export const TASK_WEEK_TERMINAL_LEDGER_DIR = "task-week-terminal-claims";
+const TASK_MISSION_ALREADY_CLAIMED_PATTERN = /taskMission_\d+\s*已领取/;
 
 /**
  * 两个开关**默认关闭（待实机验证）**：只有账号设置里显式 true 才开启。
@@ -23,14 +26,52 @@ export function resolveTaskExtraSettings(settings = {}) {
 }
 
 export function createTaskExtraClaimTracker() {
-  return createActionTracker();
+  return { ...createActionTracker(), terminalHashes: new Set() };
 }
 
-function isActionBlocked(action, tracker, nowMs) {
+function collectTaskWeekErrorText(error) {
+  const parts = [];
+  if (typeof error?.message === "string") parts.push(error.message);
+  if (typeof error?.errMsg === "string") parts.push(error.errMsg);
+  else if (error?.errMsg && typeof error.errMsg === "object") {
+    try { parts.push(JSON.stringify(error.errMsg)); } catch {}
+  }
+  return parts.join("\n");
+}
+
+// 只认服务器明确的周任务已领取终态（taskMission_<n>已领取）；网络/未知/泛化失败一律不算。
+export function isTaskWeekAlreadyClaimedError(error) {
+  return TASK_MISSION_ALREADY_CLAIMED_PATTERN.test(collectTaskWeekErrorText(error));
+}
+
+// 周任务终态按「本地周起点」分代：跨周后旧哈希自然失效，不会把同一档位永久静音。
+export function taskWeekTerminalRawKey(action, nowMs = Date.now()) {
+  if (!action || action.kind !== "taskWeek") return null;
+  const taskId = action.taskId ?? action.args?.id;
+  if (taskId == null || !Number.isFinite(Number(taskId))) return null;
+  return `taskWeek:${Number(taskId)}@${getLocalWeekStartMs(nowMs)}`;
+}
+
+export function taskWeekTerminalHash(action, nowMs = Date.now()) {
+  const rawKey = taskWeekTerminalRawKey(action, nowMs);
+  return rawKey ? hashClaimTerminalKey(rawKey) : null;
+}
+
+function rememberTerminalHash(tracker, hash) {
+  if (!tracker || !hash) return;
+  if (!(tracker.terminalHashes instanceof Set)) tracker.terminalHashes = new Set();
+  tracker.terminalHashes.add(hash);
+}
+
+function isActionBlocked(action, tracker, nowMs, terminalStore = null) {
   if (!tracker) return false;
   if (tracker.claimed?.has(action.key)) return true;
   const until = tracker.cooldownUntil?.get(action.key);
-  return Number.isFinite(until) && until > nowMs;
+  if (Number.isFinite(until) && until > nowMs) return true;
+  const terminalHash = taskWeekTerminalHash(action, nowMs);
+  if (!terminalHash) return false;
+  return tracker.terminalHashes?.has?.(terminalHash) === true
+    || terminalStore?.hasHash?.(terminalHash) === true;
 }
 
 function limitActions(actions, maxActions) {
@@ -54,14 +95,15 @@ export function summarizeTaskExtraStatus(sync, options = {}) {
     nowMs,
     progressType: config.week.progressType,
   });
+  const terminalStore = options.terminalStore || null;
   const taskWeek = buildWeekEntries(config, progress, settings);
   const roadGrowBox = buildBoxEntries(config, progress, settings);
   const weekCandidates = taskWeek.filter((entry) => entry.claimable)
     .map((entry) => toWeekAction(entry))
-    .filter((action) => !isActionBlocked(action, tracker, nowMs));
+    .filter((action) => !isActionBlocked(action, tracker, nowMs, terminalStore));
   const boxCandidates = roadGrowBox.filter((entry) => entry.claimable)
     .map((entry) => toBoxAction(entry))
-    .filter((action) => !isActionBlocked(action, tracker, nowMs));
+    .filter((action) => !isActionBlocked(action, tracker, nowMs, terminalStore));
   const weekActions = limitActions(weekCandidates, maxPerRound);
   const boxActions = limitActions(boxCandidates, maxPerRound);
   const candidates = [...weekCandidates, ...boxCandidates];
@@ -147,6 +189,7 @@ export async function runTaskExtraClaimRound(options = {}) {
   const emit = typeof options.log === "function" ? options.log : () => {};
   const nowMs = toNumber(options.nowMs, Date.now());
   const tracker = options.tracker || createTaskExtraClaimTracker();
+  const terminalStore = options.terminalStore || null;
   const syncValue = options.sync ?? null;
   const planOptions = {
     config: options.config,
@@ -155,6 +198,7 @@ export async function runTaskExtraClaimRound(options = {}) {
     maxPerRound: options.maxPerRound,
     tracker,
     nowMs,
+    terminalStore,
   };
   const status = summarizeTaskExtraStatus(syncValue, planOptions);
   const { claimTaskWeekReward, claimRoadGrowBoxReward } = status.settings;
@@ -224,9 +268,30 @@ export async function runTaskExtraClaimRound(options = {}) {
   const shouldRethrow = typeof options.shouldThrow === "function" ? options.shouldThrow : null;
   const mergeSync = typeof options.mergeSync === "function" ? options.mergeSync : null;
   // 两个阶段共用同一套执行参数：只换动作清单与起始同步包。
-  const runPhase = (actions, sync) => runActions({
+  const claimWeekAction = async (action) => {
+    const outcome = await claimTaskExtraAction({ action, request: options.request });
+    if (!outcome.ok && isTaskWeekAlreadyClaimedError(outcome.error)) {
+      // 确认已领：落盘哈希并记本进程哈希（写失败也用它兜底），日志如实写 persisted。
+      const rawKey = taskWeekTerminalRawKey(action, nowMs);
+      const recorded = rawKey && terminalStore ? terminalStore.record(rawKey, { nowMs }) : { ok: false, error: "no-store" };
+      rememberTerminalHash(tracker, taskWeekTerminalHash(action, nowMs));
+      outcome.terminal = true;
+      outcome.terminalPersisted = recorded.ok === true;
+      emit({
+        step: "taskWeekTerminalClaim",
+        cycle: options.cycle ?? null,
+        taskId: action.taskId ?? null,
+        persisted: outcome.terminalPersisted,
+        reason: recorded.ok ? null : (recorded.error || "unknown"),
+      });
+    }
+    return outcome;
+  };
+  const runPhase = (actions, sync, { weekTerminal = false } = {}) => runActions({
     actions,
-    claim: (action) => claimTaskExtraAction({ action, request: options.request }),
+    claim: weekTerminal
+      ? claimWeekAction
+      : (action) => claimTaskExtraAction({ action, request: options.request }),
     tracker,
     cooldownMs: TASK_EXTRA_FAILURE_COOLDOWN_MS,
     nowMs,
@@ -246,11 +311,14 @@ export async function runTaskExtraClaimRound(options = {}) {
       ...toActionLog(action, {
         cooldownMs: TASK_EXTRA_FAILURE_COOLDOWN_MS,
         message: String(outcome.error?.message || outcome.error),
+        ...(outcome.terminal === true
+          ? { terminal: true, terminalPersisted: outcome.terminalPersisted === true }
+          : {}),
       }),
     }),
   });
   // 第一阶段：周活跃任务（先领任务，后领宝箱 —— 任务奖励可能抬高成长积分）。
-  const weekRun = await runPhase(status.weekActions, syncValue);
+  const weekRun = await runPhase(status.weekActions, syncValue, { weekTerminal: true });
   const weekClaimedCount = weekRun.claimedCount;
   // 第二阶段：重新读账本（含刚合并的回包）后再算宝箱，保证「宝箱严格在任务之后」。
   const refreshed = summarizeTaskExtraStatus(weekRun.syncValue, planOptions);

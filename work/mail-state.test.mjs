@@ -7,6 +7,7 @@ import {
   estimateMailExperience,
   extractMailList,
   getMailClaimActions,
+  isMailAlreadyPickedError,
   loadMailConfig,
   planMailClaims,
   resolveMailExpiryAt,
@@ -203,6 +204,36 @@ test("邮件：失败后同一封邮件在冷却期内不再被选中", () => {
   assert.equal(cooldown.isBlocked(action.mailKey, NOW + 11 * 60 * 1000), false);
   cooldown.clear(action.mailKey);
   assert.equal(cooldown.isBlocked(action.mailKey, NOW + 60 * 1000), false);
+});
+
+// 13b. 确定性终态判定：只认 $mail_hasPicked，不把临时/未知/泛化失败当已领
+test("邮件：$mail_hasPicked 仅命中确定终态，临时错误/未知/近似串不算", () => {
+  assert.equal(isMailAlreadyPickedError(new Error('Mail pick failed: {"msg":"$mail_hasPicked"}')), true);
+  assert.equal(isMailAlreadyPickedError({ errMsg: { msg: "$mail_hasPicked" } }), true);
+  assert.equal(isMailAlreadyPickedError({ message: "Mail pick failed: $mail_hasPicked", errMsg: "$mail_hasPicked" }), true);
+  for (const error of [
+    new Error("Mail pick failed: 服务端拒绝"),
+    new Error("WS request timeout gs.mail.pick"),
+    new Error("Mail pick failed: $mail_hasPicked_busy"),
+    new Error("mail_hasPickedExtra"),
+    { errMsg: { code: "mail_hasPickedX" } },
+    null,
+    undefined,
+  ]) {
+    assert.equal(isMailAlreadyPickedError(error), false);
+  }
+});
+
+test("邮件：内存终态不被冷却清除影响，且与普通冷却互不混淆", () => {
+  const cooldown = createMailFailureCooldown({ cooldownMs: 10 * 60 * 1000 });
+  assert.equal(cooldown.isTerminal("0:11"), false);
+  cooldown.markTerminal("0:11");
+  assert.equal(cooldown.isTerminal("0:11"), true);
+  cooldown.markFailure("0:11", NOW);
+  cooldown.clear("0:11");
+  assert.equal(cooldown.isBlocked("0:11", NOW), false);
+  assert.equal(cooldown.isTerminal("0:11"), true);
+  assert.equal(cooldown.isTerminal("0:12"), false);
 });
 
 // 14. 真实配置只读冒烟

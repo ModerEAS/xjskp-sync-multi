@@ -19,9 +19,11 @@ import {
   MAIL_IFACES,
   extractMailList,
   getMailClaimActions,
+  isMailAlreadyPickedError,
   loadMailConfig,
   planMailClaims,
 } from "./mail-state.mjs";
+import { createTerminalClaimStore } from "./claim-terminal-ledger.mjs";
 import { MAIL_FAILURE_COOLDOWN_MS } from "./automation-settings-defaults.mjs";
 import { getMailMaxActionsPerCycle } from "./automation-settings-readers.mjs";
 import { readProfileAutomationSettings } from "./automation-settings-normalize.mjs";
@@ -38,6 +40,7 @@ import { mergeGameSync as mergeLandSync } from "./garden-state.mjs";
 
 // 补拉邮件列表的最小重试间隔：列表请求本身不领奖，但也不该每轮都发。
 export const MAIL_LIST_RETRY_MS = 10 * 60 * 1000;
+const MAIL_TERMINAL_LEDGER_DIR = "mail-terminal-claims";
 
 /**
  * 会话准备：登录同步包不带 mailTot 时补拉一次邮件列表（客户端是打开邮件面板才拉）。
@@ -82,6 +85,16 @@ export async function autoClaimMails(ws, gsToken, syncValue, cycle = null, optio
   const { mailFailureCooldown } = state;
   const settings = options.settings || readProfileAutomationSettings();
   const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  // 终态去重账本：只存哈希；缺失正常，损坏/不可写则回退原冷却语义（不阻断其他邮件）。
+  const terminalStore = createTerminalClaimStore({
+    statePath: options.statePath,
+    settingsPath: options.settingsPath,
+    profileId: options.profileId,
+    dirName: MAIL_TERMINAL_LEDGER_DIR,
+  });
+  if (terminalStore.status !== "ready" && terminalStore.status !== "disabled") {
+    console.log(JSON.stringify({ step: "mailTerminalLedgerUnavailable", cycle, reason: terminalStore.error }));
+  }
   const config = loadMailConfig(options.configPath);
   // 经验布防快照：与其它模块同源（summarizeExperienceGuard 的 remainingToProtectionExp）。
   const planOptions = (sync) => ({
@@ -137,7 +150,9 @@ export async function autoClaimMails(ws, gsToken, syncValue, cycle = null, optio
     respectExperienceGuard: settings.mailClaimRespectExperienceGuard !== false,
   }));
   const actions = getMailClaimActions(plan)
-    .filter((action) => !mailFailureCooldown.isBlocked(action.mailKey, nowMs));
+    .filter((action) => !mailFailureCooldown.isBlocked(action.mailKey, nowMs))
+    .filter((action) => !mailFailureCooldown.isTerminal?.(action.mailKey)
+      && !terminalStore.has("mail:" + action.mailKey));
   if (!actions.length) {
     return { ...empty, deferredActions: plan.deferred };
   }
@@ -171,8 +186,26 @@ export async function autoClaimMails(ws, gsToken, syncValue, cycle = null, optio
         failedActions.push({ ...action, message: err.message, blocked: true });
         break;
       }
+      const terminal = isMailAlreadyPickedError(err);
+      let terminalPersisted = false;
+      if (terminal) {
+        // 确认已领：持久哈希去重（冷却到期/重启后也不再撞）；落盘失败仍用内存终态兜底，
+        // 但必须如实标 persisted=false，不能假装已记录。
+        const recorded = terminalStore.record("mail:" + action.mailKey);
+        terminalPersisted = recorded.ok === true;
+        mailFailureCooldown.markTerminal?.(action.mailKey);
+        if (!terminalPersisted) {
+          console.log(JSON.stringify({
+            step: "mailTerminalClaimPersistFailed", cycle, reason: recorded.error || "unknown",
+          }));
+        }
+      }
       mailFailureCooldown.markFailure(action.mailKey, Date.now());
-      failedActions.push({ ...action, message: err.message });
+      failedActions.push({
+        ...action,
+        message: err.message,
+        ...(terminal ? { terminal: true, terminalPersisted } : {}),
+      });
       console.log(JSON.stringify({
         step: "mailClaimFailed",
         cycle,
@@ -180,6 +213,8 @@ export async function autoClaimMails(ws, gsToken, syncValue, cycle = null, optio
         tmpId: action.tmpId,
         args: action.args,
         cooldownMs: MAIL_FAILURE_COOLDOWN_MS,
+        terminal,
+        terminalPersisted,
         message: err.message,
       }));
     }
