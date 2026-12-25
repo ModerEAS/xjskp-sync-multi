@@ -48,8 +48,18 @@
 
 ## 5. 未实机边界与风险
 
+- 说明：以下为交付时风险记录；随后 lead 已用测试号完成 make→sell→collect 三段实机，结果见 §6。
 1. 本轮未连接账号、未 once、未启停控制台、未写 runtime/账号设置；所有请求与计数证据来自 mock 回包的单测，不能当实机回执。
 2. 服务端是否接受单键 `sellMap={1:[300206,12]}` 尚未实机验证；客户端 `_fillSellData` 已有只填一格的行为且 `_tap_btn_sellOne` 接受非空 map，但实机仍可能因服务端校验/状态差异失败，首轮须只读记录并核对。
 3. 单架 collect 允许实际 1 或 2 格可收：若历史遗留两格已成熟会发送两条 `recvSellMoney`；若仅一格可收只发该格。任一格状态不符会整体拒绝而不是猜测发送。
 4. 仍需 lead 在测试号先按原流程记录状态与预算，显式固定 300206 且设置 `FLOWER_RACK_TARGET_GROUPS=1`、`FLOWER_RACK_REQUIRED_ART_COUNT=12`，逐段 verify make→sell→collect，再恢复设置；成功前不得把单架路径标为实机验证通过。
 5. 既有 2 组/24 件路径代码分支未删除；实机前仍应回归其旧测试（本轮 84 条相关测试含旧 16 条全绿）。
+
+## 6. lead 复核、提交与 R20 单架 1×12 实机完成（2026-12-25）
+
+- **提交与门禁**：lead 复核并提交 `71f2291`。亲自复跑单架门+花架相关7文件 **84/84 通过**；当次 `tools/check-all.mjs` 720 个文件语法通过、类型致命0/基线0；全量回归 **2656 tests / 2632 pass / 24 fail / 0 cancelled**，较接入前2646/2621/25多10条测试且新增全通过；24条失败名全属于原始既有红（前次偶发的1条本次通过），无新增。
+- **实机环境**：测试号从基础控制台（仅两个 `HANDLE=0`、两号 stopped）加载 `71f2291`；显式以官方设置临时 pin `flowerRackTargetArtId=300206`、`flowerRackAutoSelectTargetArt=false`；env 正式全名 `AUTO_ONLY=flower-rack`、`FLOWER_RACK_ONLY_PHASE=make|sell|collect`、`FLOWER_RACK_TARGET_GROUPS=1`、`FLOWER_RACK_REQUIRED_ART_COUNT=12`、`AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS=3000`、`AUTO_REQUEST_QUEUE_MAX_PER_CYCLE=5`（collect 为6）；未设旧别名。
+- **G1 make 07:47:02**：exit0/completed，队列4/5（启动同步3 + `makeFlowerArt`1），间隔最小3000ms；实际仅发 `{vaseId:3002,flowersIds:[23006,23007,23005],num:12}`。300206库存0→12，花材33/28/14→**21/16/2**（各−12）；金币85949等未变；两格空。随后恢复 pin。
+- **G2 sell 07:49:27**：exit0/completed，队列4/5（同步3 + `sellOneKey`1），最小间隔3003ms；实际单键载荷 `sellMap={1:[300206,12]}` 被服务端接受：rack1 selling、rack2 empty、库存12→0；sellStartTime 07:49:28.362，到期 **08:37:28.362**。金币未变；随后恢复 pin。
+- **G3 collect 08:39:43**：到期后一次 once，exit0/completed，队列4/6（同步3 + `recvSellMoney{rackId:1}`1），最小间隔3004ms；无make/sell/其它业务。金币 **85949→87881（+1932，与单架预期一致）**；元宝1315、水滴638/130、珍珠7940、花坊币609、丝缎50、建材0、雇佣书80、花材21/16/2未变；两格均空、库存0。无 recv 第二格。
+- **安全收尾**：每次成功后均立即恢复官方设置 `target=null / auto=false`，基础控制台仅两个 `HANDLE=0` 重启；两号 stopped、主号未动、revs[102,13]、targets[null,300804] 正常，git干净。余花材21/16/2不足再做完整12件组，停止花架，不买料。未 push。

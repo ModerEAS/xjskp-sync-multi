@@ -117,3 +117,12 @@
 - 侦察候选 E1 花艺三线达档配置上限大（三线元宝合计 7110）但当前账号可领数未知，先只实现只读模式 `AUTO_ONLY=collection-scan`（提交 `f644dd4`）：仅登录读取回包 `collectRwdTot.rwdMap`，不发同步/业务/recv、不写状态、不改普通领取/默认值；白名单输出各线账本与可领档。新测 16/16、check-all 720 文件/0 致命。全量回归 **2646 tests / 2621 pass / 25 fail / 0 cancelled**：较上次 +16 tests 全通过，25 条失败名与原始基线集合完全相同，无新增失败。
 - 实机一次：登录 1、只读同步 0、业务 0、recv 0、exitCode0；source `collectRwdTot.rwdMap`，数字键 [11,12,13]，14/15/16 未出现，三线 known 全 true、`totalEligiblePendingCount=0`。type11 lvl1/exp8/recvIds1/可领0/下档10；type12 lvl3/exp3/recvIds3/可领0/下档4；type13 lvl0/exp4/recvIds0/可领0/下档10。资源/状态未变，基础控制台/两号 stopped 恢复，主号未动。
 - 结论：有账本不等于有收益，当前不发任何领取请求、不立领取门；E1 等经验到档后再只读复扫，不能把 7110 当已到账。未 push。
+
+## 2026-12-25 07:47–09:08 单架余料与每日任务首验
+
+- **花架单架 1×12 实机完成（提交 71f2291）**：只读核客户端 `_fillSellData/_tap_btn_sellOne` 后，最小扩展原隔离门支持显式组合 `FLOWER_RACK_TARGET_GROUPS=1 + FLOWER_RACK_REQUIRED_ART_COUNT=12`；仍固定 300206/配方/花瓶/安全队列，旧2×24路径不变，混合阈值拒绝。聚焦花架84/84、check-all720/0致命；全量2656/2632pass/24红均既有（偶发通过），无新增。
+- R20 G1 make：`gs.flowerArt.makeFlowerArt` 仅1次、同步3、间隔≥3000ms；库存0→12、花材33/28/14→21/16/2、金币85949不变。G2 sell：仅1次 `gs.flowerRack.sellOneKey`，实际载荷单格 `{1:[300206,12]}` 被服务端接受；rack1 selling、rack2空，库存0。到期08:37:28，G3于08:39:43收1次 `recvSellMoney{rackId:1}`，**金币85949→87881（+1932）**，余料21/16/2未动。每段后pin恢复target=null/auto=false、基础控制台两HANDLE=0、两号stopped/主号未动。余料已不足再做完整12件组，停止花架，不买料。
+- **每日任务门（提交 dc0ddfd + 修复 783e8b1）**：先按TDD加入 `AUTO_ONLY=daily-task` 单条受控门，只发至多1次 `gs.taskDly.recv{id}`、配对sync、两阶段状态、非confirmed阻断。首验实际领取30150001成功：**金币87881→93065（+5184）、经验21637→28117（+6480）、今日任务分0→15、已领1/待领0**，仅1次recv，无宝箱/其它业务。实测远高于配置预估+40金币/+50经验，按服务端/角色实值记账，不据此推算别项。
+- 首验暴露预算缺陷：经验保护在recv路径重入额外1次lazySync占去第5格，门内配对sync成为第6次被 `REQUEST_QUEUE_BUDGET_EXCEEDED` 拒绝，attempt落 verification-unknown；实际已领到账。lead只读核实后依据已领账本对账该唯一attempt为confirmed（未观察字段不补数，原文件备份runtime/tmp），不重发。
+- 修复：MAX_PER_CYCLE 只能显式6、预检剩余≥3。聚焦34/34、check-all722/0致命；修复后全量2670/2645pass/25红与原始基线失败名集合一致无新增。修复后复验：已无待领任务时MAX=6一次once仅3条启动同步、0 recv、0业务，账本/资源/exp不变、attempt次数和confirmed状态不重复；MAX6下全新领取的自动确认链仍待下一次达标任务实测。
+- 日常门首验异常由实机代理只读轨迹定位；基础控制台/两号 stopped/主号未动，未 push。

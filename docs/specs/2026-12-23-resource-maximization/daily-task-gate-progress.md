@@ -54,8 +54,8 @@
 
 ## 5. 请求预算与 env
 
-- 队列计数（登录后）：启动同步 3 次（`lazySync` 1 + `usrLand.refresh` 1 + 经验保护 `lazySync` 1）+ `gs.taskDly.recv` 1 + 经验保护在 recv 成功后自动补 1 次 `lazySync`（post-action verification）+ 成功后本门配对 `gs.usr.lazySync` 1 = **6 次**。
-- 因此 `AUTO_REQUEST_QUEUE_MAX_PER_CYCLE` 只允许显式 **6**（5 会在第 5 次被自动保护同步占满，使本门配对 sync 成为第 6 条而遭 `REQUEST_QUEUE_BUDGET_EXCEEDED`；>=7 不接受）；`AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS` 必须显式 `>= 3000`。
+- 队列计数（登录后）：启动同步 3 次（`lazySync` 1 + `usrLand.refresh` 1 + 经验保护 `lazySync` 1）+ 保护在 `gs.taskDly.recv` 路径上重入发出的额外 `lazySync` 1 + `gs.taskDly.recv` 实际发送 1 + 成功后本门配对 `gs.usr.lazySync` 1 = **6 次**。实机日志把额外那条记为 `experienceGuardRefreshBeforeAction`；它在 recv 入队之后、实际发送/完成之前执行（不能写成“recv 成功后 post-action”）。
+- 因此 `AUTO_REQUEST_QUEUE_MAX_PER_CYCLE` 只允许显式 **6**（5 会先被前五次占用，使本门配对 sync 成为第 6 条而遭 `REQUEST_QUEUE_BUDGET_EXCEEDED`；>=7 不接受）；`AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS` 必须显式 `>= 3000`。
 - 运行期预检：max 必须 ===6，且 sentCount+3<=max（启动后至少剩 3 个名额），否则 `queue-budget-blocked`、零业务且不落 attempt。
 - 登录握手（HTTP 网关认证、`gs.index.login`）不经过请求队列旋钮计数，属于队列之外的实际网络请求；本门只额外发 recv 与配对 sync 两类业务请求，无其它模块。
 - 只允许接口：`gs.taskDly.recv`、`gs.usr.lazySync`；禁止 `gs.taskDly.recvBox` / `gs.taskDly.enter` / 其它任务 / 宝箱 / 其它模块。
@@ -85,11 +85,19 @@
 ## 8. 未验证 / 风险 / 下一步
 
 - 2026-12-25 实机首验（lead/live 回报，本代理未直接操作）：以显式 `AUTO_ONLY=daily-task` + once + `AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS=3000` + `AUTO_REQUEST_QUEUE_MAX_PER_CYCLE=5` 运行；队列 5 条均 ok：`lazySync`、`usrLand.refresh`、`lazySync`、`gs.taskDly.recv{id:30150001}`、`lazySync`；随后本门配对 `refreshLazySync` 被 `REQUEST_QUEUE_BUDGET_EXCEEDED` 拒绝，attempt 落 `verification-unknown` / `confirmed:false`（非 confirmed，阻断重发）。实际账本已变：score 0→15、ready 1→0、receivedIds 含 30150001；实际 +5184 金币 +6480 exp。
-- 归因依据（代码）：`work/account-command-gateway-settlement-pipeline.mjs:322-339` 在 `persistentIntentStarted && merged?.evidence?.responseLevel == null` 时调用 `refreshExperienceGuardSync(..., "experienceGuardVerifyAfterAction", ...)`；`work/automation-experience-guard-line.mjs:319` 该函数用 `requestSync(ws, gsToken, "gs.usr.lazySync", ...)` 发同步；`gs.taskDly.recv` 的 experience 分类 kind 为 conditional（非 none），guard 启用时 `persistentIntentStarted=true`，故 recv 回包处理后自动补 1 次 lazySync（`request-queue.mjs:111-115` 重入直接 execute，属于实机第 5 条）。本门自己的配对 refreshLazySync 因此是第 6 条，max=5 时被队列预算检查拒绝。
-- 修正后（待复验）：resolver 只接受 `AUTO_REQUEST_QUEUE_MAX_PER_CYCLE === 6`；运行期预检必须 max===6、min>=3000、sentCount 有效且 sentCount+3<=6，否则 queue-budget-blocked 不落 attempt；5 或 >=7 登录前 `AUTO_ONLY_DAILY_TASK_UNSAFE`。
-- **待实机复验**：本代理本轮未连账号、未调 once、未改真实 runtime；需用 MAX=6 重跑一次 once，预期 3 启动 + recv + 保护自动 lazySync + 配对 lazySync = 6 条，attempt pending→in-flight→confirmed。
+- 归因依据（实机轨迹为准）：只读队列记录显示启动三条 `lazySync / refresh / lazySync`，随后 recv 路径触发保护重入 `lazySync`（log 名 `experienceGuardRefreshBeforeAction`），实际发送顺序为 lazySync、refresh、lazySync、额外 guard lazySync、recv；第五次成功发完后本门自己的配对 refreshLazySync 因 max=5 在入队前被拒，并未发往服务器。代码侧自动同步与队列重入路径可解释该额外请求，但文档不再误写为 post-action。
+- 修正后（已提交 `783e8b1`，详见 §9）：resolver 只接受 `AUTO_REQUEST_QUEUE_MAX_PER_CYCLE === 6`；运行期预检必须 max===6、min>=3000、sentCount 有效且 sentCount+3<=6，否则 queue-budget-blocked 不落 attempt；5 或 >=7 登录前 `AUTO_ONLY_DAILY_TASK_UNSAFE`。
+- **复验情况**：MAX=6 的只sync零重复已验证（见 §9）；首次实领是在 MAX=5、手工对账状态下确认的，MAX=6 下全新可领任务自动 confirmed 的完整链路尚待下次有达标任务时观察，不把单测当作全链路已实测。
 - 登录回包是否在所有账号下都包含完整 `taskTot.dly` 未实机复核；若缺失或跨天 → 本门设计为 0 业务，不会用配置猜可领。
 - `progress[type]` 与 taskMap target 的对应关系依赖现有 `summarizeDailyTaskStatus` 的 type 映射；测试用 task 30150001（type 3015、target 40、15 分、50 经验、40 金币的配置口径）。
 - 经验保护是否在实际运行拦截 `gs.taskDly.recv` 取决于启动后的 guard 判定；拦截时本门记 rejected 不重试。
-- 建议下一步：lead 审阅并提交本次预算修正后，在测试号用 `AUTO_ONLY=daily-task` + 显式队列 env（min>=3000，**max=6**）做一次受控 once 复验：预期 3 启动同步 + 1 次 `gs.taskDly.recv` + 保护自动 lazySync 1 次 + 本门配对 `gs.usr.lazySync` 1 次 = 6 条；核对 attempt `pending→in-flight→confirmed`、recvMap/score 实际入账，且无任何 recvBox/其它模块请求。若任一步失败，按状态阻断复跑前先人工核对，不要清状态重试。
-- 建议 commit message：`feat(daily-task): 添加 AUTO_ONLY=daily-task 单条受控领取门`
+- 建议下一步：后续出现新的达标未领日常时，用 MAX=6 记录 6 条请求完整流与自动 confirmed；任何非 confirmed 先只读对账，不清状态重试。
+- 实际提交：`dc0ddfd`（首版）、`783e8b1`（预算修复）。
+
+## 9. lead 实机复核、对账与修复后只读复验（2026-12-25）
+
+- **首验任务240**：以 MAX_PER_CYCLE=5 一次 once，worker exit0 但门确认抛预算异常；实际成功队列5条。随后状态显示 score/stateScore 0→15、receivedTaskCount 0→1、ready 1→0、receivedIds 含 30150001；真实资源金币 **87881→93065（+5184）**、当前经验 **21637→28117（+6480）**，等级仍15。配置/侦察预估是 +40金币/+50经验，实测高于预估（金币/经验同为129.6倍，原因未证实，不据此估算其它奖励）；最终以服务端账本和角色经验实值为准。仅1次 `gs.taskDly.recv{id:30150001}`，无 recvBox/其它业务，未重试。
+- **人工对账**：原始 attempt 因配对确认被预算拦截落 `verification-unknown`，非“未领取”。lead 根据服务端已领账本将该唯一 attempt 标为 `confirmed`，仅填实际观察：`taskReceivedAfter=true`、`stateScoreAfter=15`，未直接观察的原始 `recvMap` 键数保持 null；保留此前错误码/阶段于 reconciliation 记录，原文件备份在 runtime/tmp。未改任何游戏账本、账号设置或其它状态。
+- **修复提交 `783e8b1`**：MAX 只能6、预检 sent+3<=6；新增 max5/login前拒绝、预算不足零业务、max6/模拟保护额外sync后共6条的确认路径测试。lead 亲跑聚焦34/34（门+state+line）、check-all 722 文件/0致命；修复后全量回归 **2670 tests / 2645 pass / 25 fail / 0 cancelled / 0 skipped**，25条失败名与原基线集合完全一致（含1条已知偶发本次红），无新增失败。
+- **修复后复验 task-241**（HEAD `783e8b1`、MAX=6、min=3000）：因已无待领任务，一次 once exit0、队列仅3/6启动同步（lazySync→refresh→lazySync），**0次 gs.taskDly.recv、0业务**；金币93065、经验28117/等级15、daily score15/received1/ready0均不变。gate attempts 仍为1、原 confirmed/无错记录hash未变，仅 lastObservation 更新为 no-claimable-daily-task。证明已领条目不会重复发请求、MAX=6被接受且状态保持；**自动 confirmed 在MAX=6下对全新领取的实机链路仍未直接观察**。
+- **结束状态**：基础控制台只有两个 `HANDLE=0`，两号 stopped、主号未动、工作区干净（提交后）。无 push。
