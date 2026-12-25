@@ -188,3 +188,10 @@
 - 恢复后实测00:19:10：statusMode=loop-refresh、cycle1、healthy/unhealthy0、guard blocked/breached/uncertain全false；L16 exp15035/43900，金币123391（相对122891+500）、元宝1216、水620、珍珠10060、花坊币614、雇佣书83。元宝买前实测1361，购买回包只含买前值且bagCountAfter=null，**无购后即时余额**；恢复后实测1216为净−145，其中唯一购买实扣168、同期普通自动奖励轧差+23，不把+23逐项硬归因，也不把未观测的1193当实读。持续运行保留，测试号desired running、主号stopped。
 - 安全env现含AUTO_HANDLE_FML_LAND=0（审计发现24轮37次全失败且0成功，仅停无收益失败源；水轮/分享不动）。普通loop中观测到转型前的3条gs.roadGrow.recvBox=false需继续归因，不得据此声称领到任何新VIP。
 - 已将`AUTO_HANDLE_FML_LAND=0`补入00:03:30定时指令的恢复env（此前23:37写入文档时定时文案尚未同步，现已在23:38更新任务清单实际写入，文档陈述成立）。
+
+## 2026-12-26 00:30–00:54 自动VIP激活桥MVP、dryrun接线验收与新花培育路径
+
+- **VIP激活桥MVP提交 `4dd0825`**：仅 `snapshotFresh=true`、共享月花账本健康、阶段 `vip-activation-window` 时，按25→60分选第一个经现有硬门/账本确为eligible的1008宝箱；复用roadgrow-box/box60原runner，持月花共享锁，只增 `vipActivation` 保留claims/autoPlan；同一windowEndMs一次尝试、失败/未知不重试、领取后只等待新登录确认vipActive再购买。lead重跑72/72，类型0。仍未加载到运行中worker、未实机。
+- **dryrun接线提交 `36f514b`**：唯一授权integrator把两阶段补丁应用到 `inspect-garden-dryrun.mjs`（3745→3785，+40行：2 import + 登录完整快照后首次lazySync前同try内自动购买包装→激活桥调用及catch）。lead独立相关80/80通过、type-check exit0、check-all737/exit0；integrator相关262/262与直接import 104/104通过。运行中worker仍加载旧内存代码，且MONTH_FLOWER_AUTO_ENABLED未设置（关闭时零IO），未实机。完整跨零点/到点领VIP→重登fresh确认→购当期/新款仍需受控验证；不要中途硬停worker。
+- **L16奖励与23008/23016需求已记**：21016是23016的未培育凭证不是可直接种的花材；23:46快照23016未培育lvl1/count0，自动补种只取lvl≥2，合法入口是 `gs.cultivate.cultivate{flowerId:23016}`；现有订单驱动培育需明确顾客需求且材料全，当前材料1411缺9、1423缺8且顾客单队列0，所以不启动、不买料、不绕过。普通6单仍缺23008×21；23016高阶需求已实证但暂无原料。
+- 常驻运行更新：00:48:49 cycle41 healthy/unhealthy0、guard全false、L16 exp20447；金币123997、元宝1216、水572、珍珠10095、花坊币617。资源继续变化，目标仍active；阶段MVP不等于可投产全部完成。
