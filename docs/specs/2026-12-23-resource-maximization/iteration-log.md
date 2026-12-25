@@ -195,3 +195,11 @@
 - **dryrun接线提交 `36f514b`**：唯一授权integrator把两阶段补丁应用到 `inspect-garden-dryrun.mjs`（3745→3785，+40行：2 import + 登录完整快照后首次lazySync前同try内自动购买包装→激活桥调用及catch）。lead独立相关80/80通过、type-check exit0、check-all737/exit0；integrator相关262/262与直接import 104/104通过。运行中worker仍加载旧内存代码，且MONTH_FLOWER_AUTO_ENABLED未设置（关闭时零IO），未实机。完整跨零点/到点领VIP→重登fresh确认→购当期/新款仍需受控验证；不要中途硬停worker。
 - **L16奖励与23008/23016需求已记**：21016是23016的未培育凭证不是可直接种的花材；23:46快照23016未培育lvl1/count0，自动补种只取lvl≥2，合法入口是 `gs.cultivate.cultivate{flowerId:23016}`；现有订单驱动培育需明确顾客需求且材料全，当前材料1411缺9、1423缺8且顾客单队列0，所以不启动、不买料、不绕过。普通6单仍缺23008×21；23016高阶需求已实证但暂无原料。
 - 常驻运行更新：00:48:49 cycle41 healthy/unhealthy0、guard全false、L16 exp20447；金币123997、元宝1216、水572、珍珠10095、花坊币617。资源继续变化，目标仍active；阶段MVP不等于可投产全部完成。
+
+## 2026-12-26 01:07–01:19 新接线受控实机：默认关零IO、启用后已购安全不动
+
+- 旧worker于loopSleep窗口normal stop仅graceful216ms/exit0/无pending。新HEAD `4a04512` controller（未设MONTH_FLOWER_AUTO_ENABLED）：cycle1 01:08:02 healthy/guard三false；日志monthFlowerAuto=0/vipActivationBridge=0/step-failed=0；业务审计gs.monthFlower.buy=0、gs.roadGrow.recvBox=0；月花账本mtime/size/sha完全不变，无autoPlan/vipActivation，两箱账本不动。**默认关零IO实机通过。**
+- 仅测试号加MONTH_FLOWER_AUTO_ENABLED=1重启：VIP active、21713已confirmed、两箱已领。首登01:11:20.898仅写autoPlan `{phase:'done',action:'none',target:null,confirmedCurrent:true,confirmedCount:2,buyCount:1,vipActive:true,yuanbao:1239}`；日志唯一monthFlowerAuto done/no-action，monthFlowerOnly=0、gs.monthFlower.buy=0、gs.roadGrow.recvBox=0，无vipActivation字段，账本claims仍21700/21713各confirmed且无pending，旧reader ok。观察至cycle5 healthy/guard三false，元宝1239未降（旧停前基线1232是期间+7）；符合已购不扣。
+- **实机范围仅到此**：默认关零IO、启用后已购场景安全不动作；到点自动领VIP的正例、重登fresh vipActive后自动买当/新款、失败未知阻断及跨进程手动并发互斥均仍待实机，不能称完整自动上线。启用开关保留在仅测试号常驻进程，主号stopped。
+- **再次操作教训**：验证后在loopSleep(cycle5,47s)开头的graceful stop235ms之后，stop响应前同秒已启动新harvest并落unknown，GET invalid=true/breached=false。再次经官方GET→recover-settlement(confirm:true,currentId/rev)→仅test start→权威refresh自动清invalid/pending，无手改、无重发buy/harvest。证明loopSleep日志不是无在途的保证；以后除必要且接受官方恢复，不再为取报告停worker。
+- 最终01:18:54恢复后status cycle2 loopStatusRefresh healthy、guard三false、L16 exp37020；金币131348、元宝1247、水336、珍珠10152；desired test running/main stopped、active仅test。新登录再次只写autoPlan done/action none，buy/recvBox仍0；保持运行不再停。
