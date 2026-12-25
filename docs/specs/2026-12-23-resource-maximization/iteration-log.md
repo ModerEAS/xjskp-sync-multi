@@ -210,3 +210,10 @@
 - **缺陷修复66e8f53**：守卫成功回包(无errMsg)不再直接confirmed；先读before等级/金币/精华，再恰1次只读refreshLazySync，合并回读以目标等级严格上升或实际金币/精华扣减达成本为证据；刷新失败/缺失/无变化→unknown、error=confirmation-inconclusive，占当日额度并阻断不重发；仅confirmed才标成功/返回新同步。lead重跑守卫22/22、type/check-all738通过。已记录`flower-upgrade-first-live-verification.md`；only-gate同类风险未改另列。新逻辑未实机，必须fresh登录核对本次结果。
 - **停止竞态根因与修复c57c8eb**：根因不是worker仍在网络等待，而是gateway在发送前先置started=true；stop若发生在stop-guard最终检查前，请求未发却按已发未知落unknown。新协议标记让带stop-guard的WS仅在真正调用底层发送前才置started；发前取消清保护意图/不写in-flight，真已发后中断仍unknown绝不伪confirmed。改动gateway core/protocol/session-ws，新增5回归（发前、守卫间隙、既有stop、真发后、排队不重发）。lead独立跑网关/经验/停止相关11文件87/87绿；未实机/未重启当前worker，须下次受控验证。
 - 当前常驻仍旧版本健康运行，不手改旧账本误确认，不中途停worker；等修复提交后再选安全方案fresh login定性。
+
+## 2026-12-26 02:06–02:21 新HEAD实机权威确认23002升L10；停止竞态修复正常路程无unknown
+
+- 在HEAD e799516（含守卫确认66e8f53、停止竞态c57c8eb、游戏数据541.0.24）上，仅测试号安全停止旧worker得到exit0/user-stopped、stopPhases仅graceful178ms、停后guard invalidfalse/breachedfalse/pendingnull，无需再恢复。新控制器PID10596安全env（FML0/材料0/守卫白名单23002默认底线/MONTH_FLOWER_AUTO_ENABLED1）仅启动测试号；未发送任何额外升级/buy探测。
+- **fresh完整登录权威确认23002实际升级成功**：首登新快照 lvl=10、rawLvl=10、count925、整体L17经验5763、gold126714、实时22002余额45；旧账本升级前等级9→fresh10。首轮普通循环后正常收益到exp6660/gold126896/22002=59/count1008等，不与fresh基线混用。因此首例自动守卫升级结算为真实成功：目标23002 L9→L10，记账成本7200金币+120精华（fresh余额含持续进项，不反推瞬时扣后值）；不计空壳回包本身为证。今日attempts1/daily limit，后续日志flowerUpgradeGuardSkip daily-limit不重升。
+- **新代码停止验收**：新HEAD下在自然空闲点一次正常单号stop，exit0/user-stopped、仅graceful231ms、无hard/killed，停后guard invalid=false/reason null/breachedfalse/pendingSettlement null。尾日志为cycleSummary→statusDocumentUpdated→loopSleep→loopWaitError→statusDocumentUpdated，无cancelled-before-send事件；本次是纯等待取消，**未直接命中发前取消分支**，只能证正常空闲停止无unknown，不能把c57c8eb该分支称已实机命中。
+- 随后同PID10596安全env仅重启测试号；最终读回desired test running/main stopped、runningCount1、仅test active、legacy0；最新02:21:04 cycle2 health/guard三false、L17 exp10036、gold127120、yuanbao1252、water8、pearl10232、flowerShop632、23002仍L10/raw10。保持常驻不再停；目标继续active，注意水仅8、后续需看自动水轮补充与是否暂停耗水动作。
