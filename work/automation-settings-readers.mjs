@@ -716,9 +716,11 @@ export function resolveDailyTaskOnlyAutoLoop(env = process.env) {
   if (env.AUTO_DAILY_TASKS === "0") {
     unsafeReasons.push("AUTO_DAILY_TASKS=0 disables the daily task line and must not be bypassed");
   }
-  // 请求纪律：最小间隔必须显式 >=3000ms；单轮队列预算必须显式给 5 或 6。
-  // 5 = 启动同步 3 次（lazySync 1 + usrLand.refresh 1 + 经验保护刷新 lazySync 1）
-  //   + gs.taskDly.recv 1 + 成功后配对 lazySync 1 的实需；6 只多留 1 个名额。
+  // 请求纪律：最小间隔必须显式 >=3000ms；单轮队列预算必须显式且只能是 6。
+  // 实机首验（2026-12-25）看到 5 条预算会被占满：启动同步 3 次（lazySync 1 + usrLand.refresh 1
+  // + 经验保护刷新 lazySync 1）+ gs.taskDly.recv 1 后，经验保护在回包处理里自动补 1 次 lazySync，
+  // 本门成功后的配对 lazySync 就变成第 6 条而被 REQUEST_QUEUE_BUDGET_EXCEEDED 拒绝。
+  // 所以只接受 6（3 启动 + recv 1 + 保护自动 sync 1 + 本门配对 sync 1），5 或 >=7 都登录前拒绝。
   // AUTO_REQUEST_QUEUE_* 未设置时队列策略是 0/0（不限流/不限量），所以必须显式有效值。
   const minIntervalRaw = env.AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS;
   const minIntervalMs = Number(minIntervalRaw);
@@ -730,8 +732,8 @@ export function resolveDailyTaskOnlyAutoLoop(env = process.env) {
   const maxRequestsPerCycle = Number(maxRequestsRaw);
   if (maxRequestsRaw == null || maxRequestsRaw === ""
     || !Number.isSafeInteger(maxRequestsPerCycle)
-    || maxRequestsPerCycle < 5 || maxRequestsPerCycle > 6) {
-    unsafeReasons.push("AUTO_REQUEST_QUEUE_MAX_PER_CYCLE must be explicitly 5 or 6");
+    || maxRequestsPerCycle !== 6) {
+    unsafeReasons.push("AUTO_REQUEST_QUEUE_MAX_PER_CYCLE must be explicitly 6 (5 leaves no room for the post-claim guard sync)");
   }
   if (unsafeReasons.length) {
     const error = new Error(

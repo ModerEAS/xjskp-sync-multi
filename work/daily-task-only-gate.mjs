@@ -525,8 +525,11 @@ export async function runDailyTaskOnlyClaim({
     entry.attemptId = blocking.attemptId;
     return finishEntry(entry, syncValue, log);
   }
-  // 队列预算预检：一次成功需要 recv + 配对 sync 两个名额（启动同步已先计入 queue 计数）。
-  // activeQueue 存在时必须 max>0、min>=3000、计数合法、剩余名额 >=2；max=0（不限量）也不得放行。
+  // 队列预算预检：2026-12-25 实机首验发现，经验保护在 recv 成功后会自动再发 1 次 lazySync
+  // （account-command-gateway-settlement-pipeline.mjs 的 post-action-verification），会先占掉
+  // 1 个名额；因此一次成功需要 recv 1 + 保护自动 lazySync 1 + 本门配对 sync 1 = 3 个剩余名额
+  // （启动同步已先计入 queue 计数）。
+  // activeQueue 存在时必须 max===6、min>=3000、计数合法、sentCount+3<=6；max=0（不限量）也不得放行。
   // 名额不足时在发送前拒绝且不写 attempt（调整预算后还能重试）。
   const activeQueue = getActiveRequestQueue();
   if (activeQueue) {
@@ -534,9 +537,9 @@ export async function runDailyTaskOnlyClaim({
     const maxRequests = snapshot?.maxRequestsPerCycle;
     const sentCount = snapshot?.cycleSentCount;
     const minIntervalMs = snapshot?.minIntervalMs;
-    if (!Number.isSafeInteger(maxRequests) || maxRequests <= 0
+    if (maxRequests !== 6
       || !Number.isSafeInteger(sentCount) || sentCount < 0
-      || sentCount + 2 > maxRequests
+      || sentCount + 3 > maxRequests
       || !Number.isFinite(minIntervalMs) || minIntervalMs < 3000) {
       entry.phase = "queue-budget-blocked";
       entry.reasons = [...plan.reasons, "request-queue-budget-insufficient"];

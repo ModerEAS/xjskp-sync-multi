@@ -42,7 +42,7 @@ const ALLOWED_TUPLE = {
   ACTION: "auto-loop",
   MAX_CYCLES: "1",
   AUTO_REQUEST_QUEUE_MIN_INTERVAL_MS: "3000",
-  AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "5",
+  AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "6",
 };
 let importSeq = 0;
 
@@ -200,6 +200,10 @@ test("daily-task resolver enables only its exact once tuple; other gates, unknow
     reason: "daily-task-only-single-cycle",
   });
   assert.deepEqual(resolveDailyTaskOnlyAutoLoop({ ...ALLOWED_TUPLE, AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "6" }).enabled, true);
+  assert.throws(
+    () => resolveDailyTaskOnlyAutoLoop({ ...ALLOWED_TUPLE, AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "5" }),
+    (error) => error.code === "AUTO_ONLY_DAILY_TASK_UNSAFE",
+  );
 
   const invalidVariants = [
     { ACTION: "loop" },
@@ -215,6 +219,7 @@ test("daily-task resolver enables only its exact once tuple; other gates, unknow
     { AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: undefined },
     { AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "" },
     { AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "4" },
+    { AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "5" },
     { AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "7" },
     { AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "5.5" },
     { AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "abc" },
@@ -693,17 +698,27 @@ test("plan assertions require exactly one gs.taskDly.recv action with arguments 
   assert.equal(JSON.stringify(plan.actions[0]).includes("recvBox"), false);
 });
 
-test("runtime active queue budget: too few remaining slots or unsafe interval blocks before any request", async () => {
+test("runtime active queue budget: max must be 6 and three slots must remain before any request", async () => {
   const queueTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "auto-only-daily-task-queue-"));
-  const queueStatePath = path.join(queueTmpDir, "state.json");
-  const makeQueue = ({ minIntervalMs = 3000, maxRequestsPerCycle = 5 } = {}) => {
+  let stateSeq = 0;
+  const freshStatePath = () => path.join(queueTmpDir, "state-" + (++stateSeq) + ".json");
+  const makeQueue = ({ minIntervalMs = 3000, maxRequestsPerCycle = 6, simulateGuardSync = false } = {}) => {
+    let fakeNow = 0;
     const sent = [];
     const queue = createRequestQueue({
       minIntervalMs,
       maxRequestsPerCycle,
+      now: () => fakeNow,
+      wait: async (ms) => { fakeNow += ms; },
       send: async (iface, args) => {
         sent.push({ iface, args });
-        if (iface === DAILY_TASK_ONLY_IFACE) return raw({});
+        if (iface === DAILY_TASK_ONLY_IFACE) {
+          if (simulateGuardSync) {
+            // 经验保护在 recv 成功后自动补 1 条 lazySync（实机首验第 5 条），随后才轮到本门配对 sync。
+            await queue.send("gs.usr.lazySync", {}, {});
+          }
+          return raw({});
+        }
         if (iface === DAILY_TASK_ONLY_PAIRED_SYNC_IFACE) {
           return raw({ taskTot: { dly: { recvMap: { 3015: 1 }, score: 80 } } });
         }
@@ -713,51 +728,81 @@ test("runtime active queue budget: too few remaining slots or unsafe interval bl
     });
     return { queue, sent };
   };
+  const startupSends = async (queue, count) => {
+    for (let i = 0; i < count; i++) await queue.send("gs.usr.lazySync", {}, {});
+  };
 
+  // 实机首验用的 5 名额：运行时 precheck 必须拒绝，零业务且不落 attempt。
   {
-    const { queue, sent } = makeQueue({ maxRequestsPerCycle: 2 });
-    await queue.send("gs.usr.lazySync", {}, {});
-    assert.equal(queue.snapshot().cycleSentCount, 1);
+    const { queue, sent } = makeQueue({ maxRequestsPerCycle: 5 });
+    await startupSends(queue, 3);
+    assert.equal(queue.snapshot().cycleSentCount, 3);
+    const statePath = freshStatePath();
     const calls = [];
     const out = await runWithRequestQueue(queue, () => runDailyTaskOnlyClaim({
       ws: { async request() { calls.push("ws"); return raw({}); } },
       gsToken: TEST_TOKEN,
       syncValue: dailySync(),
-      statePath: queueStatePath,
+      statePath,
       nowMs: FIXED_NOW_MS,
       log: () => {},
     }));
     assert.equal(out.phase, "queue-budget-blocked");
     assert.equal(out.reasons.includes("request-queue-budget-insufficient"), true);
     assert.deepEqual(calls, []);
-    assert.equal(sent.length, 1);
-    assert.equal(queue.snapshot().cycleSentCount, 1);
+    assert.equal(sent.length, 3);
+    assert.equal(queue.snapshot().cycleSentCount, 3);
+    assert.equal(fs.existsSync(statePath), false);
   }
+  // max=6 但启动后已发 4 条（只剩 2 个名额）→ 必须在发送前拒绝且不落 attempt。
   {
-    const { queue } = makeQueue({ minIntervalMs: 1000, maxRequestsPerCycle: 5 });
+    const { queue, sent } = makeQueue({ maxRequestsPerCycle: 6 });
+    await startupSends(queue, 4);
+    const statePath = freshStatePath();
     const calls = [];
     const out = await runWithRequestQueue(queue, () => runDailyTaskOnlyClaim({
       ws: { async request() { calls.push("ws"); return raw({}); } },
       gsToken: TEST_TOKEN,
       syncValue: dailySync(),
-      statePath: queueStatePath,
+      statePath,
+      nowMs: FIXED_NOW_MS,
+      log: () => {},
+    }));
+    assert.equal(out.phase, "queue-budget-blocked");
+    assert.equal(out.reasons.includes("request-queue-budget-insufficient"), true);
+    assert.deepEqual(calls, []);
+    assert.equal(sent.length, 4);
+    assert.equal(fs.existsSync(statePath), false);
+  }
+  // min 只有 1000ms → 运行时也拒绝。
+  {
+    const { queue, sent } = makeQueue({ minIntervalMs: 1000, maxRequestsPerCycle: 6 });
+    const statePath = freshStatePath();
+    const calls = [];
+    const out = await runWithRequestQueue(queue, () => runDailyTaskOnlyClaim({
+      ws: { async request() { calls.push("ws"); return raw({}); } },
+      gsToken: TEST_TOKEN,
+      syncValue: dailySync(),
+      statePath,
       nowMs: FIXED_NOW_MS,
       log: () => {},
     }));
     assert.equal(out.phase, "queue-budget-blocked");
     assert.deepEqual(calls, []);
-    assert.equal(queue.snapshot().cycleSentCount, 0);
+    assert.equal(sent.length, 0);
+    assert.equal(fs.existsSync(statePath), false);
   }
+  // max=6 + 启动同步 3 条 → 恰好剩 3 个名额（recv + 保护自动 lazySync + 本门配对 sync）= 放行。
   {
-    const { queue, sent } = makeQueue({ minIntervalMs: 3000, maxRequestsPerCycle: 5 });
-    await queue.send("gs.usr.lazySync", {}, {});
-    await queue.send("gs.usr.lazySync", {}, {});
-    await queue.send("gs.usr.lazySync", {}, {});
+    const { queue, sent } = makeQueue({ maxRequestsPerCycle: 6, simulateGuardSync: true });
+    await startupSends(queue, 3);
+    assert.equal(queue.snapshot().cycleSentCount, 3);
+    const statePath = freshStatePath();
     const out = await runWithRequestQueue(queue, () => runDailyTaskOnlyClaim({
       ws: { async request() { return raw({}); } },
       gsToken: TEST_TOKEN,
       syncValue: dailySync(),
-      statePath: queueStatePath,
+      statePath,
       nowMs: FIXED_NOW_MS,
       log: () => {},
     }));
@@ -765,9 +810,12 @@ test("runtime active queue budget: too few remaining slots or unsafe interval bl
     assert.equal(out.claimRequests, 1);
     assert.equal(out.pairedSyncRequests, 1);
     assert.deepEqual(sent.slice(3).map((call) => call.iface), [
-      "gs.taskDly.recv", "gs.usr.lazySync",
+      "gs.taskDly.recv", "gs.usr.lazySync", "gs.usr.lazySync",
     ]);
-    assert.equal(queue.snapshot().cycleSentCount, 5);
+    assert.equal(queue.snapshot().cycleSentCount, 6);
+    const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    assert.equal(state.attempts[0].phase, "confirmed");
+    assert.equal(state.attempts[0].verification.confirmed, true);
   }
   fs.rmSync(queueTmpDir, { recursive: true, force: true });
 });
