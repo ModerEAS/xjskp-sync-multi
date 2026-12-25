@@ -127,6 +127,13 @@
 - 修复：MAX_PER_CYCLE 只能显式6、预检剩余≥3。聚焦34/34、check-all722/0致命；修复后全量2670/2645pass/25红与原始基线失败名集合一致无新增。修复后复验：已无待领任务时MAX=6一次once仅3条启动同步、0 recv、0业务，账本/资源/exp不变、attempt次数和confirmed状态不重复；MAX6下全新领取的自动确认链仍待下一次达标任务实测。
 - 日常门首验异常由实机代理只读轨迹定位；基础控制台/两号 stopped/主号未动，未 push。
 
+## 2026-12-25 20:12–21:48 60分VIP卡、VIP礼包/签到只读核查
+
+- **60分VIP宝箱**：20:12一次 `AUTO_ONLY=roadgrow-box60` 唯一逻辑动作 `gs.roadGrow.recvBox{idx:2}`，独立 `.box60.json phase=confirmed/targetClaimed=true`；门不写完整status。20:18 `month-flower-scan` 只读登录确认 `vipActive=true`、元宝1315→1333(+18)，当前月花仍21700/buyCount1，窗至12/26 00:00。未重复购买。
+- **VIP每日礼包**：只读侦察最新旧快照 giftClaimedToday=false 但他处可能已自动领。紧急实现提交 `34c342a` 的 `AUTO_ONLY=vip-gift`（门默认不可用，须AUTO_VIP_TIMING=1+once+显式队列；只允许 `gs.rchgCard.recv{type:1}`，绝不用卡）。21:43实机登录后真实账本已 `giftClaimedToday=true`，门安全 skipped/requestAttempted=false；请求队列3/6仅启动同步，0业务、无vip-timing状态。最新资源元宝1333、水648/130，较10:39旧快照分别+18/+10，与日礼包[18元宝,10水]吻合，说明登录前已入账；**不冒充本次隔离门领取**。正向未领→1次recv待未来无礼包日实测。门6测、相关共23绿。
+- **签到只读扫描**：next-free-recon指出12/23后无签到记录、默认开关true，先实现只读 `AUTO_ONLY=sign-scan`（提交 `b0999fe`）：仅登录1、0同步/0业务/不写状态，复用sign-state账本；74相关测试绿、check-all727/0致命。21:48实机确认 `known=true/signedToday=false/doneCount=8/signDay=9/totalSignDays=8/dailySignPending=true/pendingActionCount=1`，即今日确未签，候补第9档金币约15,000（配置候选未发未计收入）；发现距零点约9分钟，无已审阅领取门，未冒险直发/不开普通整轮，记为遗漏缺口，零点后复扫再受控实现。
+- 每次实机后基础控制台仅两个 HANDLE=0、两号Stopped、主号未动。VIP/签到只读与实机均未见可支配新到账的未记项；不 push。
+
 ## 2026-12-25 20:12–20:20 60分VIP卡窗口内领取并确认生效
 
 - 20:12 测试号唯一一次 `AUTO_ONLY=roadgrow-box60` + `ACTION=auto-loop` + `MAX_CYCLES=1`（基础控制台两个 `HANDLE=0`）：HTTP200/exit0/约5.9s，仅发现1个逻辑动作 `gs.roadGrow.recvBox {idx:2}`，独立 `.box60.json` 从新建到 `confirmed`，目标未领→`targetClaimed=true` 且回包 `responseTargetClaimed=true/responseGradeRecordKnown=true`；无重试、未发额外同步。

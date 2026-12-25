@@ -63,3 +63,12 @@ AUTO_REQUEST_QUEUE_MAX_PER_CYCLE=6
 - 服务端计时/每日重置边界仍沿用原 VIP 调研假设（本地自然日 + 现有 `receiveTime` 口径）；本门不扩大确认口径。
 - 状态目录目前按既有 `resolveVipTimingStatePath` 解析；本次未读取/写入真实状态。若实机前已有其它状态，仍按现有 pending/冷却阻断逻辑处理。
 - 未新增任何默认开关；`AUTO_VIP_TIMING` 仍为全局 VIP 时序总开关，隔离门在 `AUTO_ONLY=vip-gift` 下才走只领礼包分支；不可直接打开普通整轮代替。
+
+## 6. 实机验证：账本已领，门安全零请求（2026-12-25 21:43）
+
+- lead 复核并提交 `34c342a`（5 文件、+440/-3）；亲自复跑新门6 + 相关旧回归共23/23通过；尚未跑全量（之后补）。实机 B 段按本节执行，未跑普通整轮。
+- 测试号只一次 `AUTO_ONLY=vip-gift` + `AUTO_VIP_TIMING=1` + `ACTION=auto-loop` + `MAX_CYCLES=1` + 队列 min=3000/max=6；worker exit0/completed，队列3/6仅启动同步（lazySync→refresh→lazySync），间隔3009/3010ms，**0次 `gs.rchgCard.recv`、0次 `gs.bag.use`、无其它业务**。
+- 原因：最新登录账本 `vipKnown=true/vipActive=true/vipStatus=active/giftClaimedToday=true/bagKnown=true/bagCardCount=0`，门正确输出 `phase=skipped/reason=claimed-today/requestAttempted=false/confirmed=false`（skipped 非 unknown）；未创建/更新 vip-timing 状态、无 attempt。
+- 现读真实资源与 10:39 旧快照比：元宝 **1315→1333（+18）**、水滴 **638→648（+10）**；金币93065、珍珠7940、花坊币609、丝缎50、建材0、雇佣书82、花材21/16/2、等级15/经验28117未变。与实际每日礼包配置18元宝+10水一致，说明在本次登录前已由其它自动权益/先前流程入账；**本次隔离门没有新领取动作，不冒充本次到账**。20:18只读时元宝已1333，与本次一致。
+- 20:12 领60分卡后自动 VIP 生效；20:18月花只读亦vipActive=true。每日礼包由系统自动到账/已领迹象支持，无需再重领。门对“已领”路径实机通过；“未领→唯一recv→账本确认”正向仅单测通过，仍待有未领日的受控实机复核。
+- 结束已恢复基础控制台两个 `HANDLE=0`、两号 stopped、主号未动、git干净。未 push。

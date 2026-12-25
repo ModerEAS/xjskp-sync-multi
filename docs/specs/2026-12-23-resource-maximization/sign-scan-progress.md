@@ -95,3 +95,10 @@
 3. 只有确认账本读得准后，才按 lead 决策另行设计隔离领取门（本次不包含领取、不修改普通轮）。
 
 建议提交信息：`feat(sign): add read-only AUTO_ONLY=sign-scan ledger scan`
+
+## 9. lead 复核、提交与实机只读结果（2026-12-25 21:48）
+
+- lead 复核并提交 `b0999fe`；亲跑新测/既有签到回归共74/74通过，check-all 727文件0致命，文档隐私检查0命中。随后VIP礼包修复提交为子/后HEAD `34c342a`，实际实机包含 sign-scan。
+- 实机一次 `AUTO_ONLY=sign-scan` + once：HTTP200/exit0/completed，约6.2秒；**仅登录1次，只读同步0、业务0、领取0，未写任何状态**。报告白名单：`known=true/exists=true/signedToday=false/doneCount=8/patchCount=0/signDay=9/totalSignDays=8/dailySignPending=true/pendingActionCount=1`；gradeThresholdCount4/claimed1/unclaimed3/claimable0。
+- 结论：**今天签到确实未签，存在1个待签动作、第9天（配置奖励候选金币15,000，尚未领取、不计入到账）**。但发现时距零点仅约9分钟，缺少经审阅的签到领取隔离门，不能临时开普通整轮或未验证直发；本轮不冒险发请求。零点后需重新扫描（看每日重置/连续签规则），再实现仅允许签到接口的受控门并实机；若服务端已推进日期/奖励变化，以届时应读账本为准。此遗漏收益如实记录为缺口，不计作收入。
+- 结束已恢复基础控制台仅两个 `HANDLE=0`、两号stopped，主号未动；工作区仅文档待提交，无push。
