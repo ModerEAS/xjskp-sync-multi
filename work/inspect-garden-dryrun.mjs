@@ -73,6 +73,7 @@ import {
 } from "./roadgrow-only-gate.mjs";
 import { runRoadGrowOnlyScan } from "./roadgrow-scan.mjs";
 import { runCollectionOnlyScan } from "./collection-scan.mjs";
+import { runSignOnlyScan } from "./sign-scan.mjs";
 import {
   resolveRoadGrowBoxStatePath,
   runRoadGrowBoxOnlyClaim,
@@ -154,6 +155,7 @@ import {
   resolveRoadGrowOnlyAutoLoop,
   resolveRoadGrowScanAutoLoop,
   resolveCollectionScanAutoLoop,
+  resolveSignScanAutoLoop,
   resolveRoadGrowBoxAutoLoop,
   resolveRoadGrowBox60AutoLoop,
   resolveRoadGrowClaimAutoLoop,
@@ -1126,6 +1128,21 @@ async function runCollectionScanAutoLoop(ws, gsToken, syncValue, options = {}) {
   }
   await throwIfAutomationStopped(options);
   return runCollectionOnlyScan({ syncValue });
+}
+
+// AUTO_ONLY=sign-scan：只允许登录（gs.index.login）这一次同步；只读登录回包里的签到账本，
+// 输出白名单摘要；无任何业务请求调用，不写状态。
+async function runSignScanAutoLoop(ws, gsToken, syncValue, options = {}) {
+  const gate = resolveSignScanAutoLoop();
+  if (!gate.enabled) {
+    const error = new Error(
+      "Refusing sign-scan cycle: AUTO_ONLY=sign-scan once gate is not enabled",
+    );
+    error.code = "AUTO_ONLY_SIGN_SCAN_GATE_REQUIRED";
+    throw error;
+  }
+  await throwIfAutomationStopped(options);
+  return runSignOnlyScan({ syncValue, nowMs: Date.now() });
 }
 
 // AUTO_ONLY=roadgrow-box：只允许登录（gs.index.login）这一次业务同步，
@@ -2911,6 +2928,7 @@ async function mainInternal(options = {}) {
   const roadGrowOnlyRoute = resolveRoadGrowOnlyAutoLoop();
   const roadGrowScanRoute = resolveRoadGrowScanAutoLoop();
   const collectionScanRoute = resolveCollectionScanAutoLoop();
+  const signScanRoute = resolveSignScanAutoLoop();
   const roadGrowBoxRoute = resolveRoadGrowBoxAutoLoop();
   const roadGrowBox60Route = resolveRoadGrowBox60AutoLoop();
   const roadGrowClaimRoute = resolveRoadGrowClaimAutoLoop();
@@ -3104,6 +3122,16 @@ async function mainInternal(options = {}) {
     options,
   );
   syncValue = { ...syncValue, $loginServerIdx: serverIdx };
+  // AUTO_ONLY=sign-scan：只允许登录（gs.index.login）这一次同步；只读登录回包里的签到账本，
+  // 生成白名单摘要并打印 JSON，不发任何业务请求，也不写状态。
+  if (signScanRoute.enabled) {
+    try {
+      await runSignScanAutoLoop(ws, gsToken, syncValue, options);
+    } finally {
+      ws.close();
+    }
+    return;
+  }
   // AUTO_ONLY=collection-scan：只允许登录（gs.index.login）这一次同步；只读登录回包里的
   // collectRwdTot 生成花艺三线只读扫描摘要并打印 JSON，不发任何业务/领取请求，也不写状态。
   if (collectionScanRoute.enabled) {
@@ -3548,6 +3576,7 @@ export {
   resolveRoadGrowOnlyAutoLoop,
   resolveRoadGrowScanAutoLoop,
   resolveCollectionScanAutoLoop,
+  resolveSignScanAutoLoop,
   resolveRoadGrowBoxAutoLoop,
   resolveRoadGrowClaimAutoLoop,
   resolveFlowerRackOnlyStage,
@@ -3566,6 +3595,7 @@ export {
   runRoadGrowOnlyAutoLoop,
   runRoadGrowScanAutoLoop,
   runCollectionScanAutoLoop,
+  runSignScanAutoLoop,
   runRoadGrowBoxAutoLoop,
   runRoadGrowBox60AutoLoop,
   runRoadGrowClaimAutoLoop,
