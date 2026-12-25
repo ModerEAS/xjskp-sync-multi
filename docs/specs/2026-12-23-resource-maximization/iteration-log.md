@@ -227,3 +227,11 @@
 - 门禁：新增3例先观察一次断言字段错位失败后3/3，原水轮38+新3 **41/41**，typecheck致命0、check-all退出0。提交ab8d177。离线将唯一活跃本地缓存按两次日志证实的成功消费回填高水位2/dayKey2026-12-26（身份/其余字段保留；不手改守卫账本/服务端状态）；已交live-preflight官方仅start测试号恢复，实机结果待回报。
 - 实机回报已核实：02:47:17 ready、仅测试号running/主号stopped。新进程cycle1–6健康guard三false；水轮claimed2/remaining58/stored8/next3 video true/can false，gs.waterwheel.recv审计0次、$dataErr0。并非完全停摆：cycle1收16株/补种8/浇水8，cycle4收2/补种2/浇水2，其余cycle2/3/5/6为0；经验11141→11393(+252)，最新02:51金币127312/元宝1252/珍珠10272/花坊币633/水0。低水节流且自然回水仍推动部分成长；不要写“已恢复充分种植/补足水”。同桶通用失败冷却另列pending。提交3fa0371与ab8d177。
 - 回合25离线进展：提交416b57d，为水轮同桶业务失败加持久有界退避（1分钟→2分钟→第3次当日停止；另一桶/跨日/成功清除）。水轮7组44/44、typecheck致命0、check-all退出0。运行中PID10596加载的仍是0cf76d8/高水位修复，未加载退避代码；无实机失败事件可用，不故意诱导，不将任务冒称已实机验收。
+
+## 2026-12-26 03:30–03:44 只读巡检发现与分派、dryrun整域搬迁、撤销一条误报
+
+- task-262只读审计（cycle1–59，03:29:32）：全进程累计1280请求，经验审计1249条；2–59轮10–47条、均值20.14，轮间最近实测含26.491秒（小于配置30秒下限），minIntervalMs/maxRequestsPerCycle=0；只证未记风控错误，不证安全。正经验实得：harvest106次+1505、finishOrder4次+776、taskDly.recv1次+3836；另有珍珠放到账119等非经验成功，不一概称零收益。lazySync501+landRefresh235=58.9%，属刷新依赖不能盲关。
+- 零观察收益或确定错误：shopGiftbag.enter59次（仅cycle1免费礼包$shop_overMax失败）、waterwheel.enter104次（状态claimed2/remaining58/next3视频真，零到账）、mail已领错误$mail_hasPicked冷却10分后5次、taskWeek已领taskMission_1冷却后2次。核验materials计划48128金币但当前disabled零实付；autoUpgrade当前daily-limit零请求，月花auto当前none/requestAttemptedfalse零购买。均只认实际请求/账本证据。
+- 巡检誤报一次并已纠正：曾把“启用AUTO_VIP_TIMING后VIP active且今日未领会立即领每日礼包”判为绕过窗口。复核原vip-timing/plan.md第19/21/85/148等，20–23窗口只限用卡gs.bag.use；VIP有效当天及次日0点后各领一次礼包是跨自然日应得收益。flower-ops-recon实验补丁与加强测试已全部git restore，三文件对HEAD无diff、无提交。真正用卡/1008安全门既有985d788未动，env继续默认关，不影响当前运行。
+- 拆分87e4fb8：dryrun-integrator按批准方案把17个AUTO_ONLY入口整域移至work/auto-only-entry-line.mjs（609行，11无状态仅export，6有状态尾参state且原4参薄壳传同一个automationState），主文件3287行；WORK_FILES+1、导出仍81、package.json未改。lead独立复跑新模块node --check0、typecheck0、check-all0、同36文件370/370；已仅提交四文件，不动其他WIP。还剩共享收尾/周期入口未拆。
+- task-260已重开交terminal-dedup-fix：对确定已领终态做持久安全键去重，保留成功/未知错误原语义；尚在调查，无提交。
