@@ -261,3 +261,9 @@
 - 05:04 graceful停旧worker/旧控制器，新控制器PID15204同安全env仅新增AUTO_VIP_TIMING=1，只start测试号(running1/main stopped)，05:07 ready。lead独立05:09:43看cycle4健康guard三false，vip.enabledtrue/envDisabledfalse、bagCardCount0/vipActive true/giftClaimedTodaytrue、giftAttempts1/success1/use0、lastRound out-of-window；新日志4轮gs.rchgCard.recv0、gs.bag.use0。即已显式启用于测试号但当前窗外且已领，首启零误发；次日是否自然自动领得看VIP仍有效与后续回合正例，未当已成。
 - 新控制器恢复后水已回升到38、empty0、exp27710、金133984、元宝1270、珍珠10417、花坊币650；水轮claimed26/next27视频保留。此前低水因自然回水/水轮恢复而缓解，非此次礼包直接导致。
 - task-256重开用于上述受控测试与启用；待代理最终回执再由Timeline收束。代价：本轮较前停窗两次，均在loopSleep安全取消、无重复/错误请求，主号始终零操作。
+
+## 2026-12-26 05:13–05:19 回合28：A7/A10当前资格证据审查，确认不可盲领
+
+- 只读核对最新主日志（05:14本地）、近3小时存档、旧roadgrow-gate：A10成就无真实taskTot.ach业务回包、键数/进度/领取标记→当前资格未知，奖励不计入。A7成长路由最新日志只剩任务路径字面量，无raw roadGrow.progress/recvMap；旧存档12-24曾progressKnown=true/recvMap keys35/claimed35/unclaimed0，另有20条confirmed历史领取，证明历史阶段有收益但不能作约24小时后当前可领证据。
+- 旧配置含消费型，A10视频/好友等不做；无确定今日可直接领免费项，未发探针/请求/改代码。若继续，只需0业务请求的fresh登录原始sync内存只读解析（roadGrow进度/recvMap、taskTot.ach键数与计数），发现确定已达成未领再单条测试；不要用旧存档或status投影补领。
+- 同时只读确认常驻 PID15204、测试号running主号stopped；05:18 cycle17健康/guard三false，AUTO_VIP_TIMING=1仍out-of-window且无新VIP请求。水3/130、empty11、L17 exp28564、金币133984、元宝1270、珍珠10417、花坊币650、水轮claimed26/next27视频保留。
