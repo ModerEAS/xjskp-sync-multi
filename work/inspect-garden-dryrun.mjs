@@ -91,6 +91,8 @@ import {
   runMonthFlowerOnlyBuy,
   runMonthFlowerOnlyScan,
 } from "./month-flower-gate.mjs";
+import { runMonthFlowerAutoCycle } from "./month-flower-auto.mjs";
+import { runVipActivationBridge } from "./vip-activation-bridge.mjs";
 import { runFlowerUpgradeOnly } from "./flower-upgrade-only-gate.mjs";
 import { resolveFlowerUpgradeGuardStatePath } from "./flower-upgrade-guard-ledger.mjs";
 import {
@@ -3286,6 +3288,44 @@ async function mainInternal(options = {}) {
       ws.close();
     }
     return;
+  }
+  // 自动月花：只认刚拿到的新登录完整同步快照；包装器内部先看验证期显式开关。
+  try {
+    await runMonthFlowerAutoCycle({
+      syncValue,
+      snapshotFresh: true,
+      statePath: resolveMonthFlowerStatePath({
+        settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+        profileId: process.env.PROFILE_ID || null,
+      }),
+      profileId: process.env.PROFILE_ID || null,
+      nowMs: Date.now(),
+      request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+      env: process.env,
+    });
+    await runVipActivationBridge({
+      syncValue,
+      snapshotFresh: true,
+      nowMs: Date.now(),
+      request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+      profileId: process.env.PROFILE_ID || null,
+      monthFlowerStatePath: resolveMonthFlowerStatePath({
+        settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+        profileId: process.env.PROFILE_ID || null,
+      }),
+      boxStatePath: resolveRoadGrowBoxStatePath({
+        settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+        profileId: process.env.PROFILE_ID || null,
+      }),
+      box60StatePath: resolveRoadGrowBox60StatePath({
+        settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+        profileId: process.env.PROFILE_ID || null,
+      }),
+      env: process.env,
+    });
+  } catch (err) {
+    if (isSessionExpiredError(err)) throw err;
+    console.log(JSON.stringify({ step: "monthFlowerAuto", warn: "step-failed" }));
   }
   try {
     const lazyRaw = await rawRequest(ws, gsToken, "gs.usr.lazySync");
