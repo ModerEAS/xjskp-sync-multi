@@ -226,6 +226,8 @@ const WORK_FILES = [
   "roadgrow-claim-gate.mjs",
   "vip-flower-timing.mjs",
   "month-flower-gate.mjs",
+  "month-flower-auto-plan.mjs",
+  "month-flower-auto.mjs",
   "flower-rack-target-art.mjs",
   "flower-source-state.mjs",
   "fml-land-state.mjs",

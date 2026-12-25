@@ -519,7 +519,7 @@ export function runMonthFlowerOnlyScan({
  * buy 入口：先规划全部实时条件，全过才读独立状态、pending → in-flight → 至多一次 gs.monthFlower.buy {}。
  * request(iface, args, message) 应返回 requestSync 的清洗回包（{ value }）；失败/未知绝不重试。
  */
-export async function runMonthFlowerOnlyBuy({
+async function runMonthFlowerOnlyBuyUnlocked({
   syncValue,
   request,
   statePath = null,
@@ -696,4 +696,87 @@ export async function runMonthFlowerOnlyBuy({
   };
   log(entry);
   return entry;
+}
+
+const MONTH_FLOWER_LOCK_STALE_MS = 10 * 60 * 1000;
+
+/**
+ * 共享月花购买锁：manual AUTO_ONLY=month-flower-buy 与自动循环都经由 runMonthFlowerOnlyBuy 进入，
+ * 同一 statePath 只允许一个未完成流程；已有锁/锁文件不可写时一律 fail-closed 零请求。
+ */
+export function acquireMonthFlowerGateLock(statePath) {
+  if (!statePath) return { ok: false, reason: "state-path-unavailable", lockPath: null, release() {} };
+  const lockPath = String(statePath) + ".lock";
+  const tryOpen = () => {
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+    const fd = fs.openSync(lockPath, "wx");
+    try {
+      fs.writeFileSync(fd, "month-flower-gate-lock\n", "utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+  };
+  try {
+    tryOpen();
+    return {
+      ok: true,
+      reason: null,
+      lockPath,
+      release() {
+        try { fs.rmSync(lockPath, { force: true }); } catch {}
+      },
+    };
+  } catch (err) {
+    if (err?.code === "EEXIST") {
+      try {
+        const stat = fs.statSync(lockPath);
+        if (Date.now() - stat.mtimeMs > MONTH_FLOWER_LOCK_STALE_MS) {
+          fs.rmSync(lockPath, { force: true });
+          tryOpen();
+          return {
+            ok: true,
+            reason: null,
+            lockPath,
+            release() {
+              try { fs.rmSync(lockPath, { force: true }); } catch {}
+            },
+          };
+        }
+      } catch {}
+      return { ok: false, reason: "gate-busy", lockPath, release() {} };
+    }
+    return { ok: false, reason: "lock-unavailable", lockPath, release() {} };
+  }
+}
+
+/** 带共享锁的购买入口：先 pending → in-flight 再请求；锁忙/失败零请求且不写 claim。 */
+export async function runMonthFlowerOnlyBuy(args = {}) {
+  const lock = acquireMonthFlowerGateLock(args.statePath || null);
+  if (!lock.ok) {
+    if (!args.statePath && lock.reason === "state-path-unavailable") {
+      return runMonthFlowerOnlyBuyUnlocked(args);
+    }
+    const at = toIso(args.nowMs) || new Date().toISOString();
+    const decision = planMonthFlowerBuy(args.syncValue, {
+      nowMs: args.nowMs ?? Date.now(),
+      env: args.env ?? process.env,
+    });
+    const entry = {
+      step: "monthFlowerOnlyBuy",
+      autoOnly: "month-flower-buy",
+      ...decision,
+      at,
+      phase: "state-blocked",
+      reasons: [...new Set([...decision.reasons, lock.reason])],
+      requestAttempted: false,
+      attemptPhase: null,
+    };
+    (args.log || ((value) => console.log(JSON.stringify(value))))(entry);
+    return entry;
+  }
+  try {
+    return await runMonthFlowerOnlyBuyUnlocked(args);
+  } finally {
+    lock.release();
+  }
 }
