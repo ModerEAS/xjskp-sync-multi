@@ -207,6 +207,13 @@ function makeMockWs(handler) {
   };
 }
 
+function upgradeVerifiedSync({ lvl = 10, gld = 20125, essence = 10 } = {}) {
+  return {
+    $usrTot: { data: { gld, bag: { "22002": essence, "23002": 10 } } },
+    cultivateTot: { cultivateMap: { "23002": { flowerId: 23002, lvl } } },
+  };
+}
+
 test("默认参数保守、三态/未知总开关分类与白名单解析 fail-closed", () => {
   assert.deepEqual(FLOWER_UPGRADE_GUARD_DEFAULTS, {
     minGold: 10000,
@@ -599,18 +606,31 @@ test("autoUpgradeFlowers guard 路径：恰好一次请求、两阶段落盘、�
       FLOWER_UPGRADE_GUARD_WHITELIST: "23002",
     };
     await withEnv(guardEnv, async () => {
-      const mock = makeMockWs();
+      const mock = makeMockWs((iface) => {
+        if (iface === "gs.cultivate.upgrade") return {};
+        if (iface === "gs.usr.lazySync") return { v: upgradeVerifiedSync() };
+        throw new Error(`unexpected iface ${iface}`);
+      });
       const first = await captureLogs(() => autoUpgradeFlowers(
         mock.ws, "test-token", makeSync(),
         { cycle: 1, flowerLevelConfig: config, flowerUpgradeGuardStatePath: statePath, nowMs: NOW },
         state,
       ));
-      assert.equal(mock.calls.length, 1);
+      assert.equal(mock.calls.length, 2);
       assert.deepEqual(mock.calls[0], { iface: "gs.cultivate.upgrade", args: { flowerId: 23002 }, token: "test-token" });
+      assert.equal(mock.calls[1].iface, "gs.usr.lazySync");
       assert.equal(first.result.upgradedCount, 1);
       assert.equal(first.result.failedCount, 0);
       assert.deepEqual(first.result.actions, [{ flowerId: 23002, lvl: 9 }]);
       assert.ok(first.logs.some((entry) => entry.step === "flowerUpgrade" && entry.guard === true));
+      assert.equal(first.result.syncValue.cultivateTot.cultivateMap["23002"].lvl, 10);
+      const evidenceLog = first.logs.find((entry) => entry.step === "flowerUpgradeGuardEvidence");
+      assert.equal(evidenceLog?.beforeLevel, 9);
+      assert.equal(evidenceLog?.afterLevel, 10);
+      assert.equal(evidenceLog?.beforeGold, 27325);
+      assert.equal(evidenceLog?.afterGold, 20125);
+      assert.equal(evidenceLog?.beforeEssence, 130);
+      assert.equal(evidenceLog?.afterEssence, 10);
       let ledger = readFlowerUpgradeGuardLedger(statePath, { nowMs: NOW });
       assert.equal(ledger.ok, true);
       assert.equal(ledger.state.dayKey, DAY_KEY);
@@ -632,7 +652,7 @@ test("autoUpgradeFlowers guard 路径：恰好一次请求、两阶段落盘、�
         { cycle: 2, flowerLevelConfig: config, flowerUpgradeGuardStatePath: statePath, nowMs: NOW },
         state,
       ));
-      assert.equal(mock.calls.length, 1, "重复触发不得再发请求");
+      assert.equal(mock.calls.length, 2, "重复触发不得再发请求");
       assert.equal(second.result.upgradedCount, 0);
       assert.ok(second.logs.some((entry) => entry.step === "flowerUpgradeGuardSkip" && entry.reason === "daily-limit"));
       ledger = readFlowerUpgradeGuardLedger(statePath, { nowMs: NOW });
@@ -645,7 +665,7 @@ test("autoUpgradeFlowers guard 路径：恰好一次请求、两阶段落盘、�
         { cycle: 3, flowerLevelConfig: config, flowerUpgradeGuardStatePath: statePath, nowMs: NEXT_DAY },
         state,
       ));
-      assert.equal(mock.calls.length, 2);
+      assert.equal(mock.calls.length, 4);
       assert.equal(nextDay.result.upgradedCount, 1);
       ledger = readFlowerUpgradeGuardLedger(statePath, { nowMs: NEXT_DAY });
       assert.equal(ledger.state.dayKey, "2026-12-25");
@@ -703,6 +723,157 @@ test("autoUpgradeFlowers guard 路径：恰好一次请求、两阶段落盘、�
       assert.ok(retry.logs.some((entry) => entry.step === "flowerUpgradeGuardSkip" && entry.reason === "pending-exists"));
       ledger = readFlowerUpgradeGuardLedger(unknownPath, { nowMs: NOW });
       assert.equal(ledger.state.pending.phase, "unknown");
+    });
+  });
+});
+
+test("autoUpgradeFlowers guard：成功壳无状态证据→只读回读一次仍无变化则 unknown 阻断且不重发", async () => {
+  await withTempDir(async (dir) => {
+    const statePath = path.join(dir, "guard-no-evidence.json");
+    const config = makeConfig();
+    const state = createAutomationState();
+    const mock = makeMockWs((iface) => {
+      if (iface === "gs.cultivate.upgrade") return {};
+      if (iface === "gs.usr.lazySync") return { v: makeSync() };
+      throw new Error(`unexpected iface ${iface}`);
+    });
+    await withEnv({ AUTO_HANDLE_FLOWER_UPGRADE: "guard", FLOWER_UPGRADE_GUARD_WHITELIST: "23002" }, async () => {
+      const run = await captureLogs(() => autoUpgradeFlowers(
+        mock.ws, "test-token", makeSync(),
+        { cycle: 1, flowerLevelConfig: config, flowerUpgradeGuardStatePath: statePath, nowMs: NOW },
+        state,
+      ));
+      assert.equal(run.result.upgradedCount, 0);
+      assert.equal(run.result.actions.length, 0);
+      assert.equal(mock.calls.filter((call) => call.iface === "gs.cultivate.upgrade").length, 1);
+      assert.equal(mock.calls.filter((call) => call.iface === "gs.usr.lazySync").length, 1);
+      assert.equal(run.logs.some((entry) => entry.step === "flowerUpgrade" && entry.guard === true), false);
+      assert.ok(run.logs.some((entry) => entry.step === "flowerUpgradeGuardEvidence" && entry.confirmed === false));
+      let ledger = readFlowerUpgradeGuardLedger(statePath, { nowMs: NOW });
+      assert.equal(ledger.state.attemptsToday, 1);
+      assert.equal(ledger.state.goldSpentToday, 7200);
+      assert.equal(ledger.state.pending.phase, "unknown");
+      assert.equal(ledger.state.pending.error, "confirmation-inconclusive");
+      const retry = await captureLogs(() => autoUpgradeFlowers(
+        mock.ws, "test-token", makeSync(),
+        { cycle: 2, flowerLevelConfig: config, flowerUpgradeGuardStatePath: statePath, nowMs: NOW },
+        state,
+      ));
+      assert.equal(mock.calls.length, 2, "unknown 当天不得重试或补发升级");
+      assert.equal(retry.result.upgradedCount, 0);
+      assert.ok(retry.logs.some((entry) => entry.step === "flowerUpgradeGuardSkip" && entry.reason === "pending-exists"));
+      ledger = readFlowerUpgradeGuardLedger(statePath, { nowMs: NOW });
+      assert.equal(ledger.state.pending.phase, "unknown");
+    });
+  });
+});
+
+test("autoUpgradeFlowers guard：成功壳后只读刷新失败→unknown 阻断，不把失败当成功", async () => {
+  await withTempDir(async (dir) => {
+    const statePath = path.join(dir, "guard-readback-fail.json");
+    const config = makeConfig();
+    const state = createAutomationState();
+    const mock = makeMockWs((iface) => {
+      if (iface === "gs.cultivate.upgrade") return {};
+      if (iface === "gs.usr.lazySync") throw new Error("readback failed");
+      throw new Error(`unexpected iface ${iface}`);
+    });
+    await withEnv({ AUTO_HANDLE_FLOWER_UPGRADE: "guard", FLOWER_UPGRADE_GUARD_WHITELIST: "23002" }, async () => {
+      const run = await captureLogs(() => autoUpgradeFlowers(
+        mock.ws, "test-token", makeSync(),
+        { cycle: 1, flowerLevelConfig: config, flowerUpgradeGuardStatePath: statePath, nowMs: NOW },
+        state,
+      ));
+      assert.equal(run.result.upgradedCount, 0);
+      assert.equal(mock.calls.length, 2);
+      assert.equal(mock.calls.filter((call) => call.iface === "gs.cultivate.upgrade").length, 1);
+      const ledger = readFlowerUpgradeGuardLedger(statePath, { nowMs: NOW });
+      assert.equal(ledger.state.pending.phase, "unknown");
+      assert.equal(ledger.state.pending.error, "confirmation-inconclusive");
+      assert.equal(ledger.state.attemptsToday, 1);
+    });
+  });
+});
+
+test("autoUpgradeFlowers guard：仅金币/精华扣减可确认并记录实际证据，等级未变不伪造", async () => {
+  await withTempDir(async (dir) => {
+    const statePath = path.join(dir, "guard-cost-only.json");
+    const config = makeConfig();
+    const state = createAutomationState();
+    const mock = makeMockWs((iface) => {
+      if (iface === "gs.cultivate.upgrade") return {};
+      if (iface === "gs.usr.lazySync") return { v: upgradeVerifiedSync({ lvl: 9 }) };
+      throw new Error(`unexpected iface ${iface}`);
+    });
+    await withEnv({ AUTO_HANDLE_FLOWER_UPGRADE: "guard", FLOWER_UPGRADE_GUARD_WHITELIST: "23002" }, async () => {
+      const run = await captureLogs(() => autoUpgradeFlowers(
+        mock.ws, "test-token", makeSync(),
+        { cycle: 1, flowerLevelConfig: config, flowerUpgradeGuardStatePath: statePath, nowMs: NOW },
+        state,
+      ));
+      assert.equal(run.result.upgradedCount, 1);
+      const evidenceLog = run.logs.find((entry) => entry.step === "flowerUpgradeGuardEvidence");
+      assert.equal(evidenceLog?.confirmed, true);
+      assert.equal(evidenceLog?.levelRaised, false);
+      assert.equal(evidenceLog?.beforeLevel, 9);
+      assert.equal(evidenceLog?.afterLevel, 9);
+      assert.equal(evidenceLog?.goldSpent, 7200);
+      assert.equal(evidenceLog?.essenceSpent, 120);
+    });
+  });
+});
+
+test("autoUpgradeFlowers guard：仅目标花等级上升也可确认，不伪造金额变化", async () => {
+  await withTempDir(async (dir) => {
+    const statePath = path.join(dir, "guard-level-only.json");
+    const config = makeConfig();
+    const state = createAutomationState();
+    const mock = makeMockWs((iface) => {
+      if (iface === "gs.cultivate.upgrade") return {};
+      if (iface === "gs.usr.lazySync") {
+        return { v: upgradeVerifiedSync({ lvl: 10, gld: 27325, essence: 130 }) };
+      }
+      throw new Error(`unexpected iface ${iface}`);
+    });
+    await withEnv({ AUTO_HANDLE_FLOWER_UPGRADE: "guard", FLOWER_UPGRADE_GUARD_WHITELIST: "23002" }, async () => {
+      const run = await captureLogs(() => autoUpgradeFlowers(
+        mock.ws, "test-token", makeSync(),
+        { cycle: 1, flowerLevelConfig: config, flowerUpgradeGuardStatePath: statePath, nowMs: NOW },
+        state,
+      ));
+      assert.equal(run.result.upgradedCount, 1);
+      const evidenceLog = run.logs.find((entry) => entry.step === "flowerUpgradeGuardEvidence");
+      assert.equal(evidenceLog?.confirmed, true);
+      assert.equal(evidenceLog?.levelRaised, true);
+      assert.equal(evidenceLog?.beforeLevel, 9);
+      assert.equal(evidenceLog?.afterLevel, 10);
+      assert.equal(evidenceLog?.goldSpent, 0);
+      assert.equal(evidenceLog?.essenceSpent, 0);
+    });
+  });
+});
+
+test("autoUpgradeFlowers guard：升级响应自带新状态不可单独作证，只读回读仍旧状态时保持 unknown", async () => {
+  await withTempDir(async (dir) => {
+    const statePath = path.join(dir, "guard-response-not-trusted.json");
+    const config = makeConfig();
+    const state = createAutomationState();
+    const mock = makeMockWs((iface) => {
+      if (iface === "gs.cultivate.upgrade") return { v: upgradeVerifiedSync() };
+      if (iface === "gs.usr.lazySync") return { v: makeSync() };
+      throw new Error(`unexpected iface ${iface}`);
+    });
+    await withEnv({ AUTO_HANDLE_FLOWER_UPGRADE: "guard", FLOWER_UPGRADE_GUARD_WHITELIST: "23002" }, async () => {
+      const run = await captureLogs(() => autoUpgradeFlowers(
+        mock.ws, "test-token", makeSync(),
+        { cycle: 1, flowerLevelConfig: config, flowerUpgradeGuardStatePath: statePath, nowMs: NOW },
+        state,
+      ));
+      assert.equal(run.result.upgradedCount, 0);
+      assert.equal(mock.calls.filter((call) => call.iface === "gs.usr.lazySync").length, 1);
+      const ledger = readFlowerUpgradeGuardLedger(statePath, { nowMs: NOW });
+      assert.equal(ledger.state.pending.phase, "unknown");
+      assert.equal(ledger.state.pending.error, "confirmation-inconclusive");
     });
   });
 });

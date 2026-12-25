@@ -17,7 +17,9 @@ import { loadFlowerLevelConfig } from "./flower-level-config.mjs";
 import { getFlowerUpgradeCandidates } from "./flower-upgrade-state.mjs";
 import { washResponse } from "./game-protocol-codec.mjs";
 import { rawRequest } from "./game-protocol-gateway.mjs";
+import { refreshLazySync } from "./automation-sync-refresh.mjs";
 import { getFlowerUpgradeFingerprint } from "./garden-land-plant-line.mjs";
+import { getGardenResourceStatus, getItemCount } from "./garden-state-items.mjs";
 import { mergeGameSync as mergeLandSync } from "./garden-state.mjs";
 import {
   classifyFlowerUpgradeGuardMode,
@@ -116,6 +118,44 @@ export async function autoUpgradeFlowers(ws, gsToken, syncValue, options = {}, s
 // AUTO_HANDLE_FLOWER_UPGRADE=guard：白名单 ∩ 可下种 ∩ 单步每滴增产 ∩ 双口径回本合格
 // ∩ 升级后仍过金币/精华底线 ∩ 轮/日额度 全部成立，才经两阶段 pending 落盘发唯一一次
 // gs.cultivate.upgrade；成功/失败/未知都立即结束本次调用，不回旧候选循环。
+function readFlowerUpgradeEvidence(syncValue, decision) {
+  const cultivateMap = syncValue?.cultivateTot?.cultivateMap || {};
+  const row = cultivateMap[decision.flowerId] ?? cultivateMap[String(decision.flowerId)];
+  const level = Number(row?.lvl);
+  const gold = Number(getGardenResourceStatus(syncValue).gold?.count);
+  const essence = Number(getItemCount(syncValue, decision.eliteId));
+  return {
+    level: Number.isFinite(level) && level > 0 ? level : null,
+    gold: Number.isFinite(gold) ? gold : null,
+    essence: Number.isFinite(essence) ? essence : null,
+  };
+}
+
+function buildFlowerUpgradeEvidence(before, after, decision) {
+  const a = after || { level: null, gold: null, essence: null };
+  const levelDelta = before.level != null && a.level != null ? a.level - before.level : null;
+  const goldSpent = before.gold != null && a.gold != null ? before.gold - a.gold : null;
+  const essenceSpent = before.essence != null && a.essence != null ? before.essence - a.essence : null;
+  const levelRaised = levelDelta != null && levelDelta > 0;
+  const goldSpentEnough = goldSpent != null && goldSpent >= decision.gldCost;
+  const essenceSpentEnough = essenceSpent != null && essenceSpent >= decision.eliteCost;
+  return {
+    beforeLevel: before.level,
+    afterLevel: a.level,
+    levelDelta,
+    levelRaised,
+    beforeGold: before.gold,
+    afterGold: a.gold,
+    goldSpent,
+    goldSpentEnough,
+    beforeEssence: before.essence,
+    afterEssence: a.essence,
+    essenceSpent,
+    essenceSpentEnough,
+    confirmed: levelRaised || goldSpentEnough || essenceSpentEnough,
+  };
+}
+
 async function autoUpgradeFlowersWithGuard(ws, gsToken, syncValue, options, state) {
   const cycle = options.cycle;
   const env = options.flowerUpgradeGuardEnv || process.env;
@@ -182,6 +222,7 @@ async function autoUpgradeFlowersWithGuard(ws, gsToken, syncValue, options, stat
     });
   }
   const decision = plan.decision;
+  const evidenceBefore = readFlowerUpgradeEvidence(syncValue, decision);
   const prepared = prepareFlowerUpgradeGuardAttempt({
     statePath, state: loaded.state, decision, nowMs,
   });
@@ -199,14 +240,53 @@ async function autoUpgradeFlowersWithGuard(ws, gsToken, syncValue, options, stat
   }
   const rsp = failedByThrow ? null : washResponse(rawRsp);
   const errMsg = failedByThrow ? null : (rsp?.errMsg || null);
-  const confirmed = !failedByThrow && rawRsp != null && typeof rawRsp === "object" && rsp != null && !errMsg;
+  const successShell = !failedByThrow && rawRsp != null && typeof rawRsp === "object" && rsp != null && !errMsg;
+  let confirmed = false;
+  let nextSyncValue = syncValue;
+  let evidence = null;
+  if (successShell) {
+    let after = null;
+    let readbackOk = false;
+    try {
+      // 任何无 errMsg 的回包都不是成功凭据；只做一次获准的只读同步取权威状态。
+      const readback = await refreshLazySync(ws, gsToken, syncValue, "flowerUpgradeGuardReadback", {
+        log: false,
+        returnDetails: true,
+      });
+      const payload = readback?.authoritativePayload;
+      if (payload) {
+        const readbackState = mergeLandSync(syncValue, payload);
+        after = readFlowerUpgradeEvidence(readbackState, decision);
+        readbackOk = true;
+        evidence = buildFlowerUpgradeEvidence(evidenceBefore, after, decision);
+        if (evidence.confirmed) {
+          confirmed = true;
+          nextSyncValue = mergeLandSync(mergeLandSync(syncValue, rsp.value), payload);
+        }
+      }
+    } catch {
+      readbackOk = false;
+    }
+    if (!evidence) {
+      evidence = buildFlowerUpgradeEvidence(evidenceBefore, after, decision);
+    }
+    console.log(JSON.stringify({
+      step: "flowerUpgradeGuardEvidence",
+      cycle,
+      flowerId: decision.flowerId,
+      lvl: decision.lvl,
+      readbackOk,
+      ...evidence,
+    }));
+  }
   const outcome = confirmed ? "confirmed" : errMsg ? "failed" : "unknown";
+  const settlementError = confirmed ? null : failedByThrow ? "request-error" : errMsg ? "business-rejected" : "confirmation-inconclusive";
   const settled = settleFlowerUpgradeGuardAttempt({
     statePath,
     state: prepared.state,
     outcome,
     nowMs,
-    error: confirmed ? null : errMsg ? "business-rejected" : failedByThrow ? "request-error" : "unknown-response",
+    error: settlementError,
   });
   if (!settled.ok) {
     console.log(JSON.stringify({
@@ -219,7 +299,6 @@ async function autoUpgradeFlowersWithGuard(ws, gsToken, syncValue, options, stat
   }
   if (confirmed) {
     moduleHealth?.success?.("flowerUpgrade", { cycle, fingerprint: decision.fingerprint });
-    const next = mergeLandSync(syncValue, rsp.value);
     console.log(JSON.stringify({
       step: "flowerUpgrade",
       cycle,
@@ -231,7 +310,7 @@ async function autoUpgradeFlowersWithGuard(ws, gsToken, syncValue, options, stat
       lvl: decision.lvl,
     }));
     return {
-      syncValue: next,
+      syncValue: nextSyncValue,
       upgradedCount: 1,
       failedCount: 0,
       skippedBackoffCount: 0,
@@ -271,7 +350,7 @@ async function autoUpgradeFlowersWithGuard(ws, gsToken, syncValue, options, stat
   console.log(JSON.stringify({
     step: "flowerUpgradeGuardSkip",
     cycle,
-    reason: "request-outcome-unknown",
+    reason: successShell ? "confirmation-inconclusive" : "request-outcome-unknown",
     flowerId: decision.flowerId,
     lvl: decision.lvl,
   }));
