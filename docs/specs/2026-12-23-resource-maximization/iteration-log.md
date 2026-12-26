@@ -377,3 +377,9 @@
 - terminal-dedup-fix在HEAD 15a12ee按_testlist同法329文件（排除历史大集成）复跑：**tests2808 / pass2784 / fail24 / cancelled0 / skipped0 / todo0**，耗时182.9s、exit1只因既有失败。
 - 相对上轮30 fail：5条新红（customer-order-noble-starvation、team-runtime-session×2、request-queue-activation、runtime-artifact-baseline）全部转绿；上轮EPERM并发瞬态本轮未复现；无任何新增失败。剩余24条与旧基线逐名完全一致（22 inspect-garden-cycle.* +2 system-experience-guard-view），属既定保留红未修。typecheck/check-all仍exit0致命0，node仅剩正常常驻PID15204。未改码/未提交/未实机。
 - 结论：本轮修复经全量独立复验有效，稳定基线从2778 pass/30 fail改善为2784 pass/24 fail（全量仍非全绿，未把旧红当新红或删除）。
+
+## 2026-12-26 12:44–12:48 回合44：自然增长约1小时后再查成就，eligible仍0，零业务请求
+
+- live-preflight在cycle89 loopSleep（04:44:47Z）后同PID仅graceful停测试号：exit0/230ms/非extended，停后running0/active0/legacy0、guard clean/pendingnull；清测试号官方stop标记后单独立once PID14840（exit0/3028ms/stdout11 JSON/stderr0）用实际HEAD5696cef（运行代码同fb63c0d，新增仅测试/contract/docs）：scanKnown=true、whitelist12、reasons[]、eligible0/[]、selected null、phase=no-eligible、requestAttempted=false。新增业务请求0/4、confirmed0、旧5未重发；账本5 confirmed逐字段和SHA256未变无pending。
+- 立即同PID15204原env仅start测试号恢复：thread16 ready04:47:29Z、自然cycle1到loopSleep；API ok=true、guard invalid/breached/settlementUncertain/blocked false/pendingSettlement null；test/main设置哈希未变，主号stopped/legacy0。
+- 说明此小时自然进度未解锁新的免费成就；不能从一次0候选推断永远不会再增长。未改代码、设置、env、账本；继续常驻等待自然进度和次日窗口。
