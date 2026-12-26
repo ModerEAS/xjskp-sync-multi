@@ -227,7 +227,13 @@ test("an active noble card and its experience increment survive a partial sync",
     config: CONFIG,
   });
   assert.equal(estimate.known, true);
-  assert.equal(estimate.maxExp, 100);
+  // 4b07e2f 起 VIP/noble 加成计入顾客订单总经验：baseExp 100 × (1 + 0.25) = 125。
+  assert.equal(estimate.source, "customer-order-config");
+  assert.equal(estimate.minExp, 125);
+  assert.equal(estimate.maxExp, 125);
+  assert.equal(estimate.details.baseExp, 100);
+  assert.equal(estimate.details.skillExp, 0);
+  assert.equal(estimate.details.quantity, 1);
   assert.equal(estimate.details.nobleAdd, 0.25);
 });
 
