@@ -150,6 +150,12 @@ export const AUTOMATION_GAME_CONTRACT = Object.freeze({
     // recvArtCreateRwd / recvArtCreateRwdByVase 不登记（死接口 / 需先做出作品的另一条玩法）。
     iface("collection", "gs.collectRwd.recv", ["type"]),
 
+    // 成就累计里程碑单次领取（work/achievement-claim-gate.mjs）：只发白名单免费项 {id}，不发 recvOneKey。
+    // 客户端证据：game.js TaskCtrl_ach.recv → request2("gs.taskAch.recv", { id: e })。
+    // IArg 证据：mo.DS.setSingle("G.GS.TaskAchIface.IArg_recv",{id:0})（真实 schema 名 TaskAch 大写）。
+    // c_task_ach 17 条奖励均花种/花瓶，不含经验道具(2)，经验归类见 experience-settlement-iface.mjs。
+    iface("achievement", "gs.taskAch.recv", ["id"], { argSchema: "G.GS.TaskAchIface.IArg_recv" }),
+
     iface("main-task", "gs.taskMain.recv", [], { literal: true }),
     iface("daily-task", "gs.taskDly.enter", [], { literal: true }),
     iface("daily-task", "gs.taskDly.recv", [], { literal: true }),

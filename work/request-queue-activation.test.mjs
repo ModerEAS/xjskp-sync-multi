@@ -15,6 +15,7 @@ import {
   getActiveRequestQueue,
   runWithRequestQueue,
 } from "./request-queue.mjs";
+import { getDryrunSourceFiles, readDryrunSourceBundle } from "./fixtures/dryrun-source-bundle.mjs";
 
 function makeWs() {
   const calls = [];
@@ -129,8 +130,30 @@ test("RQ-3：每轮开头调 beginCycle 后单轮预算与计数重新从 0 开�
 });
 
 test("RQ-3 接线：main() 读策略环境变量，循环每轮开头 beginCycle", () => {
-  const source = fs.readFileSync(new URL("./inspect-garden-dryrun.mjs", import.meta.url), "utf8");
-  assert.match(source, /const queuePolicy = resolveRequestQueuePolicy\(\);/);
-  assert.match(source, /\.\.\.queuePolicy,/);
-  assert.match(source, /getActiveRequestQueue\(\)\?\.beginCycle\(\);/);
+  // RQ-3 接线跨两个模块：main() 读策略并建队列/激活；每轮开头 beginCycle 随常规自动循环
+  // 搬进 regular-auto-loop-line.mjs，因此同时锁住 dryrun 闭包、main 的激活链与 driver 的 while 内位置。
+  const mainSource = fs.readFileSync(new URL("./inspect-garden-dryrun.mjs", import.meta.url), "utf8");
+  const driverSource = fs.readFileSync(new URL("./regular-auto-loop-line.mjs", import.meta.url), "utf8");
+  assert.ok(getDryrunSourceFiles().includes("regular-auto-loop-line.mjs"), "常规循环 driver 必须在 dryrun import 闭包内");
+  const bundle = readDryrunSourceBundle();
+  assert.ok(bundle.includes(driverSource), "dryrun 源码闭包应实际包含搬出的 driver 模块");
+  const policyIndex = mainSource.indexOf("const queuePolicy = resolveRequestQueuePolicy();");
+  const queueIndex = mainSource.indexOf("const requestQueue = createRequestQueue({\n      ...queuePolicy,", policyIndex);
+  const activateIndex = mainSource.indexOf("return await runWithRequestQueue(requestQueue, () => mainInternal(options));", policyIndex);
+  const driverCallIndex = mainSource.indexOf("if (await runRegularAutoLoopDriver({", policyIndex);
+  assert.ok(policyIndex > 0, "main() 必须读取策略环境变量");
+  assert.ok(queueIndex > policyIndex, "main() 必须把 ...queuePolicy 传给 createRequestQueue");
+  assert.ok(activateIndex > queueIndex, "main() 必须在激活的 requestQueue 作用域里跑 mainInternal");
+  assert.ok(driverCallIndex > activateIndex, "mainInternal 必须调用搬出的常规循环 driver");
+
+  const driverStart = driverSource.indexOf("export async function runRegularAutoLoopDriver(");
+  const driverEnd = driverSource.indexOf("\n  return false;\n}", driverStart);
+  assert.ok(driverStart > 0 && driverEnd > driverStart);
+  const driverBody = driverSource.slice(driverStart, driverEnd);
+  const autoLoopIndex = driverBody.indexOf('if (["auto-loop", "loop", "watch"].includes(process.env.ACTION)) {');
+  assert.ok(autoLoopIndex > 0, "beginCycle 断言必须落在 auto-loop driver 分支");
+  const whileIndex = driverBody.indexOf("while (!maxCycles || cycle < maxCycles) {", autoLoopIndex);
+  const beginIndex = driverBody.indexOf("getActiveRequestQueue()?.beginCycle();", whileIndex);
+  assert.ok(whileIndex > autoLoopIndex && beginIndex > whileIndex, "driver 必须在每轮 while 开头调用 getActiveRequestQueue()?.beginCycle();");
+  assert.equal(driverBody.match(/getActiveRequestQueue\(\)\?\.beginCycle\(\);/g)?.length, 1);
 });

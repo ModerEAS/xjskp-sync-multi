@@ -12,6 +12,7 @@ import {
   withDefaultExperienceLazySync,
   cycleTestSettingsPath,
 } from "./fixtures/cycle-test-helpers.mjs";
+import { getDryrunSourceFiles, readDryrunSourceBundle } from "./fixtures/dryrun-source-bundle.mjs";
 
 // 本文件从 work/inspect-garden-cycle.test.mjs（17894 行）按业务域拆出：组队运行时生命周期与自动化会话。
 // 只搬位置：测试名、断言与夹具调用逐字未改（改测试名会让验收基准对不上）。
@@ -389,16 +390,35 @@ test("team checkpoint archives use outputs by default and preserve an explicit a
 });
 
 test("runAutomationSession creates one team runtime and reuses it across cycle calls", () => {
-  const source = fs.readFileSync(
-    path.join("work", "inspect-garden-dryrun.mjs"),
-    "utf8",
-  );
+  // 常规自动循环已整段搬进 regular-auto-loop-line.mjs：断言必须同时锁住 dryrun 的导入闭包、
+  // mainInternal 的 driver 调用/依赖注入，以及 driver 函数体里的原位置，不能只在任意外围文本找名字。
+  const mainSource = fs.readFileSync(new URL("./inspect-garden-dryrun.mjs", import.meta.url), "utf8");
+  const driverSource = fs.readFileSync(new URL("./regular-auto-loop-line.mjs", import.meta.url), "utf8");
+  assert.ok(getDryrunSourceFiles().includes("regular-auto-loop-line.mjs"), "常规循环 driver 必须在 dryrun import 闭包内");
+  const bundle = readDryrunSourceBundle();
+  assert.ok(bundle.includes(driverSource), "dryrun 源码闭包应实际包含搬出的 driver 模块");
+  assert.ok(mainSource.includes('import { runRegularAutoLoopDriver } from "./regular-auto-loop-line.mjs";'));
+  const mainStart = mainSource.indexOf("async function mainInternal(");
+  const driverCallIndex = mainSource.indexOf("if (await runRegularAutoLoopDriver({", mainStart);
+  assert.ok(mainStart > 0 && driverCallIndex > mainStart, "mainInternal 必须实际调用搬出的常规循环 driver");
   assert.match(
-    source,
-    /const teamOrderRuntime = createTeamOrderSessionRuntime\(syncValue/,
+    mainSource.slice(driverCallIndex),
+    /^if \(await runRegularAutoLoopDriver\(\{[\s\S]*?\}, automationState\)\) return;/,
   );
+  const driverCall = mainSource.slice(driverCallIndex, mainSource.indexOf("}, automationState)) return;", driverCallIndex));
+  for (const injected of ["runGardenCycle", "waitWithOnlineHeartTick", "finalizeUserStopped"]) {
+    assert.ok(driverCall.includes(injected), "mainInternal 应把 " + injected + " 注入 driver");
+  }
+  const driverStart = driverSource.indexOf("export async function runRegularAutoLoopDriver(");
+  const driverEnd = driverSource.indexOf("\n  return false;\n}", driverStart);
+  assert.ok(driverStart > 0 && driverEnd > driverStart);
+  const driverBody = driverSource.slice(driverStart, driverEnd);
+  const runtimeIndex = driverBody.indexOf("const teamOrderRuntime = createTeamOrderSessionRuntime(syncValue, options);");
+  const cycleIndex = driverBody.search(/runGardenCycle\(ws,\s*gsToken,\s*syncValue,\s*cycle,\s*\{\s*teamOrderRuntime,\s*accountScheduler,/);
+  assert.ok(runtimeIndex > 0, "driver 内必须创建唯一 teamOrderRuntime");
+  assert.ok(cycleIndex > runtimeIndex, "driver 必须在创建 runtime 后调用 runGardenCycle");
   assert.match(
-    source,
+    driverBody,
     // 断言意图不变：runGardenCycle 的选项对象里必须同时带 teamOrderRuntime 与 accountScheduler（两者必须相邻且按此顺序）。
     // 原写法额外要求「选项对象在 accountScheduler 后立刻闭合」，那只是当时调用点恰好只有两个选项；
     // 调用点在 2026-12-04（b4e2d75）增加了 customerOrderScheduler / specialOrderRefreshState，该尾条件永久失效。
@@ -407,12 +427,20 @@ test("runAutomationSession creates one team runtime and reuses it across cycle c
 });
 
 test("runAutomationSession always closes the active websocket when the loop exits", () => {
-  const source = fs.readFileSync(
-    path.join("work", "inspect-garden-dryrun.mjs"),
-    "utf8",
-  );
-  const loopBranch = source.match(
-    /if \(\["auto-loop", "loop", "watch"\]\.includes\(process\.env\.ACTION\)\) \{([\s\S]*?)\n  let land =/,
+  // 自动循环分支已搬到 regular-auto-loop-line.mjs：先确认 mainInternal 仍委托该 driver，
+  // 再在其函数体内精确定位 auto-loop 分支，断言语义与搬家前一致。
+  const mainSource = fs.readFileSync(new URL("./inspect-garden-dryrun.mjs", import.meta.url), "utf8");
+  const driverSource = fs.readFileSync(new URL("./regular-auto-loop-line.mjs", import.meta.url), "utf8");
+  assert.ok(getDryrunSourceFiles().includes("regular-auto-loop-line.mjs"));
+  const bundle = readDryrunSourceBundle();
+  assert.ok(bundle.includes(driverSource));
+  assert.match(mainSource, /if \(await runRegularAutoLoopDriver\(\{[\s\S]*?\}, automationState\)\) return;/);
+  const driverStart = driverSource.indexOf("export async function runRegularAutoLoopDriver(");
+  const driverEnd = driverSource.indexOf("\n  return false;\n}", driverStart);
+  assert.ok(driverStart > 0 && driverEnd > driverStart);
+  const driverBody = driverSource.slice(driverStart, driverEnd);
+  const loopBranch = driverBody.match(
+    /if \(\["auto-loop", "loop", "watch"\]\.includes\(process\.env\.ACTION\)\) \{([\s\S]*)$/,
   )?.[1] || "";
 
   assert.match(loopBranch, /finally \{\s*ws\.close\(\);\s*\}/);

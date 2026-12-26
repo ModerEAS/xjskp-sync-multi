@@ -123,6 +123,11 @@ export const NO_DIRECT_EXPERIENCE_IFACES = new Set([
   // 两表合计 14 条奖励条目，item 2 命中 0 条（实解自当前激活配置表）。
   "gs.taskWeek.recv",
   "gs.roadGrow.recvBox",
+  // ── 成就累计里程碑单次领取（work/achievement-claim-gate.mjs，c_task_ach）──
+  // 实解当前激活配置 c_task_ach 17 行：rewards 全为花种/花瓶（21066..21077、3014..3017、3029），
+  // 不含经验道具(2)，achPoint 全 0，也无元宝奖励。服务端只按该静态表发奖，无邮件的动态 items 通道。
+  // 归 none；若实机回包出现 $usrTot 经验道具(2) 到账，必须改为 conditional 估算后再谈启用。
+  "gs.taskAch.recv",
   // ── 每日签到 + 累计签到档（work/sign-state.mjs / work/sign-claim.mjs）──
   // 归类 none 的双重证据：
   //   ① 实解 c_sign（61 行）/ c_signReward（19 行）/ c_signType（9 行）全部奖励字段，
