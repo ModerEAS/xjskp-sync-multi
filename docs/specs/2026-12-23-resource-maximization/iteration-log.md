@@ -312,14 +312,17 @@
 - 文档同步更新 `docs/specs/2026-12-08-dryrun-split/progress.md` 第29批；主文件尚余runGardenCycle/驱动非自动分支等结构治理，整体目标仍active。
 - 提交后实机加载：live-preflight在cycle53 loopSleep后同PID仅graceful停旧测试号worker（exit0/164ms/非extended，pending null、active0）；同一环境仅启动测试号加载13a9851，00:35:51Z ready。至少1–3完整自然cycles且API到cycle4：cycleError0、API ok、guard invalid/breached/settlementUncertain/blocked false/pending null、仅测试号running主号stopped legacy0；cycle1–3实际种植/浇水/收获（8/26/2株）与loopSleep路径正常，无新异常，主号/test设置哈希未变。只证driver搬迁真实加载健康；未把之前only-gate修复说成已実机，也不把重构完成当目标完成。
 
-## 2026-12-26 09:05–09:20 回合35：补齐成就字段证据、实现零写扫描并实机取得当前资格
+## 2026-12-26 09:05–09:56 回合35：成就字段取证→零写扫描→单次领取门→4项免费成就全部确认
 
 - 只读取证task-228：解包的激活522.0.8与541.0.21客户端TaskCtrl_ach一致，登录同步`taskTot.ach`的`progress[group]`/`recvMap[group]`按分类组存累计进度与已领层数偏移，不是ID集合；客户端nextId=10000×group+recvCount+1，红点progress>=nextTask.value。旧12-09真实dump仅证字段类型（13组、recvMap空），无当前12-26值，当前资格仍未知；不把旧档/静态17项当可领。
 - 当前c_task_ach静态17条/17组，每组1条；奖励是12花种+5花瓶，元宝/经验均为0。按安全口径首批排除组4购买道具(id40001)、组10观看视频(100001)、组14/15/16花元宝(140001/150001/160001)，其余12组才可入免费eligible；扫描只报告不计收益。
 - 实现`AUTO_ONLY=achievement-scan`专用只读门（默认关，仅once同登录模式）：新achievement-scan.mjs只读taskTot.ach.progress/recvMap及静态c_task_ach，缺账/非法结构→known=false/scan-blocked（eligibleCount=null/[]）；不写任何状态、不发业务请求、不领取。输出只白名单ID/计数/布尔/短码；忽略uid/uTime/cTime/recordMap/ach_hist。接入early表末尾，旧17门相对顺序不变，总门18/stateless12、导出83、打包清单+1。
 - 验证：lead亲读新扫描与接线diff；红测先ERR_MODULE_NOT_FOUND→模块后4/4；lead独立旧36文件相关集+新测= **377/377/0**，新测4/4，typecheck/check-all/node --check/diff-check退出0，_missing2无命中。未实机、未加载新门、未new请求；下一步受控once只应登录读最新taskTot.ach，当前只有空结构探针，待真实回执后才谈领取与实收。
 - 取证代理自报整理旧raw dump类型时工具回显曾带出原始uid数值一次（仅会话工具输出、未写入报告/文件），已停止复述，不将原值记入任何产物。
-- 受控实机once：cycle56 loopSleep后同PID仅graceful停测试号worker（exit0/164ms），独立单轮pid6660仅鉴权→gsLogin→achievementOnlyScan，约3.1s exit0；stdout 11行JSON、stderr0，login1/readonlySync0/business0/claim0。真实报告known=true/phase scan-observed：taskCount17/groupCount17、progressKeyCount16、recvMapKeyCount0、claimed0、unclaimed17；**免费达标未领4项 eligible=[10001,20001,30001,170001]**，已达标但排除2项excluded=[100001,140001]；其余11项未达或不满足。扫描未创建状态目录，7个关键目录元数据前后一致（唯一差异是代理启动前清官方stop标记，不归因扫描）。随后立即同PID原env启动测试号并自动化就绪；01:19:23Z cycle3健康guard三false/pendingnull，仅测试号运行主号停止、设置哈希未变。该4项是当前可见未领但尚未领取，不记收益；领取需另立单次门和账本。
+- 受控实机once：cycle56 loopSleep后同PID仅graceful停测试号worker（exit0/164ms），独立单轮pid6660仅鉴权→gsLogin→achievementOnlyScan，约3.1s exit0；stdout 11行JSON、stderr0，login1/readonlySync0/business0/claim0。真实报告known=true/phase scan-observed：taskCount17/groupCount17、progressKeyCount16、recvMapKeyCount0、claimed0、unclaimed17；**免费达标未领4项 eligible=[10001,20001,30001,170001]**，已达标但排除2项excluded=[100001,140001]；其余11项未达或不满足。扫描未创建状态目录，7个关键目录元数据前后一致（唯一差异是代理启动前清官方stop标记，不归因扫描）。随后立即同PID原env启动测试号并自动化就绪；01:19:23Z cycle3健康guard三false/pendingnull，仅测试号运行主号停止、设置哈希未变。该4项是当时只读扫到的当前可见未领，不记收益。
+- 随后实现并提交1224457 `AUTO_ONLY=achievement-claim` isolated单次门（early第19门），严格白名单4项；每次独立once最多1个id/1条`gs.taskAch.recv {id}`，发前持久pending→in-flight，只认本次官方回包value.taskTot.ach.recvMap[group]由0恰+1才confirmed，任何非confirmed残留阻断不重发；不额外sync/one-key/批量。lead独立47文件438/438+专项9/9、typecheck/check-all/diffcheck绿。
+- 09:51–09:55受控实机：自然cycle48 loopSleep后graceful停旧worker exit0/188ms，独立单轮依次10001→20001→30001→170001，每步exit0约3秒、仅1次gs.taskAch.recv并先核实回包目标组after1=before0+1及账本confirmed才下一项；四步总业务请求4/4，全部confirmed、无重试/拒绝/未知/其他接口。独立账本最终恰4条confirmed各唯一attemptId、无pending；4项奖励依静态配置各1件（总花种12+花瓶5构成中免费4项），但无额外库存差额测量，不虚报具体背包到账数或经验/元宝。
+- 立即同PID原env只启测试号：threadId10，01:54:57Z ready，至cycle3健康；01:56:19Z仅测试号running主号stopped/legacy0、API ok/water1/yuanbao1280、guard invalid/breached/settlementUncertain false/pending null、设置主号hash未变。未做第五次scan，最终eligible0是四账本全confirmed的推导；其他13项中2项达标但排除视频/花元宝、其余未达或不满足，不盲领。
 
 ## 2026-12-26 06:35–07:12 回合33：成长之路当前3个可达候选逐个确认，总3请求实领并恢复常驻
 
