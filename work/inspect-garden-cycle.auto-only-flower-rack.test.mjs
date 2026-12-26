@@ -358,6 +358,133 @@ test("flower-rack plan assertion accepts explicit profile-selected 300206 for ma
   });
 });
 
+function doubleGoldActiveFlowerRackSync({ bag = MAKING_FLOWERS, rackMap = emptyRackMap() } = {}) {
+  return {
+    ...flowerRackSync({ bag, rackMap }),
+    videoDouble: { eTime: new Date(FIXED_NOW_MS + 60 * 60 * 1000).toISOString() },
+  };
+}
+
+function makeDoubleGoldActiveStatuses() {
+  const fixedSettings = { flowerRackTargetArtId: 300206, flowerRackAutoSelectTargetArt: false };
+  const common = { nowMs: FIXED_NOW_MS, settings: fixedSettings };
+  const makeStatus = summarizeFlowerRackStatus(doubleGoldActiveFlowerRackSync(), {
+    ...common, targetGroups: 2, requiredArtCount: 24,
+  });
+  const sellStatus = summarizeFlowerRackStatus(
+    doubleGoldActiveFlowerRackSync({ bag: { ...MAKING_FLOWERS, 300206: 12 } }),
+    { ...common, targetGroups: 1, requiredArtCount: 12 },
+  );
+  const collectStatus = summarizeFlowerRackStatus(
+    doubleGoldActiveFlowerRackSync({
+      bag: { ...MAKING_FLOWERS, 300206: 0 },
+      rackMap: singleCollectableRackMap(),
+    }),
+    {
+      nowMs: FIXED_NOW_MS, targetGroups: 1, requiredArtCount: 12,
+      settings: { flowerRackTargetArtId: null, flowerRackAutoSelectTargetArt: false },
+    },
+  );
+  for (const status of [makeStatus, sellStatus, collectStatus]) {
+    assert.equal(status.doubleGoldGate.active, true);
+    assert.equal(status.collectGoldMultiplier, 2);
+  }
+  return { makeStatus, sellStatus, collectStatus };
+}
+
+function capturedPlanError(fn) {
+  let error = null;
+  try {
+    fn();
+  } catch (caught) {
+    error = caught;
+  }
+  assert.ok(error, "expected AUTO_ONLY flower-rack plan rejection");
+  assert.equal(error.code, "AUTO_ONLY_FLOWER_RACK_PLAN_UNSAFE");
+  return error;
+}
+
+test("flower-rack默认严格：未显式opt-in时active×2仍拒，保持原倍率/active拒绝原因", () => {
+  const { makeStatus, sellStatus, collectStatus } = makeDoubleGoldActiveStatuses();
+  for (const [status, phase, mode] of [
+    [makeStatus, "make", "twoRacks24"],
+    [sellStatus, "sell", "oneRack12"],
+    [collectStatus, "collect", "oneRack12"],
+  ]) {
+    for (const env of [{}, { FLOWER_RACK_ALLOW_DOUBLE_GOLD: undefined }, undefined]) {
+      const error = capturedPlanError(() => assertFlowerRackOnlyPlan(status, phase, mode, env));
+      assert.deepEqual(error.reasons, ["collect gold multiplier must be 1", "double gold must be inactive"]);
+    }
+  }
+});
+
+test("flower-rack显式opt-in=1：接受真实一致的active×2，保留make/sell/collect原计划", () => {
+  const { makeStatus, sellStatus, collectStatus } = makeDoubleGoldActiveStatuses();
+  const env = { FLOWER_RACK_ALLOW_DOUBLE_GOLD: "1" };
+  const makeActions = assertFlowerRackOnlyPlan(makeStatus, "make", "twoRacks24", env);
+  assert.equal(makeActions.length, 1);
+  assert.equal(makeActions[0].type, "makeFlowerArt");
+  const sellActions = assertFlowerRackOnlyPlan(sellStatus, "sell", "oneRack12", env);
+  assert.equal(sellActions.length, 1);
+  assert.deepEqual(sellActions[0].args.sellMap, { 1: [300206, 12] });
+  const collectActions = assertFlowerRackOnlyPlan(collectStatus, "collect", "oneRack12", env);
+  assert.equal(collectActions.length, 1);
+  assert.equal(collectActions[0].iface, "gs.flowerRack.recvSellMoney");
+});
+
+test("flower-rack显式opt-in仍拒不一致/古怪倍率状态，且给出明确原因", () => {
+  const env = { FLOWER_RACK_ALLOW_DOUBLE_GOLD: "1" };
+  const { makeStatus } = makeDoubleGoldActiveStatuses();
+  const activeBase = { ...makeStatus, doubleGoldGate: { ...makeStatus.doubleGoldGate, active: true } };
+  const inactiveBase = { ...makeStatus, doubleGoldGate: { ...makeStatus.doubleGoldGate, active: false } };
+  for (const multiplier of [1, 0, 3, 1.5, "2", null]) {
+    const error = capturedPlanError(() => assertFlowerRackOnlyPlan({ ...activeBase, collectGoldMultiplier: multiplier }, "make", "twoRacks24", env));
+    assert.deepEqual(error.reasons, ["double gold active requires collect gold multiplier exactly 2"]);
+  }
+  for (const multiplier of [2, 0, 3, 1.5, "1", null]) {
+    const error = capturedPlanError(() => assertFlowerRackOnlyPlan({ ...inactiveBase, collectGoldMultiplier: multiplier }, "make", "twoRacks24", env));
+    assert.deepEqual(error.reasons, ["double gold inactive requires collect gold multiplier exactly 1"]);
+  }
+  for (const active of [undefined, null, "true", 1, 0]) {
+    const error = capturedPlanError(() => assertFlowerRackOnlyPlan({
+      ...makeStatus, collectGoldMultiplier: 1, doubleGoldGate: { ...makeStatus.doubleGoldGate, active },
+    }, "make", "twoRacks24", env));
+    assert.deepEqual(error.reasons, ["doubleGoldGate.active must be an explicit boolean"]);
+  }
+});
+
+test("flower-rack opt-in非法env值严格默认关，正常inactive×1始终通过", () => {
+  const { makeStatus } = makeDoubleGoldActiveStatuses();
+  for (const value of [undefined, null, "", "0", "true", "TRUE", "01", " 1", "1 ", "yes", true, 1, ["1"], { value: "1" }]) {
+    const error = capturedPlanError(() => assertFlowerRackOnlyPlan(makeStatus, "make", "twoRacks24", { FLOWER_RACK_ALLOW_DOUBLE_GOLD: value }));
+    assert.deepEqual(error.reasons, ["collect gold multiplier must be 1", "double gold must be inactive"]);
+  }
+  const normalStatus = makeStatusForValidatedPlan();
+  assert.equal(normalStatus.doubleGoldGate.active, false);
+  assert.equal(normalStatus.collectGoldMultiplier, 1);
+  assert.equal(assertFlowerRackOnlyPlan(normalStatus, "make", "twoRacks24", {}).length, 1);
+  assert.equal(assertFlowerRackOnlyPlan(normalStatus, "make", "twoRacks24", { FLOWER_RACK_ALLOW_DOUBLE_GOLD: "1" }).length, 1);
+  const inactiveWithBonus = { ...makeStatus, doubleGoldGate: { ...makeStatus.doubleGoldGate, active: false } };
+  const inactiveError = capturedPlanError(() => assertFlowerRackOnlyPlan(inactiveWithBonus, "make", "twoRacks24", { FLOWER_RACK_ALLOW_DOUBLE_GOLD: "1" }));
+  assert.deepEqual(inactiveError.reasons, ["double gold inactive requires collect gold multiplier exactly 1"]);
+});
+
+test("flower-rack opt-in走官方process.env且仅字符串1生效", () => {
+  const { makeStatus } = makeDoubleGoldActiveStatuses();
+  const previous = process.env.FLOWER_RACK_ALLOW_DOUBLE_GOLD;
+  try {
+    process.env.FLOWER_RACK_ALLOW_DOUBLE_GOLD = "1";
+    assert.equal(assertFlowerRackOnlyPlan(makeStatus, "make", "twoRacks24").length, 1);
+    process.env.FLOWER_RACK_ALLOW_DOUBLE_GOLD = "true";
+    capturedPlanError(() => assertFlowerRackOnlyPlan(makeStatus, "make", "twoRacks24"));
+    delete process.env.FLOWER_RACK_ALLOW_DOUBLE_GOLD;
+    capturedPlanError(() => assertFlowerRackOnlyPlan(makeStatus, "make", "twoRacks24"));
+  } finally {
+    if (previous === undefined) delete process.env.FLOWER_RACK_ALLOW_DOUBLE_GOLD;
+    else process.env.FLOWER_RACK_ALLOW_DOUBLE_GOLD = previous;
+  }
+});
+
 test("flower-rack sell plan assertion still rejects wrong sell args and non-fixed targets", () => {
   const settings = {
     flowerRackTargetArtId: 300206,

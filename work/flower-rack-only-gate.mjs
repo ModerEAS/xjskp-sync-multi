@@ -21,6 +21,7 @@ import { mergeGameSync } from "./garden-state.mjs";
 import { applyLocalItemDeltasForUnchanged } from "./garden-item-utils.mjs";
 
 export const FLOWER_RACK_ONLY_PHASE_ENV = "FLOWER_RACK_ONLY_PHASE";
+export const FLOWER_RACK_ALLOW_DOUBLE_GOLD_ENV = "FLOWER_RACK_ALLOW_DOUBLE_GOLD";
 export const FLOWER_RACK_ONLY_TARGET_ART_ID = 300206;
 export const FLOWER_RACK_ONLY_TARGET_VASE_ID = 3002;
 export const FLOWER_RACK_ONLY_TARGET_FLOWER_IDS = Object.freeze([23006, 23007, 23005]);
@@ -196,7 +197,7 @@ export function buildFlowerRackOnlyStatus(syncValue, options = {}) {
   });
 }
 
-function validateCommonStatus(status, target, rows, reasons, mode) {
+function validateCommonStatus(status, target, rows, reasons, mode, allowDoubleGold) {
   if (!isExactNumber(target.groupSize, 12)) reasons.push("groupSize must be 12");
   if (!isExactNumber(target.targetGroups, mode.targetGroups)) {
     reasons.push(`targetGroups must be ${mode.targetGroups}`);
@@ -204,8 +205,17 @@ function validateCommonStatus(status, target, rows, reasons, mode) {
   if (!isExactNumber(target.need, mode.requiredArtCount)) {
     reasons.push(`requiredArtCount must be ${mode.requiredArtCount}`);
   }
-  if (!isExactNumber(status.collectGoldMultiplier, 1)) reasons.push("collect gold multiplier must be 1");
-  if (status.doubleGoldGate?.active !== false) reasons.push("double gold must be inactive");
+  const doubleGoldActive = status.doubleGoldGate?.active;
+  if (!allowDoubleGold) {
+    if (!isExactNumber(status.collectGoldMultiplier, 1)) reasons.push("collect gold multiplier must be 1");
+    if (doubleGoldActive !== false) reasons.push("double gold must be inactive");
+  } else if (doubleGoldActive === true) {
+    if (!isExactNumber(status.collectGoldMultiplier, 2)) reasons.push("double gold active requires collect gold multiplier exactly 2");
+  } else if (doubleGoldActive === false) {
+    if (!isExactNumber(status.collectGoldMultiplier, 1)) reasons.push("double gold inactive requires collect gold multiplier exactly 1");
+  } else {
+    reasons.push("doubleGoldGate.active must be an explicit boolean");
+  }
   if (rows.length !== 2) {
     reasons.push(`expected exactly 2 racks, got ${rows.length}`);
     return;
@@ -394,7 +404,7 @@ function validateCollectPlan(status, target, rows, actions, reasons, mode) {
 }
 
 // 严格断言当前计划只含阶段允许的动作；返回本轮实际要执行的动作（默认关/空花架时可为空数组）。
-export function assertFlowerRackOnlyPlan(status, phaseName, modeName = "twoRacks24") {
+export function assertFlowerRackOnlyPlan(status, phaseName, modeName = "twoRacks24", env = process.env) {
   const phase = Object.hasOwn(FLOWER_RACK_ONLY_PHASES, phaseName ?? "")
     ? FLOWER_RACK_ONLY_PHASES[phaseName]
     : null;
@@ -411,7 +421,7 @@ export function assertFlowerRackOnlyPlan(status, phaseName, modeName = "twoRacks
   if (!target || typeof target !== "object") throwPlanUnsafe(["targetArt is missing"]);
   if (!Array.isArray(status.rows)) reasons.push("rows must be an array");
   if (!Array.isArray(status.actions)) reasons.push("actions must be an array");
-  validateCommonStatus(status, target, rows, reasons, mode);
+  validateCommonStatus(status, target, rows, reasons, mode, env?.[FLOWER_RACK_ALLOW_DOUBLE_GOLD_ENV] === "1");
 
   // G0 默认关：没有目标花艺、两格空、计划为空才是安全零动作；其他任何组合都要显式失败。
   const defaultOffNoop = target.enabled === false
