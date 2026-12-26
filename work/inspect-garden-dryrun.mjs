@@ -27,6 +27,7 @@ import {
   buildWaterDecision,
   getAuthoritativeWaterDropCount,
   getState,
+  getWaterDropAuthority,
   getWaterDropStatus,
 } from "./garden-resource-status.mjs";
 // 花园种植上下文（该不该种 / 浇哪组 / 缺多少水），逐字搬自本文件。
@@ -214,7 +215,10 @@ import {
 } from "./automation-order-authority.mjs";
 // 水滴权威判定，逐字搬自本文件。
 import {
+  buildWaterDropTimingProbe,
+  hasOwnItemValue,
   mergeAuthoritativeWaterDropSync,
+  readOwnItemValue,
 } from "./garden-waterdrop-authority.mjs";
 // 同步包增量刷新，逐字搬自本文件。
 import {
@@ -437,6 +441,69 @@ import {
 
 // 周期状态宿主（DI 化）：实例只在主文件创建一次，逐批把搬出去的状态字段交给它持有。
 const automationState = createAutomationState();
+
+// 只增诊断：按固定检查点输出有限数值/布尔/枚举，不修改同步包、不发请求。
+const WATER_STATE_TRACE_CHECKPOINTS = new Set([
+  "group-returned",
+  "group-assigned",
+  "refresh-returned",
+  "before-local-set-water-count",
+  "after-local-set-water-count",
+  "growth-returned",
+  "growth-assigned",
+  "first-water-returned",
+  "first-water-assigned",
+  "after-post-water-growth-merge",
+  "fill-water-returned",
+  "fill-water-assigned",
+  "after-fill-water-merge",
+  "final-growth-returned",
+  "final-growth-merged",
+  "gateway-merge-before",
+  "gateway-merge-after",
+  "before-summary",
+]);
+
+function waterStateTrace(checkpoint, cycle, syncValue) {
+  if (!WATER_STATE_TRACE_CHECKPOINTS.has(checkpoint)) return;
+  const localNowMs = Date.now();
+  const status = getWaterDropStatus(syncValue);
+  const probe = buildWaterDropTimingProbe({
+    waterCountBefore: status.count,
+    waterCountAfter: status.count,
+    authority: getWaterDropAuthority(syncValue),
+    responseValue: syncValue,
+    responseSource: "sync-state",
+    timeAuthority: syncValue?.$timeAuthority || null,
+    localNowMs,
+  });
+  const rawBag = syncValue?.$usrTot?.data?.bag;
+  const rawBag7Present = hasOwnItemValue(rawBag, 7);
+  const rawBag7 = rawBag7Present ? readOwnItemValue(rawBag, 7) : null;
+  console.log(JSON.stringify({
+    step: "waterStateTrace",
+    checkpoint,
+    cycle: Math.max(0, Math.floor(Number(cycle) || 0)),
+    computedWaterCount: status.count,
+    localBaseWaterCount: status.baseCount,
+    authorityTrust: probe.waterDropTrust,
+    authorityCountKnown: probe.authorityWaterDropCountKnown,
+    authorityCount: probe.authorityWaterDropCountKnown ? probe.authorityWaterDropCount : -1,
+    authorityReason: probe.waterDropReason,
+    clockCorrected: probe.usesCorrectedClock,
+    clockOffsetMs: probe.clockOffsetMs,
+    rawBag7Present,
+    rawBag7Value: rawBag7 != null ? Math.max(0, Math.floor(rawBag7)) : -1,
+    explicitWaterCountKnown: probe.responseExplicitCountKnown,
+    explicitWaterDropCount: probe.responseExplicitCountKnown ? probe.responseExplicitWaterDropCount : -1,
+    itemExt7Present: probe.responseHasItemExt7,
+    waterLemsPresent: probe.responseHasLems,
+    waterLemsAgeKnown: probe.responseLemsAgeKnown,
+    waterLemsAgeMs: probe.responseLemsAgeKnown ? probe.responseLemsAgeMs : -1,
+    responseExtForm: probe.responseExtForm,
+    lemsValueForm: probe.responseLemsValueForm,
+  }));
+}
 
 installDirectLogTee();
 
@@ -1218,7 +1285,9 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
         { syncValue: next, wateredCount: 0, stopped: true },
         () => waterSeededLandGroup(ws, gsToken, next, seededGroup, { phase }),
       );
+      waterStateTrace("group-returned", cycle, watered.syncValue);
       next = watered.syncValue;
+      waterStateTrace("group-assigned", cycle, next);
       if (!watered.wateredCount) break;
       totalWateredCount += watered.wateredCount;
       next = await refreshCycleState(
@@ -1226,9 +1295,14 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
         next,
         () => refreshLand(ws, gsToken, next, `${phase}Refresh`),
       );
+      waterStateTrace("refresh-returned", cycle, next);
+      waterStateTrace("before-local-set-water-count", cycle, next);
       next = setWaterDropCount(next, watered.waterDropTargetCount, watered.waterDropConsumedAtMs);
+      waterStateTrace("after-local-set-water-count", cycle, next);
       const growth = await runGrowthAfterWater(`${phase}PostWater`, next);
+      waterStateTrace("growth-returned", cycle, growth.syncValue);
       next = growth.syncValue;
+      waterStateTrace("growth-assigned", cycle, next);
       speedUp = speedUp || growth.speedUp;
       harvestedCount += growth.harvestedCount || 0;
       if (watered.stopped) break;
@@ -1248,8 +1322,11 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     }));
   } else {
     firstWatered = await waterSeededUntilBlocked("waterSeededBeforePlant");
+    waterStateTrace("first-water-returned", cycle, firstWatered.syncValue);
     syncValue = firstWatered.syncValue;
+    waterStateTrace("first-water-assigned", cycle, syncValue);
     mergePostWaterGrowth(firstWatered);
+    waterStateTrace("after-post-water-growth-merge", cycle, syncValue);
   }
 
   let state = getState(syncValue);
@@ -1381,13 +1458,16 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
         () => refreshLand(ws, gsToken, syncValue, "cycleRefreshAfterFillEmpty"),
       );
       const fillWatered = await waterSeededUntilBlocked("waterSeededAfterFillEmpty");
+      waterStateTrace("fill-water-returned", cycle, fillWatered.syncValue);
       syncValue = fillWatered.syncValue;
+      waterStateTrace("fill-water-assigned", cycle, syncValue);
       postPlantWatered = { syncValue, wateredCount: fillWatered.wateredCount || 0 };
       postWaterSpeed = { syncValue, speedUp: postWaterSpeed.speedUp || Boolean(fillWatered.speedUp) };
       postWaterHarvested = {
         syncValue,
         harvestedCount: (postWaterHarvested.harvestedCount || 0) + (fillWatered.harvestedCount || 0),
       };
+      waterStateTrace("after-fill-water-merge", cycle, syncValue);
     }
   } else {
     const plantGroupTargets = new Map();
@@ -1676,7 +1756,9 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   if (watered.wateredCount || shouldRunFinalGrowthCheck(syncValue, options)) {
     // Mid-cycle order/shop/pearl work can move lands into the free speed-up window.
     const finalGrowth = await runGrowthAfterWater("postWater", syncValue);
+    waterStateTrace("final-growth-returned", cycle, finalGrowth.syncValue);
     mergePostWaterGrowth(finalGrowth);
+    waterStateTrace("final-growth-merged", cycle, syncValue);
   }
 
   // ── 奖励段：显式顺序表 ─────────────────────────────────────────────
@@ -1906,7 +1988,9 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     }],
   ]);
 
+  waterStateTrace("gateway-merge-before", cycle, syncValue);
   if (ws.getSyncValue()) syncValue = mergeAccountGatewaySync(syncValue, ws.getSyncValue());
+  waterStateTrace("gateway-merge-after", cycle, syncValue);
   if (getState(syncValue).land.rows.some((row) => row.state === 1)) {
     cycleWaterDecision = buildWaterDecision(getPlantWaterRefillContext(syncValue), {
       blockedReason: waterRefillBlockedReason,
@@ -1914,6 +1998,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     });
   }
   loopMeasurements.finishRound(syncValue, { cycle, nowMs: Date.now() });
+  waterStateTrace("before-summary", cycle, syncValue);
   printSummary("cycleSummary", cycle, syncValue, {
     flowerNames,
     ...(Object.hasOwn(options, "customerOrderFlowerCurrencyRewardReleaseMask")
