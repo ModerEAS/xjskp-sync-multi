@@ -21,6 +21,7 @@ import {
   shouldClaimDoubleGoldVideo,
 } from "./automation-settings-readers.mjs";
 import { requestSync } from "./game-protocol-gateway.mjs";
+import { createTerminalClaimStore } from "./claim-terminal-ledger.mjs";
 import { getDoubleGoldStatus } from "./garden-resource-status.mjs";
 import { getLegacyShareIdTargets } from "./garden-share-reward-line.mjs";
 import {
@@ -58,6 +59,10 @@ export function isWaterwheelVideoRewardEnabledForCycle() {
 // （已领取 / 额度用尽 / 未加入公会），而最小间隔只有 60 秒 ⇒ 每轮都再撞一次。
 // 用户铁律「发过了就不要再发一次」⇒ 按拒绝原因记长冷却，冷却内直接跳过且不发请求。
 export const VIDEO_SHARE_UNKNOWN_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
+const VIDEO_SHARE_TERMINAL_LEDGER_DIR = "video-share-terminal-claims";
+const TERMINAL_LEDGER_FAILURE_REASONS = new Set([
+  "invalid", "unreadable", "read-failed", "write-failed", "no-path", "path-invalid", "disabled",
+]);
 const CLAIMED_FAILURE_PATTERN = /freeWater_tips1|freeWater_tips2|(?:^|[^A-Za-z0-9_-])waterwheel_tips1(?![A-Za-z0-9_-])|已领取|不可补领|"code"\s*:\s*12/;
 const GUILD_NOT_JOINED_PATTERN = /\$fml_notJoined|未加入任何公会/;
 
@@ -86,11 +91,83 @@ export function classifyVideoShareFailure(error, nowMs = Date.now()) {
   };
 }
 
-export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, state, extra = {}, { id } = {}) {
+function terminalLedgerFailureReason(error) {
+  const raw = String(error || "");
+  return TERMINAL_LEDGER_FAILURE_REASONS.has(raw) || /^E[A-Z0-9]+$/.test(raw) ? raw : "unavailable";
+}
+
+function getVideoShareTerminalDayKey(nowMs) {
+  if (!Number.isFinite(nowMs)) return "invalid";
+  const date = new Date(nowMs);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+function getVideoShareTerminalKey(shareId, nowMs) {
+  return `video-share-terminal:v1:claimed:${getVideoShareTerminalDayKey(nowMs)}:${shareId}`;
+}
+
+function getLocalNextMidnightMs(nowMs) {
+  const next = new Date(nowMs);
+  next.setHours(24, 0, 0, 0);
+  return next.getTime();
+}
+
+function createVideoShareTerminalStore({ statePath, settingsPath, profileId, env }) {
+  if (statePath !== undefined) {
+    return createTerminalClaimStore({ statePath, dirName: VIDEO_SHARE_TERMINAL_LEDGER_DIR });
+  }
+  const resolvedProfileId = profileId ?? env?.PROFILE_ID;
+  const resolvedSettingsPath = settingsPath ?? env?.PROFILE_SETTINGS_PATH;
+  if (typeof resolvedProfileId !== "string" || !resolvedProfileId.trim()
+    || typeof resolvedSettingsPath !== "string" || !resolvedSettingsPath.trim()) return null;
+  return createTerminalClaimStore({
+    settingsPath: resolvedSettingsPath,
+    profileId: resolvedProfileId,
+    dirName: VIDEO_SHARE_TERMINAL_LEDGER_DIR,
+    env,
+  });
+}
+
+export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, state, extra = {}, {
+  id,
+  clock = Date.now,
+  statePath,
+  settingsPath,
+  profileId,
+  env = process.env,
+} = {}) {
   const { videoShareClaimCache, videoShareClaimCooldownUntil } = state;
-  const nowMs = Date.now();
+  const nowMs = clock();
+  let terminalStore;
+  let terminalStoreResolved = false;
+  const terminalStoreForCall = () => {
+    if (!terminalStoreResolved) {
+      terminalStore = createVideoShareTerminalStore({ statePath, settingsPath, profileId, env });
+      terminalStoreResolved = true;
+    }
+    return terminalStore;
+  };
   // 服务端拒绝冷却优先于最小间隔：冷却内既不发请求，也不刷新最小间隔时间戳。
-  const cooldownUntil = Number(videoShareClaimCooldownUntil.get(shareId) || 0);
+  let cooldownUntil = Number(videoShareClaimCooldownUntil.get(shareId) || 0);
+  // 跨进程终态只持久 claimed；命中当日本地日键时恢复内存冷却并走原跳过语义。
+  if (!(nowMs < cooldownUntil)) {
+    const store = terminalStoreForCall();
+    if (store?.status === "ready" && store.has(getVideoShareTerminalKey(shareId, nowMs))) {
+      cooldownUntil = getLocalNextMidnightMs(nowMs);
+      videoShareClaimCooldownUntil.set(shareId, cooldownUntil);
+      console.log(JSON.stringify({
+        step: "videoShareTerminalLedger",
+        cycle,
+        shareId,
+        operation: "lookup",
+        outcome: "hit",
+        reason: "persisted-claimed",
+        cooldownUntil,
+      }));
+    }
+  }
   if (nowMs < cooldownUntil) {
     console.log(JSON.stringify({
       step: "videoShareCooldownSkip",
@@ -112,6 +189,7 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
   const values = [];
   let failure = null;
   let classifiedFailure = null;
+  let classifiedAtMs = null;
   for (const { ext, idSource } of buildShareExtVariants(shareId, { id })) {
     const claim = await claimShareReward({
       shareId,
@@ -122,14 +200,15 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
     if (claim?.ok && claim.result?.value) values.push(claim.result.value);
     else if (!claim?.ok) {
       failure = claim?.error || new Error("share-claim-failed-unknown");
-      classifiedFailure = classifyVideoShareFailure(failure);
+      classifiedAtMs = clock();
+      classifiedFailure = classifyVideoShareFailure(failure, classifiedAtMs);
       // 终态是 shareId 级：首个档位已判整天不可领时立即停止余下ext，不能让本循环再撞一次。
       // unknown 仍保留原有尝试余下变体的行为，循环结束后照旧写10分钟冷却。
       if (classifiedFailure.kind !== "unknown") break;
     }
   }
   if (failure) {
-    const classified = classifiedFailure || classifyVideoShareFailure(failure);
+    const classified = classifiedFailure || classifyVideoShareFailure(failure, clock());
     videoShareClaimCooldownUntil.set(shareId, classified.untilMs);
     console.log(JSON.stringify({
       step: "videoShareClaimCooldown",
@@ -140,6 +219,35 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
       untilMs: classified.untilMs,
       reason: classified.reason,
     }));
+    if (classified.kind === "claimed") {
+      const recordedAtMs = classifiedAtMs ?? clock();
+      const store = terminalStoreForCall();
+      if (!store) {
+        console.log(JSON.stringify({
+          step: "videoShareTerminalLedger",
+          cycle,
+          shareId,
+          operation: "record",
+          outcome: "memory-only",
+          reason: "profile-unavailable",
+        }));
+      } else {
+        let saved;
+        try {
+          saved = store.record(getVideoShareTerminalKey(shareId, recordedAtMs), { nowMs: recordedAtMs });
+        } catch {
+          saved = { ok: false, error: "write-failed" };
+        }
+        console.log(JSON.stringify({
+          step: "videoShareTerminalLedger",
+          cycle,
+          shareId,
+          operation: "record",
+          outcome: saved.ok ? "persisted" : "memory-only",
+          reason: saved.ok ? "ok" : terminalLedgerFailureReason(saved.error),
+        }));
+      }
+    }
   }
   return { ok: true, skipped: false, values, failure };
 }
