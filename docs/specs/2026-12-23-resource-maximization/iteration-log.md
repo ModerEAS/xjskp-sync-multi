@@ -476,6 +476,13 @@
 - G3常规worker自动收取：14:39:50 raw cycle71两架empty、金168326→176054，实收 **+7728**；当时双倍active=true/multiplier2、距失效约31秒，日志两条recvSellMoney各rack1/rack2 err null、outext（2倍），GoldReceivedCount2/Failed0。无人工G3发送/无重发。整轮花架业务4次=make1+sell1+recv2，另有等期内普通收入+546（167780→168326）未混入花架收益。
 - 最终14:41:18Z thread36/PID15204仅测试号running、主号stopped/legacy0、summary ok/cycle73、guard无异常；两格空/成品0；金176054、元宝1290、水0、珍珠12280、花坊币763、建材0；test rev122/pin null/autoSelect false/完整hash基线76bd899a4ed9、main原hash未变。双倍自然到期现在active=false/multiplier1。当天已核实花架三轮实收：普通单架3864 + 双倍两架7728 + 双倍两架7728 = **19320金币**（只按实到账）；不自动继续下一轮，待自然倍率与预算再定。
 
+## 2026-12-27 02:38–03:38 回合57：第七轮两架双倍实收+7728；分享claimed终态跨进程持久化提交待实机
+
+- 第7轮受控两架24件开始于双倍旧窗末：G1 make唯一业务1队列4/5，exit0约12秒，成品0→24，三花2240→2216、2241→2217、2297→2273各−24，收前金216484未变；请求确在旧双倍失效前完成。后台常规worker随后把双倍续期到本地06:42:42，G2 sell唯一1队列4/5，exit0约12秒，两架各12于02:45:30上架、成品24→0，金216484未提前计，卖时raw active=true/multiplier2。
+- G3常规thread44 cycle60自动各收一次，日志两条recvSellMoney(2倍)失败0；到期03:33:30后于约03:34:39raw到账，金216484→224212，**实收+7728**，两格空成品0。等待期普通经营收入0，故full delta均花架；整轮花架业务4次预算内。最终thread44/PID15204健康cycle64，仅测试号running/主号stopped/legacy0、guard无异常；金224212、元宝1316、水1、珍珠13810、花坊币839、建材0，设置rev138/pin null/false/哈希基线。当前累计已核实花架实收=单架普通3864+六轮双架双倍46368=**50232金币**，绝不计理论未到账。
+- 留痕：G1/G2 child fresh sync较停前raw仅水1→2、0→32，金/元宝/珍珠/花坊币不变；请求仍仅同步+花架，不归因。
+- 分享终态跨进程修复 `9d3c278`：仅改video-share-line复用createTerminalClaimStore独立目录video-share-terminal-claims；仅kind=claimed按本地日+shareId哈希持久到日末，unknown/guild-not-joined/成功不落盘；无有效profile仅回退内存不写default；重启命中恢复内存冷却并skip、跨日失效。写失败/损坏不改变原业务、不覆盖。TDD红20项5败→绿20/20，lead独立20/20，agent报相关165项过，nodecheck/typecheck/checkall/diffcheck过。未加载到当前thread44，待下一重启后实机验，不称实机通过。
+
 ## 2026-12-27 00:25–01:26 回合56：第五轮两架双倍实收+7728；share13终态首败提前停修提交待实机
 
 - 新日常规worker把双倍续期至02:41:47后，再按已验受控路径执行一轮两架24件：G1 make唯一业务1，队列4/5、exit0约12秒，成品0→24、三花各−24（2072→2048、2075→2051、2071→2047）、收前gold185696未变；G2 sell唯一业务1，队列4/5、exit0约12秒，上架两架各12，成品24→0、记录sellStartTime16:32:41Z（本地00:32:41），其前gold186234未变。每段恢复pin并重启常规worker，无optin。
