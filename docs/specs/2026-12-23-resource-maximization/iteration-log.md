@@ -445,3 +445,9 @@
 - 等实际raw双倍到10:35:28Z显示active=false/multiplier1后，10:36:35Z自然cycle24安全停thread26重核：三花足量、成品0、两格空、金币153004未变、guard clean、pin原null/false哈希原样。官方原子pin300206/autoSelect=false后**唯一一次重试G1 make成功**：exit0、约11.95秒、队列4/4（同步3+make1）、间隔≥3000ms；成品300206×12、三花各−12（23005 1928→1916、23006 1924→1912、23007 1916→1904），金币/元宝未变、未上架。随后立即恢复pin null/false并重启常规worker thread27。
 - G2未发送：常规worker随后自动把双倍金币续期到本地22:40:21，raw active=true/multiplier2；受控sell门要求倍率1，拒绝绕过。恢复常规worker thread28（仅测试号、cycle1健康、setting hash恢复76bd899a4ed9），成品12件在库存、两格空，G2/G3业务请求0。task-256保留in_progress：待实际倍率恢复1再继续G2售卖、到期后G3收取并只按实际到账验收；不将G1成功等同收益已到账。
 - 另两项只读候选未实施：waterwheel_tips1限额失败未归当日终态，约每10分钟重复必败请求，修分类可省请求但不新增水；orderMilestoneLedgerBlocked为本地旧dayKey自锁，今日无可领里程碑、仅潜在预防，需单独安全方案。低水停滞是今日水轮60/60、免费水2/2、VIP已领、自然恢复供给上限，不是新bug；不用元宝买水/材料，也不盲增升级预算。
+
+## 2026-12-26 19:00前后 回合51：修复已观测确定性限额拒绝仍重复重撞的分类缺口
+
+- 提交 `4a0ebc5`（`work/video-share-line.mjs` +1/-1、`work/video-share-cooldown.test.mjs` +69）：现有CLAIMED终态白名单追加精确词元分支 `waterwheel_tips1`（前不能接字母数字下划线连字符、后不能接字母数字下划线连字符）。实机最新日志里share9返回此码“已达到领取上限”却落unknown，10分钟冷却后又发必败请求；修后归claimed并冷却到当日重置，不增加请求也不表示奖励到账。
+- 先红后绿：新增/旧共11条cooldown测试，旧实现2红（正例与冷却不重发）→修后11/11；加claim-cache5条共16/16；lead独立复跑同16/16、node check/typecheck/diff-check exit0。回归明确锁定更长编号/前缀字母/连字符/下划线/tips2/tips0/quota_exhausted等仍unknown10分钟，旧freeWater/中文/code12行为保持；未改请求、默认、缓存结构、额度或账户状态，未加载runtime/请求/主号。
+- 待实机：新码尚未加载到运行worker；计划下一次受控常规重启（花架G2倍率恢复后）自然带入，观察若share9再次出现waterwheel_tips1应转当日claimed、不再每约10分钟重试；在实机读到不再重撞前只称离线通过，不称实机验收。花架G1成品12仍待续G2/G3，无收益提前入账。
