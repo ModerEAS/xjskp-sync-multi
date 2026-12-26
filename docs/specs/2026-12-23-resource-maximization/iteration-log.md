@@ -296,7 +296,14 @@
 - 缺口改为3/27/30，三者均在当前视频桶列表；今天waterwheelVideoBucketSkip=0、三者均无直接成功回执。claimed在2→3、26→27、29→30前各自会话首轮均有 `videoShareClaim shareId9 ok:true`（settingKey=claimWaterwheelVideoReward）；本轮会话同有成功而claimed仍48/49。最可能解释是服务端将成功share9计入claimed进度，但只有时序/成功顶层回执，无水滴+30、奖励明细或权威到账；不宣称这些水已领到，不据它开启视频skip或增加share请求。下一最小观测是等自然fresh登录只读看claimed是否48→49/50而静默无recv、waterwheel.state.count/advList49及日志，0新请求预算；未观察到前不改代码。
 - 高水位双加一复核：内存确定序列显示只有把已含本笔的serverCount直接传consume且无preClaim，或回包后刷新摘要先将投影持久成高水位，再以旧preClaim consume，才会max(projection,prev)+1多计。今天45笔全量观察 syncPoll=0、inventoryPoll=0，enter到receipt间无StatusRefresh/SyncPoll/StatusDocumentUpdated/CycleSummary；唯一生产consume显式传beforeStatus.claimedBucketCount，所有回执next=afterClaimed+1。当前未证实生产接线重复+1，也无证据将缺口归因此bug；不盲改上线高水位，保留纯函数风险及确定性测试设计。
 - 取证代理自报一次工具回显误带1个数字目录标识，已停止复述、不回执/落盘；实机与账本未动，测试号常驻继续。
-- 07:43:05与07:44:50两次后续零请求只读采样：仍同一登录会话（cycle49/51），claimed48/next49/serverCount48无新增receipt，今日share9成功共4次但最近成功仍在当前会话cycle1，尚未发生自然fresh。故未观察到share9成功后新登录claimed前进，假设未定论；不发请求催它、不改代码，等自然刷新后再读。
+- 07:43:05与07:44:50两次后续零请求只读采样：仍同一登录会话（cycle49/51），claimed48/next49/serverCount48无新增receipt，今日share9成功共4次但最近成功仍在当前会话cycle1，尚未发生自然fresh。故尚未观察到share9成功后新登录claimed前进，假设当日未定论；不发请求催它、不改代码，等自然刷新后再读。
+
+## 2026-12-26 07:55–08:03 实机加载新调度HEAD、自然fresh前进1；升级单次门改fail-closed
+
+- live-preflight按批准在测试号cycle66 loopSleep后graceful停旧worker（exit0/178ms/非extended、停后活动0 pending null），同一控制器PID15204同原env仅启测试号：thread6→7、ready后automationReady，实际HEAD138ab4d（32a03b1+2文档提交，业务码等同）。同env/设置（主号设置哈希未变），仅测试号running/主号stopped/legacy0；至少6个完整自然cycles、cycleError0、API ok、guard invalid/breached/settlementUncertain均false、pending null。新调度纯抽取完成实机加载健康验证，不把这当新业务功能或全量回归。
+- fresh前后零额外请求：before（23:55:32Z）claimed48/serverCount48/磁盘state48/water1/stored8、next49视频、advList[3,27,30,49,52]，今日直接回执45笔45桶。重启首登录后没有任何直接waterwheelReceive回执，claimed→49、serverCount→49、state.count及磁盘claimed→49且updatedAt改变，stored8、water1不变。即fresh让进度无回执前进1，同时写入本地state；与成功share9计入claimed一致（旧会话今日4次成功；新会话成功0），仍无水滴+30/奖励明细，不宣称缺口桶真实到账，不新增请求或改视频策略。
+- 随后正常常驻自主成功：cycle5 bucket50 +7水、cycle6 bucket51 +11水，synced/consumed/persisted均true；截至cycle6直接回执47笔47个不同桶、累计268滴，state claimed51/next52视频/stored8，健康水显示0/130（回执后有正常消耗，非净留存）。cycle6 bucket51的+11超出配置预期3–7，记1条非致命waterwheelWaterDeltaOutOfExpectedRange；回包水滴权威且snapshotTrustedForPlanting为true，无cycleError/waterwheelReceiveError/dataErr。原始serverCount49与advList旧值滞后于新回执，不能单独拿旧字段断言高水位多计。
+- task-181修升级单次门：只读取证确认 requestSync成功只返回清洗后的 `{value}`，游戏转发代码无权威after字段，本门也只有登录前快照。旧逻辑任意无errMsg对象（含 `{}`/`{value:{}}`）即confirmed风险成立。提交8df58b5：无权威after证据即使响应自带状态也一律unknown/confirmation-inconclusive；保持恰好1次upgrade、attemptsToday/goldSpentToday占用、pending阻断同日重发，拒绝failed/异常unknown/空响应等原语义。代理红23/21/2只因旧断言confirmed→绿23/23；lead独立复跑目标23/23、相邻状态/订单/调度22/22，typecheck/check-all/syntax/diff-check通过。未新增回读请求、未实机验证修后分支（当前无新成功升级窗口）。后续单独设计最多1次独立只读lazySync确认，不在本轮擅扩预算或改共享守卫。
 
 ## 2026-12-26 06:35–07:12 回合33：成长之路当前3个可达候选逐个确认，总3请求实领并恢复常驻
 

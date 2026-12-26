@@ -146,3 +146,7 @@
 ## 7. 提交建议（未执行）
 
 `feat(flower-upgrade): 增加升级安全闸门与 flower-upgrade 单次隔离门`
+
+## 8. 2026-12-26 单次门证据缺陷修复（8df58b5，离线）
+
+- 普通守卫66e8f53已要求独立回读，only-gate旧第113行仍把任意无errMsg回包当confirmed。此时官方响应仅清洗壳，only-gate无after快照；不伪造confirmed。8df58b5将成功壳统一unknown/confirmation-inconclusive（响应自带状态也不单独作证），记录占额且pending阻断，恰1次upgrade/拒绝/异常原语义保持。红23/21/2→绿23/23，lead独立目标23/23+相邻22/22，typecheck/check-all/diff-check通过。未实机、未加请求。后续若需要真正确认成功，应另案批准最多1次独立lazySync回读复用共享证据函数；目前安全但可能漏记已成功的confirmed，不得据此宣称升级失败。
