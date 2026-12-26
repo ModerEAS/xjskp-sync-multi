@@ -106,3 +106,72 @@ test("漏传 state 当场 TypeError（新表同样不给默认值）", async () 
   await assert.rejects(() => claimVideoShareWithThrottle(stub, "token", 9, null, undefined, {}), TypeError);
   assert.equal(stub.calls.length, 0);
 });
+
+test("服务端回 waterwheel_tips1 达到领取上限 → 判 claimed，冷却到当天零点", () => {
+  const result = classifyVideoShareFailure(
+    new Error('share reward claim failed: {"code":"waterwheel_tips1","msg":"已达到领取上限","args":[]}'),
+    EVENING_NOW_MS,
+  );
+  assert.equal(result.kind, "claimed");
+  assert.ok(result.untilMs > EVENING_NOW_MS + 10 * 60 * 1000, "不能落入 10 分钟 unknown 冷却");
+  assert.ok(result.untilMs - EVENING_NOW_MS <= 2 * 60 * 60 * 1000 + 60_000, "最多到当天零点为止");
+});
+
+test("waterwheel_tips1 仅精确 token 命中：更长编号与其他未知/额度错误仍为 unknown 10 分钟", () => {
+  const unknownCodes = [
+    "waterwheel_tips10",
+    "waterwheel_tips11",
+    "waterwheel_tips1x",
+    "waterwheel_tips1_extra",
+    "waterwheel_tips1-future",
+    "xwaterwheel_tips1",
+    "waterwheel_tips2",
+    "waterwheel_tips0",
+    "quota_exhausted",
+  ];
+  for (const code of unknownCodes) {
+    const result = classifyVideoShareFailure(
+      new Error(`share reward claim failed: {"code":"${code}","msg":"额度不足","args":[]}`),
+      EVENING_NOW_MS,
+    );
+    assert.equal(result.kind, "unknown", code);
+    assert.equal(result.untilMs - EVENING_NOW_MS, 10 * 60 * 1000, code);
+  }
+});
+
+test("旧白名单行为保持：freeWater_tips2、已领取、不可补领、code 12 仍判 claimed", () => {
+  const oldClaimedMessages = [
+    '{"code":"freeWater_tips2","msg":"次数已用完","args":[]}',
+    '{"code":"future_limit","msg":"奖励已领取","args":[]}',
+    '{"msg":"该奖励不可补领","args":[]}',
+    '{"code":12,"args":[]}',
+  ];
+  for (const message of oldClaimedMessages) {
+    const result = classifyVideoShareFailure(new Error(`share reward claim failed: ${message}`), EVENING_NOW_MS);
+    assert.equal(result.kind, "claimed", message);
+    assert.ok(result.untilMs > EVENING_NOW_MS + 10 * 60 * 1000, message);
+  }
+});
+
+test("waterwheel_tips1 被拒后按当天冷却：跨过原 10 分钟点也不再重发必败请求", async () => {
+  const state = createAutomationState();
+  const stub = serverRejection('{"code":"waterwheel_tips1","msg":"已达到领取上限","args":[]}');
+  const originalNow = Date.now;
+  Date.now = () => EVENING_NOW_MS;
+  try {
+    const first = await claimVideoShareWithThrottle(stub, "token", 9, 1, state, { settingKey: "claimWaterwheelVideoReward" });
+    assert.equal(first.ok, true, "外层仍记为已尝试，不把拒绝当到账");
+    assert.equal(stub.calls.length, 1);
+    assert.ok(
+      state.videoShareClaimCooldownUntil.get(9) > EVENING_NOW_MS + 10 * 60 * 1000,
+      "waterwheel_tips1 必须记到当天零点冷却，而非 10 分钟 unknown",
+    );
+    Date.now = () => EVENING_NOW_MS + 10 * 60 * 1000 + 1;
+    const second = await claimVideoShareWithThrottle(stub, "token", 9, 2, state, {});
+    assert.equal(second.skipped, true);
+    assert.equal(second.cooldown, true, "过了 10 分钟仍应被当天冷却挡住");
+    assert.equal(stub.calls.length, 1, "跨冷却边界也不许再发必败请求");
+  } finally {
+    Date.now = originalNow;
+  }
+});

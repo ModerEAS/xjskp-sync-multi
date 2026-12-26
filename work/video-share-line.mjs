@@ -58,7 +58,7 @@ export function isWaterwheelVideoRewardEnabledForCycle() {
 // （已领取 / 额度用尽 / 未加入公会），而最小间隔只有 60 秒 ⇒ 每轮都再撞一次。
 // 用户铁律「发过了就不要再发一次」⇒ 按拒绝原因记长冷却，冷却内直接跳过且不发请求。
 export const VIDEO_SHARE_UNKNOWN_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
-const CLAIMED_FAILURE_PATTERN = /freeWater_tips1|freeWater_tips2|已领取|不可补领|"code"\s*:\s*12/;
+const CLAIMED_FAILURE_PATTERN = /freeWater_tips1|freeWater_tips2|(?:^|[^A-Za-z0-9_-])waterwheel_tips1(?![A-Za-z0-9_-])|已领取|不可补领|"code"\s*:\s*12/;
 const GUILD_NOT_JOINED_PATTERN = /\$fml_notJoined|未加入任何公会/;
 
 /**
