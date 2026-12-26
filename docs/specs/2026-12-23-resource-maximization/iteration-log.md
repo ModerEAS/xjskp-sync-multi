@@ -437,3 +437,11 @@
 
 - 独立全量回归：tracked `work/*.test.mjs` 排除大集成 `inspect-garden-cycle.test.mjs` 共 **330文件**，`tests 2814 / pass2790 / fail24 / cancel0 / skip0`。相比此前329文件基线新增的6条水诊断回归全过；24个失败名与既有基线相符（22个inspect-garden-cycle/heartbeat相关旧红+2个system-experience-guard-view旧红），本轮未新增失败，不把旧红计为本次通过。
 - 修复延续巡检（live-preflight rev134；HEAD cc0e427、thread25/PID15204）：自然至cycle27（09:48Z日志已完整到27），新增13–27共15轮全部cycleError0/loopSleep；新增成功浇水轮c14、c21，均before2→target0→End0。全窗口27轮4个成功组[c1/c7/c14/c21]共8滴，End全等于target，301、等待门、错误跳过均0，healthy/guard clean、仅测试号running主号stopped/legacy0、哈希未变。累计动作口径修正：cycles1–12 harvested实际为6(c1/c7/c11各2)，此前巡检笔误写8，以本次逐轮核对为准，不影响水修复结论。最新采样09:47Z水1/130、金币153004、元宝1287、珍珠11708、花坊币746、绸缎50、建材0、L18经验17726/61600，水轮claimed60日上限。
+
+## 2026-12-26 18:00–18:44 回合50：收益缺口审计；双倍误判纠正；受控花架G1成功、G2因倍率门中止
+
+- 只读审计（flower-ops-recon）指出花架空闲且库存大量23005/23006/23007，收入机会确实存在。但最初把“双倍窗还剩42分钟”误作可享双倍：花架售卖固定48分钟且按**收取时**倍率结算；17:53后立刻上架也已错过18:35:20双倍窗。正确可期收益仅普通1倍单架300206 +1932金币（历史R20同路径已验证，直接卖花机会成本已证净正）。本轮不计3864双倍、不买材料、不超库存。
+- 首次G1在双倍仍active时被安全门拒绝：exit1，原因 `collect gold multiplier must be 1; double gold must be inactive`；仅启动同步3条、无任何make/业务成功，库存金币未变。已立即恢复pin并重启常规worker；这是前置判断错误，不是成功段，不重试active。
+- 等实际raw双倍到10:35:28Z显示active=false/multiplier1后，10:36:35Z自然cycle24安全停thread26重核：三花足量、成品0、两格空、金币153004未变、guard clean、pin原null/false哈希原样。官方原子pin300206/autoSelect=false后**唯一一次重试G1 make成功**：exit0、约11.95秒、队列4/4（同步3+make1）、间隔≥3000ms；成品300206×12、三花各−12（23005 1928→1916、23006 1924→1912、23007 1916→1904），金币/元宝未变、未上架。随后立即恢复pin null/false并重启常规worker thread27。
+- G2未发送：常规worker随后自动把双倍金币续期到本地22:40:21，raw active=true/multiplier2；受控sell门要求倍率1，拒绝绕过。恢复常规worker thread28（仅测试号、cycle1健康、setting hash恢复76bd899a4ed9），成品12件在库存、两格空，G2/G3业务请求0。task-256保留in_progress：待实际倍率恢复1再继续G2售卖、到期后G3收取并只按实际到账验收；不将G1成功等同收益已到账。
+- 另两项只读候选未实施：waterwheel_tips1限额失败未归当日终态，约每10分钟重复必败请求，修分类可省请求但不新增水；orderMilestoneLedgerBlocked为本地旧dayKey自锁，今日无可领里程碑、仅潜在预防，需单独安全方案。低水停滞是今日水轮60/60、免费水2/2、VIP已领、自然恢复供给上限，不是新bug；不用元宝买水/材料，也不盲增升级预算。
