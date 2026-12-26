@@ -1020,14 +1020,15 @@ test("runFlowerUpgradeOnly：默认关/白名单空/非 guard 全部零请求；
     assert.equal(missingPathResult.reason, "state-path-unavailable");
     assert.equal(missingPath.calls.length, 0);
 
-    // 正例：恰好 1 次 gs.cultivate.upgrade {flowerId:23002}，日志/输出仅白名单字段。
+    // 无权威 after 证据：成功壳只落 unknown（占额度、pending 阻断），但仍恰好 1 次 gs.cultivate.upgrade {flowerId:23002}，日志/输出仅白名单字段。
     const okRequest = makeRequest({ value: {} });
     const logged = [];
     const ok = await runFlowerUpgradeOnly({
       syncValue: makeSync(), request: okRequest.request, statePath, profileId: "cycle-test-account",
       nowMs: NOW, env: baseEnv, flowerLevelConfig: makeConfig(), log: (entry) => logged.push(entry),
     });
-    assert.equal(ok.phase, "confirmed");
+    assert.equal(ok.phase, "unknown");
+    assert.equal(ok.errorKind, "confirmation-inconclusive");
     assert.equal(ok.requestAttempted, true);
     assert.equal(ok.iface, "gs.cultivate.upgrade");
     assert.equal(ok.flowerId, 23002);
@@ -1037,7 +1038,7 @@ test("runFlowerUpgradeOnly：默认关/白名单空/非 guard 全部零请求；
     assert.equal(ok.eliteCost, 120);
     assert.equal(ok.attemptsToday, 1);
     assert.equal(ok.goldSpentToday, 7200);
-    assert.equal(ok.pendingPhase, "confirmed");
+    assert.equal(ok.pendingPhase, "unknown");
     assert.equal(ok.ledgerSettled, true);
     assert.equal(okRequest.calls.length, 1);
     assert.deepEqual(okRequest.calls[0], {
@@ -1054,11 +1055,12 @@ test("runFlowerUpgradeOnly：默认关/白名单空/非 guard 全部零请求；
     assert.equal(serialized.includes("usrTot"), false);
     assert.equal(serialized.includes("test-token"), false);
     let ledger = readFlowerUpgradeGuardLedger(statePath, { nowMs: NOW });
-    assert.equal(ledger.state.pending.phase, "confirmed");
+    assert.equal(ledger.state.pending.phase, "unknown");
+    assert.equal(ledger.state.pending.error, "confirmation-inconclusive");
     assert.equal(ledger.state.attemptsToday, 1);
     assert.equal(ledger.state.goldSpentToday, 7200);
 
-    // 同日重复：零请求，daily-limit。
+    // 同日重复：零请求，unknown pending 阻断（pending-exists）。
     const again = makeRequest({ value: {} });
     const againResult = await runFlowerUpgradeOnly({
       syncValue: makeSync(), request: again.request, statePath, nowMs: NOW, env: baseEnv,
@@ -1066,7 +1068,7 @@ test("runFlowerUpgradeOnly：默认关/白名单空/非 guard 全部零请求；
     });
     assert.equal(again.calls.length, 0);
     assert.equal(againResult.phase, "blocked");
-    assert.equal(againResult.reason, "daily-limit");
+    assert.equal(againResult.reason, "pending-exists");
 
     // 种子 pending 残留 / 坏账本：零请求。
     const pendingPath = path.join(dir, "pending.json");
@@ -1096,6 +1098,63 @@ test("runFlowerUpgradeOnly：默认关/白名单空/非 guard 全部零请求；
   });
 });
 
+test("runFlowerUpgradeOnly：无权威 after 证据的成功壳一律 unknown，响应自带新状态也不单独作证", async () => {
+  await withTempDir(async (dir) => {
+    const env = { AUTO_HANDLE_FLOWER_UPGRADE: "guard", FLOWER_UPGRADE_GUARD_WHITELIST: "23002" };
+    const noopLog = () => {};
+    const cases = [
+      ["bare-empty-object", {}],
+      ["value-empty-object", { value: {} }],
+      ["response-state-not-authoritative", { value: upgradeVerifiedSync(), requestStartedAtMs: NOW, responseAtMs: NOW + 1 }],
+      ["response-state-with-costs", { value: upgradeVerifiedSync({ lvl: 10, gld: 20125, essence: 10 }), requestStartedAtMs: NOW, responseAtMs: NOW + 1 }],
+    ];
+    for (const [label, response] of cases) {
+      const statePath = path.join(dir, `no-evidence-${label}.json`);
+      const req = { calls: 0, request: async () => { req.calls += 1; return response; } };
+      const result = await runFlowerUpgradeOnly({
+        syncValue: makeSync(), request: req.request, statePath, nowMs: NOW,
+        env, flowerLevelConfig: makeConfig(), log: noopLog,
+      });
+      assert.equal(result.phase, "unknown", label);
+      assert.equal(result.errorKind, "confirmation-inconclusive", label);
+      assert.equal(result.pendingPhase, "unknown", label);
+      assert.equal(result.requestAttempted, true, label);
+      assert.equal(result.attemptsToday, 1, label);
+      assert.equal(result.goldSpentToday, 7200, label);
+      assert.equal(req.calls, 1, label);
+      assert.equal(JSON.stringify(result).includes("cultivateTot"), false, label);
+      const ledger = readFlowerUpgradeGuardLedger(statePath, { nowMs: NOW });
+      assert.equal(ledger.state.pending.phase, "unknown", label);
+      assert.equal(ledger.state.pending.error, "confirmation-inconclusive", label);
+      const retry = { calls: 0, request: async () => { retry.calls += 1; return { value: {} }; } };
+      const again = await runFlowerUpgradeOnly({
+        syncValue: makeSync(), request: retry.request, statePath, nowMs: NOW,
+        env, flowerLevelConfig: makeConfig(), log: noopLog,
+      });
+      assert.equal(again.phase, "blocked", label);
+      assert.equal(again.reason, "pending-exists", label);
+      assert.equal(retry.calls, 0, label);
+    }
+    for (const phase of ["pending", "in-flight"]) {
+      const statePath = path.join(dir, `blocking-${phase}.json`);
+      writeFlowerUpgradeGuardLedger(statePath, {
+        ...makeLedger(),
+        pending: {
+          flowerId: 23002, lvl: 9, gldCost: 7200, eliteId: 22002, eliteCost: 120,
+          fingerprint: "f", at: new Date(NOW).toISOString(), phase,
+        },
+      });
+      const req = { calls: 0, request: async () => { req.calls += 1; return { value: {} }; } };
+      const result = await runFlowerUpgradeOnly({
+        syncValue: makeSync(), request: req.request, statePath, nowMs: NOW,
+        env, flowerLevelConfig: makeConfig(), log: noopLog,
+      });
+      assert.equal(result.phase, "blocked", phase);
+      assert.equal(result.reason, "pending-exists", phase);
+      assert.equal(req.calls, 0, phase);
+    }
+  });
+});
 test("runFlowerUpgradeOnly：业务拒绝=失败、异常=未知，均占当日额度且零重发；不增产则零请求", async () => {
   await withTempDir(async (dir) => {
     const env = { AUTO_HANDLE_FLOWER_UPGRADE: "guard", FLOWER_UPGRADE_GUARD_WHITELIST: "23002" };

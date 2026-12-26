@@ -5,7 +5,8 @@
 //   - 只用登录回包 syncValue 做判定（调用方在首条 lazySync 之前传入），不发任何其它业务接口；
 //   - 只有 AUTO_HANDLE_FLOWER_UPGRADE=guard 才进入闸门；不是 guard 一律零请求拒绝（绝不走旧升级）；
 //   - 只有 guard 明确 allow 才通过 request 注入通道恰好发 1 次 gs.cultivate.upgrade {flowerId}；
-//   - 请求前 pending → in-flight 两阶段落盘，成功→confirmed / 业务拒绝→failed / 异常→unknown；
+//   - 请求前 pending → in-flight 两阶段落盘；无 errMsg 成功壳没有权威 after 证据一律 unknown（占额度、
+//     confirmation-inconclusive、阻断重发；响应自带状态也不单独作证）/ 业务拒绝→failed / 异常→unknown；
 //   - 输出只含白名单字段，不打印 syncValue / 原始回包 / 设置等敏感对象。
 
 import { loadFlowerLevelConfig } from "./flower-level-config.mjs";
@@ -38,7 +39,8 @@ function summarizeRejections(rejections) {
 
 /**
  * 运行一次专用升级闸门。
- * request(iface, args, message)：应返回清洗后回包（无 errMsg 视为成功）；errMsg 抛出也视为业务拒绝。
+ * request(iface, args, message)：应返回清洗后回包；无 errMsg 不是成功凭据（本门只有登录前快照，
+ * 无权威 after 回读证据，一律 unknown）；errMsg 抛出也视为业务拒绝。
  */
 export async function runFlowerUpgradeOnly({
   syncValue,
@@ -111,7 +113,11 @@ export async function runFlowerUpgradeOnly({
   try {
     const rsp = await request(FLOWER_UPGRADE_ONLY_IFACE, { flowerId: decision.flowerId }, FLOWER_UPGRADE_ONLY_IFACE);
     if (rsp && typeof rsp === "object" && !rsp.errMsg) {
-      phase = "confirmed";
+      // 无 errMsg 的成功壳不是成功凭据：本门只用登录前 syncValue，没有回读后的等级/金币/精华证据；
+      // 与普通守卫同口径（响应自带新状态也不单独作证），不额外发回读请求。一律 unknown，
+      // 保留 attemptsToday/goldSpentToday 的当日额度占用，pending.phase=unknown 阻断后续重发。
+      phase = "unknown";
+      errorKind = "confirmation-inconclusive";
     } else if (rsp && typeof rsp === "object" && rsp.errMsg) {
       phase = "failed";
       errorKind = "business-rejected";
