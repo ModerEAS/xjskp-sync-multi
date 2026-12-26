@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { readDryrunSourceBundle } from "./fixtures/dryrun-source-bundle.mjs";
 import test from "node:test";
 
 import {
@@ -126,10 +127,14 @@ test("mainInternal uses exactly two dispatch calls at the original early/late po
   const loginIndex = mainSource.indexOf("await openGameWsSession(");
   const lazyIndex = mainSource.indexOf('const lazyRaw = await rawRequest(ws, gsToken, "gs.usr.lazySync");');
   const ordersIndex = mainSource.indexOf('if (process.env.ACTION === "orders-status") {');
-  const cycleIndex = mainSource.indexOf("syncValue = await runGardenCycle(");
+  const bundle = readDryrunSourceBundle();
+  const driverModuleIndex = bundle.indexOf("export async function runRegularAutoLoopDriver(");
+  const cycleIndex = bundle.indexOf("syncValue = await runGardenCycle(");
+  const driverCallIndex = mainSource.indexOf("await runRegularAutoLoopDriver(");
   assert.ok(earlyIndex > loginIndex && earlyIndex < lazyIndex, "early dispatch must sit between login and first lazySync");
   assert.ok(lateIndex > lazyIndex && lateIndex < ordersIndex, "late dispatch must sit after startup sync and before orders-status");
-  assert.ok(cycleIndex > lateIndex);
+  assert.ok(driverCallIndex > lateIndex, "regular loop driver call must follow the late dispatch");
+  assert.ok(driverModuleIndex > 0 && cycleIndex > driverModuleIndex, "regular driver module must contain the runGardenCycle call");
   for (const [anchor, gates, endMarker] of [[earlyAnchor, AUTO_ONLY_EARLY_ROUTE_GATES], [lateAnchor, AUTO_ONLY_LATE_ROUTE_GATES]]) {
     const start = mainSource.indexOf(anchor);
     const end = mainSource.indexOf(")) return;", start);

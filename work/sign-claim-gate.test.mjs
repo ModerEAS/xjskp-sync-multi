@@ -4,6 +4,7 @@ import { AUTO_ONLY_LATE_ROUTE_GATES } from "./auto-only-route-dispatch-line.mjs"
 // （回包含完整新账本可省配对 sync）；未证/拒绝/传输未知/损坏/pending/in-flight 阻断；同日与跨日。
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { readDryrunSourceBundle } from "./fixtures/dryrun-source-bundle.mjs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -478,11 +479,15 @@ test("route sits after startup sync and before regular cycle; package-green list
   const routeDecl = mainSource.indexOf("const signClaimOnlyRoute = resolveSignClaimOnlyAutoLoop();");
   const routeIndex = mainSource.indexOf("dispatchAutoOnlyGates(AUTO_ONLY_LATE_ROUTE_GATES");
   const lazyIndex = mainSource.indexOf('await rawRequest(ws, gsToken, "gs.usr.lazySync")');
-  const cycleIndex = mainSource.indexOf("syncValue = await runGardenCycle(ws, gsToken, syncValue, cycle, {");
+  const bundle = readDryrunSourceBundle();
+  const driverModuleIndex = bundle.indexOf("export async function runRegularAutoLoopDriver(");
+  const cycleIndex = bundle.indexOf("syncValue = await runGardenCycle(ws, gsToken, syncValue, cycle, {");
+  const driverCallIndex = mainSource.indexOf("await runRegularAutoLoopDriver(");
   assert.ok(routeDecl > 0);
   assert.ok(lazyIndex > 0);
   assert.ok(routeIndex > lazyIndex);
-  assert.ok(cycleIndex > routeIndex);
+  assert.ok(driverCallIndex > routeIndex, "regular loop driver call must follow the late dispatch");
+  assert.ok(driverModuleIndex > 0 && cycleIndex > driverModuleIndex, "regular driver module must contain the runGardenCycle call");
   const dispatchEnd = mainSource.indexOf(")) return;", routeIndex);
   assert.ok(dispatchEnd > routeIndex);
   const branch = mainSource.slice(routeIndex, dispatchEnd);

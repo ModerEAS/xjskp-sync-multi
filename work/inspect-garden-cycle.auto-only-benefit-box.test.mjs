@@ -5,6 +5,7 @@ import { AUTO_ONLY_LATE_ROUTE_GATES } from "./auto-only-route-dispatch-line.mjs"
 // 失败不重试、confirmed 后可继续但每轮仍最多 1 箱、状态文件不含原始回包/凭据。
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { readDryrunSourceBundle } from "./fixtures/dryrun-source-bundle.mjs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -825,13 +826,17 @@ test("benefit-box gate reuses the frozen contract entry, package-green lists the
   const startupSyncIndex = mainSource.indexOf("const startupRefresh = await refreshExperienceGuardSync(");
   const lazyIndex = mainSource.indexOf('const lazyRaw = await rawRequest(ws, gsToken, "gs.usr.lazySync");');
   const landIndex = mainSource.indexOf('const refreshRaw = await rawRequest(ws, gsToken, "gs.usrLand.refresh");');
-  const cycleIndex = mainSource.indexOf("syncValue = await runGardenCycle(");
+  const bundle = readDryrunSourceBundle();
+  const driverModuleIndex = bundle.indexOf("export async function runRegularAutoLoopDriver(");
+  const cycleIndex = bundle.indexOf("syncValue = await runGardenCycle(");
+  const driverCallIndex = mainSource.indexOf("await runRegularAutoLoopDriver(");
   assert.ok(loginIndex > 0);
   assert.ok(routeIndex > loginIndex);
   assert.ok(routeIndex > lazyIndex);
   assert.ok(routeIndex > landIndex);
   assert.ok(routeIndex > startupSyncIndex);
-  assert.ok(cycleIndex > routeIndex);
+  assert.ok(driverCallIndex > routeIndex, "regular loop driver call must follow the late dispatch");
+  assert.ok(driverModuleIndex > 0 && cycleIndex > driverModuleIndex, "regular driver module must contain the runGardenCycle call");
   const gate = AUTO_ONLY_LATE_ROUTE_GATES.find((entry) => entry.route === "benefitBoxOnlyRoute");
   assert.equal(gate?.runner, "runBenefitBoxOnlyAutoLoop");
   assert.match(mainSource, /const benefitBoxOnlyRoute = resolveBenefitBoxOnlyAutoLoop\(\);/);

@@ -305,6 +305,12 @@
 - 随后正常常驻自主成功：cycle5 bucket50 +7水、cycle6 bucket51 +11水，synced/consumed/persisted均true；截至cycle6直接回执47笔47个不同桶、累计268滴，state claimed51/next52视频/stored8，健康水显示0/130（回执后有正常消耗，非净留存）。cycle6 bucket51的+11超出配置预期3–7，记1条非致命waterwheelWaterDeltaOutOfExpectedRange；回包水滴权威且snapshotTrustedForPlanting为true，无cycleError/waterwheelReceiveError/dataErr。原始serverCount49与advList旧值滞后于新回执，不能单独拿旧字段断言高水位多计。
 - task-181修升级单次门：只读取证确认 requestSync成功只返回清洗后的 `{value}`，游戏转发代码无权威after字段，本门也只有登录前快照。旧逻辑任意无errMsg对象（含 `{}`/`{value:{}}`）即confirmed风险成立。提交8df58b5：无权威after证据即使响应自带状态也一律unknown/confirmation-inconclusive；保持恰好1次upgrade、attemptsToday/goldSpentToday占用、pending阻断同日重发，拒绝failed/异常unknown/空响应等原语义。代理红23/21/2只因旧断言confirmed→绿23/23；lead独立复跑目标23/23、相邻状态/订单/调度22/22，typecheck/check-all/syntax/diff-check通过。未新增回读请求、未实机验证修后分支（当前无新成功升级窗口）。后续单独设计最多1次独立只读lazySync确认，不在本轮擅扩预算或改共享守卫。
 
+## 2026-12-26 08:30 第29批结构瘦身：常规自动循环driver搬出（无业务语义变化）
+
+- task-253 rev42由dryrun-integrator按批准边界搬出mainInternal原2449–2595的147行到 `work/regular-auto-loop-line.mjs`（198行），main 2751→2608，3处automationState改尾参state、3处return布尔化，context显式注入原回调/连接值；未改任何runner、默认值、请求顺序或业务。lead独立按许可变换还原与golden差异0行。
+- 证据与门禁：固定45文件搬前/后与lead独立复跑均 **425/425/0**；typecheck exit0、check-all exit0（语法747）、node --check exit0、diff-check exit0、`_missing2`只注释命中；打包清单+1、导出仍81。3个定位测试改成跨声明模块断言并保留原顺序约束。此批离线验证未实机；此前32a03b1调度重构已在07:56加载测试号六个自然cycles健康，不把两者混为已加载。
+- 文档同步更新 `docs/specs/2026-12-08-dryrun-split/progress.md` 第29批；主文件尚余runGardenCycle/驱动非自动分支等结构治理，整体目标仍active。
+
 ## 2026-12-26 06:35–07:12 回合33：成长之路当前3个可达候选逐个确认，总3请求实领并恢复常驻
 
 - 只读扫描：测试号一次受控 `roadgrow-scan`（零业务请求）回读了当前 `recvMap` 与桶进度；configuredTaskCount64、recvMapKnown=true 36键、已领36、未领0，candidateCount3、scoreSum6。三候选（任务ID/配置type/score/静态奖励）为 `10060004`/1006/2/`[[954,2]]`、`20040001`/2004/2/`[[1002,5]]`、`20080001`/2008/2/`[[955,2]]`；均已有数值进度≥要求且非消费type4。旧白名单只含前一轮的历史20项，故扫描本身未领取任何东西，也不能据配置合计推定实际到账。

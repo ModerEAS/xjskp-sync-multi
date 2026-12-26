@@ -1149,3 +1149,12 @@ lead 批准整体搬进 `work/cycle-wait-finish-line.mjs`；不搬 `runGardenCyc
   - 门禁：`node --check` 3 个改/新 JS exit 0；`tools/typecheck.mjs` exit 0 致命 0；`tools/check-all.mjs` exit 0（语法 746 文件，致命 0）；`git diff --check` exit 0；`_missing2`：checked 1 new module，4 个命中 `runGardenCycle/main/mainInternal/ensureMailList` **全部仅在搬来的注释中**（去注释/字符串后代码层 0 命中）；导出 81。
   - 未做：不提交、不实机/不碰账号、env、worker、网络；其它在途 WIP 未触碰。
   - lead独立复核：亲读新模块/主文件接线diff与11个测试增删，未见状态迁移或断言降强度；独立复跑固定36文件 **372/372/0**、新测 **4/4/0**、`typecheck` exit0、`check-all` exit0、`node --check` exit0、`git diff --check` exit0。`_missing2`命中4名仅在注释；未跑全目录大集成，不把其当已收尾。后续剩runGardenCycle内部结构/常规driver，须另证等价；本次仅拆入口调度域。
+
+## 第 29 批：常规自动循环 driver 搬出（2026-12-26，task-253 rev42 已批准）
+
+- **切口**：`mainInternal` 常规循环块原2449–2595共147行（ACTION auto-loop/loop/watch的调度器初始化、逐轮ensureMailList→runGardenCycle、两套catch、超时重连、等待/flush、finally关闭）整段搬到新模块 `work/regular-auto-loop-line.mjs`。奖励步骤表域经评估有13个结果容器/闭包捕获，需重写接口，不支持等价搬迁，本轮不拆。
+- **模块边界**：`runRegularAutoLoopDriver(context, state)`，尾参字面state无默认，只将3处automationState改state；context显式传ws/gsToken/syncValue/options/gsInfo/gsLoginArg与主文件本地回调runGardenCycle/waitWithOnlineHeartTick/finalizeUserStopped。无模块级可变状态、不import主文件。原3处return改return true、末尾return false：命中后主文件立即return，不使用helper内重赋值的局部变量；其他ACTION继续原plant-one/plant-empty等路径。
+- **逐行对拍**：搬前备份+sha+147行golden；lead独立读取新模块50–196行，仅按许可变换（3处state/3处return布尔）还原后与golden差异0行；主文件只剩import调整及原位调用替换。await顺序、syncValue/gsToken重赋值、两类catch不同语义、ws.replaceTransport、用户停止finalize、flush、delay100、finally ws.close原样保留。
+- **改动规模**：新模块198行；主文件 **2751→2608（−143）**、导出仍81；`work/system/package-green.mjs` +1登记新模块（closure复跑+0、package.json未改）；3个定位测试（dispatch、benefit-box、sign-claim-gate）改读source bundle核对runGardenCycle在driver模块内且调用在late dispatch之后，原断言保留且新增，无删断言。
+- **验证**：固定45文件搬前/后均 **425/425/0**；lead独立复跑同45文件 **425/425/0**；node --check新模块/主文件exit0、typecheck exit0、check-all exit0（语法747）、git diff --check exit0；_missing2命中automationState/mainInternal仅注释；原尾参arity检查含在45集。未跑全目录大集成、未实机（纯搬迁提交后再由lead决定安全加载）。
+- **剩余**：主文件仍含状态宿主/薄壳、runGardenCycle单一周期编排、mainInternal登录/初始化/非自动分支；下一结构性拆分需先给等价输出/接口方案，不能按行数硬切。

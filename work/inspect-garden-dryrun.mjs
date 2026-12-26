@@ -5,15 +5,10 @@ import { writeStatusArtifacts } from "./status-artifact-writer.mjs";
 import {
   createAutomationModuleHealthRegistry,
 } from "./automation-module-health.mjs";
-import { createAccountScheduler } from "./account-scheduler.mjs";
 import {
   CUSTOMER_ORDER_HEALTH_CHECK_INTERVAL_MS,
   createCustomerOrderScheduler,
 } from "./customer-order-scheduler.mjs";
-import {
-  getLoopIntervalConfig,
-  getLoopSleepSeconds,
-} from "./loop-interval.mjs";
 import {
   formatDateTime,
   loadFlowerNameMap,
@@ -420,6 +415,9 @@ import {
   AUTO_ONLY_LATE_ROUTE_GATES,
   dispatchAutoOnlyGates,
 } from "./auto-only-route-dispatch-line.mjs";
+// 常规自动循环 driver（第 29 批）：原 mainInternal 2449–2595 整块搬进 ./regular-auto-loop-line.mjs；
+// 主文件只做一次带 context + 状态宿主的调用，命中即 return；函数内 3 处 return 已布尔化为 true/false。
+import { runRegularAutoLoopDriver } from "./regular-auto-loop-line.mjs";
 import {
   autoReceiveBenefitBox,
 } from "./benefit-box-line.mjs";
@@ -2446,153 +2444,12 @@ async function mainInternal(options = {}) {
     return;
   }
 
-  if (["auto-loop", "loop", "watch"].includes(process.env.ACTION)) {
-    const intervalConfig = getLoopIntervalConfig(process.env);
-    const maxCycles = Math.max(0, Number(process.env.MAX_CYCLES || 0));
-    const teamOrderRuntime = createTeamOrderSessionRuntime(syncValue, options);
-    const accountData = syncValue?.$usrTot?.data || syncValue?.$usrTot?.usr || {};
-    const accountScheduler = options.accountScheduler || createAccountScheduler({
-      accountId: process.env.PROFILE_ID || accountData.id || accountData.uid || null,
-      nowFn: options.schedulerNowFn || Date.now,
-    });
-    const customerOrderScheduler = options.customerOrderScheduler || createCustomerOrderScheduler({
-      nowFn: options.schedulerNowFn || Date.now,
-      retryIntervalMs: getCustomerOrderGenerationDuringWaitRetryIntervalMs(),
-      healthCheckIntervalMs: CUSTOMER_ORDER_HEALTH_CHECK_INTERVAL_MS,
-    });
-    const specialOrderRefreshState = createSpecialOrderRefreshState();
-    let cycle = 0;
-    console.log(JSON.stringify({ step: "loopIntervalConfig", ...intervalConfig }));
-    try {
-      while (!maxCycles || cycle < maxCycles) {
-        cycle++;
-        // RQ-3：每轮开始清零单轮发送计数/预算（否则跨轮累计）；策略本身默认 0 不改行为。
-        getActiveRequestQueue()?.beginCycle();
-        let retryAfterReconnect = false;
-        try {
-          // 邮件列表不在登录同步包里：每轮开始前补拉一次（10 分钟最多一次）。
-          // 放在周期外，runGardenCycle 本身不多发请求；拉到 mailTot 后周期内只读账本。
-          syncValue = await ensureMailList(ws, gsToken, syncValue, cycle, {}, automationState);
-          syncValue = await runGardenCycle(ws, gsToken, syncValue, cycle, {
-            teamOrderRuntime,
-            accountScheduler,
-            customerOrderScheduler,
-            specialOrderRefreshState,
-          });
-        } catch (err) {
-          console.log(JSON.stringify({ step: "cycleError", cycle, message: err.message }));
-          if (isUserStoppedError(err)) {
-            await finalizeUserStopped(syncValue, teamOrderRuntime, { cycle });
-            return;
-          }
-          const summary = {
-            ...(isSessionExpiredError(err) || isExperienceGuardError(err)
-              ? buildAutomationStoppedSummary(err, { cycle, step: "cycleError" })
-              : {
-                  loopError: err.message,
-                  loopErrorAt: formatDateTime(new Date()),
-                }),
-            customerOrderScheduler: customerOrderScheduler.snapshot(),
-          };
-          writeStatusDocuments(syncValue, {
-            step: "cycleError",
-            cycle,
-            summary,
-          }, automationState);
-          if (isSessionExpiredError(err) || isExperienceGuardError(err)) throw err;
-          if (isWsRequestTimeoutError(err)) {
-            retryAfterReconnect = true;
-            const reopened = await reopenGameWsSessionWithRetry({
-              ...options,
-              ws,
-              gsInfo,
-              gsLoginArg,
-              syncValue,
-              cycle,
-              reason: err.message,
-            });
-            const reopenedSyncValue = {
-              ...reopened.syncValue,
-              $flowerRackRecommendations: syncValue.$flowerRackRecommendations,
-            };
-            await ws.replaceTransport(reopened.ws, {
-              token: reopened.gsToken,
-              syncValue: reopenedSyncValue,
-              context: { cycle },
-            });
-            gsToken = reopened.gsToken;
-            syncValue = reopenedSyncValue;
-          }
-        }
-        if (maxCycles && cycle >= maxCycles) break;
-        if (retryAfterReconnect) {
-          console.log(JSON.stringify({ step: "loopReconnectRetry", cycle, seconds: 0 }));
-          continue;
-        }
-        const sleepSeconds = getLoopSleepSeconds(process.env);
-        console.log(JSON.stringify({ step: "loopSleep", cycle, seconds: sleepSeconds, intervalMode: intervalConfig.mode }));
-        try {
-          syncValue = await waitWithOnlineHeartTick(ws, gsToken, syncValue, sleepSeconds * 1000, {
-            ...options,
-            cycle,
-            accountScheduler,
-            customerOrderScheduler,
-          });
-        } catch (err) {
-          console.log(JSON.stringify({ step: "loopWaitError", cycle, message: err.message }));
-          if (isUserStoppedError(err)) {
-            await finalizeUserStopped(syncValue, teamOrderRuntime, { cycle });
-            return;
-          }
-          const summary = {
-            ...(isSessionExpiredError(err) || isExperienceGuardError(err)
-              ? buildAutomationStoppedSummary(err, { cycle, step: "loopWaitError" })
-              : {
-                  loopError: err.message,
-                  loopErrorAt: formatDateTime(new Date()),
-                }),
-            customerOrderScheduler: customerOrderScheduler.snapshot(),
-          };
-          writeStatusDocuments(syncValue, {
-            step: "loopWaitError",
-            cycle,
-            summary,
-          }, automationState);
-          if (isSessionExpiredError(err) || isExperienceGuardError(err)) throw err;
-          if (!isWsRequestTimeoutError(err)) throw err;
-          const reopened = await reopenGameWsSessionWithRetry({
-            ...options,
-            ws,
-            gsInfo,
-            gsLoginArg,
-            syncValue,
-            cycle,
-            reason: err.message,
-          });
-          const reopenedSyncValue = {
-            ...reopened.syncValue,
-            $flowerRackRecommendations: syncValue.$flowerRackRecommendations,
-          };
-          await ws.replaceTransport(reopened.ws, {
-            token: reopened.gsToken,
-            syncValue: reopenedSyncValue,
-            context: { cycle },
-          });
-          gsToken = reopened.gsToken;
-          syncValue = reopenedSyncValue;
-          console.log(JSON.stringify({ step: "loopReconnectRetry", cycle, seconds: 0 }));
-        }
-      }
-      await teamOrderRuntime.flush();
-      await waitForAutomationDelay(100, options);
-    } catch (err) {
-      if (!isUserStoppedError(err)) throw err;
-      await finalizeUserStopped(syncValue, teamOrderRuntime, { cycle });
-    } finally {
-      ws.close();
-    }
-    return;
-  }
+  // 常规自动循环 driver（第 29 批）：原 2449–2595 的整块已搬进 ./regular-auto-loop-line.mjs；
+  // context 注入主文件本地依赖与请求入口，尾参 state 由主文件唯一状态宿主传入；命中即 return。
+  if (await runRegularAutoLoopDriver({
+    ws, gsToken, syncValue, options, gsInfo, gsLoginArg,
+    runGardenCycle, waitWithOnlineHeartTick, finalizeUserStopped,
+  }, automationState)) return;
 
   let land = summarizeLand(syncValue);
   let candidates = summarizePlantCandidates(syncValue);
