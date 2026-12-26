@@ -451,3 +451,9 @@
 - 提交 `4a0ebc5`（`work/video-share-line.mjs` +1/-1、`work/video-share-cooldown.test.mjs` +69）：现有CLAIMED终态白名单追加精确词元分支 `waterwheel_tips1`（前不能接字母数字下划线连字符、后不能接字母数字下划线连字符）。实机最新日志里share9返回此码“已达到领取上限”却落unknown，10分钟冷却后又发必败请求；修后归claimed并冷却到当日重置，不增加请求也不表示奖励到账。
 - 先红后绿：新增/旧共11条cooldown测试，旧实现2红（正例与冷却不重发）→修后11/11；加claim-cache5条共16/16；lead独立复跑同16/16、node check/typecheck/diff-check exit0。回归明确锁定更长编号/前缀字母/连字符/下划线/tips2/tips0/quota_exhausted等仍unknown10分钟，旧freeWater/中文/code12行为保持；未改请求、默认、缓存结构、额度或账户状态，未加载runtime/请求/主号。
 - 待实机：新码尚未加载到运行worker；计划下一次受控常规重启（花架G2倍率恢复后）自然带入，观察若share9再次出现waterwheel_tips1应转当日claimed、不再每约10分钟重试；在实机读到不再重撞前只称离线通过，不称实机验收。花架G1成品12仍待续G2/G3，无收益提前入账。
+
+## 2026-12-26 19:01–19:18 回合52：video-share终态修复实机验收（一次拒绝后当日不再重撞）
+
+- 受控加载 `389fd42`（业务码同`4a0ebc5`）：自然cycle30 loopSleep后同PID仅测试号graceful停，exit0/189ms/非extended、无active/legacy、guard clean。首次仅测试号启动HTTP409/startup-not-ready、thread29 exit1且只到monthFlowerAuto done/action none/requestAttempted=false；确认无worker/状态未变后官方重试一次成功，thread30 ready 11:03:36Z，PID不变、env/pin/settings均未改。此为启动异常但未形成业务请求或状态变化，最终健康。
+- **实机验证通过**：cycle1在19:03:36Z share9出现一次 `videoShareClaimFailed`（waterwheel_tips1），随即 `videoShareClaimCooldown kind=claimed`、cooldownMs=17820000（297分钟），直到本地次日00:00:36Z。cycles2–21共20次只记冷却内跳过；旧unknown10分钟窗在19:13:36Z届满后，c16–21（19:14:09–19:17:39Z）仍全部直接skip、无重发；首拒至末次判定14.05分钟，share9 ClaimFailed始终=1。另一份share14失败按自身旧冷却照常，未混计。
+- 终检thread30/PID15204仅测试号running、主号stopped/legacy0、API ok/cycle21、cycleError0、healthy、guard各false/pending null；设置pin null/false、两号完整哈希匹配原基线。全程未额外业务请求；资源常规增长到金币153610、元宝1287、水0、珍珠11940、花坊币749、建材0（变化来自正常运行worker，不计本次修复收益）。G1成品300206×12仍在库、两格空、Sell/Collect业务仍0；双倍active至22:40:21/multiplier2，G2继续冻结待续。
