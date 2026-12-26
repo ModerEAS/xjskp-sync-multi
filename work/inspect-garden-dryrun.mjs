@@ -1993,7 +1993,6 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
           return cyclicStory;
         },
       );
-      syncValue = cyclicStory.syncValue || syncValue;
       waterStateTrace("after-reward-cyclicStory", cycle, syncValue);
     }],
     ["cyclicNote", async () => {
