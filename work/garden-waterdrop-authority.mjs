@@ -25,18 +25,6 @@ export function setWaterDropAuthority(syncValue, authority) {
   };
 }
 
-export const LOCAL_WATER_DROP_CONSUMED_REASON = "local-water-drop-consumed-needs-server-refresh";
-
-// 本地已收到浇水成功回包但不能从回包得到服务端水数：旧权威基线已失效，
-// 本地推算出的自然恢复也不能冒充服务端快照。只能由后续真正的服务端 water 字段恢复。
-export function markLocalWaterDropConsumed(syncValue, label = "local-water-drop-consumed") {
-  return setWaterDropAuthority(syncValue, {
-    trust: "unknown",
-    serverWaterDropReason: LOCAL_WATER_DROP_CONSUMED_REASON,
-    label,
-  });
-}
-
 export function qualifyWaterDropSourcePath(sourcePath, prefix = "") {
   return prefix ? `${prefix}.${sourcePath}` : sourcePath;
 }
@@ -219,8 +207,7 @@ export function isUntrustedPostRefillWaterDropReason(reason) {
   const normalized = String(reason || "");
   return normalized === "post-refill-water-delta-needs-server-refresh"
     || normalized === "missing-post-refill-server-water-drop-snapshot"
-    || normalized === "waterwheel-water-sync-untrusted"
-    || normalized === LOCAL_WATER_DROP_CONSUMED_REASON;
+    || normalized === "waterwheel-water-sync-untrusted";
 }
 
 export function canPromoteMergedClientWaterDropBaseline(previousAuthority, mergedAuthoritative, options = {}) {

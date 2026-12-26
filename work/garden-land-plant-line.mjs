@@ -29,7 +29,7 @@ import { getAuthoritativeWaterDropCount, getState, getWaterDropStatus } from "./
 import { getItemCount } from "./garden-state-items.mjs";
 import { ITEM_IDS } from "./garden-state-shared.mjs";
 import { clampWaterDropCount, setWaterDropCount } from "./garden-state-time-status.mjs";
-import { hasOwnItemValue, markLocalWaterDropConsumed, readOwnItemValue, refreshAuthoritativeWaterDrop } from "./garden-waterdrop-authority.mjs";
+import { hasOwnItemValue, readOwnItemValue, refreshAuthoritativeWaterDrop } from "./garden-waterdrop-authority.mjs";
 import { mergeGameSync as mergeLandSync } from "./garden-state.mjs";
 
 export function isPlantWaterEnoughForRefill(plantWaterRefill) {
@@ -590,10 +590,6 @@ export async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, 
   let waterDropTargetCount = refreshedAuthoritativeWaterDropCount;
   let lastServerWaterDropCount = null;
   let usedServerWaterDropCount = false;
-  // 成功回包没有服务端水数时，本地扣水已经让旧权威基线失效；自然恢复只能由服务端快照重新确认。
-  const markAfterConsumed = (syncValue) => actualWateredCount > 0 && !usedServerWaterDropCount
-    ? markLocalWaterDropConsumed(syncValue, `${phase}LocalWaterDropConsumed`)
-    : syncValue;
   for (const landId of targetLandIds) {
     const oneRaw = await rawRequest(ws, gsToken, "gs.usrLand.water", { landId });
     const one = washResponse(oneRaw);
@@ -618,7 +614,7 @@ export async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, 
         requiredWaterCount,
         err: one.errMsg,
       }));
-      return { syncValue: markAfterConsumed(clamped), wateredCount: actualWateredCount, waterDropTargetCount: 0, waterDropConsumedAtMs: consumedAtMs, stopped: true };
+      return { syncValue: clamped, wateredCount: actualWateredCount, waterDropTargetCount: 0, waterDropConsumedAtMs: consumedAtMs, stopped: true };
     }
     if (one.errMsg) {
       console.log(JSON.stringify({
@@ -637,7 +633,7 @@ export async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, 
         err: one.errMsg,
       }));
       return {
-        syncValue: markAfterConsumed(next),
+        syncValue: next,
         wateredCount: actualWateredCount,
         waterDropTargetCount,
         waterDropConsumedAtMs: consumedAtMs,
@@ -660,7 +656,6 @@ export async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, 
     next = setWaterDropCount(next, waterDropTargetCount, consumedAtMs);
   }
   next = setWaterDropCount(next, waterDropTargetCount, consumedAtMs);
-  next = markAfterConsumed(next);
   console.log(JSON.stringify({
     step: "waterSeededGroup",
     phase,
