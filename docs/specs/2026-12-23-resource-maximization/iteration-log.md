@@ -391,3 +391,12 @@
 - 自04:47:24Z恢复thread16后已观察cycle1..11：每轮cycleSummary且cycleErrorCount=0；正常收获16、种植6、浇水6、珍珠到账24；无经验unexpected/conflict、无水轮error；仅既有非致命分享领取失败×2及配额耗尽skip。状态为自然持续增长，但未将跨时点差分当严格归因净收益。无代码/设置/账本改动；目标仍active，继续等待自然新资格与次日窗口。
 - 末次只读快照04:59:35Z：level18经验4589/61600（首采4271→4589，当前档+318；日志直接正结算28条合计+408支持增长），金144686元宝1287水1/130珍珠11332花坊币703绸缎50建材0；thread16 cycle1–19全cycleErrorCount0/moduleHealth healthy/no guard异常，成功动作累计收获20种植10浇水8、珍珠3次到账56；水轮错误0、skip19均日上限。
 - **新非致命异常1条（待根因）**：cycle14 `waterSeededGroupError` phase=`waterSeededAfterFillEmpty`, reason=`water-drop-shortage`, err.code301, requestedCount2/wateredCount0，beforeWaterDrop2/target2/required2；未计入cycleErrorCount，cycle15–19正常恢复，全窗口仅1次。仅记录不推断已修复；既有非致命提示另有videoShareClaimFailed3、quotaExhausted57、orderMilestoneLedgerBlocked2等。后续需要只读核对该错误发生前后水位/动作/阈值，评估是否真有边界缺陷；本轮不改码不额外请求。
+
+## 2026-12-26 13:00–14:15 回合46：水滴301根因修复的实机负结果与紧急回滚
+
+- 只读调查把旧thread16的301扩充为完整cycles1–96共 **5次**（cycle14、22、32、39、51），phase `waterSeededAfterFillEmpty`、reason `water-drop-shortage`、err.code301、beforeWaterDropCount2；窗口成功浇水组16次、请求/成功31。属非致命周期内错误，`cycleErrorCount`仍0，未见扣水/扣费或损失证据，但不能说没有影响。
+- 根因假设与证据：成功浇水回包无显式服务端剩余水时，本地权威元数据没有记录“刚耗过水”，计数clamp到0而旧基线2仍可被下一轮稀疏刷新合并算回2并提升；足额门于是再次发水请求，服务端实际不足时回301。旧日志未保留每包全部原始字段，根因由代码路径和重复时序支持，不冒称每个回包都逐字段已证实。
+- `586fdbe`按严格失效实现：成功本地耗水且回包没有显式服务端计数时，标 `waterDropTrust=unknown`、`serverWaterDropCount=null`、reason `local-water-drop-consumed-needs-server-refresh`，禁止后续computed基线回升。新增5个回归用例；独立单测5/5、21个water相关文件104 tests/103 pass/1旧有红，typecheck/check-all/diff-check过。未改费用、重试预算、阈值或普通请求顺序。
+- 受控加载（task-256 rev84）：旧worker等自然cycle96 loopSleep后同PID仅graceful停测试号，exit0/237ms、非extended，无遗留active；原env仅启动测试号到thread17，ready 05:55:05Z。cycles1–16全部cycleError0，API ok、healthy、guard各项false/pending null，主号stopped/legacy0、设置哈希未变。
+- **实机负结果**：cycle1成功浇4滴，水4→0，随后生效unknown标记；cycle2–16每轮刷新均为unknown/null并出现1条 `waterInvariantStop`（source planting、reason `waiting-authoritative-water-drop-before-refill`），合计15次；本地自然恢复0→5却不进入浇水。后续只读日志到cycle24仍unknown且水自然恢复到8仍无第二次浇水；新增301为0，但代价是成功浇水从旧版的持续偶发变成仅首轮4滴后长期停水。虽无周期错误，资源和增长受损，不能当作可接受修复。
+- **处理：立即回滚**。提交 `3e96de3` 撤销 `586fdbe`（含其回归文件），不push；安排受控重载回旧行为并记录旧301是否如预期重现，避免把“错误少”误报成“效果更好”。原301仍未真正解决；task-228只读评估安全替代，不回滚后称问题已修。目标继续active。
