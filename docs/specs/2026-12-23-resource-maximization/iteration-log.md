@@ -310,6 +310,7 @@
 - task-253 rev42由dryrun-integrator按批准边界搬出mainInternal原2449–2595的147行到 `work/regular-auto-loop-line.mjs`（198行），main 2751→2608，3处automationState改尾参state、3处return布尔化，context显式注入原回调/连接值；未改任何runner、默认值、请求顺序或业务。lead独立按许可变换还原与golden差异0行。
 - 证据与门禁：固定45文件搬前/后与lead独立复跑均 **425/425/0**；typecheck exit0、check-all exit0（语法747）、node --check exit0、diff-check exit0、`_missing2`只注释命中；打包清单+1、导出仍81。3个定位测试改成跨声明模块断言并保留原顺序约束。此批离线验证未实机；此前32a03b1调度重构已在07:56加载测试号六个自然cycles健康，不把两者混为已加载。
 - 文档同步更新 `docs/specs/2026-12-08-dryrun-split/progress.md` 第29批；主文件尚余runGardenCycle/驱动非自动分支等结构治理，整体目标仍active。
+- 提交后实机加载：live-preflight在cycle53 loopSleep后同PID仅graceful停旧测试号worker（exit0/164ms/非extended，pending null、active0）；同一环境仅启动测试号加载13a9851，00:35:51Z ready。至少1–3完整自然cycles且API到cycle4：cycleError0、API ok、guard invalid/breached/settlementUncertain/blocked false/pending null、仅测试号running主号stopped legacy0；cycle1–3实际种植/浇水/收获（8/26/2株）与loopSleep路径正常，无新异常，主号/test设置哈希未变。只证driver搬迁真实加载健康；未把之前only-gate修复说成已実机，也不把重构完成当目标完成。
 
 ## 2026-12-26 06:35–07:12 回合33：成长之路当前3个可达候选逐个确认，总3请求实领并恢复常驻
 
