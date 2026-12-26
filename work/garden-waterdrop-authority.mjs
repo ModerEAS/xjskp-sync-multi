@@ -6,7 +6,6 @@
 // ⚠️ 不含模块级可变状态（见 progress.md 第 3 批）。
 
 import { requestSync } from "./game-protocol-gateway.mjs";
-import { resolveResourceActionTime } from "./garden-action-time.mjs";
 import { setLocalBagItemCount } from "./garden-item-utils.mjs";
 import {
   getWaterDropAuthority,
@@ -23,54 +22,6 @@ export function setWaterDropAuthority(syncValue, authority) {
   return {
     ...syncValue,
     [WATER_DROP_AUTHORITY_FIELD]: normalizeWaterDropAuthority(authority),
-  };
-}
-
-export const WATER_DROP_RECOVERY_CLOCK_UNTRUSTED_REASON = "local-water-drop-consumed-clock-untrusted";
-
-function readWaterDropExtFromResponse(value) {
-  const usrTot = value?.$usrTot || {};
-  const data = usrTot.data || usrTot.usr || {};
-  const waterItemId = ITEM_IDS.WATER_DROP;
-  for (const map of [data.itemExtMap, data.itemExt, usrTot.itemExtMap, usrTot.itemExt]) {
-    if (!map || typeof map !== "object") continue;
-    const ext = Object.prototype.hasOwnProperty.call(map, waterItemId)
-      ? map[waterItemId]
-      : map[String(waterItemId)];
-    if (ext && typeof ext === "object") return ext;
-  }
-  return null;
-}
-
-// 服务端在回包中给出的恢复起点优先；必须有可信服务器时钟才能按它推算恢复。
-export function extractResponseWaterDropRestoreStartMs(value) {
-  const ext = readWaterDropExtFromResponse(value);
-  const lems = Number(ext?.lems);
-  return Number.isFinite(lems) && lems > 0 ? Math.floor(lems) : null;
-}
-
-// 本地成功耗水后，下一次恢复可用时刻必须锚在服务器时间轴上：
-//   1) 回包自带的 itemExtMap[7].lems（服务端恢复起点）优先；
-//   2) 否则用回包到达后的 server-corrected ack 时刻，再加一个 RTT 安全垫；
-//   3) 没有可信服务器时钟时返回 null，调用方不得把本地推算提升为权威。
-export function resolveWaterDropRecoveryAnchor(syncValue, {
-  responseValue = null,
-  nowMs = Date.now(),
-} = {}) {
-  const actionTime = resolveResourceActionTime(syncValue, { nowMs });
-  if (actionTime.timeTrusted !== true || !Number.isFinite(actionTime.nowMs)) {
-    return { anchorMs: null, source: "untrusted-time", rttMs: null };
-  }
-  const responseAnchorMs = extractResponseWaterDropRestoreStartMs(responseValue);
-  if (responseAnchorMs != null) {
-    return { anchorMs: responseAnchorMs, source: "response-lems", rttMs: 0 };
-  }
-  const rawRttMs = Number(syncValue?.$timeAuthority?.rttMs);
-  const rttMs = Number.isFinite(rawRttMs) && rawRttMs > 0 ? Math.ceil(rawRttMs) : 0;
-  return {
-    anchorMs: Math.ceil(actionTime.nowMs) + rttMs,
-    source: "server-corrected-ack",
-    rttMs,
   };
 }
 
