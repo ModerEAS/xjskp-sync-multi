@@ -16,6 +16,8 @@ import {
   WATER_DROP_AUTHORITY_FIELD,
 } from "./garden-resource-status.mjs";
 import { ITEM_IDS, mergeGameSync as mergeLandSync } from "./garden-state.mjs";
+import { toTimeMs } from "./garden-state-shared.mjs";
+import { getTimeAuthoritySnapshot } from "./time-authority.mjs";
 
 export function setWaterDropAuthority(syncValue, authority) {
   if (!syncValue || typeof syncValue !== "object") return syncValue;
@@ -316,4 +318,161 @@ export function readOwnItemValue(map, itemId) {
   const raw = Object.prototype.hasOwnProperty.call(map, itemId) ? map[itemId] : map[String(itemId)];
   const value = Number(raw);
   return Number.isFinite(value) ? value : null;
+}
+
+// 只增诊断：输出仅含数值、布尔和枚举字符串，供日志观测真实回包与锚点采用路径；不参与业务判定。
+function isDiagnosticRecord(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function diagnosticEnum(value, fallback) {
+  return typeof value === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(value) ? value : fallback;
+}
+
+function readWaterDropResponseShape(responseValue) {
+  const value = isDiagnosticRecord(responseValue) ? responseValue : {};
+  const usrTot = isDiagnosticRecord(value.$usrTot) ? value.$usrTot : {};
+  const data = isDiagnosticRecord(usrTot.data) ? usrTot.data : {};
+  const usr = isDiagnosticRecord(usrTot.usr) ? usrTot.usr : {};
+  const waterItemId = ITEM_IDS.WATER_DROP;
+  const countMaps = [data.bag, data.itemMap, usr.bag, usr.itemMap, usrTot.bag, usrTot.itemMap, usrTot.oi?.bd, value.oi?.bd];
+  let explicitKnown = false;
+  let explicitCount = 0;
+  for (const map of [data.bag, data.itemMap, usrTot.bag, usrTot.itemMap]) {
+    const count = readOwnItemValue(map, waterItemId);
+    if (count != null) {
+      explicitKnown = true;
+      explicitCount = Math.max(0, Math.floor(count));
+      break;
+    }
+  }
+  const forms = new Set();
+  const extEntries = [];
+  for (const holder of [data, usr, usrTot, value]) {
+    if (!isDiagnosticRecord(holder)) continue;
+    for (const key of Object.keys(holder)) {
+      const lowerKey = key.toLowerCase();
+      if (lowerKey !== "itemextmap" && lowerKey !== "itemext") continue;
+      const map = holder[key];
+      if (!isDiagnosticRecord(map) || !hasOwnItemValue(map, waterItemId)) continue;
+      if (key === "itemExtMap") forms.add("itemExtMap");
+      else if (key === "itemExt") forms.add("itemExt");
+      else if (key === lowerKey) forms.add("lowercaseVariant");
+      else forms.add("mixedCaseVariant");
+      const ext = map[waterItemId] ?? map[String(waterItemId)];
+      if (isDiagnosticRecord(ext)) extEntries.push(ext);
+    }
+  }
+  const orderedForms = ["itemExtMap", "itemExt", "lowercaseVariant", "mixedCaseVariant"].filter((form) => forms.has(form));
+  const extForm = orderedForms.length > 1 ? "multiple" : orderedForms[0] || "none";
+  let hasLowerLems = false;
+  let hasOtherLemsCase = false;
+  let hasLemsValue = false;
+  let rawLems;
+  for (const ext of extEntries) {
+    for (const key of Object.keys(ext)) {
+      if (key === "lems") {
+        hasLowerLems = true;
+        if (!hasLemsValue) {
+          rawLems = ext[key];
+          hasLemsValue = true;
+        }
+      } else if (key.toLowerCase() === "lems") {
+        hasOtherLemsCase = true;
+      }
+    }
+  }
+  const lemsKeyCase = hasLowerLems && hasOtherLemsCase
+    ? "mixed"
+    : hasLowerLems ? "lowercase" : hasOtherLemsCase ? "otherCase" : "missing";
+  let lemsValueForm = "missing";
+  let lemsMs = 0;
+  let lemsParsed = false;
+  if (hasLemsValue && typeof rawLems === "number") {
+    if (Number.isFinite(rawLems)) {
+      lemsValueForm = "number";
+      if (rawLems > 0) {
+        lemsMs = rawLems;
+        lemsParsed = true;
+      }
+    } else lemsValueForm = "invalid";
+  } else if (hasLemsValue && typeof rawLems === "string") {
+    const parsedMs = toTimeMs(rawLems);
+    if (Number.isFinite(parsedMs) && parsedMs > 0) {
+      lemsValueForm = "dateString";
+      lemsMs = parsedMs;
+      lemsParsed = true;
+    } else lemsValueForm = "invalid";
+  } else if (hasLemsValue) lemsValueForm = "other";
+  return {
+    hasBag7: countMaps.some((map) => hasOwnItemValue(map, waterItemId)),
+    hasItemExt7: orderedForms.length > 0,
+    explicitKnown,
+    explicitCount,
+    extForm,
+    hasLems: hasLowerLems,
+    lemsKeyCase,
+    lemsValueForm,
+    lemsMs,
+    lemsParsed,
+  };
+}
+
+export function buildWaterDropTimingProbe({
+  waterCountBefore = 0,
+  waterCountAfter = 0,
+  authority = null,
+  responseValue = null,
+  responseSource = "unspecified",
+  timeAuthority = null,
+  localNowMs = 0,
+  anchorSource = "unspecified",
+  anchorMs = null,
+} = {}) {
+  const trust = authority?.trust === "authoritative" ? "authoritative" : authority?.trust === "unknown" ? "unknown" : "partial";
+  const rawAuthorityCount = authority?.serverWaterDropCount;
+  const authorityCountKnown = trust === "authoritative" && rawAuthorityCount != null;
+  const authorityCount = authorityCountKnown ? Math.max(0, Math.floor(Number(rawAuthorityCount) || 0)) : 0;
+  const fallbackReason = trust === "authoritative" ? "authoritative-water-drop" : trust === "unknown" ? "missing-authoritative-water-drop" : "partial-or-merged-water-drop";
+  const reason = diagnosticEnum(authority?.serverWaterDropReason, fallbackReason);
+  const localNow = Number.isFinite(localNowMs) ? localNowMs : 0;
+  const snapshot = getTimeAuthoritySnapshot(timeAuthority || null, { nowMs: localNow });
+  const legacyTrusted = !Object.hasOwn(timeAuthority || {}, "lastAcceptedSample")
+    && timeAuthority?.trusted === true
+    && Number.isFinite(timeAuthority.correctedNowMs);
+  const snapshotTrusted = snapshot.trusted === true && Number.isFinite(snapshot.correctedNowMs);
+  const usesCorrectedClock = snapshotTrusted || legacyTrusted;
+  const correctedNowMs = snapshotTrusted ? snapshot.correctedNowMs : legacyTrusted ? timeAuthority.correctedNowMs : localNow;
+  const rawOffsetMs = snapshotTrusted && Number.isFinite(snapshot.serverOffsetMs) ? snapshot.serverOffsetMs : correctedNowMs - localNow;
+  const response = readWaterDropResponseShape(responseValue);
+  const responseAgeKnown = usesCorrectedClock && response.lemsParsed;
+  const anchorValueKnown = Number.isFinite(anchorMs);
+  const anchorOffsetKnown = usesCorrectedClock && anchorValueKnown;
+  const normalizedAnchorSource = diagnosticEnum(anchorSource, "unspecified");
+  return {
+    schemaVersion: 1,
+    waterCountBefore: Math.max(0, Math.floor(Number(waterCountBefore) || 0)),
+    waterCountAfter: Math.max(0, Math.floor(Number(waterCountAfter) || 0)),
+    authorityWaterDropCountKnown: authorityCountKnown,
+    authorityWaterDropCount: authorityCount,
+    waterDropTrust: trust,
+    waterDropReason: reason,
+    usesCorrectedClock,
+    clockOffsetMs: usesCorrectedClock ? Math.round(rawOffsetMs) : 0,
+    responseSource: diagnosticEnum(responseSource, "unspecified"),
+    responseHasBag7: response.hasBag7,
+    responseHasItemExt7: response.hasItemExt7,
+    responseExtForm: response.extForm,
+    responseHasLems: response.hasLems,
+    responseLemsKeyCase: response.lemsKeyCase,
+    responseLemsValueForm: response.lemsValueForm,
+    responseLemsAgeKnown: responseAgeKnown,
+    responseLemsAgeMs: responseAgeKnown ? Math.round(correctedNowMs - response.lemsMs) : 0,
+    responseExplicitCountKnown: response.explicitKnown,
+    responseExplicitWaterDropCount: response.explicitKnown ? response.explicitCount : 0,
+    anchorSource: normalizedAnchorSource,
+    anchorOffsetKnown,
+    anchorOffsetFromCorrectedNowMs: anchorOffsetKnown ? Math.round(anchorMs - correctedNowMs) : 0,
+    responseLemsAdopted: normalizedAnchorSource === "response-ext-lems" && anchorValueKnown && response.lemsParsed && anchorMs === response.lemsMs,
+  };
 }

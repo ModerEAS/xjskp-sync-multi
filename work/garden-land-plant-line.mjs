@@ -25,11 +25,11 @@ import {
   planImmediatePlantFill,
   plantingBlockerReasonText,
 } from "./garden-plant-context.mjs";
-import { getAuthoritativeWaterDropCount, getState, getWaterDropStatus } from "./garden-resource-status.mjs";
+import { getAuthoritativeWaterDropCount, getState, getWaterDropAuthority, getWaterDropStatus } from "./garden-resource-status.mjs";
 import { getItemCount } from "./garden-state-items.mjs";
 import { ITEM_IDS } from "./garden-state-shared.mjs";
 import { clampWaterDropCount, setWaterDropCount } from "./garden-state-time-status.mjs";
-import { hasOwnItemValue, readOwnItemValue, refreshAuthoritativeWaterDrop } from "./garden-waterdrop-authority.mjs";
+import { buildWaterDropTimingProbe, hasOwnItemValue, readOwnItemValue, refreshAuthoritativeWaterDrop } from "./garden-waterdrop-authority.mjs";
 import { mergeGameSync as mergeLandSync } from "./garden-state.mjs";
 
 export function isPlantWaterEnoughForRefill(plantWaterRefill) {
@@ -590,7 +590,11 @@ export async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, 
   let waterDropTargetCount = refreshedAuthoritativeWaterDropCount;
   let lastServerWaterDropCount = null;
   let usedServerWaterDropCount = false;
+  let waterDropAttemptCount = 0;
+  let lastWaterDropResponseAttempt = 0;
+  let lastWaterDropResponseValue = null;
   for (const landId of targetLandIds) {
+    waterDropAttemptCount += 1;
     const oneRaw = await rawRequest(ws, gsToken, "gs.usrLand.water", { landId });
     const one = washResponse(oneRaw);
     if (one.errMsg && isSessionExpiredPayload(one.errMsg)) {
@@ -598,6 +602,18 @@ export async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, 
     }
     if (one.errMsg && isWaterDropShortageError(one.errMsg)) {
       const clamped = clampWaterDropCount(next, 0, consumedAtMs);
+      const probeFromCurrentAttempt = one.value != null;
+      const waterDropTimingProbe = buildWaterDropTimingProbe({
+        waterCountBefore: waterBefore.count,
+        waterCountAfter: getWaterDropStatus(clamped).count,
+        authority: getWaterDropAuthority(clamped),
+        responseValue: probeFromCurrentAttempt ? one.value : lastWaterDropResponseValue,
+        responseSource: probeFromCurrentAttempt ? "current-attempt" : lastWaterDropResponseAttempt > 0 ? "earlier-success-attempt" : "none",
+        timeAuthority: clamped?.$timeAuthority || next?.$timeAuthority || null,
+        localNowMs: Date.now(),
+        anchorSource: "local-consumed-at",
+        anchorMs: consumedAtMs,
+      });
       console.log(JSON.stringify({
         step: "waterSeededGroupError",
         phase,
@@ -613,6 +629,7 @@ export async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, 
         waterDropTargetCount,
         requiredWaterCount,
         err: one.errMsg,
+        waterDropTimingProbe,
       }));
       return { syncValue: clamped, wateredCount: actualWateredCount, waterDropTargetCount: 0, waterDropConsumedAtMs: consumedAtMs, stopped: true };
     }
@@ -640,6 +657,10 @@ export async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, 
         stopped: true,
       };
     }
+    if (one.value != null) {
+      lastWaterDropResponseAttempt = waterDropAttemptCount;
+      lastWaterDropResponseValue = one.value;
+    }
     const beforeOne = next;
     next = mergeLandSync(next, one.value);
     const changedCount = countActuallyWateredLands(beforeOne, next, [landId]);
@@ -656,6 +677,17 @@ export async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, 
     next = setWaterDropCount(next, waterDropTargetCount, consumedAtMs);
   }
   next = setWaterDropCount(next, waterDropTargetCount, consumedAtMs);
+  const waterDropTimingProbe = buildWaterDropTimingProbe({
+    waterCountBefore: waterBefore.count,
+    waterCountAfter: getWaterDropStatus(next).count,
+    authority: getWaterDropAuthority(next),
+    responseValue: lastWaterDropResponseValue,
+    responseSource: lastWaterDropResponseAttempt === waterDropAttemptCount ? "current-attempt" : lastWaterDropResponseAttempt > 0 ? "earlier-success-attempt" : "none",
+    timeAuthority: next?.$timeAuthority || syncValue?.$timeAuthority || null,
+    localNowMs: Date.now(),
+    anchorSource: "local-consumed-at",
+    anchorMs: consumedAtMs,
+  });
   console.log(JSON.stringify({
     step: "waterSeededGroup",
     phase,
@@ -672,6 +704,7 @@ export async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, 
     waterDropTargetCount,
     serverWaterDropCount: lastServerWaterDropCount,
     usedServerWaterDropCount,
+    waterDropTimingProbe,
   }));
   return {
     syncValue: next,
