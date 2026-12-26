@@ -371,3 +371,9 @@
 - 真实漏项：新用的gs.taskAch.recv未登记游戏合同。a47b65f正式登记iface(id；schema G.GS.TaskAchIface.IArg_recv)，并按当前激活c_task_ach17奖励无经验道具2归NO_DIRECT_EXPERIENCE_IFACES，experience-settlement.test锁none；runtime-artifact-baseline.test未放宽。原有refresh等无其他漏项。
 - 独立验证：原4失败文件+contract+experience-settlement共32/32绿；代理11相关文件105/105；lead typecheck/check-all/diff-check绿。全量未重跑（旧24红不修）；因此只声明这批新红已修、门禁稳定提升，不称全量已全绿。
 - 两处失败/取舍如实记：一次62文件扩展回归在120s工具时限被终止，未计入通过数；没有因红改生产业务或用忽略宽放。代码提交d60a08c/a47b65f均本地不push，整目标仍active。
+
+## 2026-12-26 12:35–12:38 回合43：修复后全量复跑，5条新红全部清零、仅剩旧24条
+
+- terminal-dedup-fix在HEAD 15a12ee按_testlist同法329文件（排除历史大集成）复跑：**tests2808 / pass2784 / fail24 / cancelled0 / skipped0 / todo0**，耗时182.9s、exit1只因既有失败。
+- 相对上轮30 fail：5条新红（customer-order-noble-starvation、team-runtime-session×2、request-queue-activation、runtime-artifact-baseline）全部转绿；上轮EPERM并发瞬态本轮未复现；无任何新增失败。剩余24条与旧基线逐名完全一致（22 inspect-garden-cycle.* +2 system-experience-guard-view），属既定保留红未修。typecheck/check-all仍exit0致命0，node仅剩正常常驻PID15204。未改码/未提交/未实机。
+- 结论：本轮修复经全量独立复验有效，稳定基线从2778 pass/30 fail改善为2784 pass/24 fail（全量仍非全绿，未把旧红当新红或删除）。
