@@ -476,6 +476,13 @@
 - G3常规worker自动收取：14:39:50 raw cycle71两架empty、金168326→176054，实收 **+7728**；当时双倍active=true/multiplier2、距失效约31秒，日志两条recvSellMoney各rack1/rack2 err null、outext（2倍），GoldReceivedCount2/Failed0。无人工G3发送/无重发。整轮花架业务4次=make1+sell1+recv2，另有等期内普通收入+546（167780→168326）未混入花架收益。
 - 最终14:41:18Z thread36/PID15204仅测试号running、主号stopped/legacy0、summary ok/cycle73、guard无异常；两格空/成品0；金176054、元宝1290、水0、珍珠12280、花坊币763、建材0；test rev122/pin null/autoSelect false/完整hash基线76bd899a4ed9、main原hash未变。双倍自然到期现在active=false/multiplier1。当天已核实花架三轮实收：普通单架3864 + 双倍两架7728 + 双倍两架7728 = **19320金币**（只按实到账）；不自动继续下一轮，待自然倍率与预算再定。
 
+## 2026-12-27 00:25–01:26 回合56：第五轮两架双倍实收+7728；share13终态首败提前停修提交待实机
+
+- 新日常规worker把双倍续期至02:41:47后，再按已验受控路径执行一轮两架24件：G1 make唯一业务1，队列4/5、exit0约12秒，成品0→24、三花各−24（2072→2048、2075→2051、2071→2047）、收前gold185696未变；G2 sell唯一业务1，队列4/5、exit0约12秒，上架两架各12，成品24→0、记录sellStartTime16:32:41Z（本地00:32:41），其前gold186234未变。每段恢复pin并重启常规worker，无optin。
+- 到期本地01:20:41，常规thread40在cycle69自动对rack1/2各一次recvSellMoney成功（日志两张2倍outcome，失败/重试0）；金币195167→202895，**实收+7728**，两格空/成品0，收取时双倍仍active2。整轮花架业务4次预算内；期间普通worker经营收入+8933另计不混花架。最终17:25:40Z thread40/PID15204健康、仅测试号running/主号stopped/legacy0、summary ok/cycle72、guard无异常；金202895、元宝1301、水1、珍珠13584、花坊币827、建材0；设置pin null/false/hash基线。当日新日首轮再加7728（两天窗口内累计已经核实花架实收34776，只按到账）。
+- 异常待查不归因：G1受控fresh sync元宝1290→1295(+5)，G2同child sync1295→1301(+6)、水24→25(+1)，但每段实际只发同步+唯一花架业务，无元宝/水接口，来源不明；不算赚得、不抹平。
+- 分享变体重复请求修复 `b31bd92`：只读确认share13的id0/id1是早晨/晚间两候选非重复，首档终态失败后旧代码仍试次档才写冷却。最小改claimVideoShareWithThrottle：每次失败立即分类；claimed或guild-not-joined记failure并break，unknown仍继续剩余变体，成功仍继续；冷却时长/返回/参数/预算未变。新增2测（多情形）先红13项1败→绿，lead独立13/13，相邻-agent报合计119绿；nodecheck/typecheck/checkall/diffcheck过。新码尚未加载到当前thread40，待下一受控常规重启实机验；不称已验。
+
 ## 2026-12-26 22:44–2026-12-27 00:23 回合55：常规续双倍再完成一轮两架+7728；自然跨日验证水轮日重置、珍珠日免费与跨日缺口
 
 - **追加花架轮（在双倍被常规worker续到次日02:41:47后）**：G1前置三花2013/2015/2011、金176054；唯一受控make exit0/16778ms队列4/5，成品300206×24、三花各−24为1989/1991/1987、金未变；恢复pin和常规thread37。G2唯一受控sell exit0/12085ms队列4/5，两架各12成功，记录sellStartTime 22:49:39.734/.743，成品24→0，金币176290（含G1后普通+236）未提前计；恢复pin和常规thread38。G3常规worker cycle72自动各收一次，raw23:38:27 gold177584→185312，实收 **+7728（2倍）**，两格empty/成品[]、GoldReceivedCount2/Failed0，手工G3未启动/无重发。该轮花架业务4次=make1+sell1+自动recv2，预算内。
