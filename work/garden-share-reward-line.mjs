@@ -6,6 +6,7 @@
 //    本批按原字节整段搬运、未调整顺序，避免改动注释文本。
 
 import { requestSync } from "./game-protocol-gateway.mjs";
+import { mergeGameSync } from "./garden-state.mjs";
 import { readProfileAutomationSettings } from "./automation-settings-normalize.mjs";
 import { summarizeAccountLevel } from "./automation-config-cache.mjs";
 import { getFlowerArtFirstShareDailyLimit } from "./automation-settings-readers.mjs";
@@ -186,6 +187,13 @@ export async function maybeLevelUpShareRewardAction(ws, gsToken, syncValue, cycl
       log: (entry) => console.log(JSON.stringify({ ...entry, cycle })),
       warn: (entry) => console.warn(JSON.stringify({ ...entry, cycle })),
     });
+    const responseValue = result?.responseValue;
+    const hasAwardSnapshot = result?.awarded === true
+      && responseValue && typeof responseValue === "object" && !Array.isArray(responseValue)
+      && responseValue.$usrTot && typeof responseValue.$usrTot === "object" && !Array.isArray(responseValue.$usrTot);
+    const mergedSyncValue = hasAwardSnapshot
+      ? mergeGameSync(syncValue, responseValue)
+      : null;
     // 只在真的领到时打提醒，避免另一条「刚升级但设置关闭」的路径每天刷同一条日志。
     if (result.action === "claim" && result.reminder) {
       console.log(JSON.stringify({
@@ -195,6 +203,7 @@ export async function maybeLevelUpShareRewardAction(ws, gsToken, syncValue, cycl
         text: result.reminder || buildLevelUpShareRewardReminder(result.level),
       }));
     }
+    if (mergedSyncValue) return { syncValue: mergedSyncValue };
   } catch (error) {
     console.warn(JSON.stringify({
       step: "levelUpShareRewardCycleFailed",

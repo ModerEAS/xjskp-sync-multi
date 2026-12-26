@@ -483,6 +483,7 @@ export async function maybeClaimLevelUpShareReward({
   let awarded = false;
   let error = null;
   let responseKeys = null;
+  let awardResponseValue = null;
   try {
     const result = await request(LEVEL_UP_SHARE_IFACE, args, "level up share reward claim failed");
     const value = result?.value;
@@ -490,6 +491,7 @@ export async function maybeClaimLevelUpShareReward({
       ? Object.keys(value).slice(0, 24)
       : null;
     awarded = isLevelUpShareRewardAwarded(value);
+    if (awarded) awardResponseValue = value;
   } catch (requestError) {
     error = String(requestError?.message || requestError);
   }
@@ -529,5 +531,6 @@ export async function maybeClaimLevelUpShareReward({
     reminder,
     responseKeys,
     statePath: resolvedStatePath,
+    ...(awarded === true ? { responseValue: awardResponseValue } : {}),
   };
 }

@@ -590,7 +590,8 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   // 铁律：每升 1 级最多 1 次、每天最多 3 次、绝不遍历历史等级、绝不按天刷额度；
   // 本地持久化去重（重启不重发）。**默认开启**（账号设置 claimLevelUpShareReward 默认 true，
   // 用户要求升级时一并领取），控制台可显式关闭。
-  await maybeLevelUpShareRewardAction(ws, gsToken, syncValue, cycle);
+  const levelUpShareRewardResult = await maybeLevelUpShareRewardAction(ws, gsToken, syncValue, cycle);
+  if (levelUpShareRewardResult?.syncValue) syncValue = levelUpShareRewardResult.syncValue;
   // 首次制作花艺品「分享/看视频」奖励（c_share[6]）：按 artId 一次性领取，
   // 单轮最多 1 次、每天最多 5 次；账本未知或已领过一律不发。控制台可关闭
   // （账号设置 claimFlowerArtFirstShareReward=false）。

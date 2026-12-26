@@ -371,3 +371,55 @@ test("阶段三提醒文案包含等级与三项奖励", () => {
   assert.match(text, /金币1000/);
   assert.match(text, /手动点一下/);
 });
+
+test("真实发奖成功仅在 awarded=true 时附 responseValue 供本轮合并", async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, "p.json");
+  saveLevelUpShareRewardState({ statePath, state: makeState({ lastObservedLevel: 8 }) });
+  const response = { $usrTot: { data: { dmd: 12, gld: 25500, bag: { 7: 7 } } }, taskTot: {}, shareTot: {} };
+  const request = makeRequestStub(response);
+  const result = await maybeClaimLevelUpShareReward({
+    request,
+    settings: { [LEVEL_UP_SHARE_SETTING_KEY]: true },
+    observedLevel: 9,
+    profileId: "p",
+    statePath,
+    nowMs: TZ_DAY(8),
+    log: () => {},
+  });
+  assert.equal(result.action, "claim");
+  assert.equal(result.awarded, true);
+  assert.equal(result.responseValue, response);
+});
+
+test("未发奖与请求失败的结果不附 responseValue", async () => {
+  const dir = tmpDir();
+  const noAwardPath = path.join(dir, "no-award.json");
+  saveLevelUpShareRewardState({ statePath: noAwardPath, state: makeState({ lastObservedLevel: 8 }) });
+  const noAward = await maybeClaimLevelUpShareReward({
+    request: makeRequestStub({ taskTot: {}, shareTot: {} }),
+    settings: { [LEVEL_UP_SHARE_SETTING_KEY]: true },
+    observedLevel: 9,
+    profileId: "p",
+    statePath: noAwardPath,
+    nowMs: TZ_DAY(8),
+    log: () => {},
+  });
+  assert.equal(noAward.awarded, false);
+  assert.equal(Object.hasOwn(noAward, "responseValue"), false);
+
+  const failedPath = path.join(dir, "failed.json");
+  saveLevelUpShareRewardState({ statePath: failedPath, state: makeState({ lastObservedLevel: 8 }) });
+  const failed = await maybeClaimLevelUpShareReward({
+    request: async () => { throw new Error("request failed"); },
+    settings: { [LEVEL_UP_SHARE_SETTING_KEY]: true },
+    observedLevel: 9,
+    profileId: "p",
+    statePath: failedPath,
+    nowMs: TZ_DAY(8),
+    log: () => {},
+    warn: () => {},
+  });
+  assert.equal(failed.awarded, false);
+  assert.equal(Object.hasOwn(failed, "responseValue"), false);
+});
