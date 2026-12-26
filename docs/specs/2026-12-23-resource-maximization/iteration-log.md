@@ -389,3 +389,5 @@
 - live-preflight只读API/脱敏状态及近期日志（不停/不启worker、不发请求/once）：测试号thread16 running、主号stopped、legacy0；API ok、guard invalid/breached/settlementUncertain/blocked均false、pendingSettlement null。
 - 当前快照：**等级18**（此前记录L17）、经验约4331（升级后当前档，不拿作净增）、金币144686、元宝1287、水1/130、珍珠11332、花坊币703、绸缎50；水轮claimed60/max60/next null（今日已上限），今日直接回执仍55桶304水，不重计。
 - 自04:47:24Z恢复thread16后已观察cycle1..11：每轮cycleSummary且cycleErrorCount=0；正常收获16、种植6、浇水6、珍珠到账24；无经验unexpected/conflict、无水轮error；仅既有非致命分享领取失败×2及配额耗尽skip。状态为自然持续增长，但未将跨时点差分当严格归因净收益。无代码/设置/账本改动；目标仍active，继续等待自然新资格与次日窗口。
+- 末次只读快照04:59:35Z：level18经验4589/61600（首采4271→4589，当前档+318；日志直接正结算28条合计+408支持增长），金144686元宝1287水1/130珍珠11332花坊币703绸缎50建材0；thread16 cycle1–19全cycleErrorCount0/moduleHealth healthy/no guard异常，成功动作累计收获20种植10浇水8、珍珠3次到账56；水轮错误0、skip19均日上限。
+- **新非致命异常1条（待根因）**：cycle14 `waterSeededGroupError` phase=`waterSeededAfterFillEmpty`, reason=`water-drop-shortage`, err.code301, requestedCount2/wateredCount0，beforeWaterDrop2/target2/required2；未计入cycleErrorCount，cycle15–19正常恢复，全窗口仅1次。仅记录不推断已修复；既有非致命提示另有videoShareClaimFailed3、quotaExhausted57、orderMilestoneLedgerBlocked2等。后续需要只读核对该错误发生前后水位/动作/阈值，评估是否真有边界缺陷；本轮不改码不额外请求。
