@@ -175,3 +175,78 @@ test("waterwheel_tips1 被拒后按当天冷却：跨过原 10 分钟点也不�
     Date.now = originalNow;
   }
 });
+
+function sequencedShareRequest(outcomes) {
+  const calls = [];
+  return {
+    calls,
+    async request(iface, args) {
+      calls.push({ iface, args });
+      const outcome = outcomes[calls.length - 1];
+      if (outcome != null) {
+        throw new Error("share reward claim failed: " + outcome);
+      }
+      return { v: { value: {} }, d: null, m: null };
+    },
+  };
+}
+
+test("share13 首档终态拒绝后不再发余下ext：claimed/guild均立即冷却", async () => {
+  const cases = [
+    { label: "freeWater_tips2", failure: '{"code":"freeWater_tips2","msg":"该奖励不可补领","args":[]}' },
+    { label: "guild-not-joined", failure: '{"code":"$fml_notJoined","msg":"您还未加入任何公会","args":[]}' },
+  ];
+  for (const { label, failure } of cases) {
+    const state = createAutomationState();
+    const stub = sequencedShareRequest([failure, failure]);
+    const originalNow = Date.now;
+    Date.now = () => EVENING_NOW_MS;
+    try {
+      const result = await claimVideoShareWithThrottle(stub, "token", 13, 1, state, {});
+      assert.equal(stub.calls.length, 1, label + " 首档终态后不得再发 id1");
+      assert.equal(stub.calls[0].iface, "gs.usr.share");
+      assert.deepEqual(stub.calls[0].args, { shareId: 13, ext: { opType: 1, id: 0 } });
+      assert.equal(result.ok, true);
+      assert.equal(result.skipped, false);
+      assert.deepEqual(result.values, []);
+      assert.ok(result.failure instanceof Error, "失败事实必须保留，不能当成到账");
+      assert.ok(
+        state.videoShareClaimCooldownUntil.get(13) > EVENING_NOW_MS + 10 * 60 * 1000,
+        label + " 必须按当天冷却，不能退化成10分钟",
+      );
+      const again = await claimVideoShareWithThrottle(stub, "token", 13, 2, state, {});
+      assert.equal(again.skipped, true);
+      assert.equal(again.cooldown, true);
+      assert.equal(stub.calls.length, 1);
+    } finally {
+      Date.now = originalNow;
+    }
+  }
+});
+
+test("share13 首档unknown仍继续id1；成功则仍尝试余下ext，不误停", async () => {
+  const stateUnknown = createAutomationState();
+  const unknownStub = sequencedShareRequest(["socket hang up", null]);
+  const originalNow = Date.now;
+  Date.now = () => EVENING_NOW_MS;
+  try {
+    const unknownThenSuccess = await claimVideoShareWithThrottle(unknownStub, "token", 13, 1, stateUnknown, {});
+    assert.equal(unknownStub.calls.length, 2, "unknown 不短路，仍试 id1");
+    assert.deepEqual(unknownStub.calls.map((call) => call.args.ext), [
+      { opType: 1, id: 0 },
+      { opType: 1, id: 1 },
+    ]);
+    assert.equal(unknownThenSuccess.values.length, 1);
+    assert.ok(unknownThenSuccess.failure instanceof Error);
+    assert.equal(stateUnknown.videoShareClaimCooldownUntil.get(13) - EVENING_NOW_MS, 10 * 60 * 1000);
+  } finally {
+    Date.now = originalNow;
+  }
+  const stateSuccess = createAutomationState();
+  const successStub = sequencedShareRequest([null, null]);
+  const bothSuccess = await claimVideoShareWithThrottle(successStub, "token", 13, 2, stateSuccess, {});
+  assert.equal(successStub.calls.length, 2, "两个ext都成功时仍保留两档领取，不得只发 id0");
+  assert.equal(bothSuccess.values.length, 2);
+  assert.equal(bothSuccess.failure, null);
+  assert.equal(stateSuccess.videoShareClaimCooldownUntil.has(13), false);
+});

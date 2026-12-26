@@ -111,6 +111,7 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
   // 但状态页/日志会把倍率显示成 1 倍。这里把响应体带出去，由调用方决定合并哪些字段。
   const values = [];
   let failure = null;
+  let classifiedFailure = null;
   for (const { ext, idSource } of buildShareExtVariants(shareId, { id })) {
     const claim = await claimShareReward({
       shareId,
@@ -119,10 +120,16 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
       log: (entry) => console.log(JSON.stringify({ ...entry, idSource, cycle, ...extra })),
     });
     if (claim?.ok && claim.result?.value) values.push(claim.result.value);
-    else if (!claim?.ok) failure = claim?.error || new Error("share-claim-failed-unknown");
+    else if (!claim?.ok) {
+      failure = claim?.error || new Error("share-claim-failed-unknown");
+      classifiedFailure = classifyVideoShareFailure(failure);
+      // 终态是 shareId 级：首个档位已判整天不可领时立即停止余下ext，不能让本循环再撞一次。
+      // unknown 仍保留原有尝试余下变体的行为，循环结束后照旧写10分钟冷却。
+      if (classifiedFailure.kind !== "unknown") break;
+    }
   }
   if (failure) {
-    const classified = classifyVideoShareFailure(failure);
+    const classified = classifiedFailure || classifyVideoShareFailure(failure);
     videoShareClaimCooldownUntil.set(shareId, classified.untilMs);
     console.log(JSON.stringify({
       step: "videoShareClaimCooldown",
