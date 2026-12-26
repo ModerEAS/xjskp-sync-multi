@@ -383,3 +383,9 @@
 - live-preflight在cycle89 loopSleep（04:44:47Z）后同PID仅graceful停测试号：exit0/230ms/非extended，停后running0/active0/legacy0、guard clean/pendingnull；清测试号官方stop标记后单独立once PID14840（exit0/3028ms/stdout11 JSON/stderr0）用实际HEAD5696cef（运行代码同fb63c0d，新增仅测试/contract/docs）：scanKnown=true、whitelist12、reasons[]、eligible0/[]、selected null、phase=no-eligible、requestAttempted=false。新增业务请求0/4、confirmed0、旧5未重发；账本5 confirmed逐字段和SHA256未变无pending。
 - 立即同PID15204原env仅start测试号恢复：thread16 ready04:47:29Z、自然cycle1到loopSleep；API ok=true、guard invalid/breached/settlementUncertain/blocked false/pendingSettlement null；test/main设置哈希未变，主号stopped/legacy0。
 - 说明此小时自然进度未解锁新的免费成就；不能从一次0候选推断永远不会再增长。未改代码、设置、env、账本；继续常驻等待自然进度和次日窗口。
+
+## 2026-12-26 12:51–12:53 回合45：只读运行巡检，L18与资产自然增长、近期零错误
+
+- live-preflight只读API/脱敏状态及近期日志（不停/不启worker、不发请求/once）：测试号thread16 running、主号stopped、legacy0；API ok、guard invalid/breached/settlementUncertain/blocked均false、pendingSettlement null。
+- 当前快照：**等级18**（此前记录L17）、经验约4331（升级后当前档，不拿作净增）、金币144686、元宝1287、水1/130、珍珠11332、花坊币703、绸缎50；水轮claimed60/max60/next null（今日已上限），今日直接回执仍55桶304水，不重计。
+- 自04:47:24Z恢复thread16后已观察cycle1..11：每轮cycleSummary且cycleErrorCount=0；正常收获16、种植6、浇水6、珍珠到账24；无经验unexpected/conflict、无水轮error；仅既有非致命分享领取失败×2及配额耗尽skip。状态为自然持续增长，但未将跨时点差分当严格归因净收益。无代码/设置/账本改动；目标仍active，继续等待自然新资格与次日窗口。
