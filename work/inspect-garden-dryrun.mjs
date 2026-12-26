@@ -462,6 +462,19 @@ const WATER_STATE_TRACE_CHECKPOINTS = new Set([
   "gateway-merge-before",
   "gateway-merge-after",
   "before-summary",
+  "after-reward-mainTask",
+  "after-reward-dailyTask",
+  "after-reward-benefitBox",
+  "after-reward-dailySign",
+  "after-reward-levelReward",
+  "after-reward-collection",
+  "after-reward-taskExtra",
+  "after-reward-mailClaim",
+  "after-reward-orderMilestones",
+  "after-reward-cyclicStory-scheduled",
+  "after-reward-cyclicStory",
+  "after-reward-cyclicNote-scheduled",
+  "after-reward-cyclicNote",
 ]);
 
 function waterStateTrace(checkpoint, cycle, syncValue) {
@@ -1817,6 +1830,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       mainTasks = await runCycleStep("mainTaskSubmitError", mainTasks, async () => {
         mainTasks = await autoSubmitMainTasks(ws, gsToken, syncValue, cycle);
         syncValue = mainTasks.syncValue;
+        waterStateTrace("after-reward-mainTask", cycle, syncValue);
         return mainTasks;
       });
     }],
@@ -1829,6 +1843,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
         async () => {
           dailyTasks = await autoHandleDailyTasks(ws, gsToken, syncValue, cycle, {}, automationState);
           syncValue = dailyTasks.syncValue;
+          waterStateTrace("after-reward-dailyTask", cycle, syncValue);
           return dailyTasks;
         },
       );
@@ -1842,6 +1857,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
         async () => {
           benefitBox = await autoReceiveBenefitBox(ws, gsToken, syncValue, cycle, {}, automationState);
           syncValue = benefitBox.syncValue;
+          waterStateTrace("after-reward-benefitBox", cycle, syncValue);
           return benefitBox;
         },
       );
@@ -1865,6 +1881,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
             signStatus: result?.status ?? null,
           };
           syncValue = dailySign.syncValue;
+          waterStateTrace("after-reward-dailySign", cycle, syncValue);
           return dailySign;
         },
       );
@@ -1883,6 +1900,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
         levelRewardStatus: levelRewardResult?.status ?? null,
       };
       syncValue = levelReward.syncValue;
+      waterStateTrace("after-reward-levelReward", cycle, syncValue);
     }],
     // 花艺三线达档奖励（c_flowerCollect type=11/12/13）：账号设置默认关闭；
     // 没有可领档位 / 账本未知时零请求。已归类为「无经验」，不受经验布防拦截。
@@ -1897,6 +1915,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
         collectionStatus: collectionResult?.status ?? null,
       };
       syncValue = collection.syncValue;
+      waterStateTrace("after-reward-collection", cycle, syncValue);
     }],
     // 周活跃任务档位 + 成长之路宝箱：两项账号设置默认关闭；没有可领项时零请求。
     // 顺序要求：必须排在等级奖励（节点领取会加成长积分）之后；本模块内部也是先领任务后领宝箱。
@@ -1914,6 +1933,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
         taskExtraStatus: taskExtraResult?.status ?? null,
       };
       syncValue = taskExtra.syncValue;
+      waterStateTrace("after-reward-taskExtra", cycle, syncValue);
     }],
     // 邮件附件自动领取：列表来自 syncValue.mailTot，取不到就 fail-closed 一封不领。
     // 只发 gs.mail.pick；每轮上限 8 封（临期优先）；失败 10 分钟冷却。
@@ -1921,6 +1941,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       try {
         mailClaim = await autoClaimMails(ws, gsToken, syncValue, cycle, {}, automationState);
         syncValue = mailClaim.syncValue;
+        waterStateTrace("after-reward-mailClaim", cycle, syncValue);
       } catch (error) {
         // 会话过期 / 超时 / 经验保护停止 必须上抛，不能吞（与其它模块一致）。
         if (isSessionExpiredError(error) || isWsRequestTimeoutError(error) || isExperienceGuardError(error)) throw error;
@@ -1954,6 +1975,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
         async () => {
           orderMilestones = await autoReceiveOrderMilestones(ws, gsToken, syncValue, cycle, {}, automationState);
           syncValue = orderMilestones.syncValue;
+          waterStateTrace("after-reward-orderMilestones", cycle, syncValue);
           return orderMilestones;
         },
       );
@@ -1967,10 +1989,12 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
         async () => {
           cyclicStory = await autoSubmitCyclicStoryOrders(ws, gsToken, syncValue, cycle);
           syncValue = cyclicStory.syncValue;
+          waterStateTrace("after-reward-cyclicStory-scheduled", cycle, syncValue);
           return cyclicStory;
         },
       );
       syncValue = cyclicStory.syncValue || syncValue;
+      waterStateTrace("after-reward-cyclicStory", cycle, syncValue);
     }],
     ["cyclicNote", async () => {
       cyclicNote = await runScheduledCycleStep(
@@ -1981,10 +2005,12 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
         async () => {
           cyclicNote = await autoHandleCyclicNote(ws, gsToken, syncValue, cycle, options, automationState);
           syncValue = cyclicNote.syncValue;
+          waterStateTrace("after-reward-cyclicNote-scheduled", cycle, syncValue);
           return cyclicNote;
         },
       );
       syncValue = cyclicNote.syncValue || syncValue;
+      waterStateTrace("after-reward-cyclicNote", cycle, syncValue);
     }],
   ]);
 
