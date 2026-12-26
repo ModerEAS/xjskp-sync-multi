@@ -648,7 +648,7 @@ export function resolveAchievementScanAutoLoop(env = process.env) {
   };
 }
 
-// 成就免费达标 4 项的单次领取门：只有 AUTO_ONLY=achievement-claim 且 once 才启用；
+// 成就严格免费 12 组任务的单次领取门：只有 AUTO_ONLY=achievement-claim 且 once 才启用；
 // 其它值返回未启用；achievement-claim 但非 once 在登录前直接拒绝。每次独立 once 至多 1 请求。
 export function resolveAchievementClaimAutoLoop(env = process.env) {
   if (env?.AUTO_ONLY !== "achievement-claim") {

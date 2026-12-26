@@ -473,7 +473,7 @@ export async function runAchievementScanAutoLoop(ws, gsToken, syncValue, options
 }
 
 // AUTO_ONLY=achievement-claim：只允许登录（gs.index.login）这一次同步；只用登录回包 taskTot.ach
-// 与配置重新判定，白名单免费达标 4 项交集升序取第一个、至多 1 次 gs.taskAch.recv {id}；
+// 与配置重新判定，12 个严格免费组白名单交集升序取第一个、至多 1 次 gs.taskAch.recv {id}；
 // 独立 ledger 先 pending→in-flight，只有回包新账本明确 +1 才 confirmed，其它残留零请求阻断。
 export async function runAchievementClaimAutoLoop(ws, gsToken, syncValue, options = {}) {
   const gate = resolveAchievementClaimAutoLoop();

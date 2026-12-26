@@ -1,6 +1,7 @@
-// AUTO_ONLY=achievement-claim：成就免费达标 4 项的受控单次领取门（默认关，仅 once）。
-// 依据：2026-12-26 实机 achievement-scan known=true → 免费达标 4 项 [10001,20001,30001,170001]，
-// excluded [100001,140001] 永不入；只用登录回包 syncValue + 成就扫描纯报告，绝不多发 sync。
+// AUTO_ONLY=achievement-claim：成就严格免费 12 组任务的受控单次领取门（默认关，仅 once）。
+// 依据：2026-12-26 实机 achievement-scan known=true；首轮4项已 confirmed 后新达标110001（组11）。
+// c_task_ach 实解17组各1项：g4购买/g10视频/g14-16元宝为排除组，其余12组为严格免费白名单。
+// excluded [40001,100001,140001,150001,160001] 永不入；只用登录回包 syncValue + 成就扫描纯报告，绝不多发 sync。
 // 每独立 once 最多 1 个白名单 id、1 次 gs.taskAch.recv {id}；发前持久 pending→in-flight；
 // 只有回包新账本 taskTot.ach.recvMap[group] 明确从 before 增 1 才 confirmed；其余一律占位阻断。
 // 独立账本 runtime/system/achievement-claim-gate/<profileId>.claims.json；不改 settings/旧 state。
@@ -18,8 +19,9 @@ export const ACHIEVEMENT_CLAIM_IFACE = "gs.taskAch.recv";
 export const ACHIEVEMENT_CLAIM_STATE_VERSION = 1;
 export const ACHIEVEMENT_CLAIM_STATE_FILE_SUFFIX = ".claims.json";
 export const ACHIEVEMENT_CLAIM_STATE_DIR_NAME = "achievement-claim-gate";
-// 仅这 4 个免费达标项；excluded 组（购买4/视频10/使用元宝14,15,16）与其它项永不入白名单。
-export const ACHIEVEMENT_CLAIM_WHITELIST = Object.freeze([10001, 20001, 30001, 170001]);
+// 仅这 12 个严格免费组任务；排除组（购买g4/视频g10/使用元宝g14,15,16）对应
+// [40001,100001,140001,150001,160001] 永不入白名单。
+export const ACHIEVEMENT_CLAIM_WHITELIST = Object.freeze([10001, 20001, 30001, 50001, 60001, 70001, 80001, 90001, 110001, 120001, 130001, 170001]);
 export const ACHIEVEMENT_CLAIM_PHASES = Object.freeze({
   PENDING: "pending",
   IN_FLIGHT: "in-flight",

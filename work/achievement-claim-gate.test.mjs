@@ -16,7 +16,7 @@ import {
   runAchievementClaimOnly,
   summarizeAchievementClaimResponse,
 } from "./achievement-claim-gate.mjs";
-import { createAchievementScanConfig } from "./achievement-scan.mjs";
+import { createAchievementScanConfig, loadAchievementScanConfig } from "./achievement-scan.mjs";
 import { AUTO_ONLY_EARLY_ROUTE_GATES, AUTO_ONLY_STATELESS_RUNNERS } from "./auto-only-route-dispatch-line.mjs";
 import { runAchievementClaimAutoLoop } from "./auto-only-entry-line.mjs";
 import {
@@ -26,7 +26,16 @@ import {
 } from "./automation-settings-readers.mjs";
 
 const GROUPS = Array.from({ length: 17 }, (_, i) => i + 1);
-const VALUES = { 1: 3, 2: 5, 3: 500, 17: 30 };
+// 2026-12-26 实解 c_task_ach（17组各1项）的12个严格免费组：id/group/value 与配置核对。
+const EXPECTED_FREE_TASKS = [
+  [10001, 1, 3], [20001, 2, 5], [30001, 3, 500], [50001, 5, 180],
+  [60001, 6, 20], [70001, 7, 25], [80001, 8, 30], [90001, 9, 400],
+  [110001, 11, 60], [120001, 12, 30], [130001, 13, 24], [170001, 17, 30],
+];
+const WHITELIST = EXPECTED_FREE_TASKS.map(([id]) => id);
+// 组4购买道具/组10观看视频/组14-16使用元宝：永禁，不得因达标或账本改选。
+const EXCLUDED_TASKS = [40001, 100001, 140001, 150001, 160001];
+const VALUES = Object.fromEntries(EXPECTED_FREE_TASKS.map(([, group, value]) => [group, value]));
 const ROWS = [
   { id: -1, $classifications: [GROUPS] },
   ...GROUPS.map((group) => ({ id: group * 10000 + 1, type: 1, value: VALUES[group] ?? 1, rewards: [] })),
@@ -105,27 +114,77 @@ test("achievement-claim：默认关、仅 AUTO_ONLY=achievement-claim 且 once �
   assert.throws(() => resolveAchievementClaimStatePath({ settingsPath, profileId: "../escape" }), /Invalid achievement claim profile id/);
 });
 
-test("achievement-claim：plan 只取 4 个免费达标白名单交集升序第一；缺账本/未达标/已领/排除不选", () => {
-  assert.deepEqual(ACHIEVEMENT_CLAIM_WHITELIST, [10001, 20001, 30001, 170001]);
+test("achievement-claim：白名单=实配已核12免费组；只取达标未领交集升序第一，未达/已领/排除不选", () => {
+  assert.deepEqual(ACHIEVEMENT_CLAIM_WHITELIST, WHITELIST);
+  assert.equal(ACHIEVEMENT_CLAIM_WHITELIST.length, 12);
+  assert.equal(new Set(ACHIEVEMENT_CLAIM_WHITELIST).size, 12);
+  assert.deepEqual([...ACHIEVEMENT_CLAIM_WHITELIST].sort((a, b) => a - b), WHITELIST);
+
+  const actual = loadAchievementScanConfig();
+  assert.equal(actual.available, true);
+  assert.equal(actual.taskCount, 17);
+  assert.equal(actual.groupCount, 17);
+  assert.deepEqual(
+    actual.tasks.filter((task) => WHITELIST.includes(task.id))
+      .map((task) => [task.id, task.group, task.value]).sort((a, b) => a[0] - b[0]),
+    EXPECTED_FREE_TASKS,
+  );
+  assert.equal(actual.tasks.filter((task) => WHITELIST.includes(task.id)).length, 12);
+  for (const id of EXCLUDED_TASKS) {
+    const task = actual.tasks.find((item) => item.id === id);
+    assert.ok(task, "排除项仍须存在于实配: " + id);
+    assert.equal(task.group, Math.floor(id / 10000));
+    assert.equal(WHITELIST.includes(id), false);
+    assert.equal(new Set(actual.tasks.filter((item) => item.group === task.group).map((item) => item.id)).size, 1);
+  }
+  for (const id of WHITELIST) {
+    const task = actual.tasks.find((item) => item.id === id);
+    assert.equal(actual.tasks.filter((item) => item.id === id).length, 1, "ID 唯一 " + id);
+    assert.equal(actual.tasks.filter((item) => item.group === task.group).length, 1, "组内唯一 " + id);
+  }
+
   const all = planAchievementClaim(makeSync(), CONFIG);
   assert.equal(all.scanKnown, true);
+  assert.equal(all.whitelistCount, 12);
   assert.equal(all.action, "recv");
   assert.equal(all.phase, "eligible");
   assert.equal(all.selectedTaskId, 10001);
   assert.equal(all.beforeRecvCount, 0);
-  assert.deepEqual(all.eligibleTaskIds, [10001, 20001, 30001, 170001]);
-  assert.equal(all.eligibleTaskIds.includes(100001), false);
-  assert.equal(all.eligibleTaskIds.includes(140001), false);
+  assert.deepEqual(all.eligibleTaskIds, WHITELIST);
+  assert.deepEqual(all.eligibleTaskIds, [...all.eligibleTaskIds].sort((a, b) => a - b));
+  for (const id of EXCLUDED_TASKS) assert.equal(all.eligibleTaskIds.includes(id), false);
 
   const behind = planAchievementClaim(makeSync({ progress: { 1: VALUES[1] - 1 } }), CONFIG);
   assert.equal(behind.selectedTaskId, 20001);
-  assert.deepEqual(behind.eligibleTaskIds, [20001, 30001, 170001]);
+  assert.deepEqual(behind.eligibleTaskIds, WHITELIST.slice(1));
 
   const claimed = planAchievementClaim(makeSync({ recvMap: { 1: 1 } }), CONFIG);
   assert.equal(claimed.selectedTaskId, 20001);
-  assert.deepEqual(claimed.eligibleTaskIds, [20001, 30001, 170001]);
+  assert.deepEqual(claimed.eligibleTaskIds, WHITELIST.slice(1));
 
-  const allWhitelistClaimed = planAchievementClaim(makeSync({ recvMap: { 1: 1, 2: 1, 3: 1, 17: 1 } }), CONFIG);
+  // 110001=组11 type1006 value60：未达阈值或缺层账本已领该组时都不得入选。
+  const behind110001 = planAchievementClaim(makeSync({ progress: { 11: VALUES[11] - 1 } }), CONFIG);
+  assert.equal(behind110001.selectedTaskId, 10001);
+  assert.equal(behind110001.eligibleTaskIds.includes(110001), false);
+  assert.deepEqual(behind110001.eligibleTaskIds, WHITELIST.filter((id) => id !== 110001));
+  const claimed110001 = planAchievementClaim(makeSync({ recvMap: { 11: 1 } }), CONFIG);
+  assert.equal(claimed110001.selectedTaskId, 10001);
+  assert.equal(claimed110001.eligibleTaskIds.includes(110001), false);
+  assert.deepEqual(claimed110001.eligibleTaskIds, WHITELIST.filter((id) => id !== 110001));
+
+  // 即使只有5个排除组达标，也一个都不选。
+  const EXCLUDED_GROUPS = [4, 10, 14, 15, 16];
+  const onlyExcludedProgress = Object.fromEntries(GROUPS.map((g) => [g, EXCLUDED_GROUPS.includes(g) ? 1 : 0]));
+  const onlyExcluded = planAchievementClaim(makeSync({ progress: onlyExcludedProgress }), CONFIG);
+  assert.equal(onlyExcluded.scanKnown, true);
+  assert.equal(onlyExcluded.action, "none");
+  assert.equal(onlyExcluded.phase, "no-eligible");
+  assert.deepEqual(onlyExcluded.eligibleTaskIds, []);
+  assert.equal(onlyExcluded.selectedTaskId, null);
+
+  const allWhitelistClaimed = planAchievementClaim(makeSync({
+    recvMap: Object.fromEntries(WHITELIST.map((id) => [Math.floor(id / 10000), 1])),
+  }), CONFIG);
   assert.equal(allWhitelistClaimed.action, "none");
   assert.equal(allWhitelistClaimed.phase, "no-eligible");
   assert.deepEqual(allWhitelistClaimed.eligibleTaskIds, []);
@@ -303,6 +362,61 @@ test("achievement-claim：业务拒绝或传输异常都占位阻断不重发，
   }
 });
 
+test("achievement-claim：前4旧项 confirmed 后，新达标的组11 110001 是下个唯一选定；未达时零请求", async (t) => {
+  const statePath = newStatePath(t);
+  const { log } = collectLogs();
+  const oldConfirmed = [10001, 20001, 30001, 170001];
+  seedState(statePath, oldConfirmed.map((id) => seedClaim("confirmed", id, "old-" + id)));
+  // 本轮首个新候选110001=组11 value60；仅旧4项与组11达标（其余组未达）。
+  const reachedGroups = [1, 2, 3, 11, 17];
+  const newOnlyProgress = Object.fromEntries(GROUPS.map((g) => [g, reachedGroups.includes(g) ? VALUES[g] : 0]));
+  const freshSync = makeSync({ progress: newOnlyProgress });
+  const planned = planAchievementClaim(freshSync, CONFIG);
+  assert.deepEqual(planned.eligibleTaskIds, [10001, 20001, 30001, 110001, 170001]);
+
+  let calls = 0;
+  const notReached = await runAchievementClaimOnly({
+    syncValue: makeSync({ progress: { ...newOnlyProgress, 11: VALUES[11] - 1 } }), statePath,
+    profileId: "profile-a", config: CONFIG, log,
+    request: async () => { calls += 1; return {}; },
+  });
+  assert.equal(calls, 0, "110001未达阈值不得请求");
+  assert.equal(notReached.phase, "no-eligible");
+  assert.equal(notReached.requestAttempted, false);
+  assert.ok(notReached.reasons.includes("all-eligible-confirmed"));
+
+  const sent = [];
+  const entry = await runAchievementClaimOnly({
+    syncValue: freshSync, statePath, profileId: "profile-a", nowMs: 1760000000050, config: CONFIG, log,
+    request: async (_iface, args) => {
+      sent.push(args.id);
+      return { value: { taskTot: { ach: { recvMap: { 11: 1 } } } } };
+    },
+  });
+  assert.deepEqual(sent, [110001]);
+  assert.equal(entry.selectedTaskId, 110001);
+  assert.equal(entry.requestAttempted, true);
+  assert.equal(entry.phase, "confirmed");
+  assert.equal(entry.evidence.afterRecvCount, 1);
+  const state = readAchievementClaimState(statePath);
+  assert.equal(state.state.claims.length, 5);
+  assert.deepEqual(state.state.claims.slice(0, 4).map((claim) => claim.taskId), oldConfirmed);
+  assert.equal(state.state.claims.slice(0, 4).every((claim) => claim.phase === "confirmed"), true);
+  assert.equal(state.state.claims[4].taskId, 110001);
+  assert.equal(state.state.claims[4].phase, "confirmed");
+
+  let moreCalls = 0;
+  const afterAll = await runAchievementClaimOnly({
+    syncValue: freshSync, statePath, profileId: "profile-a", config: CONFIG, log,
+    request: async () => { moreCalls += 1; return { value: { taskTot: { ach: { recvMap: { 11: 1 } } } } }; },
+  });
+  assert.equal(moreCalls, 0);
+  assert.equal(afterAll.phase, "no-eligible");
+  assert.equal(afterAll.requestAttempted, false);
+  assert.ok(afterAll.reasons.includes("all-eligible-confirmed"));
+  assert.equal(readAchievementClaimState(statePath).state.claims.length, 5);
+});
+
 test("achievement-claim：confirmed 的 taskId 永不再选，下次独立 once 按升序选下一个，全确认后零请求", async (t) => {
   const statePath = newStatePath(t);
   const { log } = collectLogs();
@@ -312,7 +426,7 @@ test("achievement-claim：confirmed 的 taskId 永不再选，下次独立 once 
     sent.push(args.id);
     return { value: { taskTot: { ach: { recvMap: { [groupByTask.get(args.id)]: 1 } } } } };
   };
-  for (let i = 0; i < 4; i += 1) {
+  for (let i = 0; i < WHITELIST.length; i += 1) {
     const entry = await runAchievementClaimOnly({
       syncValue: makeSync(), statePath, profileId: "profile-a", nowMs: 1760000000010 + i, config: CONFIG, log,
       request,
@@ -320,11 +434,12 @@ test("achievement-claim：confirmed 的 taskId 永不再选，下次独立 once 
     assert.equal(entry.phase, "confirmed", "第 " + (i + 1) + " 次独立 once");
     assert.equal(entry.requestAttempted, true);
   }
-  assert.deepEqual(sent, [10001, 20001, 30001, 170001]);
+  assert.deepEqual(sent, WHITELIST);
+  assert.equal(sent.length, 12);
   const state = readAchievementClaimState(statePath);
-  assert.equal(state.state.claims.length, 4);
+  assert.equal(state.state.claims.length, WHITELIST.length);
   assert.equal(state.state.claims.every((claim) => claim.phase === "confirmed"), true);
-  assert.equal(new Set(state.state.claims.map((claim) => claim.taskId)).size, 4);
+  assert.equal(new Set(state.state.claims.map((claim) => claim.taskId)).size, WHITELIST.length);
 
   let extraCalls = 0;
   const fifth = await runAchievementClaimOnly({
@@ -335,7 +450,7 @@ test("achievement-claim：confirmed 的 taskId 永不再选，下次独立 once 
   assert.equal(fifth.phase, "no-eligible");
   assert.equal(fifth.requestAttempted, false);
   assert.ok(fifth.reasons.includes("all-eligible-confirmed"));
-  assert.equal(readAchievementClaimState(statePath).state.claims.length, 4);
+  assert.equal(readAchievementClaimState(statePath).state.claims.length, WHITELIST.length);
 });
 
 test("achievement-claim：旧账本兼容 confirmed 跳过；损坏/错版本/非法记录与四类非 confirmed 残留 fail-closed", async (t) => {
