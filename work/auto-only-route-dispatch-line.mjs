@@ -5,10 +5,11 @@
 //   late ：启动同步 / 经验布防 / 状态文档之后、orders-status 与常规循环之前（原 2514–2589，7 门）。
 // 原语义：按表顺序找第一个 route.enabled；命中后 await runner(ws, gsToken, syncValue, options)，
 // success/throw 都 finally ws.close() 一次，throw 原样上抛；仅命中才 return true，main 命中即 return。
-// 纯调度：零模块级可变状态；不持有/不接收主文件状态宿主。12 个无状态入口直接 import 既有 runner；
+// 纯调度：零模块级可变状态；不持有/不接收主文件状态宿主。13 个无状态入口直接 import 既有 runner；
 // 6 个有状态入口的实现仍由主文件同名薄壳捕获状态，经 statefulRunners（键 = runner 名）传入。
 
 import {
+  runAchievementClaimAutoLoop,
   runAchievementScanAutoLoop,
   runSignScanAutoLoop,
   runCollectionScanAutoLoop,
@@ -23,8 +24,9 @@ import {
   runSignClaimOnlyAutoLoop,
 } from "./auto-only-entry-line.mjs";
 
-// 12 个无状态 runner 的唯一引用表；表与调用方都不得改写它。
+// 13 个无状态 runner 的唯一引用表；表与调用方都不得改写它。
 export const AUTO_ONLY_STATELESS_RUNNERS = Object.freeze({
+  runAchievementClaimAutoLoop,
   runAchievementScanAutoLoop,
   runSignScanAutoLoop,
   runCollectionScanAutoLoop,
@@ -39,7 +41,7 @@ export const AUTO_ONLY_STATELESS_RUNNERS = Object.freeze({
   runSignClaimOnlyAutoLoop,
 });
 
-// early：登录后、首条 lazySync 之前的 10 个 AUTO_ONLY 门（顺序即优先级，勿重排）。
+// early：登录后、首条 lazySync 之前的 12 个 AUTO_ONLY 门（顺序即优先级，勿重排）。
 export const AUTO_ONLY_EARLY_ROUTE_GATES = Object.freeze([
   // AUTO_ONLY=sign-scan：只允许登录（gs.index.login）这一次同步；只读登录回包里的签到账本，
   // 生成白名单摘要并打印 JSON，不发任何业务请求，也不写状态。
@@ -74,6 +76,9 @@ export const AUTO_ONLY_EARLY_ROUTE_GATES = Object.freeze([
   // AUTO_ONLY=achievement-scan：登录回包 taskTot.ach 成就资格只读扫描；零业务请求、不写状态；
   // 追加在 early 末尾，原 10 门相对顺序与优先级保持不变。
   Object.freeze({ route: "achievementScanRoute", runner: "runAchievementScanAutoLoop" }),
+  // AUTO_ONLY=achievement-claim：登录回包 taskTot.ach 只读判定 + 当前配置白名单；白名单免费达标
+  // 交集升序取第一个，至多 1 次 gs.taskAch.recv {id}；独立 pending→in-flight→confirmed 账本。
+  Object.freeze({ route: "achievementClaimRoute", runner: "runAchievementClaimAutoLoop" }),
 ]);
 
 // late：启动同步完成后的 7 个 AUTO_ONLY 门（顺序即优先级，勿重排）。

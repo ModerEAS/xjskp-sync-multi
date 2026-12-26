@@ -21,6 +21,7 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "achievement-claim-gate.mjs",
   "achievement-scan.mjs",
   "regular-auto-loop-line.mjs",
   "auto-only-route-dispatch-line.mjs",

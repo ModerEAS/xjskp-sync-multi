@@ -270,7 +270,7 @@ export const ORDINARY_RESIDENT_SINGLE_SAMPLE_DISABLED_FLAGS = [
 ];
 
 // 未知 AUTO_ONLY 的安全契约：只有「未设置或空字符串」保持旧行为；
-// 任何非空且非 pearl/flower-rack/roadgrow/roadgrow-scan/roadgrow-box/roadgrow-box60/roadgrow-claim/month-flower-scan/month-flower-buy/flower-upgrade/benefit-box/collection-scan/sign-scan/achievement-scan/sign-claim/daily-task/pearl-daily-free/vip-gift 的值都在启动路由（读配置/登录前）明确拒绝，
+// 任何非空且非 pearl/flower-rack/roadgrow/roadgrow-scan/roadgrow-box/roadgrow-box60/roadgrow-claim/month-flower-scan/month-flower-buy/flower-upgrade/benefit-box/collection-scan/sign-scan/achievement-scan/achievement-claim/sign-claim/daily-task/pearl-daily-free/vip-gift 的值都在启动路由（读配置/登录前）明确拒绝，
 // 不能因为拼错值就静默退回普通整轮。
 export function assertAutoOnlyValueKnown(env = process.env) {
   const value = env?.AUTO_ONLY;
@@ -279,10 +279,10 @@ export function assertAutoOnlyValueKnown(env = process.env) {
     || value === "roadgrow-scan" || value === "roadgrow-box" || value === "roadgrow-box60"
     || value === "roadgrow-claim" || value === "month-flower-scan"
     || value === "month-flower-buy" || value === "flower-upgrade"
-    || value === "benefit-box" || value === "collection-scan" || value === "sign-scan" || value === "achievement-scan" || value === "sign-claim" || value === "daily-task"
+    || value === "benefit-box" || value === "collection-scan" || value === "sign-scan" || value === "achievement-scan" || value === "achievement-claim" || value === "sign-claim" || value === "daily-task"
     || value === "pearl-daily-free" || value === "vip-gift") return;
   const error = new Error(
-    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack, roadgrow, roadgrow-scan, roadgrow-box, roadgrow-box60, roadgrow-claim, month-flower-scan, month-flower-buy, flower-upgrade, benefit-box, collection-scan, sign-scan, achievement-scan, sign-claim, daily-task, pearl-daily-free or vip-gift) `,
+    `Unsupported AUTO_ONLY value: ${JSON.stringify(value)} (expected pearl, flower-rack, roadgrow, roadgrow-scan, roadgrow-box, roadgrow-box60, roadgrow-claim, month-flower-scan, month-flower-buy, flower-upgrade, benefit-box, collection-scan, sign-scan, achievement-scan, achievement-claim, sign-claim, daily-task, pearl-daily-free or vip-gift) `,
   );
   error.code = "AUTO_ONLY_UNKNOWN";
   throw error;
@@ -645,6 +645,36 @@ export function resolveAchievementScanAutoLoop(env = process.env) {
     requested: true,
     enabled: true,
     reason: "achievement-scan-single-cycle",
+  };
+}
+
+// 成就免费达标 4 项的单次领取门：只有 AUTO_ONLY=achievement-claim 且 once 才启用；
+// 其它值返回未启用；achievement-claim 但非 once 在登录前直接拒绝。每次独立 once 至多 1 请求。
+export function resolveAchievementClaimAutoLoop(env = process.env) {
+  if (env?.AUTO_ONLY !== "achievement-claim") {
+    return {
+      requested: false,
+      enabled: false,
+      reason: null,
+    };
+  }
+
+  const unsafeReasons = [];
+  if (env.ACTION !== "auto-loop") unsafeReasons.push("ACTION must be auto-loop");
+  if (Number(env.MAX_CYCLES) !== 1) unsafeReasons.push("MAX_CYCLES must be 1");
+  if (unsafeReasons.length) {
+    const error = new Error(
+      `Unsafe AUTO_ONLY=achievement-claim runtime: ${unsafeReasons.join("; ")}`,
+    );
+    error.code = "AUTO_ONLY_ACHIEVEMENT_CLAIM_UNSAFE";
+    error.reasons = unsafeReasons;
+    throw error;
+  }
+
+  return {
+    requested: true,
+    enabled: true,
+    reason: "achievement-claim-single-cycle",
   };
 }
 
@@ -1048,6 +1078,13 @@ export function assertRegularGardenCycleAllowed(env = process.env) {
       "AUTO_ONLY=achievement-scan forbids the regular garden cycle; only the achievement-scan once path may run",
     );
     error.code = "AUTO_ONLY_ACHIEVEMENT_SCAN_REGULAR_CYCLE_FORBIDDEN";
+    throw error;
+  }
+  if (env.AUTO_ONLY === "achievement-claim") {
+    const error = new Error(
+      "AUTO_ONLY=achievement-claim forbids the regular garden cycle; only the achievement-claim once path may run",
+    );
+    error.code = "AUTO_ONLY_ACHIEVEMENT_CLAIM_REGULAR_CYCLE_FORBIDDEN";
     throw error;
   }
 }

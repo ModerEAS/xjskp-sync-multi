@@ -13,7 +13,7 @@ import {
 const EARLY_ROUTES = [
   "signScanRoute", "collectionScanRoute", "roadGrowOnlyRoute", "roadGrowScanRoute", "roadGrowBoxRoute",
   "roadGrowBox60Route", "roadGrowClaimRoute", "monthFlowerScanRoute", "monthFlowerBuyRoute", "flowerUpgradeOnlyRoute",
-  "achievementScanRoute",
+  "achievementScanRoute", "achievementClaimRoute",
 ];
 const LATE_ROUTES = [
   "flowerRackOnlyRoute", "benefitBoxOnlyRoute", "dailyTaskOnlyRoute", "signClaimOnlyRoute",
@@ -23,7 +23,7 @@ const STATELESS_RUNNERS = [
   "runSignScanAutoLoop", "runCollectionScanAutoLoop", "runRoadGrowOnlyAutoLoop", "runRoadGrowScanAutoLoop",
   "runRoadGrowBoxAutoLoop", "runRoadGrowBox60AutoLoop", "runRoadGrowClaimAutoLoop", "runMonthFlowerScanAutoLoop",
   "runMonthFlowerBuyAutoLoop", "runFlowerUpgradeOnlyAutoLoop", "runSignClaimOnlyAutoLoop",
-  "runAchievementScanAutoLoop",
+  "runAchievementScanAutoLoop", "runAchievementClaimAutoLoop",
 ];
 const STATEFUL_RUNNERS = [
   "runFlowerRackOnlyAutoLoop", "runBenefitBoxOnlyAutoLoop", "runDailyTaskOnlyAutoLoop",
@@ -39,8 +39,8 @@ function captureClose() {
 test("AUTO_ONLY dispatch tables keep the exact early/late order and runner mapping", async () => {
   assert.deepEqual(AUTO_ONLY_EARLY_ROUTE_GATES.map((gate) => gate.route), EARLY_ROUTES);
   assert.deepEqual(AUTO_ONLY_LATE_ROUTE_GATES.map((gate) => gate.route), LATE_ROUTES);
-  assert.equal(ALL_GATES.length, 18);
-  assert.equal(new Set(ALL_GATES.map((gate) => gate.route)).size, 18);
+  assert.equal(ALL_GATES.length, 19);
+  assert.equal(new Set(ALL_GATES.map((gate) => gate.route)).size, 19);
   assert.equal(Object.isFrozen(AUTO_ONLY_EARLY_ROUTE_GATES), true);
   assert.equal(Object.isFrozen(AUTO_ONLY_LATE_ROUTE_GATES), true);
   for (const gate of ALL_GATES) {

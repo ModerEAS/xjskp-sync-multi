@@ -13,6 +13,7 @@
 
 import { throwIfAutomationStopped } from "./automation-errors.mjs";
 import {
+  resolveAchievementClaimAutoLoop,
   resolveAchievementScanAutoLoop,
   resolveBenefitBoxOnlyAutoLoop,
   resolveCollectionScanAutoLoop,
@@ -34,6 +35,7 @@ import {
 } from "./automation-settings-readers.mjs";
 import { resolveBenefitBoxOnlyStatePath, runBenefitBoxOnlyClaim } from "./benefit-box-only-gate.mjs";
 import { runAchievementOnlyScan } from "./achievement-scan.mjs";
+import { resolveAchievementClaimStatePath, runAchievementClaimOnly } from "./achievement-claim-gate.mjs";
 import { runCollectionOnlyScan } from "./collection-scan.mjs";
 import { resolveDailyTaskOnlyStatePath, runDailyTaskOnlyClaim } from "./daily-task-only-gate.mjs";
 import {
@@ -468,6 +470,32 @@ export async function runAchievementScanAutoLoop(ws, gsToken, syncValue, options
   }
   await throwIfAutomationStopped(options);
   return runAchievementOnlyScan({ syncValue });
+}
+
+// AUTO_ONLY=achievement-claim：只允许登录（gs.index.login）这一次同步；只用登录回包 taskTot.ach
+// 与配置重新判定，白名单免费达标 4 项交集升序取第一个、至多 1 次 gs.taskAch.recv {id}；
+// 独立 ledger 先 pending→in-flight，只有回包新账本明确 +1 才 confirmed，其它残留零请求阻断。
+export async function runAchievementClaimAutoLoop(ws, gsToken, syncValue, options = {}) {
+  const gate = resolveAchievementClaimAutoLoop();
+  if (!gate.enabled) {
+    const error = new Error(
+      "Refusing achievement-claim cycle: AUTO_ONLY=achievement-claim once gate is not enabled",
+    );
+    error.code = "AUTO_ONLY_ACHIEVEMENT_CLAIM_GATE_REQUIRED";
+    throw error;
+  }
+  await throwIfAutomationStopped(options);
+  const statePath = resolveAchievementClaimStatePath({
+    settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+    profileId: process.env.PROFILE_ID || null,
+  });
+  return runAchievementClaimOnly({
+    syncValue,
+    statePath,
+    profileId: process.env.PROFILE_ID || null,
+    request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+    nowMs: Date.now(),
+  });
 }
 
 // AUTO_ONLY=roadgrow-box：只允许登录（gs.index.login）这一次业务同步，

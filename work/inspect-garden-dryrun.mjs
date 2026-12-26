@@ -155,6 +155,7 @@ import {
   resolveCollectionScanAutoLoop,
   resolveSignScanAutoLoop,
   resolveAchievementScanAutoLoop,
+  resolveAchievementClaimAutoLoop,
   resolveRoadGrowBoxAutoLoop,
   resolveRoadGrowBox60AutoLoop,
   resolveRoadGrowClaimAutoLoop,
@@ -403,6 +404,7 @@ import {
   runSignClaimOnlyAutoLoop,
   runSignScanAutoLoop,
   runAchievementScanAutoLoop,
+  runAchievementClaimAutoLoop,
   runBenefitBoxOnlyAutoLoopWithState,
   runDailyTaskOnlyAutoLoopWithState,
   runFlowerRackOnlyAutoLoopWithState,
@@ -2115,6 +2117,7 @@ async function mainInternal(options = {}) {
   const collectionScanRoute = resolveCollectionScanAutoLoop();
   const signScanRoute = resolveSignScanAutoLoop();
   const achievementScanRoute = resolveAchievementScanAutoLoop();
+  const achievementClaimRoute = resolveAchievementClaimAutoLoop();
   const roadGrowBoxRoute = resolveRoadGrowBoxAutoLoop();
   const roadGrowBox60Route = resolveRoadGrowBox60AutoLoop();
   const roadGrowClaimRoute = resolveRoadGrowClaimAutoLoop();
@@ -2325,6 +2328,7 @@ async function mainInternal(options = {}) {
     signScanRoute, collectionScanRoute, roadGrowOnlyRoute, roadGrowScanRoute,
     roadGrowBoxRoute, roadGrowBox60Route, roadGrowClaimRoute,
     monthFlowerScanRoute, monthFlowerBuyRoute, flowerUpgradeOnlyRoute, achievementScanRoute,
+    achievementClaimRoute,
   }, ws, gsToken, syncValue, options, autoOnlyStatefulRunners)) return;
   // 自动月花：只认刚拿到的新登录完整同步快照；包装器内部先看验证期显式开关。
   try {
@@ -2531,6 +2535,7 @@ export {
   resolveCollectionScanAutoLoop,
   resolveSignScanAutoLoop,
   resolveAchievementScanAutoLoop,
+  resolveAchievementClaimAutoLoop,
   resolveRoadGrowBoxAutoLoop,
   resolveVipGiftOnlyAutoLoop,
   resolveSignClaimOnlyAutoLoop,
@@ -2553,6 +2558,7 @@ export {
   runCollectionScanAutoLoop,
   runSignScanAutoLoop,
   runAchievementScanAutoLoop,
+  runAchievementClaimAutoLoop,
   runRoadGrowBoxAutoLoop,
   runRoadGrowBox60AutoLoop,
   runRoadGrowClaimAutoLoop,
