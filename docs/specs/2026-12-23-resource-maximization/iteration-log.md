@@ -362,3 +362,12 @@
 
 - live-preflight等至cycle25 loopSleep（03:40:11Z）后同PID仅graceful停测试号worker：exit0/167ms/非extended，停后running0/active0/legacy0、guard clean/pending null；清官方user-stop标记后仅一个独立once PID20328（exit0/3041ms/11 JSON行/stderr0）用实际HEAD64f528a（业务码同fb63c0d）：scanKnown=true、whitelistCount12、reasons[]、eligibleCount0/[]、selected null、phase=no-eligible、requestAttempted=false。即该时点无可领新成就，新增业务请求0/确认0、旧5条未重发；账本仍5 confirmed逐字段与文件SHA256未变无pending。
 - 立即同PID15204原env仅start测试号恢复：thread15 ready 03:43:20Z、自然cycle1至loopSleep；API ok=true、guard invalid/breached/settlementUncertain/blocked false/pendingSettlement null、test rev108哈希/主号rev13哈希均未变，主号stopped/legacy0。本轮无代码、设置、env文件、账本手改。可见免费成就在该时点耗尽但随自然进度可能再达标，未来可继续受控复查。
+
+## 2026-12-26 11:55–12:30 回合42：全量329文件回归发现5个新红并修复；目标测试转绿，旧24红保留
+
+- terminal-dedup-fix按_testlist（排除历史大集成）全量运行：329文件、2808 tests/2778 pass/30 fail/0 cancelled/skipped，耗时157.7s、exit1。30条失败中24条与既有全量基线逐名一致（22条inspect-garden-cycle.*+2 system-experience-guard-view）；另1条customer-order-flower-currency-history EPERM在单文件串行5/5绿，属并发瞬时未判回归。其余5条为测试/契约技术债，均非可观测线上业务失败。
+- customer-order-noble-starvation.test旧maxExp100早于4b07e2f更新VIP/noble加成总经验公式；业务estimate实际base100×(1+0.25)=125、新版估算器测试已锁。提交d60a08c只把旧期望改125并锁source/minExp/baseExp/skillExp/quantity，原nobleAdd保持；lead独立目标+估算器20/20。
+- dryrun抽取后两项源码定位测试过期：team-runtime-session :391/:409及request-queue-activation:131仍搜主文件。核对生产接线未丢（main import并await driver传入state/runGardenCycle，driver内创建team runtime在表步骤前、finally ws.close；main queuePolicy→createRequestQueue→runWithRequestQueue；driver while beginCycle仍在）。提交a47b65f将断言升级为源码闭包+模块边界+接线顺序，不删强度。
+- 真实漏项：新用的gs.taskAch.recv未登记游戏合同。a47b65f正式登记iface(id；schema G.GS.TaskAchIface.IArg_recv)，并按当前激活c_task_ach17奖励无经验道具2归NO_DIRECT_EXPERIENCE_IFACES，experience-settlement.test锁none；runtime-artifact-baseline.test未放宽。原有refresh等无其他漏项。
+- 独立验证：原4失败文件+contract+experience-settlement共32/32绿；代理11相关文件105/105；lead typecheck/check-all/diff-check绿。全量未重跑（旧24红不修）；因此只声明这批新红已修、门禁稳定提升，不称全量已全绿。
+- 两处失败/取舍如实记：一次62文件扩展回归在120s工具时限被终止，未计入通过数；没有因红改生产业务或用忽略宽放。代码提交d60a08c/a47b65f均本地不push，整目标仍active。
