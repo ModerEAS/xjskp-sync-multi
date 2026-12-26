@@ -2009,7 +2009,6 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
           return cyclicNote;
         },
       );
-      syncValue = cyclicNote.syncValue || syncValue;
       waterStateTrace("after-reward-cyclicNote", cycle, syncValue);
     }],
   ]);
