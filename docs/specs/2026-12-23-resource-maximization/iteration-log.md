@@ -476,6 +476,13 @@
 - G3常规worker自动收取：14:39:50 raw cycle71两架empty、金168326→176054，实收 **+7728**；当时双倍active=true/multiplier2、距失效约31秒，日志两条recvSellMoney各rack1/rack2 err null、outext（2倍），GoldReceivedCount2/Failed0。无人工G3发送/无重发。整轮花架业务4次=make1+sell1+recv2，另有等期内普通收入+546（167780→168326）未混入花架收益。
 - 最终14:41:18Z thread36/PID15204仅测试号running、主号stopped/legacy0、summary ok/cycle73、guard无异常；两格空/成品0；金176054、元宝1290、水0、珍珠12280、花坊币763、建材0；test rev122/pin null/autoSelect false/完整hash基线76bd899a4ed9、main原hash未变。双倍自然到期现在active=false/multiplier1。当天已核实花架三轮实收：普通单架3864 + 双倍两架7728 + 双倍两架7728 = **19320金币**（只按实到账）；不自动继续下一轮，待自然倍率与预算再定。
 
+## 2026-12-27 03:45–04:44 回合58：第八轮两架双倍实收+7728；claimed终态跨进程持久化实机验收通过
+
+- 常规双倍续至06:42:42，按受控流程再作第八轮两架24件：G1唯一make业务1队列4/5 exit0约12秒，成品0→24，三花2396→2372、2397→2373、2393→2369各−24，金224212未变；G2唯一sell业务1队列4/5 exit0约12秒，两架各12上架于04:55:15（UTC19:55:15），成品24→0，金224212未提前计，双倍仍2。每段立即恢复pin/常规worker无optin。
+- G3到期本地04:43:15，常规thread46 cycle67自动各收一次，日志两条recvSellMoney（2倍）errnull、Failed0/cycleError0，无人工collect/重试。等待期普通经营使金224212→224616(+404)另计；到账金224616→232344，花架实收 **+7728**。最终UTC20:44:17 thread46/PID15204健康仅测试号running、主号stopped/legacy0、summary ok/cycle68、guard无挂起；金232344、元宝1316、水0、珍珠13905、花坊币841、建材0；两格空成品0，设置rev142/pin null/false/hash基线。累计已核实花架实收=普通单架3864+七轮双架双倍54096=**57960金币**，均按到账。
+- **持久化实机验收（9d3c278/HEAD7aaac9f）**：G1后thread45为新代码首进程，新账本目录原不存在；cycle5 share9终态claimed→日志videoShareTerminalLedger record/persisted/ok，账本version1仅1条64位SHA256哈希，无原shareId；cycles6–8同进程均cooldownSkip。G2重启thread46后cycle1对同share9为lookup hit/persisted-claimed→cooldownSkip，thread46全日志share9 Claim/ClaimFailed均0，账本mtime/entries未改。对照share14 guild-not-joined按设计不持久，thread46 c1重试再次失败；unknown本轮未触发不冒実機验收。跨进程claimed去重目标已实测命中，写入损坏/无profile等仅离线测试通过。
+- 留痕不归因：G1 child水0→1(+1)，G2水0→61(+61)，金/元宝/珍珠/花坊币不受控段影响，请求仅同步+花架，来源不明不计收益。双倍尚余约1h58m，本轮收束不自动追加。
+
 ## 2026-12-27 02:38–03:38 回合57：第七轮两架双倍实收+7728；分享claimed终态跨进程持久化提交待实机
 
 - 第7轮受控两架24件开始于双倍旧窗末：G1 make唯一业务1队列4/5，exit0约12秒，成品0→24，三花2240→2216、2241→2217、2297→2273各−24，收前金216484未变；请求确在旧双倍失效前完成。后台常规worker随后把双倍续期到本地06:42:42，G2 sell唯一1队列4/5，exit0约12秒，两架各12于02:45:30上架、成品24→0，金216484未提前计，卖时raw active=true/multiplier2。
