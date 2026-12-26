@@ -13,6 +13,7 @@
 
 import { throwIfAutomationStopped } from "./automation-errors.mjs";
 import {
+  resolveAchievementScanAutoLoop,
   resolveBenefitBoxOnlyAutoLoop,
   resolveCollectionScanAutoLoop,
   resolveDailyTaskOnlyAutoLoop,
@@ -32,6 +33,7 @@ import {
   resolveVipGiftOnlyAutoLoop,
 } from "./automation-settings-readers.mjs";
 import { resolveBenefitBoxOnlyStatePath, runBenefitBoxOnlyClaim } from "./benefit-box-only-gate.mjs";
+import { runAchievementOnlyScan } from "./achievement-scan.mjs";
 import { runCollectionOnlyScan } from "./collection-scan.mjs";
 import { resolveDailyTaskOnlyStatePath, runDailyTaskOnlyClaim } from "./daily-task-only-gate.mjs";
 import {
@@ -451,6 +453,21 @@ export async function runSignScanAutoLoop(ws, gsToken, syncValue, options = {}) 
   }
   await throwIfAutomationStopped(options);
   return runSignOnlyScan({ syncValue, nowMs: Date.now() });
+}
+
+// AUTO_ONLY=achievement-scan：只允许登录（gs.index.login）这一次同步；只读登录回包 taskTot.ach
+// 成就资格摘要（progress/recvMap），零业务请求、不写状态；不领取、不猜已领 ID。
+export async function runAchievementScanAutoLoop(ws, gsToken, syncValue, options = {}) {
+  const gate = resolveAchievementScanAutoLoop();
+  if (!gate.enabled) {
+    const error = new Error(
+      "Refusing achievement-scan cycle: AUTO_ONLY=achievement-scan once gate is not enabled",
+    );
+    error.code = "AUTO_ONLY_ACHIEVEMENT_SCAN_GATE_REQUIRED";
+    throw error;
+  }
+  await throwIfAutomationStopped(options);
+  return runAchievementOnlyScan({ syncValue });
 }
 
 // AUTO_ONLY=roadgrow-box：只允许登录（gs.index.login）这一次业务同步，

@@ -1315,7 +1315,9 @@ test("dryrun 接线：flower-upgrade 在登录后、首条 lazySync 前路由；
   assert.ok(routeBlock.includes("flowerUpgradeOnlyRoute"));
   const gate = AUTO_ONLY_EARLY_ROUTE_GATES.find((entry) => entry.route === "flowerUpgradeOnlyRoute");
   assert.equal(gate?.runner, "runFlowerUpgradeOnlyAutoLoop");
-  assert.equal(AUTO_ONLY_EARLY_ROUTE_GATES.at(-1)?.route, "flowerUpgradeOnlyRoute");
+  assert.equal(AUTO_ONLY_EARLY_ROUTE_GATES.at(-2)?.route, "flowerUpgradeOnlyRoute");
+  assert.equal(AUTO_ONLY_EARLY_ROUTE_GATES.at(-1)?.route, "achievementScanRoute");
+  assert.equal(AUTO_ONLY_EARLY_ROUTE_GATES.at(-1)?.runner, "runAchievementScanAutoLoop");
   const cycleIdx = src.indexOf("async function runGardenCycle(");
   assert.ok(cycleIdx > 0);
   const cycleHead = src.slice(cycleIdx, cycleIdx + 400);

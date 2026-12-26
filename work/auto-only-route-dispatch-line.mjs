@@ -1,14 +1,15 @@
 // AUTO_ONLY 双阶段入口调度线（第 28 批，2026-12-26，task-253 rev36）。
 //
-// 从 inspect-garden-dryrun.mjs 的 mainInternal 原样搬出 17 个同形 AUTO_ONLY 门块：
-//   early：登录回包到手后、月花 bridge / 首条 gs.usr.lazySync 之前（原 2305–2404，10 门）；
+// 从 inspect-garden-dryrun.mjs 的 mainInternal 原样搬出 18 个同形 AUTO_ONLY 门块：
+//   early：登录回包到手后、月花 bridge / 首条 gs.usr.lazySync 之前（原 2305–2404，11 门）；
 //   late ：启动同步 / 经验布防 / 状态文档之后、orders-status 与常规循环之前（原 2514–2589，7 门）。
 // 原语义：按表顺序找第一个 route.enabled；命中后 await runner(ws, gsToken, syncValue, options)，
 // success/throw 都 finally ws.close() 一次，throw 原样上抛；仅命中才 return true，main 命中即 return。
-// 纯调度：零模块级可变状态；不持有/不接收主文件状态宿主。11 个无状态入口直接 import 既有 runner；
+// 纯调度：零模块级可变状态；不持有/不接收主文件状态宿主。12 个无状态入口直接 import 既有 runner；
 // 6 个有状态入口的实现仍由主文件同名薄壳捕获状态，经 statefulRunners（键 = runner 名）传入。
 
 import {
+  runAchievementScanAutoLoop,
   runSignScanAutoLoop,
   runCollectionScanAutoLoop,
   runRoadGrowOnlyAutoLoop,
@@ -22,8 +23,9 @@ import {
   runSignClaimOnlyAutoLoop,
 } from "./auto-only-entry-line.mjs";
 
-// 11 个无状态 runner 的唯一引用表；表与调用方都不得改写它。
+// 12 个无状态 runner 的唯一引用表；表与调用方都不得改写它。
 export const AUTO_ONLY_STATELESS_RUNNERS = Object.freeze({
+  runAchievementScanAutoLoop,
   runSignScanAutoLoop,
   runCollectionScanAutoLoop,
   runRoadGrowOnlyAutoLoop,
@@ -69,6 +71,9 @@ export const AUTO_ONLY_EARLY_ROUTE_GATES = Object.freeze([
   // AUTO_ONLY=flower-upgrade：同样只允许登录这一次业务同步；只用登录回包 syncValue 过闸门，
   // 仅 guard 明确 allow 才恰好发 1 次 gs.cultivate.upgrade {flowerId}；结束即关 WS 返回。
   Object.freeze({ route: "flowerUpgradeOnlyRoute", runner: "runFlowerUpgradeOnlyAutoLoop" }),
+  // AUTO_ONLY=achievement-scan：登录回包 taskTot.ach 成就资格只读扫描；零业务请求、不写状态；
+  // 追加在 early 末尾，原 10 门相对顺序与优先级保持不变。
+  Object.freeze({ route: "achievementScanRoute", runner: "runAchievementScanAutoLoop" }),
 ]);
 
 // late：启动同步完成后的 7 个 AUTO_ONLY 门（顺序即优先级，勿重排）。

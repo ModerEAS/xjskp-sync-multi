@@ -154,6 +154,7 @@ import {
   resolveRoadGrowScanAutoLoop,
   resolveCollectionScanAutoLoop,
   resolveSignScanAutoLoop,
+  resolveAchievementScanAutoLoop,
   resolveRoadGrowBoxAutoLoop,
   resolveRoadGrowBox60AutoLoop,
   resolveRoadGrowClaimAutoLoop,
@@ -401,6 +402,7 @@ import {
   runRoadGrowScanAutoLoop,
   runSignClaimOnlyAutoLoop,
   runSignScanAutoLoop,
+  runAchievementScanAutoLoop,
   runBenefitBoxOnlyAutoLoopWithState,
   runDailyTaskOnlyAutoLoopWithState,
   runFlowerRackOnlyAutoLoopWithState,
@@ -2112,6 +2114,7 @@ async function mainInternal(options = {}) {
   const roadGrowScanRoute = resolveRoadGrowScanAutoLoop();
   const collectionScanRoute = resolveCollectionScanAutoLoop();
   const signScanRoute = resolveSignScanAutoLoop();
+  const achievementScanRoute = resolveAchievementScanAutoLoop();
   const roadGrowBoxRoute = resolveRoadGrowBoxAutoLoop();
   const roadGrowBox60Route = resolveRoadGrowBox60AutoLoop();
   const roadGrowClaimRoute = resolveRoadGrowClaimAutoLoop();
@@ -2321,7 +2324,7 @@ async function mainInternal(options = {}) {
   if (await dispatchAutoOnlyGates(AUTO_ONLY_EARLY_ROUTE_GATES, {
     signScanRoute, collectionScanRoute, roadGrowOnlyRoute, roadGrowScanRoute,
     roadGrowBoxRoute, roadGrowBox60Route, roadGrowClaimRoute,
-    monthFlowerScanRoute, monthFlowerBuyRoute, flowerUpgradeOnlyRoute,
+    monthFlowerScanRoute, monthFlowerBuyRoute, flowerUpgradeOnlyRoute, achievementScanRoute,
   }, ws, gsToken, syncValue, options, autoOnlyStatefulRunners)) return;
   // 自动月花：只认刚拿到的新登录完整同步快照；包装器内部先看验证期显式开关。
   try {
@@ -2527,6 +2530,7 @@ export {
   resolveRoadGrowScanAutoLoop,
   resolveCollectionScanAutoLoop,
   resolveSignScanAutoLoop,
+  resolveAchievementScanAutoLoop,
   resolveRoadGrowBoxAutoLoop,
   resolveVipGiftOnlyAutoLoop,
   resolveSignClaimOnlyAutoLoop,
@@ -2548,6 +2552,7 @@ export {
   runRoadGrowScanAutoLoop,
   runCollectionScanAutoLoop,
   runSignScanAutoLoop,
+  runAchievementScanAutoLoop,
   runRoadGrowBoxAutoLoop,
   runRoadGrowBox60AutoLoop,
   runRoadGrowClaimAutoLoop,
