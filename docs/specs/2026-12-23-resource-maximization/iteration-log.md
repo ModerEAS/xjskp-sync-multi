@@ -334,6 +334,11 @@
 - waterwheel-retry-fix只读取证（零请求）：@10:43:49 cycle10 claimed60/next=null/serverCount60/stored0/water0/no-bucket-remaining。今日00:00后直接成功水轮回执55笔、55个不同桶无重复、合计304水滴（较07:36的45笔250滴新增10个普通桶回执54滴），均synced；缺口恰5个视频桶[3,27,30,49,52]，无直接回执不计收水。
 - 今日两段自然解锁：旧会话claimed48/share9 ok cycle1/0直接回执→07:56 fresh后49→正常收到50 +7、51 +11；08:35会话claimed51/share9 ok cycle1/0回执→09:17 fresh后52→正常收到53–60合计36水。今日share9 ok共5次均cycle1，之前两段强时序吻合；09:54/10:13/10:35 fresh仍60，日上限后零额外桶。**当日至此已直接回执304水**，不是把claimed60当水量；跨日是否重置/再次同样解锁未验，无证据支持频繁重启或开视频skip，不改代码/设置，保持现有自然常驻。
 - 任务树保存此证据；整体目标仍active，次日VIP/升级回读及更多来源未解。
+
+## 2026-12-26 10:47–10:50 回合38：自然增长后再次只读资格检查，eligible仍0；无新请求
+
+- live-preflight在cycle18自然loopSleep后graceful停测试号worker（exit0/164ms/非extended），用实际HEAD 4dcf3b5（业务码同b677036，仅两份docs差）及原env独立once `AUTO_ONLY=achievement-claim`；仅1次登录，phase=no-eligible、requestAttempted=false，业务请求0、确认0。旧账本5条confirmed逐字段未变无pending；说明该时点12个免费组中无新达标未领，已领5项未重发。立即可确认的新收益本轮0；不将无候选视为永久耗尽或未来不增长。
+- 立即同PID15204原env恢复仅测试号，新thread13、cycle1/2正常、API ok=true、水1元宝1280、guard invalid/breached/settlementUncertain false/pendingSettlement=null、test/main设置哈希未变。无代码变更、无新配置、无重试未知、主号未启。
 - 随后最小扩展白名单：提交 **b677036** 将claim whitelist由首轮4项扩为经实配核对的12个严格免费组任务[10001,20001,30001,50001,60001,70001,80001,90001,110001,120001,130001,170001]；排除5组[40001,100001,140001,150001,160001]永禁；仅常量/旧注释/测试变，原判定/一次一请求/确认/账本逻辑未动。lead独立47文件439/439、10/10、typecheck/check-all绿。
 - 实机续领110001：新worker自然loopSleep cycle29后同PID仅graceful停测试号worker（exit0/162ms/非extended，停后active0/pendingnull）。第1次独立once仅1次`gs.taskAch.recv{id:110001}` exit0/3235ms，before0→after1/confirmed/ledgerSettledtrue，账本4→5条全confirmed、旧4条原样未动。第2次独立once fresh scan eligibleCount0/eligibleTaskIds[]→no-eligible/requestAttempted false零请求，证明当前不再有扫描可选免费达标，未重试。总新增业务请求1/4、重试0/未知0；退出后立即恢复同PID15204原env测试号thread12，ready并观察cycle1健康、API ok、水1元宝1280，guard invalid/breached/uncertain/blocked false/pendingnull、仅测试号running主号stopped/test/main哈希均未变。故成就实际confirmed已得5项（10001,20001,30001,170001,110001）；静态奖励各1但无背包差分，不报具体库存或基础货币变化。
 - 立即同PID原env只启测试号：threadId10，01:54:57Z ready，至cycle3健康；01:56:19Z仅测试号running主号stopped/legacy0、API ok/water1/yuanbao1280、guard invalid/breached/settlementUncertain false/pending null、设置主号hash未变。未做第五次scan，最终eligible0是四账本全confirmed的推导；其他13项中2项达标但排除视频/花元宝、其余未达或不满足，不盲领。
