@@ -118,7 +118,7 @@ export async function autoUpgradeFlowers(ws, gsToken, syncValue, options = {}, s
 // AUTO_HANDLE_FLOWER_UPGRADE=guard：白名单 ∩ 可下种 ∩ 单步每滴增产 ∩ 双口径回本合格
 // ∩ 升级后仍过金币/精华底线 ∩ 轮/日额度 全部成立，才经两阶段 pending 落盘发唯一一次
 // gs.cultivate.upgrade；成功/失败/未知都立即结束本次调用，不回旧候选循环。
-function readFlowerUpgradeEvidence(syncValue, decision) {
+export function readFlowerUpgradeEvidence(syncValue, decision) {
   const cultivateMap = syncValue?.cultivateTot?.cultivateMap || {};
   const row = cultivateMap[decision.flowerId] ?? cultivateMap[String(decision.flowerId)];
   const level = Number(row?.lvl);
@@ -131,7 +131,7 @@ function readFlowerUpgradeEvidence(syncValue, decision) {
   };
 }
 
-function buildFlowerUpgradeEvidence(before, after, decision) {
+export function buildFlowerUpgradeEvidence(before, after, decision) {
   const a = after || { level: null, gold: null, essence: null };
   const levelDelta = before.level != null && a.level != null ? a.level - before.level : null;
   const goldSpent = before.gold != null && a.gold != null ? before.gold - a.gold : null;

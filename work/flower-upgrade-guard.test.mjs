@@ -1048,6 +1048,7 @@ test("runFlowerUpgradeOnly：默认关/白名单空/非 guard 全部零请求；
       "step", "autoOnly", "at", "requestAttempted", "phase", "reason", "errors", "rejections",
       "iface", "flowerId", "lvl", "gldCost", "eliteId", "eliteCost",
       "attemptsToday", "goldSpentToday", "pendingPhase", "ledgerSettled", "errorKind",
+      "readbackAttempted", "readbackOk", "evidence",
     ]);
     assert.deepEqual(Object.keys(ok).filter((key) => !allowedKeys.has(key)), []);
     const serialized = JSON.stringify(ok) + JSON.stringify(logged);
@@ -1251,6 +1252,230 @@ test("runFlowerUpgradeOnly：业务拒绝=失败、异常=未知，均占当日�
   });
 });
 
+
+test("runFlowerUpgradeOnly：成功壳后恰1次权威回读；等级提高/金币扣足/精华扣足分别 confirmed，用尽额度零重发", async () => {
+  await withTempDir(async (dir) => {
+    const env = { AUTO_HANDLE_FLOWER_UPGRADE: "guard", FLOWER_UPGRADE_GUARD_WHITELIST: "23002" };
+    const scenarios = [
+      {
+        name: "level-raised", payload: upgradeVerifiedSync({ lvl: 10, gld: 27325, essence: 130 }),
+        evidence: {
+          beforeLevel: 9, afterLevel: 10, levelDelta: 1, levelRaised: true,
+          beforeGold: 27325, afterGold: 27325, goldSpent: 0, goldSpentEnough: false,
+          beforeEssence: 130, afterEssence: 130, essenceSpent: 0, essenceSpentEnough: false,
+          confirmed: true,
+        },
+      },
+      {
+        name: "gold-spent-enough", payload: upgradeVerifiedSync({ lvl: 9, gld: 20125, essence: 130 }),
+        evidence: {
+          beforeLevel: 9, afterLevel: 9, levelDelta: 0, levelRaised: false,
+          beforeGold: 27325, afterGold: 20125, goldSpent: 7200, goldSpentEnough: true,
+          beforeEssence: 130, afterEssence: 130, essenceSpent: 0, essenceSpentEnough: false,
+          confirmed: true,
+        },
+      },
+      {
+        name: "essence-spent-enough", payload: upgradeVerifiedSync({ lvl: 9, gld: 27325, essence: 10 }),
+        evidence: {
+          beforeLevel: 9, afterLevel: 9, levelDelta: 0, levelRaised: false,
+          beforeGold: 27325, afterGold: 27325, goldSpent: 0, goldSpentEnough: false,
+          beforeEssence: 130, afterEssence: 10, essenceSpent: 120, essenceSpentEnough: true,
+          confirmed: true,
+        },
+      },
+    ];
+    for (const scenario of scenarios) {
+      const statePath = path.join(dir, `only-confirm-${scenario.name}.json`);
+      const order = [];
+      const upgradeCalls = [];
+      const logs = [];
+      const request = async (iface, args, message) => {
+        order.push("upgrade");
+        upgradeCalls.push({ iface, args, message });
+        return { value: {} };
+      };
+      const readback = async () => {
+        order.push("lazySync-readback");
+        return { authoritativePayload: scenario.payload };
+      };
+      const result = await runFlowerUpgradeOnly({
+        syncValue: makeSync(), request, readback, statePath, nowMs: NOW, env,
+        flowerLevelConfig: makeConfig(), log: (entry) => logs.push(entry),
+      });
+      assert.equal(result.phase, "confirmed", scenario.name);
+      assert.equal("errorKind" in result, false, scenario.name);
+      assert.equal(result.requestAttempted, true, scenario.name);
+      assert.equal(result.pendingPhase, "confirmed", scenario.name);
+      assert.equal(result.attemptsToday, 1, scenario.name);
+      assert.equal(result.goldSpentToday, 7200, scenario.name);
+      assert.equal(result.ledgerSettled, true, scenario.name);
+      assert.equal(result.readbackAttempted, true, scenario.name);
+      assert.equal(result.readbackOk, true, scenario.name);
+      assert.deepEqual(result.evidence, scenario.evidence, scenario.name);
+      assert.deepEqual(order, ["upgrade", "lazySync-readback"], scenario.name);
+      assert.deepEqual(upgradeCalls, [{
+        iface: "gs.cultivate.upgrade", args: { flowerId: 23002 }, message: "gs.cultivate.upgrade",
+      }]);
+      assert.deepEqual(logs, [result], scenario.name);
+      const serialized = JSON.stringify(result) + JSON.stringify(logs);
+      assert.equal(serialized.includes("cultivateTot"), false, scenario.name);
+      assert.equal(serialized.includes("usrTot"), false, scenario.name);
+      assert.equal(serialized.includes("test-token"), false, scenario.name);
+      const ledger = readFlowerUpgradeGuardLedger(statePath, { nowMs: NOW });
+      assert.equal(ledger.state.pending.phase, "confirmed", scenario.name);
+      assert.equal(ledger.state.attemptsToday, 1, scenario.name);
+      assert.equal(ledger.state.goldSpentToday, 7200, scenario.name);
+
+      let retryUpgradeCalls = 0;
+      let retryReadbackCalls = 0;
+      const retry = await runFlowerUpgradeOnly({
+        syncValue: makeSync(), statePath, nowMs: NOW, env, flowerLevelConfig: makeConfig(), log: () => {},
+        request: async () => { retryUpgradeCalls += 1; return { value: {} }; },
+        readback: async () => { retryReadbackCalls += 1; return { authoritativePayload: scenario.payload }; },
+      });
+      assert.equal(retry.phase, "blocked", scenario.name);
+      assert.equal(retry.reason, "daily-limit", scenario.name);
+      assert.equal(retry.requestAttempted, false, scenario.name);
+      assert.equal(retryUpgradeCalls, 0, scenario.name);
+      assert.equal(retryReadbackCalls, 0, scenario.name);
+      assert.equal(order.length, 2, scenario.name);
+      assert.equal(readFlowerUpgradeGuardLedger(statePath, { nowMs: NOW }).state.attemptsToday, 1, scenario.name);
+    }
+  });
+});
+
+test("runFlowerUpgradeOnly：回读抛错/空/非权威payload/无变化/变化不足一律 unknown 且只回读1次，不拿升级响应状态作证", async () => {
+  await withTempDir(async (dir) => {
+    const env = { AUTO_HANDLE_FLOWER_UPGRADE: "guard", FLOWER_UPGRADE_GUARD_WHITELIST: "23002" };
+    const responseClaimsUpgraded = { value: upgradeVerifiedSync({ lvl: 10, gld: 20125, essence: 10 }) };
+    const cases = [
+      { label: "throws-timeout", readbackOk: false, readback: async () => {
+        throw Object.assign(new Error("simulated-readback-timeout"), { code: "ETIMEDOUT" });
+      } },
+      { label: "returns-null", readbackOk: false, readback: async () => null },
+      { label: "returns-empty-object", readbackOk: false, readback: async () => ({}) },
+      { label: "payload-null", readbackOk: false, readback: async () => ({ authoritativePayload: null }) },
+      { label: "raw-sync-not-authoritative-payload", readbackOk: false, readback: async () => upgradeVerifiedSync({ lvl: 10, gld: 20125, essence: 10 }) },
+      { label: "empty-object-payload", readbackOk: true, readback: async () => ({ authoritativePayload: {} }) },
+      { label: "unchanged-state", readbackOk: true, readback: async () => ({ authoritativePayload: upgradeVerifiedSync({ lvl: 9, gld: 27325, essence: 130 }) }) },
+      { label: "insufficient-change", readbackOk: true, readback: async () => ({ authoritativePayload: upgradeVerifiedSync({ lvl: 9, gld: 27225, essence: 120 }) }) },
+    ];
+    for (const c of cases) {
+      const statePath = path.join(dir, `only-unknown-${c.label}.json`);
+      let upgradeCalls = 0;
+      let readbackCalls = 0;
+      const result = await runFlowerUpgradeOnly({
+        syncValue: makeSync(),
+        request: async () => { upgradeCalls += 1; return responseClaimsUpgraded; },
+        readback: async () => { readbackCalls += 1; return c.readback(); },
+        statePath, nowMs: NOW, env, flowerLevelConfig: makeConfig(), log: () => {},
+      });
+      assert.equal(result.phase, "unknown", c.label);
+      assert.equal(result.errorKind, "confirmation-inconclusive", c.label);
+      assert.equal(result.pendingPhase, "unknown", c.label);
+      assert.equal(result.attemptsToday, 1, c.label);
+      assert.equal(result.goldSpentToday, 7200, c.label);
+      assert.equal(result.requestAttempted, true, c.label);
+      assert.equal(result.readbackAttempted, true, c.label);
+      assert.equal(result.readbackOk, c.readbackOk, c.label);
+      assert.equal(result.evidence?.confirmed, false, c.label);
+      if (c.label === "insufficient-change") {
+        assert.deepEqual(result.evidence, {
+          beforeLevel: 9, afterLevel: 9, levelDelta: 0, levelRaised: false,
+          beforeGold: 27325, afterGold: 27225, goldSpent: 100, goldSpentEnough: false,
+          beforeEssence: 130, afterEssence: 120, essenceSpent: 10, essenceSpentEnough: false,
+          confirmed: false,
+        });
+      }
+      assert.equal(upgradeCalls, 1, c.label);
+      assert.equal(readbackCalls, 1, c.label);
+      const ledger = readFlowerUpgradeGuardLedger(statePath, { nowMs: NOW });
+      assert.equal(ledger.state.pending.phase, "unknown", c.label);
+      assert.equal(ledger.state.pending.error, "confirmation-inconclusive", c.label);
+      assert.equal(ledger.state.attemptsToday, 1, c.label);
+      assert.equal(ledger.state.goldSpentToday, 7200, c.label);
+
+      let retryUpgradeCalls = 0;
+      let retryReadbackCalls = 0;
+      const retry = await runFlowerUpgradeOnly({
+        syncValue: makeSync(), statePath, nowMs: NOW, env, flowerLevelConfig: makeConfig(), log: () => {},
+        request: async () => { retryUpgradeCalls += 1; return { value: {} }; },
+        readback: async () => { retryReadbackCalls += 1; return { authoritativePayload: upgradeVerifiedSync() }; },
+      });
+      assert.equal(retry.phase, "blocked", c.label);
+      assert.equal(retry.reason, "pending-exists", c.label);
+      assert.equal(retry.requestAttempted, false, c.label);
+      assert.equal(retryUpgradeCalls, 0, c.label);
+      assert.equal(retryReadbackCalls, 0, c.label);
+      assert.equal(upgradeCalls, 1, c.label);
+      assert.equal(readbackCalls, 1, c.label);
+    }
+  });
+});
+
+test("runFlowerUpgradeOnly：业务拒绝/带errMsg抛出=failed，普通异常/空响应=unknown，均零回读且不重发", async () => {
+  await withTempDir(async (dir) => {
+    const env = { AUTO_HANDLE_FLOWER_UPGRADE: "guard", FLOWER_UPGRADE_GUARD_WHITELIST: "23002" };
+    const cases = [
+      { label: "resolved-errMsg", phase: "failed", errorKind: "business-rejected", respond: async () => ({ errMsg: { code: 301 } }) },
+      { label: "thrown-errMsg", phase: "failed", errorKind: "business-rejected", respond: async () => {
+        throw Object.assign(new Error("rejected"), { errMsg: { code: 301 } });
+      } },
+      { label: "thrown-plain", phase: "unknown", errorKind: "request-error", respond: async () => { throw new Error("socket closed"); } },
+      { label: "null-response", phase: "unknown", errorKind: "empty-response", respond: async () => null },
+    ];
+    for (const c of cases) {
+      const statePath = path.join(dir, `only-no-readback-${c.label}.json`);
+      let upgradeCalls = 0;
+      let readbackCalls = 0;
+      const result = await runFlowerUpgradeOnly({
+        syncValue: makeSync(),
+        request: async () => { upgradeCalls += 1; return c.respond(); },
+        readback: async () => { readbackCalls += 1; return { authoritativePayload: upgradeVerifiedSync() }; },
+        statePath, nowMs: NOW, env, flowerLevelConfig: makeConfig(), log: () => {},
+      });
+      assert.equal(result.phase, c.phase, c.label);
+      assert.equal(result.errorKind, c.errorKind, c.label);
+      assert.equal(result.pendingPhase, c.phase, c.label);
+      assert.equal(result.requestAttempted, true, c.label);
+      assert.equal(result.attemptsToday, 1, c.label);
+      assert.equal(result.goldSpentToday, 7200, c.label);
+      assert.equal(result.readbackAttempted, false, c.label);
+      assert.equal(result.readbackOk, false, c.label);
+      assert.equal(result.evidence, null, c.label);
+      assert.equal(upgradeCalls, 1, c.label);
+      assert.equal(readbackCalls, 0, c.label);
+      const ledger = readFlowerUpgradeGuardLedger(statePath, { nowMs: NOW });
+      assert.equal(ledger.state.pending.phase, c.phase, c.label);
+      assert.equal(ledger.state.pending.error, c.errorKind, c.label);
+      let retryUpgradeCalls = 0;
+      let retryReadbackCalls = 0;
+      const retry = await runFlowerUpgradeOnly({
+        syncValue: makeSync(), statePath, nowMs: NOW, env, flowerLevelConfig: makeConfig(), log: () => {},
+        request: async () => { retryUpgradeCalls += 1; return { value: {} }; },
+        readback: async () => { retryReadbackCalls += 1; return { authoritativePayload: upgradeVerifiedSync() }; },
+      });
+      assert.equal(retry.phase, "blocked", c.label);
+      assert.equal(retry.reason, "pending-exists", c.label);
+      assert.equal(retryUpgradeCalls, 0, c.label);
+      assert.equal(retryReadbackCalls, 0, c.label);
+    }
+  });
+});
+
+test("AUTO_ONLY=flower-upgrade 生产接线：成功壳后 readback 注入 refreshLazySync 只读权威回读", () => {
+  const src = fs.readFileSync(new URL("./auto-only-entry-line.mjs", import.meta.url), "utf8");
+  const start = src.indexOf("export async function runFlowerUpgradeOnlyAutoLoop(");
+  assert.ok(start > 0);
+  const end = src.indexOf("\n}\n", start);
+  assert.ok(end > start);
+  const block = src.slice(start, end);
+  assert.ok(block.includes("readback: () => refreshLazySync(ws, gsToken, syncValue, \"flowerUpgradeOnlyReadback\", {"));
+  assert.ok(block.includes("log: false"));
+  assert.ok(block.includes("returnDetails: true"));
+  assert.equal(block.includes("gs.usr.lazySync"), false, "只通过 refreshLazySync 间接读回，不新增裸请求");
+});
 test("AUTO_ONLY=flower-upgrade once 门解析、常规轮拒绝与未知值拒绝", () => {
   assert.doesNotThrow(() => assertAutoOnlyValueKnown({}));
   assert.doesNotThrow(() => assertAutoOnlyValueKnown({ AUTO_ONLY: "flower-upgrade" }));

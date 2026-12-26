@@ -37,3 +37,7 @@
 ## 5. 后续：only-gate同类风险已关闭确认（2026-12-26，未实机）
 
 - 8df58b5修复 `flower-upgrade-only-gate.mjs`：没有独立after权威证据时无errMsg成功壳一律unknown/confirmation-inconclusive，不能写confirmed；仍占当天额度并阻断重发，未加请求预算。lead独立复跑目标23/23及相邻22/22。该安全修未实机；实际效果待下一次允许升级后fresh回读，不把unknown当失败或成功。
+
+## 6. 2026-12-26 单次门补一次性回读（离线，未实机）
+
+- 已实现并离线验证：only-gate在成功壳后至多1次注入只读回读（生产为refreshLazySync returnDetails authoritativePayload），复用66e8f53等级/金币/精华证据；失败/无payload/不足保持unknown阻断不重发，拒绝/异常零回读。原1次升级上限不变，仅成功壳总业务≤2；普通守卫仅导出现有纯helper，行为不变。红4→绿27/27；lead独立443/443 +typecheck/check-all/diff-check。尚未在真实成功升级窗口验证，不称该新回读已実机。

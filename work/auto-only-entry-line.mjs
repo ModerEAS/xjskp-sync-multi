@@ -12,6 +12,7 @@
 // - 本模块不创建模块级可变状态、不新增/修改请求接口、不改判定/默认值/请求顺序。
 
 import { throwIfAutomationStopped } from "./automation-errors.mjs";
+import { refreshLazySync } from "./automation-sync-refresh.mjs";
 import {
   resolveAchievementClaimAutoLoop,
   resolveAchievementScanAutoLoop,
@@ -626,9 +627,10 @@ export async function runMonthFlowerBuyAutoLoop(ws, gsToken, syncValue, options 
   });
 }
 
-// AUTO_ONLY=flower-upgrade：只在登录后、lazySync/土地刷新之前路由；只用本次登录回包 syncValue
-// 做 guard 判定，只有明确 allow 才通过 requestSync 恰好发 1 次 gs.cultivate.upgrade {flowerId}；
-// 不发其它业务接口，结束立即关 WS 返回，不进入常规整轮。
+// AUTO_ONLY=flower-upgrade：在初始 lazySync/土地刷新之前路由；守卫判定只用本次登录回包 syncValue，
+// 只有明确 allow 才通过 requestSync 恰好发 1 次 gs.cultivate.upgrade {flowerId}；仅无 errMsg 成功壳后
+// 经注入 readback 至多再发 1 次只读 gs.usr.lazySync 取权威 after（总业务 ≤2，不重试；拒绝/异常不读回，
+// 无证据/回读失败保持 unknown）。结束立即关 WS 返回，不进入常规整轮。
 export async function runFlowerUpgradeOnlyAutoLoop(ws, gsToken, syncValue, options = {}) {
   const gate = resolveFlowerUpgradeOnlyAutoLoop();
   if (!gate.enabled) {
@@ -648,6 +650,10 @@ export async function runFlowerUpgradeOnlyAutoLoop(ws, gsToken, syncValue, optio
     statePath,
     profileId: process.env.PROFILE_ID || null,
     request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+    readback: () => refreshLazySync(ws, gsToken, syncValue, "flowerUpgradeOnlyReadback", {
+      log: false,
+      returnDetails: true,
+    }),
     nowMs: Date.now(),
     env: process.env,
   });

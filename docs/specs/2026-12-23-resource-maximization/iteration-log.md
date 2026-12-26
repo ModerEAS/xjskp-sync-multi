@@ -351,3 +351,8 @@
 - 三次均为最新HEAD的独立单轮worker（仅测试号、`AUTO_ONLY=roadgrow-claim`、`ACTION=auto-loop`、`MAX_CYCLES=1`，沿用原安全env含`AUTO_VIP_TIMING=1`），每次exit0约3秒；各仅1次in-flight→1次confirmed，无失败/未知/状态冲突/其他业务接口。实际领取：① `10060004`，回包目标已领true、recvMap键36→37；②确认第①次落账后才发 `20040001`，键37→38；③确认第②次后才发 `20080001`，键38→39。各次白名单已确认20→21→22→23、可达候选3→2→1→0。
 - 实得证据边界：三个回包均明确目标 `claimed=true`，持久账本新增3条confirmed及唯一attemptId，均iface `gs.roadGrow.recv`、args为对应ID；旧20条保持equal、总23条全confirmed无pending。官方日志只保留同步键摘要，不保留奖励明细，因此不把静态奖励数字或预计库存增量冒称已逐项测得；最终score86/未领0是最后一次确认后的推算（80+3×2），第3次后未再启动第4次扫描。
 - 立即恢复：同一PID15204原安全env仅启动测试号，07:09:19就绪；07:11:12复核仅测试号running、主号stopped、legacy0、API ok、guard invalid/breached false/pending null、cycleError0，水0元宝1270；设置回到实验前、主号设置哈希未变，VIP enabled且gift/use仍1/0。测试号常驻继续。此次仅兑现成长之路一次性已达任务，不证明可日刷、成就A10仍无当前资格证据；水轮差额账目与次日VIP/升级回读等其余缺口保持未解。
+
+## 2026-12-26 11:08–11:20 回合39：升级单次门补齐一次性权威回读（离线，未實机）
+
+- task-181 rev10经批准只改4文件：给flower-upgrade-line现有read/build证据helper加export（普通守卫行为不变）；only-gate只在upgrade无errMsg成功壳后至多调用注入readback一次，生产wrapper绑定refreshLazySync(...flowerUpgradeOnlyReadback,{log:false,returnDetails:true})；仅authoritativePayload合并后的before/after证据等级严格上升或金币/精华扣足才confirmed，升级响应值不参与。拒绝/普通异常/空响应零回读原语义；回读抛错/空/无效/无变化/不足保持unknown confirmation-inconclusive且占额pending阻断不重发。
+- 验证：代理红测27tests/23pass/4fail→实现后27/27；lead独立同文件27/27、相关47文件 **443/443**、typecheck/check-all/diff-check通过；无新文件/默认/自动路径改动。未实机（今日升级额度已用，不制造尝试），因此只声明离线代码正确，不称新回读已实机或下一次升级必然成功；等待自然次日允许窗口。

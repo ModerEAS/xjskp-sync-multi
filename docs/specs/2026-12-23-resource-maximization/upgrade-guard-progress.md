@@ -150,3 +150,9 @@
 ## 8. 2026-12-26 单次门证据缺陷修复（8df58b5，离线）
 
 - 普通守卫66e8f53已要求独立回读，only-gate旧第113行仍把任意无errMsg回包当confirmed。此时官方响应仅清洗壳，only-gate无after快照；不伪造confirmed。8df58b5将成功壳统一unknown/confirmation-inconclusive（响应自带状态也不单独作证），记录占额且pending阻断，恰1次upgrade/拒绝/异常原语义保持。红23/21/2→绿23/23，lead独立目标23/23+相邻22/22，typecheck/check-all/diff-check通过。未实机、未加请求。后续若需要真正确认成功，应另案批准最多1次独立lazySync回读复用共享证据函数；目前安全但可能漏记已成功的confirmed，不得据此宣称升级失败。
+
+## 9. 2026-12-26 only-gate一次性权威回读（task-181 rev10，离线通过未實机）
+
+- 经单独批准：仅当 `gs.cultivate.upgrade` 返回无errMsg成功壳后，才允许注入的 `readback` 至多调用1次；生产wrapper将其绑定到 `refreshLazySync(ws,gsToken,syncValue,"flowerUpgradeOnlyReadback",{log:false,returnDetails:true})`。只认回读的authoritativePayload，经mergeLandSync合并后复用普通守卫66e8f53的read/build证据：等级严格上升，或金币/精华扣减达成本才confirmed。升级响应自身的value完全不参与确认。
+- 任一拒绝/异常/空响应都在回读前结束原语义：拒绝failed、无errMsg但无回读仍unknown；回读抛错/空/payload无效/无变化/扣减不足均unknown confirmation-inconclusive，占当天额度并pending阻断不重发。只读回读失败亦不重试，不新增第三方接口；默认关和预算门未改。领成功 only-gate总线请求最多2（1次upgrade+仅成功壳后1次lazySync），拒绝/异常为1或0。
+- `flower-upgrade-line.mjs`只给既有两个纯helper加export，普通守卫调用/行为/默认未改；不发任何实机/网络请求。红测先行27tests/23pass/4fail→实现后27/27，旧23项保留；lead独立重跑47文件 **443/443**、专项27/27、typecheck/check-all/diff-check通过。尚未真实成功升级窗口验证；若真实回读无有效证据仍保持unknown，不冒称confirmed。
