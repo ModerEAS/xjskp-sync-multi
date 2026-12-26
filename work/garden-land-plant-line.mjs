@@ -25,11 +25,11 @@ import {
   planImmediatePlantFill,
   plantingBlockerReasonText,
 } from "./garden-plant-context.mjs";
-import { getAuthoritativeWaterDropCount, getState, getWaterDropStatus } from "./garden-resource-status.mjs";
+import { getAuthoritativeWaterDropCount, getState, getWaterDropAuthority, getWaterDropStatus, isActionableWaterDropAuthority } from "./garden-resource-status.mjs";
 import { getItemCount } from "./garden-state-items.mjs";
 import { ITEM_IDS } from "./garden-state-shared.mjs";
 import { clampWaterDropCount, setWaterDropCount } from "./garden-state-time-status.mjs";
-import { hasOwnItemValue, readOwnItemValue, refreshAuthoritativeWaterDrop } from "./garden-waterdrop-authority.mjs";
+import { hasOwnItemValue, readOwnItemValue, refreshAuthoritativeWaterDrop, resolveWaterDropRecoveryAnchor, setWaterDropAuthority, WATER_DROP_RECOVERY_CLOCK_UNTRUSTED_REASON } from "./garden-waterdrop-authority.mjs";
 import { mergeGameSync as mergeLandSync } from "./garden-state.mjs";
 
 export function isPlantWaterEnoughForRefill(plantWaterRefill) {
@@ -525,7 +525,14 @@ export async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, 
   let next = await refreshAuthoritativeWaterDrop(ws, gsToken, syncValue, `${phase}AuthoritativeWaterDropBeforeWater`);
   let waterBefore = getWaterDropStatus(next);
   let plantWaterRefill = getPlantWaterRefillContext(next);
-  const consumedAtMs = Date.now();
+  // 本地扣水会写 itemExtMap[7].lems；必须使用与 getWaterDropStatus 相同的服务器校正时间轴。
+  let consumedAtMs = Date.now();
+  // 已确认的耗水/回包计数要立即同步到权威基线，不能等下一轮刷新才把旧值降下来。
+  const withKnownWaterDropCount = (nextSync, count) => {
+    const authority = getWaterDropAuthority(nextSync);
+    if (!isActionableWaterDropAuthority(authority) || authority.serverWaterDropCount === count) return nextSync;
+    return setWaterDropAuthority(nextSync, { ...authority, serverWaterDropCount: count });
+  };
   const requiredWaterCount = Math.max(1, Number(seededGroup?.requiredWaterCount) || targetLandIds.length);
   if (plantWaterRefill.waterDropTrust !== "authoritative") {
     const refreshed = await refreshLandForPotentialWaterAuthority(
@@ -597,7 +604,17 @@ export async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, 
       throw new Error(`Water land ${landId} failed: ${JSON.stringify(one.errMsg)}`);
     }
     if (one.errMsg && isWaterDropShortageError(one.errMsg)) {
-      const clamped = clampWaterDropCount(next, 0, consumedAtMs);
+      const recoveryAnchor = resolveWaterDropRecoveryAnchor(next, { responseValue: one.value });
+      if (recoveryAnchor.anchorMs != null) {
+        consumedAtMs = recoveryAnchor.anchorMs;
+      } else {
+        next = setWaterDropAuthority(next, {
+          trust: "unknown",
+          serverWaterDropReason: WATER_DROP_RECOVERY_CLOCK_UNTRUSTED_REASON,
+          label: `${phase}LocalWaterDropConsumed`,
+        });
+      }
+      const clamped = withKnownWaterDropCount(clampWaterDropCount(next, 0, consumedAtMs), 0);
       console.log(JSON.stringify({
         step: "waterSeededGroupError",
         phase,
@@ -646,16 +663,26 @@ export async function waterSeededLandGroup(ws, gsToken, syncValue, seededGroup, 
     const wateredIncrement = changedCount || 1;
     actualWateredCount += wateredIncrement;
     const responseWaterDropCount = getExplicitWaterDropCountFromResponse(one.value);
-    if (responseWaterDropCount != null && responseWaterDropCount < waterDropTargetCount) {
+    const recoveryAnchor = resolveWaterDropRecoveryAnchor(next, { responseValue: one.value });
+    if (responseWaterDropCount != null) {
       waterDropTargetCount = responseWaterDropCount;
       lastServerWaterDropCount = responseWaterDropCount;
       usedServerWaterDropCount = true;
     } else {
       waterDropTargetCount = Math.max(0, waterDropTargetCount - wateredIncrement);
     }
-    next = setWaterDropCount(next, waterDropTargetCount, consumedAtMs);
+    if (recoveryAnchor.anchorMs != null) {
+      consumedAtMs = recoveryAnchor.anchorMs;
+    } else if (!usedServerWaterDropCount) {
+      next = setWaterDropAuthority(next, {
+        trust: "unknown",
+        serverWaterDropReason: WATER_DROP_RECOVERY_CLOCK_UNTRUSTED_REASON,
+        label: `${phase}LocalWaterDropConsumed`,
+      });
+    }
+    next = withKnownWaterDropCount(setWaterDropCount(next, waterDropTargetCount, consumedAtMs), waterDropTargetCount);
   }
-  next = setWaterDropCount(next, waterDropTargetCount, consumedAtMs);
+  next = withKnownWaterDropCount(setWaterDropCount(next, waterDropTargetCount, consumedAtMs), waterDropTargetCount);
   console.log(JSON.stringify({
     step: "waterSeededGroup",
     phase,
