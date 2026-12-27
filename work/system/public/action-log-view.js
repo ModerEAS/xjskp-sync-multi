@@ -79,7 +79,8 @@ function buildRow(entry) {
   const fallbackKey = String(entry.file || "") + "#" + String(entry.index ?? "");
   return {
     key: String(entry.key || fallbackKey),
-    timeText: String(entry.timeText || "-"),
+    // 时间线要能跨天读懂：服务端已给出带年月日时分秒的 atText，旧字段 timeText 只作兼容回退。
+    timeText: String(entry.atText || entry.timeText || "-"),
     cycleText: cycle != null && cycle > 0 ? "第 " + cycle + " 轮" : "",
     kindText: String(entry.kindText || ""),
     label: String(entry.label || ""),
@@ -106,7 +107,8 @@ function formatUpdatedAt(value) {
   if (!Number.isFinite(ms)) return "-";
   const date = new Date(ms);
   const pad = (item) => String(item).padStart(2, "0");
-  return pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds());
+  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) + " "
+    + pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds());
 }
 
 export function createActionLogRenderer(getNode) {

@@ -22,6 +22,8 @@ function entry(overrides = {}) {
     file: "auto-plant-20261207-212000.log",
     index: 12,
     cycle: 6,
+    at: new Date(2026, 11, 7, 21, 33, 14).toISOString(),
+    atText: "2026-12-07 21:33:14",
     timeText: "21:33:14",
     kind: "harvest",
     kindText: "收获",
@@ -56,7 +58,7 @@ test("rows carry every field needed to render one human log line", () => {
   const view = buildActionLogView({ profileId: "p1", entries: [entry()], generatedAt: GENERATED_AT });
   const [row] = view.rows;
 
-  assert.equal(row.timeText.length, 8);
+  assert.equal(row.timeText, "2026-12-07 21:33:14");
   assert.equal(row.cycleText, "第 6 轮");
   assert.equal(row.kindText, "收获");
   assert.equal(row.label, "收获成熟花朵 4 朵");
@@ -65,7 +67,38 @@ test("rows carry every field needed to render one human log line", () => {
   assert.equal(row.statusText, "成功");
   assert.equal(row.check, false);
   assert.match(row.rawText, /harvestMature/);
-  assert.equal(view.updatedAtText, "21:33:14");
+  assert.equal(view.updatedAtText, "2026-12-07 21:33:14");
+});
+
+test("cross-day rows keep their own date instead of sharing a bare time", () => {
+  const view = buildActionLogView({
+    profileId: "p1",
+    entries: [
+      entry({ key: "late", atText: "2026-12-24 23:59:59", timeText: "23:59:59" }),
+      entry({ key: "early", atText: "2026-12-25 00:00:05", timeText: "00:00:05" }),
+    ],
+    generatedAt: new Date(2026, 11, 25, 0, 1, 0).toISOString(),
+  });
+
+  assert.deepEqual(view.rows.map((row) => row.timeText), [
+    "2026-12-24 23:59:59",
+    "2026-12-25 00:00:05",
+  ]);
+  assert.equal(view.updatedAtText, "2026-12-25 00:01:00");
+});
+
+test("rows without atText fall back to the legacy time field and missing times stay as a dash", () => {
+  const view = buildActionLogView({
+    profileId: "p1",
+    entries: [
+      entry({ key: "legacy", atText: undefined, timeText: "21:33:14" }),
+      entry({ key: "missing", atText: undefined, timeText: "" }),
+    ],
+    generatedAt: GENERATED_AT,
+  });
+
+  assert.deepEqual(view.rows.map((row) => row.timeText), ["21:33:14", "-"]);
+  assert.equal(buildActionLogView({ profileId: "p1", entries: [], generatedAt: "bad" }).updatedAtText, "-");
 });
 
 test("count text explains truncation and empty states stay actionable", () => {
@@ -119,7 +152,7 @@ test("renderer paints rows as expandable details and keeps status attributes", (
   const summary = rows[0].children[0];
   assert.equal(summary.tagName, "SUMMARY");
   assert.deepEqual(summary.children.map((node) => node.textContent), [
-    "21:33:14",
+    "2026-12-07 21:33:14",
     "第 6 轮",
     "收获",
     "收获成熟花朵 4 朵",
