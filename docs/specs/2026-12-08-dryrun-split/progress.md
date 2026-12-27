@@ -1166,5 +1166,5 @@ lead 批准整体搬进 `work/cycle-wait-finish-line.mjs`；不搬 `runGardenCyc
 - **改动**：新模块79行/3033字节，SHA-256前16 `797b9ad5382cb64e`；主文件2730→2651（git numstat +1/−80），只删除已无它用的4个绑定、加新模块import、删除原块；31个调用点名称/顺序原样，`installDirectLogTee`、其它主逻辑、导出85项一致。`work/system/package-green.mjs`经`merge-pkg.mjs`仅登记新模块1条，未手改其它。
 - **对拍**：保存原golden；去新模块两条import、一个空行及export关键字后，原表+函数与golden逐字节一致（2753字符）；主文件其余和导出顺序独立核对一致。临时文件经node --check/定值行数断言/fs.renameSync，未数大括号。
 - **门禁与回归**：agent搬前/搬后固定集均122/121/1且名单一致；lead独立复跑同集122/121/1、失败名一致。新模块与主文件 node --check exit0；`_missing2` 0可疑；typecheck致命0；`npm run check` exit0（语法754文件）；git diff --check exit0。新模块路径实跑日志已出现step:waterStateTrace。
-- **未做**：不改业务行为、请求/预算、默认值或测试，不拆分 `runGardenCycle`/`mainInternal` 或超大测试；实机加载健康由lead另行记录。
+- **未做**：不改业务行为、请求/预算、默认值或测试，不拆分 `runGardenCycle`/`mainInternal` 或超大测试；实机加载健康见下条。
 - **实机加载与运行**：bdcf765提交06:44:05Z后，旧thread65自然loopSleep06:45:17停，仅官方start新thread66 started06:45:31.542Z（晚1m26.5s）加载新代码，PID15204，主号stopped。验证期普通线程66–74实测waterStateTrace共**5445条**、每条21字段，无err/fail/fatal/exception/stack键；8次受控once stdout=0条；R21末快照健康正常guard无挂起/settings rev194/hash基线。新代码无异常，但纯搬迁不增加业务收入；其实机加载同时为继续逐轮花架实收提供健康运行环境，收益另按到账计。
