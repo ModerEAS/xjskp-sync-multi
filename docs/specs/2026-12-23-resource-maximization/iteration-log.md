@@ -476,6 +476,12 @@
 - G3常规worker自动收取：14:39:50 raw cycle71两架empty、金168326→176054，实收 **+7728**；当时双倍active=true/multiplier2、距失效约31秒，日志两条recvSellMoney各rack1/rack2 err null、outext（2倍），GoldReceivedCount2/Failed0。无人工G3发送/无重发。整轮花架业务4次=make1+sell1+recv2，另有等期内普通收入+546（167780→168326）未混入花架收益。
 - 最终14:41:18Z thread36/PID15204仅测试号running、主号stopped/legacy0、summary ok/cycle73、guard无异常；两格空/成品0；金176054、元宝1290、水0、珍珠12280、花坊币763、建材0；test rev122/pin null/autoSelect false/完整hash基线76bd899a4ed9、main原hash未变。双倍自然到期现在active=false/multiplier1。当天已核实花架三轮实收：普通单架3864 + 双倍两架7728 + 双倍两架7728 = **19320金币**（只按实到账）；不自动继续下一轮，待自然倍率与预算再定。
 
+## 2026-12-27 14:30–14:50 回合63：纯搬迁水滴状态只读诊断，行为不变、固定回归与门禁通过
+
+- 采用回合62只读评估的唯一低风险候选，新`work/water-state-trace.mjs`79行含原固定检查点表与40行只读诊断函数；主文件2730→2651（+1/−80），仅import调整/删除原块，保留31调用与导出85项；打包清单仅由merge-pkg登记新模块1条。
+- 搬前固定24文件122项/121通过/1既有waitWithOnlineHeartTick相关失败；agent搬后、lead独立复跑均同122/121/1且失败名一致。去export/新增import后搬移主体与golden逐字节一致；node --check新/主、typecheck致命0、npm run check语法754、_missing2无新可疑引用、diff-check均通过。无业务/测试/预算改动，未push。
+- 实机加载验证另按后续只读核验记录；不将纯搬迁当作新收益。
+
 ## 2026-12-27 10:44–14:27 回合62：双倍到期后常规程序自然续至14:46，再完成R14–R17四轮实收+30912
 
 - 10:44:34旧双倍到期，UT02:44:39观察active=false/multiplier1；02:46:04常规thread57已自然续期active=true/倍率2，新截止本地14:46:03（eTimeMs1798353963034）。仅只读监测、等待续期期间0业务；达到安全垫后按预先授权上限完成R14–R16，13:32余量够时另授权仅R17。每轮G2实际start均早于eTime−50分硬截止13:56:03，R17亦早18分12秒，不压线。

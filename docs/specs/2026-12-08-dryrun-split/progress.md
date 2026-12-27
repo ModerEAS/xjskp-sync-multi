@@ -1158,3 +1158,12 @@ lead 批准整体搬进 `work/cycle-wait-finish-line.mjs`；不搬 `runGardenCyc
 - **改动规模**：新模块198行；主文件 **2751→2608（−143）**、导出仍81；`work/system/package-green.mjs` +1登记新模块（closure复跑+0、package.json未改）；3个定位测试（dispatch、benefit-box、sign-claim-gate）改读source bundle核对runGardenCycle在driver模块内且调用在late dispatch之后，原断言保留且新增，无删断言。
 - **验证**：固定45文件搬前/后均 **425/425/0**；lead独立复跑同45文件 **425/425/0**；node --check新模块/主文件exit0、typecheck exit0、check-all exit0（语法747）、git diff --check exit0；_missing2命中automationState/mainInternal仅注释；原尾参arity检查含在45集。未跑全目录大集成。提交13a9851后实机：cycle53 loopSleep后同PID只graceful停测试号worker exit0/164ms，同原env只启动测试号加载13a9851，ready后至少3自然cycles（API cycle4），cycleError0、健康API ok、guard三false、仅测试号running主号stopped legacy0；cycle1–3真实种植/浇水/收获与loopSleep均正常，无新异常，设置哈希未变。该实机只验证重构不改业务；下一次升级回读正例等缺口仍在。
 - **剩余**：主文件仍含状态宿主/薄壳、runGardenCycle单一周期编排、mainInternal登录/初始化/非自动分支；下一结构性拆分需先给等价输出/接口方案，不能按行数硬切。
+
+## 第 30 批：水滴状态只读诊断外搬（2026-12-27，回合63 task-228 rev83）
+
+- **边界**：只把主文件 `WATER_STATE_TRACE_CHECKPOINTS` 固定集合与 `waterStateTrace` 40行函数原样搬到新 `work/water-state-trace.mjs`；表保持模块私有只读、唯一导出该函数，无 `state` 形参、无模块级可变状态、无业务请求/写盘，唯一副作用仍是原有脱敏 `console.log`。
+- **搬前实测基线**：HEAD `2aee918` 主文件2730行/115285字节/SHA-256前16 `fa173f9637775950`、导出85项；原块行445–519。固定24文件（source-bundle、callsite-arity、system-package-plan＋全部21个water测试）实跑122项/121通过/1失败，失败为既有 `waitWithOnlineHeartTick records status refresh errors without aborting loop`，不是新增红。
+- **改动**：新模块79行/3033字节，SHA-256前16 `797b9ad5382cb64e`；主文件2730→2651（git numstat +1/−80），只删除已无它用的4个绑定、加新模块import、删除原块；31个调用点名称/顺序原样，`installDirectLogTee`、其它主逻辑、导出85项一致。`work/system/package-green.mjs`经`merge-pkg.mjs`仅登记新模块1条，未手改其它。
+- **对拍**：保存原golden；去新模块两条import、一个空行及export关键字后，原表+函数与golden逐字节一致（2753字符）；主文件其余和导出顺序独立核对一致。临时文件经node --check/定值行数断言/fs.renameSync，未数大括号。
+- **门禁与回归**：agent搬前/搬后固定集均122/121/1且名单一致；lead独立复跑同集122/121/1、失败名一致。新模块与主文件 node --check exit0；`_missing2` 0可疑；typecheck致命0；`npm run check` exit0（语法754文件）；git diff --check exit0。新模块路径实跑日志已出现step:waterStateTrace。
+- **未做**：不改业务行为、请求/预算、默认值或测试，不拆分 `runGardenCycle`/`mainInternal` 或超大测试；实机加载健康由lead另行记录。
