@@ -489,6 +489,17 @@
 - VIP自然窗只读观察（最终至23:15:46）：20:00–23:00窗口已到且within=true，但全过程cardCount0、vipActive=false、giftClaimedToday=false；use尝试/成功/失败/未知均0，gift累计仍1/1为12-25旧记录、lastSuccessDay12-26，pending全程null；lastRound在窗内持续skip/no-card、出窗后skip/out-of-window；追踪9个轮转日志bagUse=0/rchgRecv=0/vipTokens=0。窗口内20:48–20:51 R24受控停启及22:43–23:06降级均未出现VIP请求、补发或计数变化。结论：**窗口已到但无卡前置阻断，未实机验证自动礼包/用卡正例**；无新VIP收益，不把正确跳过当通过。
 - **健康故障与受控重登恢复（22:43–23:06）**：22:42:38Z后核心业务陆续返回游戏业务码5000/args空，22:43首见moduleHealth degraded，高峰期8模块、维持6后增到7；heartTick虽RTT约43ms却无serverMs，22:44:07后每60秒heartbeat-failed，timeAuthority trusted=false/sample-expired/local-fallback；harvest等因权威经验刷新失败暂缓并计cycleErrors，gold380925从21:39后长期不动；worker仍ready且循环推进，loginState normal/guard无命中，非网络超时或登录失效报错文本。处置：暂停新增花架轮，只读诊断；23:05:35Z在自然loopSleep官方graceful stop成功exit0，短暂停止24.6秒后23:06:09Z仅官方start一次重登（未pin、未改设置/代码/手工业务）。新thread81恢复healthy、timeAuthority trusted=true，普通经营恢复；重登后常规worker自然带出新双倍eTime本地12-28 03:06:12.596（UTC19:06:12.596）。根因仅知游戏侧统一5000导致会话态失效，重登可恢复；不再向持续拒绝的接口手发/重试，稳定性需继续观察。
 
+### 回合64续（跨日至2026-12-28 02:46）：重登恢复后新双倍窗R25–R28四轮再实收+30912
+
+- 23:05:35.532Z thread80自然loopSleep官方stop exit0/user-stopped三计数0；停止约24.6秒后23:06:09仅官方start一次重登，新thread81 started15:06:03.058Z ready15:06:09.622Z；恢复healthy/unhealthy0/timeAuthority trusted=true，普通经营恢复，gold380925→381500(+575普通)，并自然带出新双倍eTimeMs1798398372596=本地12-28 03:06:12.596，安全截止02:16:12.596。没有pin/设置/代码/手工业务改动，主号始终stopped；故障根因仅确认游戏接口统一code5000致会话/时间权威失效，重登可恢复，未证明具体服务端机制。
+- R25：G1 15:12:48.707Z成功（三花2903/2834/2974→2879/2810/2950），G2 15:14:21.256Z上架（早安全截止181.86分），到期16:02:23.74；thread83 cycle70自动收，gold383802→391530实收+7728，等待普通+2302；起点381500→终391530总+10030。
+- R26：G1 16:05:23.200Z成功（2871/2873/2945→2847/2849/2921），G2 16:06:50.060Z（早129.38分），到期16:54:52.66；thread85 cycle68自动收，gold392362→400090实收+7728，普通+832；起点391530→终400090总+8560。
+- R27：G1 16:57:10.116Z成功（2977/2959/2955→2953/2935/2931），G2 16:58:33.971Z（早77.64分），到期17:46:36.67；thread87 cycle74自动收，gold404650→412378实收+7728，普通等待+4560；起点400090→终412378总+12288。
+- R28（lead在01:49另授权仅此一轮）：G1 17:50:50.961Z成功（2969/2971/2979→2945/2947/2955），G2 17:51:43.314Z（早硬截止24.49分），到期18:39:46.12；thread89 cycle72自动收，gold415895→423623实收+7728，普通G1→G2前201+等待3316=3517；起点412378→终423623总+11245。
+- 重登后R25–R28四轮花架共**+30912**，普通非花架+11786（含恢复后至R25前+575及四轮内11211）；自R24终态380925→423623总+42698。回合64合计7个双倍轮R22–R28全到账：花架**+54096**、普通经营+14054，自上一回合终态355473→423623总+68150。
+- 累计已核实花架实收 **212520金币**＝普通单架3864＋二十七轮双架双倍208656。R25–R28每轮恰4业务共16（受控once8=make4+sell4、常规自动收8）；全部exit0/stderr0、队列4/5、间隔≥3秒、失败/重试/手收/补发0；8次pin均恢复，常规无optin，主号zero。
+- 最终只读UTC18:41:25/本地02:41:25 cycle73：thread89/PID15204 running1/active1/legacy0 healthy、moduleHealth healthy/unhealthy0、timeAuthority trusted=true/retained-server-baseline、summary ok、risk cycleErrorCount0/loopError null、guard invalid/breached=false/pending全null；test rev222/pin null/auto false/synced/hash76bd899a4ed9基线，main rev13/hash81917dcd5cc4。资源gold423623/yuanbao1377/water0/pearl17350/flowerShop975/building0，三花2979/2983/2979，两架empty成品[]。采样双倍仍2倍、剩余约24.74分但安全截止已过，不追加；若再自然续期需下回合实时判断。
+- 纯搬迁waterStateTrace运行累计16122条（重登后至R28继续增长），21字段/条，无err/fail/fatal/exception/stack键；14次受控once stdout均0。
 ## 2026-12-27 14:30–14:50 回合63：纯搬迁水滴状态只读诊断，行为不变、固定回归与门禁通过
 
 - 采用回合62只读评估的唯一低风险候选，新`work/water-state-trace.mjs`79行含原固定检查点表与40行只读诊断函数；主文件2730→2651（+1/−80），仅import调整/删除原块，保留31调用与导出85项；打包清单仅由merge-pkg登记新模块1条。
