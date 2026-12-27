@@ -476,6 +476,18 @@
 - G3常规worker自动收取：14:39:50 raw cycle71两架empty、金168326→176054，实收 **+7728**；当时双倍active=true/multiplier2、距失效约31秒，日志两条recvSellMoney各rack1/rack2 err null、outext（2倍），GoldReceivedCount2/Failed0。无人工G3发送/无重发。整轮花架业务4次=make1+sell1+recv2，另有等期内普通收入+546（167780→168326）未混入花架收益。
 - 最终14:41:18Z thread36/PID15204仅测试号running、主号stopped/legacy0、summary ok/cycle73、guard无异常；两格空/成品0；金176054、元宝1290、水0、珍珠12280、花坊币763、建材0；test rev122/pin null/autoSelect false/完整hash基线76bd899a4ed9、main原hash未变。双倍自然到期现在active=false/multiplier1。当天已核实花架三轮实收：普通单架3864 + 双倍两架7728 + 双倍两架7728 = **19320金币**（只按实到账）；不自动继续下一轮，待自然倍率与预算再定。
 
+## 2026-12-27 18:56–21:42 回合64：双倍续至22:57，R22–R24各实收+7728；VIP自然窗到点但卡库存0保守跳过
+
+- 18:56旧窗到期后，10:58:28Z只读见常规无optin thread74已自然续期active=true/倍率2，新eTimeMs1798383435049＝本地22:57:15.049，安全截止22:07:15.049；首读距截止约3h8m46s后按预授权最多3轮。
+- R22：G1 11:01:45.362Z成功24件（三花2751/2811/2747→2727/2787/2723）；G2 11:04:25.636Z（早安全截止182.82分），两架至11:52:27.6到期；thread76 cycle68常规自动收，gold356101→363829实收**+7728**，等待普通+404；起点355697→终363829。
+- R23：G1 11:55:46.946Z成功（2773/2787/2771→2749/2763/2747）；G2 11:56:43.904Z（早130.52分），到期12:44:45.99；thread78 cycle71自动收，gold364587→372315实收**+7728**，普通+758；起点363829→终372315。
+- R24：G1 12:48:43.681Z成功（2784/2787/2783→2760/2763/2759）；G2 12:50:07.789Z（早77.12分），到期13:38:09.99；thread80 cycle70自动收，gold373197→380925实收**+7728**，普通+882（G1→G2前476+等待406）；起点372315→终380925。
+- 三轮花架共**+23184**，普通非花架+2268（含R21终态→R22前+224、R22/23/24分别404/758/882），自355473→380925总+25452。累计已核实花架实收**181608金币**＝普通单架3864＋二十三轮双架双倍177744。
+- 预算与安全：每轮恰4业务，共12（受控make/sell各3＝6次once、每轮常规自动收2共6），各once exit0/stderr0/queue4上限5/间隔≥3秒，无失败/重试/手收/补发；所有pin committed/applied/synced并恢复null/false/hash基线。主号stopped全程零操作。
+- 最终只读UTC13:40:13/runtime及raw21:42:12 cycle73：thread80/PID15204 running1/active1/legacy0、healthy、summary ok、loopError null、cycleErrors0、guard breached/invalid=false/pending各null；test rev206/pin null/auto false/synced/hash76bd899a4ed9基线，main rev13/hash未变。资源gold380925/yuanbao1331/water2/pearl15924/flowerShop955/building0，三花2795/2798/2794，两架empty成品[]。采样双倍active至22:57:15但安全截止已过，不追加当前窗；之后只读待是否再自然续期。
+- 新水诊断纯搬迁运行累计：普通线程66–80共**9210条**waterStateTrace，每条21字段、无err/fail/fatal/exception/stack键；受控once stdout均0条，未见新代码异常。
+- VIP自然窗只读观察（至20:30阶段）：20:00进入实际窗，within=true；但cardCount0、vipActive=false、giftClaimedToday=false，useAttempts/Success仍0、gift旧累计仍1/1为12-25历史，pending=null；每周期lastRound=skip/no-card，worker日志bagUse=0、rchgRecv=0。20:25–20:51授权R24受控停/启窗口中断读取，恢复后仍skip/no-card、无补发/重试/新礼包；不把正确保守跳过当成功实机，也不计任何VIP奖励。最终观察期结论待23:15补记。
+
 ## 2026-12-27 14:30–14:50 回合63：纯搬迁水滴状态只读诊断，行为不变、固定回归与门禁通过
 
 - 采用回合62只读评估的唯一低风险候选，新`work/water-state-trace.mjs`79行含原固定检查点表与40行只读诊断函数；主文件2730→2651（+1/−80），仅import调整/删除原块，保留31调用与导出85项；打包清单仅由merge-pkg登记新模块1条。
