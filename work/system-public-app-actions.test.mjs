@@ -213,9 +213,12 @@ test("operation log polling asks for the newest entries and tolerates a failing 
   assert.deepEqual(requests.map((request) => request.pathname), [
     "/api/runtime",
     "/api/profiles/p1/action-log",
+    "/api/profiles/p1/status",
   ]);
   assert.match(requests[1].search, /limit=200/);
   assert.match(requests[1].search, /includeChecks=0/);
+  assert.equal(requests[2].search, "");
+  assert.equal(requests[2].headers["if-none-match"], "\"boot-etag\"");
   const errorNode = harness.document.getElementById("actionLogError");
   assert.equal(errorNode.hidden, false);
   assert.match(errorNode.textContent, /操作日志读取失败/);

@@ -64,7 +64,7 @@ test("system UI renders and queues the account experience guard percentage throu
   assert.match(styles, /\.queue-matrix\s*>\s*\.queue-empty\s*{[^}]*grid-column:\s*1\s*\/\s*-1/s);
 });
 
-test("system UI default polling uses the compact projection and does not fetch logs separately", async () => {
+test("system UI polling refreshes only the lightweight summary without fetching full logs separately", async () => {
   const app = await readAppSource();
 
   assert.match(app, /gardenData: status\.projection\?\.garden \|\| null/);
@@ -74,7 +74,9 @@ test("system UI default polling uses the compact projection and does not fetch l
     app.indexOf("async function refreshLive"),
     app.indexOf("async function loadProfileStatus"),
   );
-  assert.doesNotMatch(liveRefresh, /fetchProfileStatus|\/status/);
+  assert.match(liveRefresh, /fetchProfileStatus\(profileId, \{[^}]*etag:/);
+  assert.doesNotMatch(liveRefresh, /full:\s*true/);
+  assert.match(liveRefresh, /loadExperienceGuard: false/);
   assert.doesNotMatch(app, /api\(`\/api\/profiles\/\$\{encodeURIComponent\(profileId\)\}\/logs`\)/);
 });
 

@@ -5,6 +5,41 @@ import vm from "node:vm";
 import { readAppSource, readQueueDashboardSource, readStylesSource } from "./fixtures/public-source-bundle.mjs";
 import { actionLogNodeIds, canonicalSettingsControls, createRefreshRaceHarness, RefreshRaceDocument, RefreshRaceElement, refreshRaceProfile, refreshRaceRuntime, refreshRaceExperienceGuard, findRefreshRaceById, findRefreshRaceByAttribute, findRefreshRaceByProfileId, refreshRaceJsonResponse, refreshRaceDeferred, flushRefreshRaceTasks } from "./fixtures/public-app-test-harness.mjs";
 
+function liveHomeSummary(profileId, values = {}) {
+  return {
+    profileId,
+    ok: true,
+    updatedAt: values.updatedAt || "2026-08-14T12:00:00.000Z",
+    land: {
+      total: values.land ?? 11,
+      empty: 1,
+      growing: 2,
+      mature: 8,
+      nextMatureText: "5分",
+    },
+    resources: {
+      waterDropText: "600",
+      waterDropNextRestoreText: "3分",
+      goldText: values.gold || "110",
+      pearlText: values.pearl || "11",
+      flowerShopCoinText: values.flowerShopCoin || "111",
+      satinSilkText: "12",
+      buildingMaterialText: "13",
+      yuanbaoText: values.yuanbao || "1110",
+      hireItemCountText: "7",
+    },
+    risk: { cycleErrorCount: 0, loginStateText: "正常", loginState: "normal" },
+  };
+}
+
+async function flushRefreshUntil(predicate, message = "condition was not reached") {
+  for (let index = 0; index < 40; index += 1) {
+    if (predicate()) return;
+    await flushRefreshRaceTasks();
+  }
+  assert.fail(message);
+}
+
 test("unresolved settlement recovery is account-bound, explicit, and never retries harvest", async (t) => {
   const harness = await createRefreshRaceHarness(t, {
     profiles: [refreshRaceProfile("p1")],
@@ -106,7 +141,7 @@ test("5000ms silent polling callback absorbs refresh promise rejection", async (
   await assert.doesNotReject(() => polling);
 });
 
-test("5000ms polling refreshes runtime and the operation log together", async (t) => {
+test("5000ms polling refreshes runtime, the operation log, and lightweight summary together", async (t) => {
   const harness = await createRefreshRaceHarness(t, {
     profiles: [refreshRaceProfile("p1")],
   });
@@ -115,11 +150,15 @@ test("5000ms polling refreshes runtime and the operation log together", async (t
   await harness.intervals[0].callback();
   const polled = harness.requests.slice(baselineCount).map((request) => request.pathname);
 
-  // 操作日志与 runtime 在同一 tick 内串行刷新，不额外读 status。
-  assert.deepEqual(polled, ["/api/runtime", "/api/profiles/p1/action-log"]);
+  // 操作日志、runtime 与轻量摘要读取在同一 tick 内串行进行，不触发完整状态/日志读取。
+  assert.deepEqual(polled, [
+    "/api/runtime",
+    "/api/profiles/p1/action-log",
+    "/api/profiles/p1/status",
+  ]);
 });
 
-test("steady polling does not request selected profile status", async (t) => {
+test("steady polling sends one conditional lightweight status read without full logs", async (t) => {
   const harness = await createRefreshRaceHarness(t, {
     profiles: [refreshRaceProfile("p1")],
   });
@@ -127,9 +166,19 @@ test("steady polling does not request selected profile status", async (t) => {
 
   await harness.intervals[0].callback();
 
-  assert.deepEqual(
-    harness.requests.slice(baselineCount).map((request) => request.pathname),
-    ["/api/runtime", "/api/profiles/p1/action-log"],
+  const polled = harness.requests.slice(baselineCount);
+  assert.deepEqual(polled.map((request) => request.pathname), [
+    "/api/runtime",
+    "/api/profiles/p1/action-log",
+    "/api/profiles/p1/status",
+  ]);
+  const statusRequest = polled[2];
+  assert.equal(statusRequest.method, "GET");
+  assert.equal(statusRequest.search, "");
+  assert.equal(statusRequest.headers["if-none-match"], "\"boot-etag\"");
+  assert.equal(
+    polled.some((request) => request.search.includes("full=1") || request.pathname.includes("/logs")),
+    false,
   );
 });
 
@@ -203,7 +252,7 @@ test("runtime transport failure is visible and recovery performs one full read",
   );
 });
 
-test("ordinary action refreshes runtime only and does not read profile status", async (t) => {
+test("ordinary action refreshes runtime and the lightweight summary without a full status read", async (t) => {
   const harness = await createRefreshRaceHarness(t, {
     profiles: [refreshRaceProfile("p1")],
   });
@@ -213,9 +262,18 @@ test("ordinary action refreshes runtime only and does not read profile status", 
   await flushRefreshRaceTasks();
   await flushRefreshRaceTasks();
 
-  const actionRequests = harness.requests.slice(baselineCount).map((request) => request.pathname);
-  assert.equal(actionRequests.includes("/api/profiles/p1/status"), false);
-  assert.equal(actionRequests.includes("/api/runtime"), true);
+  const actionRequests = harness.requests.slice(baselineCount);
+  const statusReads = actionRequests.filter((request) => (
+    request.pathname === "/api/profiles/p1/status"
+  ));
+  assert.equal(statusReads.length, 1);
+  assert.equal(statusReads[0].method, "GET");
+  assert.equal(statusReads[0].search, "");
+  assert.equal(actionRequests.some((request) => request.pathname === "/api/runtime"), true);
+  assert.equal(
+    actionRequests.some((request) => request.search.includes("full=1") || request.pathname.includes("/logs")),
+    false,
+  );
 });
 
 test("start waits for first artifact completion before one first-complete full read", async (t) => {
@@ -232,9 +290,10 @@ test("start waits for first artifact completion before one first-complete full r
   const statusReads = harness.requests.slice(baselineCount).filter((request) => (
     request.pathname === "/api/profiles/p1/status"
   ));
-  assert.equal(statusReads.length, 1);
-  assert.match(statusReads[0].search, /full=1/);
-  assert.match(statusReads[0].search, /trigger=first-complete/);
+  const fullStatusReads = statusReads.filter((request) => /full=1/.test(request.search));
+  assert.equal(fullStatusReads.length, 1);
+  assert.match(fullStatusReads[0].search, /trigger=first-complete/);
+  assert.equal(statusReads.every((request) => /full=1/.test(request.search) || request.search === ""), true);
 });
 
 test("full refresh clears the previous account flower rack when the replacement account status fails", async (t) => {
@@ -523,4 +582,366 @@ test("console account delete button confirms, posts the delete endpoint, and cle
     upperDashboardView,
     /setBooleanPropertyIfChanged\(nodes\.deleteProfileButton, "disabled", view\.deleteDisabled\)/,
   );
+});
+
+test("homepage summary numbers follow consecutive lightweight status revisions and 304 skips work", async (t) => {
+  const etagB = '"rev-b"';
+  const etagC = '"rev-c"';
+  const summaryA = liveHomeSummary("p1", {
+    gold: "110", pearl: "11", flowerShopCoin: "111", yuanbao: "1110", land: 11,
+    updatedAt: "2026-08-14T12:00:00.000Z",
+  });
+  const summaryB = liveHomeSummary("p1", {
+    gold: "220", pearl: "22", flowerShopCoin: "222", yuanbao: "2220", land: 22,
+    updatedAt: "2026-08-14T12:00:05.000Z",
+  });
+  const summaryC = liveHomeSummary("p1", {
+    gold: "330", pearl: "33", flowerShopCoin: "333", yuanbao: "3330", land: 33,
+    updatedAt: "2026-08-14T12:00:10.000Z",
+  });
+  const server = { summary: summaryA, etag: etagB, notModified: false };
+  const statusRequests = [];
+  let gate = null;
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    statusHandler: async ({ profileId, search, headers, method }) => {
+      assert.equal(method, "GET");
+      assert.equal(profileId, "p1");
+      statusRequests.push({ search, etag: headers["if-none-match"] || null });
+      if (search.includes("full=1")) {
+        return refreshRaceJsonResponse({
+          summary: server.summary,
+          projection: { garden: null, order: null },
+          revision: "boot",
+        }, 200);
+      }
+      assert.equal(search, "");
+      if (gate) {
+        const waitFor = gate;
+        gate = null;
+        await waitFor.promise;
+      }
+      if (server.notModified) {
+        return refreshRaceJsonResponse({}, 304, { etag: server.etag });
+      }
+      return refreshRaceJsonResponse({
+        summary: server.summary,
+        projection: { garden: null, order: null },
+        revision: server.etag,
+      }, 200, { etag: server.etag });
+    },
+  });
+  const gold = harness.document.getElementById("resourceGoldValue");
+  const pearl = harness.document.getElementById("resourcePearlValue");
+  const flowerCoin = harness.document.getElementById("resourceFlowerShopCoinValue");
+  const yuanbao = harness.document.getElementById("resourceYuanbaoValue");
+  const landTotal = harness.document.getElementById("landTotal");
+  const statusLabel = harness.document.getElementById("statusAgeLabel");
+  const pollPaths = ["/api/runtime", "/api/profiles/p1/action-log", "/api/profiles/p1/status"];
+
+  assert.equal(gold.textContent, "110");
+  assert.equal(statusLabel.textContent, "已刷新（首次打开）");
+  assert.equal(statusRequests.length, 1);
+  assert.match(statusRequests[0].search, /full=1/);
+  assert.equal(statusRequests[0].etag, null);
+
+  const bootRequestCount = harness.requests.length;
+  server.summary = summaryB;
+  server.etag = etagB;
+  await harness.intervals[0].callback();
+  const firstPoll = harness.requests.slice(bootRequestCount);
+  assert.deepEqual(firstPoll.map((request) => request.pathname), pollPaths);
+  assert.ok(firstPoll.every((request) => request.method === "GET"));
+  assert.equal(gold.textContent, "220");
+  assert.equal(pearl.textContent, "22");
+  assert.equal(flowerCoin.textContent, "222");
+  assert.equal(yuanbao.textContent, "2220");
+  assert.equal(landTotal.textContent, "22");
+  assert.equal(
+    statusLabel.textContent,
+    "已刷新（首次打开）",
+    "lightweight refresh must not rewrite full-read provenance",
+  );
+
+  server.notModified = true;
+  const beforeUnchanged = harness.requests.length;
+  await harness.intervals[0].callback();
+  assert.deepEqual(
+    harness.requests.slice(beforeUnchanged).map((request) => request.pathname),
+    pollPaths,
+  );
+  assert.equal(gold.textContent, "220");
+  assert.equal(pearl.textContent, "22");
+
+  server.notModified = false;
+  server.summary = summaryC;
+  server.etag = etagC;
+  gate = refreshRaceDeferred();
+  const pendingGate = gate;
+  const beforeChanged = harness.requests.length;
+  const pendingPoll = harness.intervals[0].callback();
+  await flushRefreshUntil(() => statusRequests.length === 4, "third poll did not reach the status stub");
+  assert.equal(gold.textContent, "220", "in-flight refresh must keep the previous summary visible");
+  assert.equal(landTotal.textContent, "22");
+  pendingGate.resolve();
+  await pendingPoll;
+  await flushRefreshRaceTasks();
+  assert.equal(gold.textContent, "330");
+  assert.equal(pearl.textContent, "33");
+  assert.equal(flowerCoin.textContent, "333");
+  assert.equal(yuanbao.textContent, "3330");
+  assert.equal(landTotal.textContent, "33");
+  assert.equal(statusLabel.textContent, "已刷新（首次打开）");
+  assert.deepEqual(
+    harness.requests.slice(beforeChanged).map((request) => request.pathname),
+    pollPaths,
+  );
+  assert.deepEqual(statusRequests.slice(1).map((item) => item.etag), [null, etagB, etagB]);
+  assert.ok(statusRequests.slice(1).every((item) => item.search === ""));
+  assert.equal(statusRequests.length, 4);
+  assert.equal(harness.requests.some((request) => request.method !== "GET"), false);
+  assert.equal(harness.requests.some((request) => request.pathname.includes("/logs")), false);
+});
+
+test("lightweight status failures keep the last summary and ETag until a later success", async (t) => {
+  const etagB = '"fail-rev-b"';
+  const summaryA = liveHomeSummary("p1", { gold: "110", pearl: "11", updatedAt: "2026-08-14T12:00:00.000Z" });
+  const summaryB = liveHomeSummary("p1", { gold: "220", pearl: "22", updatedAt: "2026-08-14T12:00:05.000Z" });
+  const summaryC = liveHomeSummary("p1", { gold: "330", pearl: "33", updatedAt: "2026-08-14T12:00:10.000Z" });
+  const responses = [
+    () => refreshRaceJsonResponse({
+      summary: summaryB,
+      projection: { garden: null, order: null },
+      revision: etagB,
+    }, 200, { etag: etagB }),
+    () => refreshRaceJsonResponse({ message: "summary temporarily unavailable" }, 500),
+    () => refreshRaceJsonResponse({
+      summary: summaryC,
+      projection: { garden: null, order: null },
+      revision: '"fail-rev-c"',
+    }, 200, { etag: '"fail-rev-c"' }),
+  ];
+  const statusRequests = [];
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    statusHandler: async ({ profileId, search, headers }) => {
+      assert.equal(profileId, "p1");
+      statusRequests.push({ search, etag: headers["if-none-match"] || null });
+      if (search.includes("full=1")) {
+        return refreshRaceJsonResponse({
+          summary: summaryA,
+          projection: { garden: null, order: null },
+          revision: "boot",
+        }, 200);
+      }
+      assert.equal(search, "");
+      const next = responses.shift();
+      assert.ok(next, "unexpected extra lightweight status read");
+      return next();
+    },
+  });
+  const gold = harness.document.getElementById("resourceGoldValue");
+  const pearl = harness.document.getElementById("resourcePearlValue");
+  const statusValue = harness.document.getElementById("statusAgeValue");
+
+  assert.equal(gold.textContent, "110");
+  await harness.intervals[0].callback();
+  assert.equal(gold.textContent, "220");
+  const lastGoodAge = statusValue.textContent;
+  await harness.intervals[0].callback();
+  assert.equal(gold.textContent, "220", "failed refresh must keep the last successful gold");
+  assert.equal(pearl.textContent, "22");
+  assert.equal(statusValue.textContent, lastGoodAge);
+  await harness.intervals[0].callback();
+  assert.equal(gold.textContent, "330");
+  assert.equal(pearl.textContent, "33");
+  assert.deepEqual(statusRequests.slice(1).map((item) => item.etag), [null, etagB, etagB]);
+  assert.equal(statusRequests.length, 4);
+  assert.equal(responses.length, 0);
+});
+
+test("empty or incomplete lightweight payloads never replace real numbers or save bad ETags", async (t) => {
+  const etagB = '"good-rev-b"';
+  const summaryA = liveHomeSummary("p1", { gold: "110", pearl: "11", updatedAt: "2026-08-14T12:00:00.000Z" });
+  const summaryB = liveHomeSummary("p1", { gold: "220", pearl: "22", updatedAt: "2026-08-14T12:00:05.000Z" });
+  const summaryC = liveHomeSummary("p1", { gold: "330", pearl: "33", updatedAt: "2026-08-14T12:00:10.000Z" });
+  const badResponses = [
+    refreshRaceJsonResponse({
+      summary: null,
+      projection: { garden: null, order: null },
+      revision: "bad-empty",
+    }, 200, { etag: '"bad-empty"' }),
+    refreshRaceJsonResponse({
+      summary: { profileId: "p1" },
+      projection: { garden: null, order: null },
+      revision: "bad-fields",
+    }, 200, { etag: '"bad-fields"' }),
+    refreshRaceJsonResponse({
+      summary: liveHomeSummary("p2", { gold: "999", pearl: "99" }),
+      projection: { garden: null, order: null },
+      revision: "bad-account",
+    }, 200, { etag: '"bad-account"' }),
+  ];
+  const statusRequests = [];
+  let lightCalls = 0;
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    statusHandler: async ({ profileId, search, headers }) => {
+      assert.equal(profileId, "p1");
+      statusRequests.push({ search, etag: headers["if-none-match"] || null });
+      if (search.includes("full=1")) {
+        return refreshRaceJsonResponse({
+          summary: summaryA,
+          projection: { garden: null, order: null },
+          revision: "boot",
+        }, 200);
+      }
+      assert.equal(search, "");
+      lightCalls += 1;
+      if (lightCalls <= badResponses.length) return badResponses[lightCalls - 1];
+      if (lightCalls === 4) {
+        return refreshRaceJsonResponse({
+          summary: summaryB,
+          projection: { garden: null, order: null },
+          revision: etagB,
+        }, 200, { etag: etagB });
+      }
+      return refreshRaceJsonResponse({
+        summary: summaryC,
+        projection: { garden: null, order: null },
+        revision: '"good-rev-c"',
+      }, 200, { etag: '"good-rev-c"' });
+    },
+  });
+  const gold = harness.document.getElementById("resourceGoldValue");
+  const yuanbao = harness.document.getElementById("resourceYuanbaoValue");
+
+  assert.equal(gold.textContent, "110");
+  for (let index = 0; index < 3; index += 1) {
+    await harness.intervals[0].callback();
+    assert.equal(gold.textContent, "110", "invalid payload must not overwrite the last real number");
+    assert.equal(yuanbao.textContent, "1110");
+  }
+  await harness.intervals[0].callback();
+  assert.equal(gold.textContent, "220");
+  await harness.intervals[0].callback();
+  assert.equal(gold.textContent, "330");
+  assert.deepEqual(
+    statusRequests.slice(1).map((item) => item.etag),
+    [null, null, null, null, etagB],
+  );
+  assert.equal(statusRequests.length, 6);
+});
+
+test("account switch drops a late lightweight response from the previous account", async (t) => {
+  const p1Initial = liveHomeSummary("p1", { gold: "110", land: 11, updatedAt: "2026-08-14T12:00:00.000Z" });
+  const p1Late = liveHomeSummary("p1", { gold: "990", land: 99, updatedAt: "2026-08-14T12:00:15.000Z" });
+  const p2Initial = liveHomeSummary("p2", { gold: "560", land: 56, updatedAt: "2026-08-14T12:00:05.000Z" });
+  const p2Next = liveHomeSummary("p2", { gold: "670", land: 67, updatedAt: "2026-08-14T12:00:10.000Z" });
+  const p1Release = refreshRaceDeferred();
+  const statusRequests = [];
+  let p1LightCalls = 0;
+  let p2LightCalls = 0;
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1"), refreshRaceProfile("p2")],
+    statusHandler: async ({ profileId, search, headers }) => {
+      statusRequests.push({ profileId, search, etag: headers["if-none-match"] || null });
+      if (profileId === "p1") {
+        if (search.includes("full=1")) {
+          return refreshRaceJsonResponse({
+            summary: p1Initial,
+            projection: { garden: null, order: null },
+            revision: "p1-boot",
+          }, 200);
+        }
+        p1LightCalls += 1;
+        await p1Release.promise;
+        return refreshRaceJsonResponse({
+          summary: p1Late,
+          projection: { garden: null, order: null },
+          revision: "p1-late",
+        }, 200, { etag: '"p1-late"' });
+      }
+      assert.equal(profileId, "p2");
+      if (search.includes("full=1")) {
+        return refreshRaceJsonResponse({
+          summary: p2Initial,
+          projection: { garden: null, order: null },
+          revision: "p2-a",
+        }, 200, { etag: '"p2-a"' });
+      }
+      assert.equal(search, "");
+      p2LightCalls += 1;
+      return refreshRaceJsonResponse({
+        summary: p2Next,
+        projection: { garden: null, order: null },
+        revision: "p2-b",
+      }, 200, { etag: '"p2-b"' });
+    },
+  });
+  const gold = harness.document.getElementById("resourceGoldValue");
+  const landTotal = harness.document.getElementById("landTotal");
+  assert.equal(gold.textContent, "110");
+
+  const pendingPoll = harness.intervals[0].callback();
+  await flushRefreshUntil(() => p1LightCalls === 1, "p1 lightweight status request was not issued");
+  const p2Card = findRefreshRaceByProfileId(
+    harness.document.getElementById("profileItems"),
+    "p2",
+  );
+  assert.ok(p2Card);
+  p2Card.click();
+  await flushRefreshUntil(() => gold.textContent === "560", "account switch did not load the p2 summary");
+  const switchFull = statusRequests.find((item) => (
+    item.profileId === "p2" && item.search.includes("full=1")
+  ));
+  assert.ok(switchFull);
+  assert.match(switchFull.search, /trigger=account-switch/);
+
+  p1Release.resolve();
+  await pendingPoll;
+  await flushRefreshRaceTasks();
+  assert.equal(gold.textContent, "560", "late p1 response must not overwrite the newly selected account");
+  assert.equal(landTotal.textContent, "56");
+  assert.equal(p1LightCalls, 1);
+
+  await harness.intervals[0].callback();
+  assert.equal(gold.textContent, "670");
+  assert.equal(landTotal.textContent, "67");
+  assert.equal(p1LightCalls, 1, "the previous account must not be polled after switching");
+  assert.equal(p2LightCalls, 1);
+  const lastP2Light = statusRequests.filter((item) => (
+    item.profileId === "p2" && item.search === ""
+  )).at(-1);
+  assert.equal(lastP2Light.etag, '"p2-a"');
+});
+
+test("offline recovery performs one full status read and skips the light read on that tick", async (t) => {
+  const harness = await createRefreshRaceHarness(t, {
+    profiles: [refreshRaceProfile("p1")],
+    failRuntimeCalls: [2],
+  });
+  await harness.intervals[0].callback();
+  assert.equal(harness.document.getElementById("riskStatusValue").textContent, "状态不再实时");
+
+  const beforeRecovery = harness.requests.length;
+  await harness.intervals[0].callback();
+  await flushRefreshRaceTasks();
+  const recoveryStatusReads = harness.requests.slice(beforeRecovery).filter((request) => (
+    request.pathname === "/api/profiles/p1/status"
+  ));
+  assert.equal(recoveryStatusReads.length, 1);
+  assert.match(recoveryStatusReads[0].search, /full=1/);
+  assert.match(recoveryStatusReads[0].search, /trigger=browser-reconnect/);
+
+  const beforeSteady = harness.requests.length;
+  await harness.intervals[0].callback();
+  await flushRefreshRaceTasks();
+  const steadyRequests = harness.requests.slice(beforeSteady);
+  assert.deepEqual(steadyRequests.map((request) => request.pathname), [
+    "/api/runtime",
+    "/api/profiles/p1/action-log",
+    "/api/profiles/p1/status",
+  ]);
+  assert.equal(steadyRequests[2].search, "");
 });

@@ -67,6 +67,7 @@ async function createRefreshRaceHarness(t, options = {}) {
   let profilesCalls = 0;
   let guardGetCalls = 0;
   let startRequested = false;
+  let statusCalls = 0;
 
   if (options.exposeQueueTabs) document.exposeQueueTabs();
   globalThis.document = document;
@@ -119,6 +120,21 @@ async function createRefreshRaceHarness(t, options = {}) {
           && runtimeCalls >= Number(options.startArtifactReadyAfterRuntimeCalls || Number.POSITIVE_INFINITY),
       }));
     }
+    if (
+      (pathname === "/api/profiles/p1/status" || pathname === "/api/profiles/p2/status")
+      && typeof options.statusHandler === "function"
+    ) {
+      statusCalls += 1;
+      const handled = await options.statusHandler({
+        profileId: pathname.split("/")[3],
+        search,
+        method,
+        headers: { ...(init.headers || {}) },
+        call: statusCalls,
+        request: requests[requests.length - 1],
+      });
+      if (handled) return handled;
+    }
     if (pathname === "/api/profiles") {
       const responses = options.profilesResponses || [options.profiles || []];
       const profiles = responses[Math.min(profilesCalls, responses.length - 1)];
@@ -151,6 +167,8 @@ async function createRefreshRaceHarness(t, options = {}) {
       return refreshRaceJsonResponse({
         summary: {
           profileId: "p1",
+          land: {},
+          resources: {},
           risk: {
             experienceGuardBlocked: Boolean(options.guardControls || options.guardControl),
           },
@@ -166,7 +184,7 @@ async function createRefreshRaceHarness(t, options = {}) {
       return options.failP2Status
         ? refreshRaceJsonResponse({ message: "p2 status unavailable" }, 503)
         : refreshRaceJsonResponse({
-            summary: { profileId: "p2" },
+            summary: { profileId: "p2", land: {}, resources: {} },
             projection: { garden: null, order: null },
             revision: "p2-etag",
           }, 200, { etag: '"p2-etag"' });

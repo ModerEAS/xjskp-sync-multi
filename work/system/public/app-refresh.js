@@ -123,6 +123,23 @@ async function refreshLive() {
   if (isCurrentRefreshGeneration(generation) && state.selectedProfileId === profileId) {
     await loadActionLog().catch(() => {});
   }
+  // 稳态/普通动作：同一 tick 末尾串行补读一次轻量摘要（无 full=1、无日志），
+  // 让主页数字跟随本机已更新的状态文件；离线恢复那一拍仍只走下面的完整读取。
+  if (
+    !wasOffline
+    && profileId
+    && isCurrentRefreshGeneration(generation)
+    && state.selectedProfileId === profileId
+  ) {
+    const summaryRefreshed = await refreshLiveProfileStatus(profileId, generation);
+    if (
+      summaryRefreshed
+      && isCurrentRefreshGeneration(generation)
+      && state.selectedProfileId === profileId
+    ) {
+      renderAll();
+    }
+  }
   if (wasOffline && profileId) {
     const loaded = await loadProfileStatus(profileId, {
       generation,
@@ -137,6 +154,42 @@ async function refreshLive() {
       renderAll();
     }
   }
+  return true;
+}
+
+// 轻量摘要读取：复用完整读取的条件请求能力，但不带 full=1、不取 experience-guard。
+// 只有成功且形状完整才替换状态；失败/空值保留上次成功摘要与 ETag，仅记既有错误字段。
+async function refreshLiveProfileStatus(profileId, generation) {
+  if (!isCurrentRefreshGeneration(generation) || state.selectedProfileId !== profileId) return false;
+  const result = await fetchProfileStatus(profileId, {
+    etag: state.statusEtag || undefined,
+    loadExperienceGuard: false,
+  });
+  if (!isCurrentRefreshGeneration(generation) || state.selectedProfileId !== profileId) return false;
+  if (result.notModified) {
+    state.statusLoadError = null;
+    return false;
+  }
+  if (result.statusLoadError) {
+    state.statusLoadError = result.statusLoadError;
+    return false;
+  }
+  const summary = result.status;
+  if (
+    !summary
+    || typeof summary !== "object"
+    || summary.profileId !== profileId
+    || !summary.resources
+    || typeof summary.resources !== "object"
+    || !summary.land
+    || typeof summary.land !== "object"
+  ) {
+    state.statusLoadError = "轻量状态摘要为空或格式不完整";
+    return false;
+  }
+  state.status = summary;
+  state.statusEtag = result.statusEtag || null;
+  state.statusLoadError = null;
   return true;
 }
 
