@@ -29,8 +29,9 @@ Status: Draft（等待 2026-12-30 00:00 Asia/Shanghai；不提前重启）
 
 1. 加载前确认 HEAD 与工作树一致且无未提交代码；核对提交存在：`24071a4`、`3c05af5`、`0313eeb`。
 2. 记录两账号 desiredState/recoveryStatus、测试 startedAt、主号 startedAt；再次确认当前测试号仍运行。
-3. 只用已经验证过的本地控制台正式接口停测试号，等任务退出/无活动测试 worker；主号不受影响。若 stop 未完成不 start。
-4. 只启动测试号（官方 start 接口），等状态 ready 并确认新 startedAt；对照主号 startedAt 未变、主号无任何写操作。
+3. 只用已经验证过的本地控制台正式接口停测试号：`POST /api/profiles/<测试号>/stop`（`server.mjs:418` 的 profile 路由；`server-api-profile-actions.mjs:63`），请求用本机已授权的会话、`Content-Type: application/json` 与空 JSON 对象；只在内存使用鉴权标识，绝不打印到文档/终端。等任务退出/无活动测试 worker；主号不受影响。若 stop 未完成不 start。
+4. 只启动测试号：`POST /api/profiles/<测试号>/start`（同上路由，`apiProfileActions` 调用 loop），同样不打印鉴权或账号标识。等状态 ready 并确认新 startedAt；对照主号 startedAt 未变、主号无任何写操作。
+   - 历史已证：缺 `Content-Type` 的裸 POST 会得到 415，且不能把失败当停止；应重新只读确认仍活动后，用正确 JSON 请求完成一次停止，不重复发业务请求。
 5. 不修改任何设置、默认或开关；新代码是已审阅的等价搬迁和门控修复，不引入新业务请求。
 
 ## 三、加载后必须观察
