@@ -21,6 +21,7 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "water-seeded-loop-line.mjs",
   "post-water-growth-line.mjs",
   "water-state-trace.mjs",
   "achievement-claim-gate.mjs",
