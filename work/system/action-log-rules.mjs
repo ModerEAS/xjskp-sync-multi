@@ -158,6 +158,28 @@ const ACTION_RULES = {
       };
     },
   },
+  freeWaterReceive: {
+    kind: "water",
+    describe(block) {
+      const syncState = typeof block.syncState === "string" ? block.syncState : null;
+      const before = numberOrNull(block.beforeWaterDropCount);
+      const after = numberOrNull(block.afterWaterDropCount);
+      const hasPair = before != null && after != null;
+      // 旧日志可能没有 syncState；有前后数值且确实变化也可以直接展示。
+      const synced = syncState === "synced" || (syncState == null && hasPair && before !== after);
+      if (syncState === "unchanged") {
+        return { label: "领取免费水滴未生效", status: "skipped" };
+      }
+      const effects = [];
+      if (synced) pushRangeEffect(effects, "水滴", before, after);
+      const pending = syncState === "pending-water-sync";
+      return {
+        label: pending ? "领取免费水滴（水滴结果等待同步确认）" : "领取免费水滴",
+        status: "ok",
+        effects,
+      };
+    },
+  },
   pearlRecvOneKey: {
     kind: "pearl",
     describe(block) {
@@ -194,15 +216,24 @@ const ACTION_RULES = {
   },
   flowerUpgrade: {
     kind: "upgrade",
-    describe(block) {
+    describe(block, context) {
       const upgraded = numberOrNull(block.upgradedCount) || 0;
       const failed = numberOrNull(block.failedCount) || 0;
       if (upgraded === 0 && failed === 0) {
         return { label: "本轮没有可升级的花朵", status: "skipped" };
       }
+      const effects = [];
+      if (upgraded > 0) {
+        const evidence = context?.takeFlowerUpgradeEvidence?.(block);
+        if (evidence) {
+          pushRangeEffect(effects, "金币", evidence.beforeGold, evidence.afterGold);
+          pushRangeEffect(effects, "花精华", evidence.beforeEssence, evidence.afterEssence);
+        }
+      }
       return {
         label: "升级花朵 " + upgraded + " 次" + (failed ? "（失败 " + failed + " 次）" : ""),
         status: failed > 0 && upgraded === 0 ? "error" : "ok",
+        effects,
       };
     },
   },
@@ -214,6 +245,8 @@ const ACTION_RULES = {
       return {
         label: near > 0 ? "免费催熟 " + near + " 块地" : "本轮没有催熟",
         status: near > 0 ? "ok" : "skipped",
+        // 免费催熟不花费资源；有可催熟地块时确认没有资源变化。
+        knownNoChange: near > 0,
       };
     },
   },
@@ -275,7 +308,11 @@ const ACTION_RULES = {
     kind: "customer-order",
     describe(block) {
       const label = customerOrderActionLabel(block.type);
-      if (block.success === true) return { label, status: "ok" };
+      if (block.success === true) {
+        // 成功拒绝不会发花坊币或其他资源奖励；不是「未知」。
+        if (block.type === "rejectCustomerOrder") return { label, status: "ok", knownNoChange: true };
+        return { label, status: "ok" };
+      }
       const reason = humanizeActionError(block.warn || block.message);
       if (block.failureCategory === "experience-guard-blocked") {
         return {

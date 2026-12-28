@@ -159,7 +159,7 @@ test("system errors never claim another action's experience settlement", () => {
 
   assert.equal(entries.length, 1);
   assert.equal(entries[0].kind, "system");
-  assert.equal(entries[0].effectsText, "无可见资源变化");
+  assert.equal(entries[0].effectsText, "资源变化未记录");
   assert.equal(entries[0].label, "循环等待出错：会话已过期，请重新登录");
 });
 
@@ -346,12 +346,12 @@ test("entries always carry expandable raw JSON, Chinese kind text and a stable k
   assert.equal(entries[0].timeText.length, 8);
 });
 
-test("actions without measurable resource changes say so instead of guessing", () => {
+test("actions without measurable resource changes say the record is missing instead of guessing", () => {
   const entries = entriesFor([
     { step: "dailyTaskReceived", cycle: 2, iface: "gs.taskDly.recv", taskId: 30160001, err: null },
   ]);
 
-  assert.equal(entries[0].effectsText, "无可见资源变化");
+  assert.equal(entries[0].effectsText, "资源变化未记录");
   assert.deepEqual(entries[0].effects, []);
 });
 

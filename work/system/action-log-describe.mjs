@@ -35,7 +35,11 @@ export function buildActionLogEntries({ blocks, timestamps, flowerNames = {}, fi
     benefitBoxAvailable: null,
     pendingBenefitBox: null,
     lastCustomerEntry: null,
+    lastCustomerStep: null,
+    lastCustomerType: null,
+    lastFlowerUpgradeEvidence: null,
     flowerLabel: (flowerId) => (flowerId == null ? "" : flowerName(flowerId, names)),
+    takeFlowerUpgradeEvidence: (block) => takeFlowerUpgradeEvidence(context, block),
   };
   const entries = [];
   let lastBlock = null;
@@ -57,6 +61,16 @@ export function buildActionLogEntries({ blocks, timestamps, flowerNames = {}, fi
       applyBenefitBoxEffects(context, value);
       continue;
     }
+    if (step === "flowerUpgradeGuardEvidence") {
+      // 升级回读证据紧挨在 flowerUpgrade / flowerUpgradeError 之前，先暂存，
+      // 只有成功的升级条目才通过 takeFlowerUpgradeEvidence 认领一次。
+      context.lastFlowerUpgradeEvidence = value;
+      continue;
+    }
+    if (step === "customerOrderFlowerCurrencyHistoryUpdated") {
+      applyCustomerOrderFlowerCurrencyEffect(context, value);
+      continue;
+    }
     if (step === "customerOrderActionStepDone") {
       mergeCustomerOrderStepDone(context, value);
       continue;
@@ -72,7 +86,11 @@ export function buildActionLogEntries({ blocks, timestamps, flowerNames = {}, fi
     if (!entry) continue;
     if (step === "specialOrderSubmitted") context.pendingSubmit = { kind: value.kind, entry };
     if (step === "benefitBoxReceived") context.pendingBenefitBox = entry;
-    if (step === "customerOrderActionResponse") context.lastCustomerEntry = entry;
+    if (step === "customerOrderActionResponse") {
+      context.lastCustomerEntry = entry;
+      context.lastCustomerStep = numberOrNull(value.customerStep);
+      context.lastCustomerType = typeof value.type === "string" ? value.type : null;
+    }
     entries.push(entry);
   }
   return entries;
@@ -114,7 +132,7 @@ function buildEntry({ step, value, index, times, context, rule, file }) {
     statusText: ACTION_LOG_STATUS_TEXT[status],
     check,
     effects,
-    effectsText: check ? "" : formatEffectsText(effects),
+    effectsText: check ? "" : formatEffectsText(effects, described.knownNoChange === true),
     error: described.error || null,
     raw: formatRaw(value),
     rawTruncated: rawIsTruncated(value),
@@ -202,6 +220,47 @@ function applyBenefitBoxEffects(context, value) {
   if (available) context.benefitBoxAvailable = available;
 }
 
+/**
+ * 顾客订单花坊币奖励：只在成功动作之后、日志明确记为已发奖（rewritten history）时，
+ * 挂到同一 cycle / customerStep 的上一笔成功顾客订单条目，且每笔只附一次。
+ * reward 是订单奖励值（1/2/3），不是钱包余额前后实测差；日志没写就不猜。
+ */
+function applyCustomerOrderFlowerCurrencyEffect(context, value) {
+  const entry = context.lastCustomerEntry;
+  if (!entry || entry.status !== "ok") return;
+  if (context.lastCustomerType === "rejectCustomerOrder") return;
+  const cycle = numberOrNull(value?.cycle);
+  if (cycle == null || entry.cycle !== cycle) return;
+  const step = numberOrNull(value?.customerStep);
+  if (step == null || context.lastCustomerStep == null || step !== context.lastCustomerStep) return;
+  const reward = numberOrNull(value?.reward);
+  if (reward == null || !Number.isSafeInteger(reward) || reward <= 0) return;
+  if (entry.effects.some((effect) => effect.label === "花坊币")) return;
+  entry.effects.push({
+    label: "花坊币",
+    from: null,
+    to: null,
+    delta: reward,
+    text: "花坊币 +" + reward,
+  });
+  entry.effectsText = formatEffectsText(entry.effects);
+}
+
+/** 只把 confirmed 的相邻回读实测附到成功的升级条目；cycle/flowerId/lvl 缺一或不等都不认领。 */
+function takeFlowerUpgradeEvidence(context, block) {
+  const evidence = context.lastFlowerUpgradeEvidence;
+  context.lastFlowerUpgradeEvidence = null;
+  if (!evidence || evidence.confirmed !== true) return null;
+  const cycle = numberOrNull(block?.cycle);
+  const flowerId = numberOrNull(block?.flowerId);
+  const lvl = numberOrNull(block?.lvl);
+  if (cycle == null || flowerId == null || lvl == null) return null;
+  if (cycle !== numberOrNull(evidence.cycle)) return null;
+  if (flowerId !== numberOrNull(evidence.flowerId)) return null;
+  if (lvl !== numberOrNull(evidence.lvl)) return null;
+  return evidence;
+}
+
 /** 顾客订单动作的后续明细块：把“制作花艺，等待刷新后提交”这类结果补进上一行。 */
 function mergeCustomerOrderStepDone(context, value) {
   const target = context.lastCustomerEntry;
@@ -220,11 +279,12 @@ function mergeCustomerOrderStepDone(context, value) {
   }
 }
 
-function formatEffectsText(effects) {
+function formatEffectsText(effects, knownNoChange = false) {
   const list = (Array.isArray(effects) ? effects : [])
     .map((effect) => String(effect?.text || "").trim())
     .filter(Boolean);
-  return list.length ? list.join("，") : "无可见资源变化";
+  if (list.length) return list.join("，");
+  return knownNoChange ? "无资源变化" : "资源变化未记录";
 }
 
 /** 同一个收获动作会被写两行日志（带/不带 blockedReason），这里按次合并。 */
