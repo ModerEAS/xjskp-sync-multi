@@ -488,6 +488,13 @@
 - 最终只读（代理05:54:12Z/raw本地13:54:02；root 13:55:30独立复核）：gold529940、yuanbao1379、pearl18520、flowerShop1057、building0、artifact[]、两架empty/num0，三花3165/3168/3164；water代理快照0、root稍后自然1，属普通波动不归花架。thread111/PID15204 running1/active1/legacy0、ready/正常loop；raw healthy/unhealthy0、trusted true、clock retained-server-baseline；API ok、cycleError0、automationStopped/loopError null、guard invalid/breached=false且pending全null。test rev266/pin null/auto false/synced/hash前缀76bd899a4ed9；main rev13/hash前缀81917dcd5cc4未变。双倍仍active至15:08:58但已无新轮授权，不下新增业务。
 - 健康与诊断：三轮等待guard共4134+4278+3991＝12403样本，healthBad0、trusted未变false；正常harvest in-flight invalid共20+20+18＝58样本均自行清除；唯一其它异常是R38孤立guard invalid且pending null，已恢复无持久挂起。waterStateTrace全期只读重扫313文件/61425条均21字段、bad0、无err/fail/fatal/exception/stack；按旧eligible口径31094（较上轮26797+4297，其中本轮6个新/普通日志3590、旧活动日志继续增长707），六个受控once输出stdout的waterStateTrace均0条。
 - 披露与未验缺口：最终只读核验中工具输出一度带出一项runtime.stop内部标识原值，复查目录枚举又在一次工具输出带出无关runtime/tmp备份及runtime/logs目录名数字串；代理称均仅工具回显一次、未复述写入文档/报告/最终答复，但harness可能记录轨迹，不能保证未持久化，需继续处置。无新业务代码或默认开关；持续业务码5000零额外请求熔断仍为Draft，自动重登/恢复不称已验证；VIP自动用卡礼包正例、月花跨月自动激活、自然升级分享回写等未验缺口同前。
+## 2026-12-28 18:20–18:45 回合70：两项离线修复经复核提交（保护状态一致快照、CLI脱敏第二小批），无新增实机业务或收益
+
+- 回合69末安全截止18:20:07已到，此后未再授权任何实机业务写，金566767、累计已核实花架328440不变；既有测试号常规worker照常运行，只读和离线测试不占游戏请求预算。
+- 隐私第二小批（task-255，本地提交`7b1b735`）：log-retention非法keep/顶层失败只输出固定类别码、成功保持原结果；利润分析成功输出去除outputPath/inputs.file/未知字段并只留短十六进制dataVersion，失败只安全JSON，业务计算不变。lead独立复跑目标及首批相关26/26通过，npm run check语法757、类型致命0；未读取真实runtime数据、未跑真实利润计算成功路径（注入runner验证投影），旧日志和其余CLI面未全清。
+- 保护状态观测一致性（task-228，本地提交`f8b97a6`）：新增只读getObservationSnapshot同批捕获pendingSettlement/rearm/recovery并以同批pending重算state；GET从四次独立getter改一次快照，强制从磁盘重新投影以清构造期缓存遗留。未改invalid/breached/block/结算/清除判定、持久化格式或已有getter语义，未新增写。
+- 验证边界：新交错测试先红5/5后绿5/5；lead独立复跑新测及10个经验保护直接相关文件91 tests/88 pass/3 fail，3条对应已登记既有红（atomicity1、guard view2），无新增红；npm run check语法758文件通过、类型致命0/基线0，diff-check通过。仅是离线修复，未重启服务/worker加载，不称实机通过或根因已修；恢复pin响应失败与实机观测验证仍待后续。
+
 ## 2026-12-28 17:19–18:17 回合69：R43一次授权四写首试成功并到账+7728；并行完成恢复根因调查与首批CLI安全输出修复
 
 - 边界与授权：回合67–68的恢复异常后不自动续轮。回合69于17:19:46本地只读确认cycle85、health healthy/unhealthy0、trusted、两架empty、金558847，双倍eTime仍19:10:07.505、安全截止18:20:07.505，余约60分钟；仅单轮新授权R43，强制实际sell start早于截止并留≥5分钟。R44未授权且零动作。
