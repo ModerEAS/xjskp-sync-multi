@@ -225,6 +225,7 @@ import {
 } from "./post-water-growth-line.mjs";
 import { createWaterSeededUntilBlockedRunner } from "./water-seeded-loop-line.mjs";
 import { createCycleErrorRecorder } from "./cycle-error-ledger-line.mjs";
+import { createScheduledCycleStepRunner } from "./cycle-step-scheduler-line.mjs";
 // 同步包增量刷新，逐字搬自本文件。
 import {
   refreshLazySync,
@@ -710,22 +711,10 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       return fallback;
     }
   };
-  const runScheduledCycleStep = async (
-    moduleName,
-    intervalMs,
-    errorStep,
-    fallback,
-    fn,
-    stepOptions = {},
-  ) => {
-    if (!accountScheduler) return runCycleStep(errorStep, fallback, fn, stepOptions);
-    const scheduled = await accountScheduler.runDue(moduleName, {
-      intervalMs,
-      task: () => runCycleStep(errorStep, fallback, fn, stepOptions),
-    });
-    if (scheduled.ran) return scheduled.value;
-    return fallback;
-  };
+  const runScheduledCycleStep = createScheduledCycleStepRunner({
+    accountScheduler,
+    runCycleStep,
+  });
   const refreshCycleState = async (errorStep, currentSyncValue, fn) => runCycleStep(
     errorStep,
     currentSyncValue,
