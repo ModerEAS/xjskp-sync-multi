@@ -68,11 +68,12 @@ export function loadShareConfigRows(configPath = process.env.STATIC_CONFIG_PATH 
  * 纯计算在 work/video-reward.mjs；这里只负责取配置与取同步包。
  * 上限或已领次数读不到时**不拦**（fail-open，见该文件头注释的论证），只由调用方打日志。
  */
-export function checkVideoShareQuota(shareId, syncValue, nowMs = Date.now()) {
+export function checkVideoShareQuota(shareId, syncValue, nowMs = Date.now(), confirmedUsage) {
   return isShareQuotaExhausted(shareId, {
     shareTot: parseShareTot(syncValue),
     limitInfo: readShareDailyLimit(shareId, { configRows: loadShareConfigRows() }),
     nowMs,
+    confirmedUsage,
   });
 }
 

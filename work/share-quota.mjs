@@ -66,6 +66,35 @@ function startOfLocalDay(ms) {
   return date.getTime();
 }
 
+// 同进程已确认成功用量：只认服务端成功应答后的内存累计；不读余额、不写持久账本，重启即空。
+// key 用本地零点毫秒与 shareId，故跨本地日自然从0起算；旧日key留着也不会被下一日命中。
+function confirmedShareUsageKey(shareId, nowMs) {
+  return `${startOfLocalDay(nowMs)}:${shareId}`;
+}
+
+/** 读某 shareId 在 nowMs 所在本地日已确认成功次数；无表/无记录/脏值都按0，不改fail-open。 */
+export function getConfirmedShareUsage(confirmedUsage, shareId, nowMs = Date.now()) {
+  const id = Number(shareId);
+  const now = Number(nowMs);
+  if (!(confirmedUsage instanceof Map) || !Number.isInteger(id) || id <= 0 || !Number.isFinite(now)) return 0;
+  const raw = confirmedUsage.get(confirmedShareUsageKey(id, now));
+  const count = Number(raw);
+  return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+}
+
+/** 仅在服务端对某次领奖给出成功应答后调用：同进程、本地日+shareId加1，返回新确认数。 */
+export function recordConfirmedShareUsage(confirmedUsage, shareId, nowMs = Date.now()) {
+  if (!(confirmedUsage instanceof Map)) throw new TypeError("confirmedUsage Map is required");
+  const id = Number(shareId);
+  const now = Number(nowMs);
+  if (!Number.isInteger(id) || id <= 0) throw new RangeError("confirmedUsage shareId must be a positive integer");
+  if (!Number.isFinite(now)) throw new RangeError("confirmedUsage nowMs must be finite");
+  const key = confirmedShareUsageKey(id, now);
+  const next = getConfirmedShareUsage(confirmedUsage, id, now) + 1;
+  confirmedUsage.set(key, next);
+  return next;
+}
+
 /** 把一条 G.IShare 记录规整成统一形状；无法识别返回 null（脏数据不抛） */
 function normalizeShareRecord(value, fallbackShareId) {
   let raw = value;
@@ -230,16 +259,18 @@ function resolveQuotaLimit(limitInfo) {
  * @param {number} shareId
  * @param {{shareTot?: object, record?: object, limitInfo?: object|number, nowMs?: number}} options
  *   shareTot 传 parseShareTot(...) 的结果；record 可显式覆盖单条记录
+ *   confirmedUsage（可选 Map）为同进程、本地日+shareId的成功确认数；与同步用量取较大值，同步未知时用它补足。
  * @returns {{shareId:number|null, exhausted:boolean, reason:string, limit:number|null,
  *   limitKnown:boolean, unlimited:boolean, recvCnt:number|null, shareCnt:number|null,
  *   usedCount:number|null, usedSource:string, remaining:number|null, crossDayReset:boolean,
- *   usageKnown:boolean, sameDay:boolean|null}}
+ *   usageKnown:boolean, sameDay:boolean|null, confirmedUsedCount:number}}
  *   reason: ok | quota-exhausted | unknown-limit | unknown-usage | unlimited | invalid-share-id
  *   exhausted=true 表示「本轮停发」（不是「额度一定用尽」，见文件头 fail-open 说明）
  */
-export function isShareQuotaExhausted(shareId, { shareTot, record, limitInfo, nowMs } = {}) {
+export function isShareQuotaExhausted(shareId, { shareTot, record, limitInfo, nowMs, confirmedUsage } = {}) {
   const id = Number(shareId);
   const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const confirmedUsedCount = getConfirmedShareUsage(confirmedUsage, id, now);
   const base = {
     shareId: Number.isInteger(id) && id > 0 ? id : null,
     exhausted: false,
@@ -255,6 +286,7 @@ export function isShareQuotaExhausted(shareId, { shareTot, record, limitInfo, no
     crossDayReset: false,
     usageKnown: false,
     sameDay: null,
+    confirmedUsedCount,
   };
   if (!Number.isInteger(id) || id <= 0) return { ...base, exhausted: true, reason: "invalid-share-id" };
   const parsedTot = shareTot && typeof shareTot === "object" ? shareTot : null;
@@ -292,6 +324,12 @@ export function isShareQuotaExhausted(shareId, { shareTot, record, limitInfo, no
     usageKnown = true;
     usedCount = 0;
     usedSource = "absent-record";
+  }
+  // 同步快照可能滞后：本进程已收到成功应答的用量与同步值取较大值；确认数>0时还可补足未知用量。
+  if (confirmedUsedCount > 0 && (!usageKnown || confirmedUsedCount > usedCount)) {
+    usageKnown = true;
+    usedCount = confirmedUsedCount;
+    usedSource = "confirmed-success";
   }
   const sameDay = uTimeMs == null ? null : uTimeMs >= startOfLocalDay(now);
   const out = {
@@ -332,6 +370,7 @@ function buildQuotaLogEntry(step, target, quota, nowMs) {
     usedSource: quota.usedSource,
     recvCnt: quota.recvCnt,
     shareCnt: quota.shareCnt,
+    confirmedUsedCount: quota.confirmedUsedCount,
     remaining: quota.remaining,
     crossDayReset: quota.crossDayReset,
     sameDay: quota.sameDay,
@@ -343,7 +382,7 @@ function buildQuotaLogEntry(step, target, quota, nowMs) {
  * 把「本轮准备领取的 shareId 列表」筛成「额度还够的」+「停发的」，并给出可落日志的清单。
  * 调用方（dryrun）只需 for..of plan.allowed，把 plan.logs 逐条 console.log 即可。
  * @param {Array<{shareId:number, settingKey?:string|null, source?:string}>} targets
- * @param {{syncValue?:object, shareTot?:object, configRows?:object[], nowMs?:number}} options
+ * @param {{syncValue?:object, shareTot?:object, configRows?:object[], nowMs?:number, confirmedUsage?:Map<string, number>}} options
  * @returns {{allowed:object[], blocked:object[], logs:object[], unknownCount:number, summary:object}}
  */
 export function buildShareQuotaPlan(targets, options = {}) {
@@ -359,7 +398,7 @@ export function buildShareQuotaPlan(targets, options = {}) {
   for (const target of Array.isArray(targets) ? targets : []) {
     const shareId = Number(target?.shareId);
     const limitInfo = readShareDailyLimit(shareId, { configRows });
-    const quota = isShareQuotaExhausted(shareId, { shareTot: parsedTot, limitInfo, nowMs });
+    const quota = isShareQuotaExhausted(shareId, { shareTot: parsedTot, limitInfo, nowMs, confirmedUsage: options.confirmedUsage });
     if (quota.exhausted) {
       blocked.push({ ...target, quota, reason: quota.reason });
       logs.push(buildQuotaLogEntry("videoShareQuotaExhausted", target, quota, nowMs));

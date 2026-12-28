@@ -46,6 +46,7 @@ import { createActionLedger } from "./action-executor.mjs";
  * @property {number} lastFmlLandScanAttemptAtMs 上一次公会土地扫描时间戳(ms)；0 表示本进程还没扫过
  * @property {Map<number, number>} videoShareClaimCache 视频分享最小间隔去重表：shareId → 上次领取时间戳(ms)。**A（逐入口领）与 A+（水桶领桶前领）两条路径共用这一张表**，避免同一 shareId 在窗口内重复扣额度
  * @property {Map<number, number>} videoShareClaimCooldownUntil 视频分享「服务端拒绝」冷却表：shareId → 冷却结束时间戳(ms)。收到「已领取/额度用尽/未加入公会」等拒绝后记到当天零点，未知错误记 10 分钟；冷却内不再发请求（2026-12-15 9905 十五轮实测：曾每 60 秒重撞、15 轮白发 39 次）
+ * @property {Map<string, number>} videoShareConfirmedUsage 视频分享同进程已确认成功用量：`本地日零点毫秒:shareId` → 服务端成功应答次数。仅供下一次额度门与同步计数取较大值；只在内存，重启即空（不写持久终态、不推断实际到账）。A与A+共用此表
  * @property {Map<number, { lastAt: number }>} freeGiftbagCache 免费礼包进程内冷却表：shopId → { lastAt }，防止同一进程内重复领同一个礼包直到 cd 过去
  * @property {{ value: boolean }} freeGiftbagEnterKeysLogged 「礼包 enter 结构已经打过一次日志」标志；只用于避免重复刷屏
  * @property {ReturnType<typeof createActionLedger>} actionLedger 动作流水账：最近 50 条成功/失败动作，状态文档 recentActions 从这里取
@@ -80,6 +81,7 @@ export function createAutomationState() {
     lastFmlLandScanAttemptAtMs: 0,
     videoShareClaimCache: new Map(),
     videoShareClaimCooldownUntil: new Map(),
+    videoShareConfirmedUsage: new Map(),
     freeGiftbagCache: new Map(),
     freeGiftbagEnterKeysLogged: { value: false },
     actionLedger: createActionLedger(),

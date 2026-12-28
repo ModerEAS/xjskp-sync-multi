@@ -313,4 +313,6 @@ export {
   readShareDailyLimit,
   isShareQuotaExhausted,
   buildShareQuotaPlan,
+  getConfirmedShareUsage,
+  recordConfirmedShareUsage,
 } from "./share-quota.mjs";

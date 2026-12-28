@@ -30,6 +30,7 @@ import {
   buildShareExtVariants,
   buildShareQuotaPlan,
   claimShareReward,
+  recordConfirmedShareUsage,
   isVideoShareEnabled,
 } from "./video-reward.mjs";
 
@@ -139,6 +140,10 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
   env = process.env,
 } = {}) {
   const { videoShareClaimCache, videoShareClaimCooldownUntil } = state;
+  const { videoShareConfirmedUsage } = state;
+  if (!(videoShareConfirmedUsage instanceof Map)) {
+    throw new TypeError("state.videoShareConfirmedUsage Map is required");
+  }
   const nowMs = clock();
   let terminalStore;
   let terminalStoreResolved = false;
@@ -197,8 +202,12 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
       request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
       log: (entry) => console.log(JSON.stringify({ ...entry, idSource, cycle, ...extra })),
     });
-    if (claim?.ok && claim.result?.value) values.push(claim.result.value);
-    else if (!claim?.ok) {
+    if (claim?.ok && claim.result?.value) {
+      values.push(claim.result.value);
+      // 只记服务端成功应答次数（不等于已核对到账余额）；失败/无value不计数。
+      // 用确认时的本地日期；同进程、本地日+shareId累计，A/A+都经此函数自然共享同一张表。
+      recordConfirmedShareUsage(videoShareConfirmedUsage, shareId, clock());
+    } else if (!claim?.ok) {
       failure = claim?.error || new Error("share-claim-failed-unknown");
       classifiedAtMs = clock();
       classifiedFailure = classifyVideoShareFailure(failure, classifiedAtMs);
@@ -262,6 +271,10 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
  * 同一 shareId 的最小间隔由 AUTO_CLAIM_SHARE_INTERVAL_MS 控制（默认 60s），失败只记日志。
  */
 export async function claimConfiguredVideoShares(ws, gsToken, cycle, options = {}, state) {
+  const { videoShareConfirmedUsage } = state;
+  if (!(videoShareConfirmedUsage instanceof Map)) {
+    throw new TypeError("state.videoShareConfirmedUsage Map is required");
+  }
   try {
     const { resolved, enabled } = options.videoRewardSettings
       || readVideoRewardAutomationSettings();
@@ -314,12 +327,13 @@ export async function claimConfiguredVideoShares(ws, gsToken, cycle, options = {
     let videoDouble = null;
     // 每日额度门控（用户原话：「发过了就不要再发一次，不然就要被服务器当做异常处理了」）：
     // 水车 6 次/天、珍珠 2 次/天用完后，旧实现仍每 60 秒重发一次（一天几百个无效请求，
-    // 服务端持续回业务错误）。这里在发请求前先读同步包 shareTot.recvCnt + c_share.limit，
-    // 用尽即跳过；商城礼包（8/15）不在本函数，见下面的礼包门控。
+    // 服务端持续回业务错误）。这里在发请求前读同步包 shareTot + 本进程已确认成功次数，
+    // 与 c_share.limit 比较；用尽即跳过。商城礼包（8/15）不在本函数，见下面礼包门控。
     const quotaPlan = buildShareQuotaPlan(targets, {
       syncValue: syncForGate,
       configRows: loadShareConfigRows(),
       nowMs: Date.now(),
+      confirmedUsage: videoShareConfirmedUsage,
     });
     for (const entry of quotaPlan.logs) console.log(JSON.stringify({ ...entry, cycle }));
     for (const { shareId, settingKey, source } of quotaPlan.allowed) {

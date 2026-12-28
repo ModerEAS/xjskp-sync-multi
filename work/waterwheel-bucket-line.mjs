@@ -294,7 +294,7 @@ export async function autoReceiveWaterwheelBuckets(ws, gsToken, syncValue, cycle
           // 每日额度门控：水车视频奖励每天只有 c_share[9].limit = 6 次（实解值），
           // 用完后不再发请求 —— 旧实现每轮都发，服务端持续回业务错误。
           const quotaNowMs = actionTimeOptions.actionTime.nowMs;
-          const quota = checkVideoShareQuota(shareId, next, quotaNowMs);
+          const quota = checkVideoShareQuota(shareId, next, quotaNowMs, state.videoShareConfirmedUsage);
           if (quota.exhausted) {
             console.log(JSON.stringify({
               step: "videoShareQuotaExhausted",
