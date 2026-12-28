@@ -67,7 +67,7 @@ import { createCycleErrorRecorder } from "./cycle-error-ledger-line.mjs";
 const recordCycleError = createCycleErrorRecorder({ cycle, cycleErrors, moduleHealth });
 ```
 
-- 主文件 import 清理仅限因此变成未使用的两个名字：`isExperienceActionBlockedError`（仅原函数内用）和 `customerOrderActionFailureCategory`（仅原函数内用）；必须保留 `isSessionExpiredError/isWsRequestTimeoutError/isExperienceGuardError/isUserStoppedError`，它们仍在主文件其它报错路径使用。
+- 主文件 import 清理仅限因此变成未使用的三个名字：`isExperienceActionBlockedError`、`customerOrderActionFailureCategory`、`isUserStoppedError`（均仅原函数内用；搬前自查由两个更正为三个，`isUserStoppedError` 搬后主文件实测为0引用，其余保留的 predicate 仍在其它报错路径使用）。
 - `created` 在同一位置 593 行之后，三个依赖在之前已定义；9 处调用/传递名称、位置、顺序均不改。`recordCycleError` 函数对象是新的 closure，但旧箭头本来也是 closure；调用方只传引用直接调用，无身份/名称比较。
 - 新模块无顶层状态、无新日志/请求、无新计时器、无导出实例。
 

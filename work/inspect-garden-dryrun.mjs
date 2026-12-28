@@ -224,6 +224,7 @@ import {
   recordPostWaterGrowth,
 } from "./post-water-growth-line.mjs";
 import { createWaterSeededUntilBlockedRunner } from "./water-seeded-loop-line.mjs";
+import { createCycleErrorRecorder } from "./cycle-error-ledger-line.mjs";
 // 同步包增量刷新，逐字搬自本文件。
 import {
   refreshLazySync,
@@ -261,11 +262,9 @@ import {
   buildAutomationStoppedSummary,
   classifyAutomationError,
   createUserStoppedError,
-  isExperienceActionBlockedError,
   isExperienceGuardError,
   isSessionExpiredError,
   isSessionExpiredPayload,
-  isUserStoppedError,
   isWsRequestTimeoutError,
   runAtAutomationRequestBoundary,
   throwIfAutomationStopped,
@@ -303,7 +302,6 @@ import {
   getCustomerOrderGenerationStatus,
   getCustomerOrderNpcPlan,
   customerOrderGenerationErrorCategory,
-  customerOrderActionFailureCategory,
 } from "./customer-order-state.mjs";
 // 土地/资产刷新线，逐字搬自本文件。
 import {
@@ -590,65 +588,11 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   const cycleErrors = [];
   let cyclicNote = { syncValue, actionCount: 0, receivedCount: 0, failedCount: 0, actions: [], failedActions: [] };
   const moduleHealth = options.moduleHealth || automationState.activeAutomationModuleHealth;
-  const recordCycleError = (step, err) => {
-    if (isExperienceActionBlockedError(err)) {
-      const entry = {
-        step,
-        category: "action-blocked",
-        customerOrderFailureCategory: step === "customerOrderSubmitError"
-          ? "experience-guard-blocked"
-          : null,
-        submitErrorCategory: step === "customerOrderSubmitError"
-          ? "experience-guard-blocked"
-          : null,
-        skipped: true,
-        reason: err.experienceGuard?.reason || err.reason,
-        message: err.message,
-        iface: err.iface || err.experienceGuard?.blockedIface || null,
-        experienceEstimateSource: err.experienceGuard?.predictionSource ?? null,
-        customerOrderNobleStateUnknown:
-          err.experienceGuard?.predictionSource === "customer-order-noble-state-unknown",
-        experienceGuard: err.experienceGuard || null,
-      };
-      cycleErrors.push(entry);
-      moduleHealth?.failure?.(step, err, { cycle });
-      console.log(JSON.stringify({
-        step,
-        cycle,
-        category: entry.category,
-        customerOrderFailureCategory: entry.customerOrderFailureCategory,
-        submitErrorCategory: entry.submitErrorCategory,
-        experienceEstimateSource: entry.experienceEstimateSource,
-        reason: entry.reason,
-        message: entry.message,
-      }));
-      return entry;
-    }
-    if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err) || isUserStoppedError(err)) throw err;
-    const entry = {
-      step,
-      message: err?.message || String(err),
-      customerOrderFailureCategory: step === "customerOrderSubmitError"
-        ? customerOrderActionFailureCategory(err, { type: "finishCustomerOrder" })
-        : null,
-      submitErrorCategory: step === "customerOrderSubmitError"
-        ? customerOrderActionFailureCategory(err, { type: "finishCustomerOrder" })
-        : null,
-      iface: err?.iface || null,
-      experienceEstimateSource: err?.experienceGuard?.predictionSource ?? null,
-    };
-    cycleErrors.push(entry);
-    moduleHealth?.failure?.(step, err, { cycle });
-    console.log(JSON.stringify({
-      step,
-        cycle,
-        message: entry.message,
-        customerOrderFailureCategory: entry.customerOrderFailureCategory,
-        submitErrorCategory: entry.submitErrorCategory,
-        experienceEstimateSource: entry.experienceEstimateSource,
-    }));
-    return entry;
-  };
+  const recordCycleError = createCycleErrorRecorder({
+    cycle,
+    cycleErrors,
+    moduleHealth,
+  });
   const isCycleSyncValue = (value) => Boolean(
     value
     && typeof value === "object"
