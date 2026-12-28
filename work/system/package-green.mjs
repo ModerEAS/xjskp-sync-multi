@@ -21,6 +21,7 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "cycle-step-runtime-line.mjs",
   "cycle-step-scheduler-line.mjs",
   "cycle-error-ledger-line.mjs",
   "water-seeded-loop-line.mjs",

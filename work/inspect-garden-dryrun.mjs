@@ -226,6 +226,7 @@ import {
 import { createWaterSeededUntilBlockedRunner } from "./water-seeded-loop-line.mjs";
 import { createCycleErrorRecorder } from "./cycle-error-ledger-line.mjs";
 import { createScheduledCycleStepRunner } from "./cycle-step-scheduler-line.mjs";
+import { createCycleStepRuntime } from "./cycle-step-runtime-line.mjs";
 // 同步包增量刷新，逐字搬自本文件。
 import {
   refreshLazySync,
@@ -594,25 +595,6 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     cycleErrors,
     moduleHealth,
   });
-  const isCycleSyncValue = (value) => Boolean(
-    value
-    && typeof value === "object"
-    && (
-      Object.hasOwn(value, "$usrTot")
-      || Object.hasOwn(value, "usrLandTot")
-      || Object.hasOwn(value, "orderCustomerTot")
-      || Object.hasOwn(value, "orderFlowerTot")
-    )
-  );
-  const adoptCycleStepSync = (result) => {
-    const candidate = result?.syncValue || (isCycleSyncValue(result) ? result : null);
-    if (candidate) {
-      syncValue = candidate;
-      // 实测记账：每个步骤采纳新同步后只做本地比较（卡获得/观察日），不发请求。
-      loopMeasurements.observe(candidate, { cycle, source: "cycle-step" });
-    }
-    return candidate;
-  };
   let customerOrderDueEventInFlight = false;
   const processCustomerOrderDueEvent = async (trigger) => {
     if (
@@ -682,35 +664,19 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       customerOrderDueEventInFlight = false;
     }
   };
-  const runCycleStep = async (errorStep, fallback, fn, stepOptions = {}) => {
-    const manageHealth = stepOptions.manageHealth !== false;
-    if (manageHealth) moduleHealth?.begin?.(errorStep, { cycle });
-    try {
-      let result = await fn();
-      adoptCycleStepSync(result);
-      if (manageHealth) moduleHealth?.success?.(errorStep, { cycle });
-      if (errorStep !== "customerOrderSubmitError") {
-        const syncBeforeCustomerOrderEvent = syncValue;
-        try {
-          await processCustomerOrderDueEvent(errorStep);
-        } catch (err) {
-          recordCycleError("customerOrderSchedulerEventError", err);
-        }
-        if (syncValue !== syncBeforeCustomerOrderEvent) {
-          result = result && typeof result === "object" && Object.hasOwn(result, "syncValue")
-            ? { ...result, syncValue }
-            : isCycleSyncValue(result)
-              ? syncValue
-              : result;
-          loopMeasurements.observe(syncValue, { cycle, source: "cycle-step", step: "customerOrderDueEvent" });
-        }
-      }
-      return result;
-    } catch (err) {
-      recordCycleError(errorStep, err);
-      return fallback;
-    }
+  const cycleSyncAccess = {
+    getSyncValue: () => syncValue,
+    setSyncValue: (nextSyncValue) => { syncValue = nextSyncValue; },
   };
+  const { runCycleStep } = createCycleStepRuntime({
+    cycle,
+    moduleHealth,
+    loopMeasurements,
+    recordCycleError,
+    processCustomerOrderDueEvent,
+    getSyncValue: cycleSyncAccess.getSyncValue,
+    setSyncValue: cycleSyncAccess.setSyncValue,
+  });
   const runScheduledCycleStep = createScheduledCycleStepRunner({
     accountScheduler,
     runCycleStep,
