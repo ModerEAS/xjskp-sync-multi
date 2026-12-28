@@ -7,6 +7,8 @@
 - Status：Draft，只读侦察；本次未运行游戏、浏览器、账号连接或网络请求，未启停控制台、未改代码/设置/默认/日志，未执行 Git 写操作。仅写本文件。
 - 口径：中文名和数值来自最新可读静态配置与客户端源码；服务端模板或实际账本未知时明确写「未知」，不把可能值写成收益。下文只出现相对路径、配置行、接口名、函数名、计数和字符偏移。
 
+> **后续更正（同日 `ledger-followup.md`）**：本报告第15/18/48/55/68行的等级40、主线4260001记录属于主号账本，不是测试号；经只读账本核对，测试号为 L20/520001，尚未到 590001/680001 门槛，花之密令、花灵密令、花开有券的「已过门槛」结论作废。有效活动数据指针经现有 resolver 核为 code 541.0.24 / data f950a；旧 `game-data-active.json` 的 522.0.8 属遗留冲突。以下只保留静态配置与接口线索，资格以 `ledger-followup.md` 为准。
+
 ## 1. 本次证据基线
 
 - **最新静态配置**：`runtime/game-data/versions/f950a/g-data.f950a.text`（manifest：sourceCodeVersion 541.0.24、registeredAt 2026-12-28T11:07:30Z、compatible）。由 `work/flower-level-config.mjs` 的 `decodeConfigRows` 在内存中解码：**369 表、46,557 行**（`c_shop_giftbag` 0 行解码，不计入可得）；其中 `c_act` **177 行**。
