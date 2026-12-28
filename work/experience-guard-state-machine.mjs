@@ -175,6 +175,20 @@ export function createPersistentExperienceLevelGuard({
     completeProtectedAction,
     cancelProtectedActionBeforeSend,
     markProtectedActionUncertain,
+    // 只读观测快照：同一批读取同时决定 state 的临时 invalid 投影与各 pending 字段。
+    // 仅供 GET 展示；不写盘、不改变保护判定，并强制重读排除构造期瞬时视图的影响。
+    getObservationSnapshot() {
+      const pendingSettlement = readPendingSettlement();
+      const pendingRearm = readPendingRearm();
+      const pendingSettlementRecovery = readPendingSettlementRecovery();
+      readDisk(pendingSettlement, true);
+      return {
+        state: clone(ctx.state),
+        pendingRearm: clone(pendingRearm),
+        pendingSettlement: clone(pendingSettlement),
+        pendingSettlementRecovery: clone(pendingSettlementRecovery),
+      };
+    },
     getPendingSettlement() {
       return clone(readPendingSettlement());
     },

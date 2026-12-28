@@ -137,12 +137,13 @@ export async function apiExperienceGuard(ctx, req, res, url, profileId, action) 
       `${profileId}.json`,
     );
     const guard = createPersistentExperienceLevelGuard({ profileId, statePath });
+    const snapshot = guard.getObservationSnapshot();
     sendJson(res, 200, {
       profileId,
-      state: guard.getState(),
-      pendingRearm: guard.getPendingRearm(),
-      pendingSettlement: guard.getPendingSettlement(),
-      pendingSettlementRecovery: guard.getPendingSettlementRecovery(),
+      state: snapshot.state,
+      pendingRearm: snapshot.pendingRearm,
+      pendingSettlement: snapshot.pendingSettlement,
+      pendingSettlementRecovery: snapshot.pendingSettlementRecovery,
     });
     return;
   }

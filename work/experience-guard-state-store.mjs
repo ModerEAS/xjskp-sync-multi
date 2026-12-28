@@ -113,10 +113,13 @@ export function createExperienceGuardStateStore(ctx) {
     return pending;
   };
 
-  const readDisk = () => {
+  // 只读观测可传入已读出的 pending；默认路径仍自行读取并保持原有时序。
+  const readDisk = (pendingBeforeRead, forceReload = false) => {
     if (ctx.writeFailure) return ctx.state;
     if (!resolvedStatePath) return ctx.state;
-    const pendingBeforeRead = readPendingSettlement();
+    if (pendingBeforeRead === undefined) {
+      pendingBeforeRead = readPendingSettlement();
+    }
     let text;
     try {
       text = fileSystem.readFileSync(resolvedStatePath, "utf8");
@@ -139,7 +142,7 @@ export function createExperienceGuardStateStore(ctx) {
       return ctx.state;
     }
     ctx.hadPersistedState = true;
-    if (text !== ctx.lastDiskText) {
+    if (forceReload || text !== ctx.lastDiskText) {
       ctx.lastDiskText = text;
       try {
         const parsed = JSON.parse(text);
