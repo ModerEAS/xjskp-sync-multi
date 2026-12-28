@@ -1,4 +1,5 @@
 export const OFFICIAL_GAME_ID = "xjskp";
+import { makeSafeOperatorError } from "./system/safe-operator-output.mjs";
 export const OFFICIAL_GAME_APP_ID = "2021004163668677";
 export const OFFICIAL_GAME_INFO_SERVICE = "com.alipay.gamecenterhome.common.facade.service.GameCenterPcGameFacade";
 export const OFFICIAL_WEBGW_STATION = "uprodhatchstation66500008";
@@ -22,7 +23,7 @@ function normalizeQueryCredentials(credentials = {}) {
 
 function validateQueryCredentials(credentials) {
   for (const [name, value] of Object.entries(credentials)) {
-    if (!value) throw new Error(`Missing official query credential: ${name}`);
+    if (!value) throw makeSafeOperatorError("input", "MISSING_CREDENTIAL");
   }
 }
 
@@ -31,11 +32,11 @@ export function selectOfficialQueryProfile(profiles = [], requestedId = null) {
   if (requestedId) {
     const selected = complete.find((profile) => profile.id === requestedId);
     if (selected) return selected;
-    throw new Error(`Official query profile ${requestedId} was not found or incomplete`);
+    throw makeSafeOperatorError("input", "PROFILE_UNAVAILABLE");
   }
   if (complete.length === 1) return complete[0];
-  if (complete.length === 0) throw new Error("No complete profile is available for official version query");
-  throw new Error("Multiple complete profiles are available; set XJSKP_QUERY_PROFILE_ID explicitly");
+  if (complete.length === 0) throw makeSafeOperatorError("input", "NO_PROFILE");
+  throw makeSafeOperatorError("input", "MULTIPLE_PROFILES");
 }
 
 export async function fetchOfficialGameInfo({
@@ -51,28 +52,50 @@ export async function fetchOfficialGameInfo({
   );
   url.searchParams.set("ctoken", normalized.ctoken);
 
-  const response = await fetchImpl(url, {
-    method: "POST",
-    signal,
-    headers: {
-      "content-type": "application/json",
-      "x-game-token-pcweb": normalized.pcToken,
-      "x-game-uid-pcweb": normalized.pcUserId,
-      "x-webgw-appId": OFFICIAL_WEBGW_APP_ID,
-      "x-webgw-version": "2.0",
-      origin: OFFICIAL_ORIGIN,
-      referer: OFFICIAL_REFERER,
-    },
-    body: JSON.stringify({ gameId }),
-  });
-  const text = await response.text();
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      method: "POST",
+      signal,
+      headers: {
+        "content-type": "application/json",
+        "x-game-token-pcweb": normalized.pcToken,
+        "x-game-uid-pcweb": normalized.pcUserId,
+        "x-webgw-appId": OFFICIAL_WEBGW_APP_ID,
+        "x-webgw-version": "2.0",
+        origin: OFFICIAL_ORIGIN,
+        referer: OFFICIAL_REFERER,
+      },
+      body: JSON.stringify({ gameId }),
+    });
+  } catch (error) {
+    if (error?.name === "AbortError" || error?.name === "TimeoutError") {
+      throw makeSafeOperatorError("timeout", "TIMEOUT");
+    }
+    throw makeSafeOperatorError("network", "REQUEST_FAILED");
+  }
+  if (!response || typeof response.text !== "function" || typeof response.status !== "number") {
+    throw makeSafeOperatorError("response", "INVALID_RESPONSE");
+  }
+  let text;
+  try {
+    text = await response.text();
+  } catch (error) {
+    if (error?.name === "AbortError" || error?.name === "TimeoutError") {
+      throw makeSafeOperatorError("timeout", "TIMEOUT");
+    }
+    throw makeSafeOperatorError("network", "REQUEST_FAILED");
+  }
   if (!response.ok) {
-    throw new Error(`Official game info HTTP ${response.status}: ${text.slice(0, 200)}`);
+    const code = Number.isInteger(response.status) && response.status >= 100 && response.status <= 599
+      ? `HTTP_${response.status}`
+      : "HTTP_ERROR";
+    throw makeSafeOperatorError("http", code);
   }
   try {
     return JSON.parse(text);
   } catch {
-    throw new Error("Official game info response is not valid JSON");
+    throw makeSafeOperatorError("response", "INVALID_JSON");
   }
 }
 
@@ -86,12 +109,12 @@ export function normalizeOfficialGameInfo(response, {
   gameId = OFFICIAL_GAME_ID,
 } = {}) {
   if (response?.success !== true) {
-    throw new Error(`Official game info query failed: ${response?.errorMsg || response?.errorCode || "unknown error"}`);
+    throw makeSafeOperatorError("response", "OFFICIAL_QUERY_FAILED");
   }
   const data = response?.data;
-  if (!data?.appVersion) throw new Error("Official game info response is missing appVersion");
+  if (!data?.appVersion) throw makeSafeOperatorError("response", "MISSING_APP_VERSION");
   const packageUrl = data?.pkgUrl?.pkgUrl;
-  if (!packageUrl) throw new Error("Official game info response is missing packageUrl");
+  if (!packageUrl) throw makeSafeOperatorError("response", "MISSING_PACKAGE_URL");
 
   return {
     queriedAt,

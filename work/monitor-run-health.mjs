@@ -10,6 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { formatHealthReportText, projectHealthReport, projectOperatorError } from "./system/safe-operator-output.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -41,14 +42,31 @@ function newestProfile() {
   return files[0]?.f ?? null;
 }
 
-const profile = arg("profile") || newestProfile();
-const logPath = arg("log") || (profile ? newestLog(profile) : null);
+let profile = null;
+let logPath = null;
+try {
+  const explicitLogPath = arg("log");
+  const explicitProfile = arg("profile");
+  profile = explicitProfile || (explicitLogPath ? null : newestProfile());
+  logPath = explicitLogPath || (profile ? newestLog(profile) : null);
+} catch (error) {
+  const projected = projectOperatorError(error).error;
+  console.error(`无法读取运行日志（${projected.category}:${projected.code}）。`);
+  process.exit(2);
+}
 if (!logPath || !fs.existsSync(logPath)) {
-  console.error(`找不到日志：${logPath ?? "(无)"}`);
+  console.error("找不到可读的运行日志（io:ENOENT）。");
   process.exit(2);
 }
 
-const text = fs.readFileSync(logPath, "utf8");
+let text;
+try {
+  text = fs.readFileSync(logPath, "utf8");
+} catch (error) {
+  const projected = projectOperatorError(error).error;
+  console.error(`无法读取运行日志（${projected.category}:${projected.code}）。`);
+  process.exit(2);
+}
 
 // 日志是多行 pretty-print JSON，逐行 parse 会漏；统一用「行首 { 切块」再按需取字段。
 const blocks = text.split(/\n(?=\{)/);
@@ -170,23 +188,10 @@ add("sys.waterwheel", "水车", countOf("waterwheelStatusRefresh") ? "PASS" : "I
 add("sys.rack", "花架", countOf("flowerRackActionStepDone") || countOf("flowerRackActionStepSkipped") ? "PASS" : "INFO",
   `完成 ${countOf("flowerRackActionStepDone")}，跳过 ${countOf("flowerRackActionStepSkipped")}`);
 
-const fails = checks.filter((c) => c.status === "FAIL");
-const warns = checks.filter((c) => c.status === "WARN");
-
+const report = projectHealthReport({ checks, cycles });
 if (wantJson) {
-  console.log(JSON.stringify({ log: logPath, profile, cycles, checks, guardSkips, videoSubmits, ok: fails.length === 0 }, null, 2));
+  console.log(JSON.stringify(report, null, 2));
 } else {
-  const icon = { PASS: "PASS", FAIL: "FAIL", WARN: "WARN", INFO: "...." };
-  console.log(`日志: ${path.relative(ROOT, logPath)}`);
-  console.log(`账号: ${profile ?? "-"}   轮次: ${cycles.length}\n`);
-  for (const c of checks) console.log(`[${icon[c.status]}] ${c.label} — ${c.detail}`);
-  if (cycles.length) {
-    console.log("\n轮次明细:");
-    for (const c of cycles) {
-      console.log(`  cycle ${c.cycle}: plant=${c.planted} water=${c.watered} harvest=${c.harvested} special=${c.special} ordinary=${c.ordinary} customer=${c.customer} pearl=${c.pearl} fml=${c.fml} rack=${c.rack} ww=${c.waterwheel} err=${c.errCount}`);
-    }
-  }
-  console.log(`\n结论: ${fails.length ? `${fails.length} 项 FAIL` : "全部通过"}${warns.length ? `，${warns.length} 项 WARN` : ""}`);
+  console.log(formatHealthReportText(report));
 }
-
-process.exit(fails.length ? 1 : 0);
+process.exit(report.ok ? 0 : 1);

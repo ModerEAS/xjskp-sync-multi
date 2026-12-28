@@ -68,33 +68,59 @@ test("normalizeOfficialGameInfo emits only non-secret version and package metada
   assert.doesNotMatch(JSON.stringify(result), /token-secret|pc-user/i);
 });
 
-test("official query fails closed for missing credentials and invalid official responses", async () => {
+test("official query fails closed with fixed codes and never echoes upstream body", async () => {
+  const sentinel = "SENTINEL_UPSTREAM_BODY_7f3a";
   await assert.rejects(
     () => fetchOfficialGameInfo({ credentials: {}, fetchImpl: async () => new Response("{}") }),
-    /Missing official query credential/,
+    (error) => error.name === "OperatorOutputError" && error.category === "input" && error.code === "MISSING_CREDENTIAL" && !error.message.includes("CTOKEN"),
   );
   assert.throws(
-    () => normalizeOfficialGameInfo({ success: false, errorMsg: "expired" }),
-    /Official game info query failed: expired/,
+    () => normalizeOfficialGameInfo({ success: false, errorMsg: sentinel, errorCode: sentinel }),
+    (error) => error.category === "response" && error.code === "OFFICIAL_QUERY_FAILED" && !JSON.stringify({ message: error.message, stack: error.stack }).includes(sentinel),
   );
   assert.throws(
     () => normalizeOfficialGameInfo({ success: true, data: {} }),
-    /missing appVersion/,
+    (error) => error.category === "response" && error.code === "MISSING_APP_VERSION",
   );
 });
 
-test("selectOfficialQueryProfile requires an explicit id when multiple profiles are complete", () => {
+test("official query HTTP, parse and network failures expose only fixed category and code", async () => {
+  const sentinel = "SENTINEL_HTTP_BODY_7f3a";
+  const credentials = { CTOKEN: "synthetic", PC_USER_ID: "synthetic", PC_TOKEN: "synthetic" };
+  const noRaw = (error, category, code) => error.name === "OperatorOutputError" && error.category === category && error.code === code && !JSON.stringify({ message: error.message, stack: error.stack }).includes(sentinel);
+  await assert.rejects(
+    () => fetchOfficialGameInfo({ credentials, fetchImpl: async () => new Response(sentinel, { status: 503 }) }),
+    (error) => noRaw(error, "http", "HTTP_503"),
+  );
+  await assert.rejects(
+    () => fetchOfficialGameInfo({ credentials, fetchImpl: async () => new Response(sentinel, { status: 200 }) }),
+    (error) => noRaw(error, "response", "INVALID_JSON"),
+  );
+  await assert.rejects(
+    () => fetchOfficialGameInfo({ credentials, fetchImpl: async () => { throw new Error(`open C:\\Users\\${sentinel}\\profile.json`); } }),
+    (error) => noRaw(error, "network", "REQUEST_FAILED"),
+  );
+  await assert.rejects(
+    () => fetchOfficialGameInfo({ credentials, fetchImpl: async () => { throw Object.assign(new Error(sentinel), { name: "AbortError" }); } }),
+    (error) => noRaw(error, "timeout", "TIMEOUT"),
+  );
+});
+
+test("selectOfficialQueryProfile errors neither include the requested identity nor raw messages", () => {
+  const sentinel = "SENTINEL_REQUESTED_PROFILE_7f3a";
   const profiles = [
     { id: "one", hasCredentials: true },
     { id: "two", hasCredentials: true },
     { id: "broken", hasCredentials: false },
   ];
-
   assert.equal(selectOfficialQueryProfile(profiles, "two").id, "two");
-  assert.throws(() => selectOfficialQueryProfile(profiles), /XJSKP_QUERY_PROFILE_ID/);
-  assert.throws(() => selectOfficialQueryProfile([], null), /No complete profile/);
+  assert.throws(
+    () => selectOfficialQueryProfile(profiles, sentinel),
+    (error) => error.category === "input" && error.code === "PROFILE_UNAVAILABLE" && !JSON.stringify({ message: error.message, stack: error.stack }).includes(sentinel),
+  );
+  assert.throws(() => selectOfficialQueryProfile(profiles), (error) => error.category === "input" && error.code === "MULTIPLE_PROFILES");
+  assert.throws(() => selectOfficialQueryProfile([], null), (error) => error.category === "input" && error.code === "NO_PROFILE");
 });
-
 test("query command reads the selected local profile but only returns normalized public metadata", async () => {
   const credentials = {
     CTOKEN: "ctoken-secret",

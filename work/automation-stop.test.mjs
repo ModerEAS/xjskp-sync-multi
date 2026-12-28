@@ -33,7 +33,8 @@ test("stop request is profile scoped and cleared before the next start", async (
 
 test("stop request persists only the stop contract and malformed data fails closed", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "automation-stop-invalid-"));
-  const stopPath = path.join(dir, "main", "team-order-stop.json");
+  const sentinelDir = "SENTINEL_ACCOUNT_DIR_7f3a";
+  const stopPath = path.join(dir, sentinelDir, "SENTINEL_STOP_FILE.json");
   const originalConsoleError = console.error;
   const errors = [];
   console.error = (...args) => errors.push(args.join(" "));
@@ -41,20 +42,28 @@ test("stop request persists only the stop contract and malformed data fails clos
     await writeAutomationStopRequest(stopPath, "user-stop");
     const raw = JSON.parse(await fs.readFile(stopPath, "utf8"));
     assert.deepEqual(Object.keys(raw).sort(), ["profileId", "reason", "requestedAt"]);
-    assert.equal(raw.profileId, "main");
+    assert.equal(raw.profileId, sentinelDir);
     assert.equal(typeof raw.requestedAt, "string");
 
     await fs.writeFile(stopPath, "{broken", "utf8");
     const malformed = await readAutomationStopRequest(stopPath);
     assert.equal(malformed.reason, "invalid-stop-request");
-    assert.equal(malformed.profileId, "main");
+    assert.equal(malformed.profileId, sentinelDir);
     assert.equal(errors.length, 1);
+    let rawParseMessage = null;
+    try { JSON.parse("{broken"); } catch (error) { rawParseMessage = error.message; }
+    assert.ok(rawParseMessage);
+    assert.match(errors[0], /\[automation-stop\] failed to read stop request \(input:INVALID_STOP_REQUEST\)\./);
+    assert.equal(errors[0].includes(sentinelDir), false);
+    assert.equal(errors[0].includes("SENTINEL_STOP_FILE"), false);
+    assert.equal(errors[0].includes(dir), false);
+    assert.equal(errors[0].includes(rawParseMessage), false);
+    assert.doesNotMatch(errors[0], /Unexpected|position|\{broken|[\\/]/);
   } finally {
     console.error = originalConsoleError;
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
-
 test("an aborted garden cycle rejects before issuing another request", async () => {
   const controller = new AbortController();
   controller.abort("user-stop");

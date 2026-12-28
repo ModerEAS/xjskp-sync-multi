@@ -7,6 +7,7 @@ import {
   selectOfficialQueryProfile,
 } from "./official-game-info.mjs";
 import { createProfileStore } from "./system/profile-store.mjs";
+import { projectOfficialVersionResult, projectOperatorError } from "./system/safe-operator-output.mjs";
 
 function envQueryCredentials(env = process.env) {
   if (!env.CTOKEN || !env.PC_USER_ID || !env.PC_TOKEN) return null;
@@ -39,14 +40,28 @@ export async function queryOfficialGameVersion(options = {}) {
   return normalizeOfficialGameInfo(response, { queriedAt: options.queriedAt });
 }
 
+export async function runOfficialQueryCli({
+  query = queryOfficialGameVersion,
+  stdout = process.stdout,
+  stderr = process.stderr,
+} = {}) {
+  try {
+    const result = await query();
+    stdout.write(`${JSON.stringify(projectOfficialVersionResult(result), null, 2)}\n`);
+    return 0;
+  } catch (error) {
+    stderr.write(`${JSON.stringify(projectOperatorError(error), null, 2)}\n`);
+    return 1;
+  }
+}
+
 async function main() {
-  const result = await queryOfficialGameVersion();
-  console.log(JSON.stringify(result, null, 2));
+  process.exitCode = await runOfficialQueryCli();
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
-    console.error(JSON.stringify({ queried: false, error: error.message }));
+    process.stderr.write(`${JSON.stringify(projectOperatorError(error), null, 2)}\n`);
     process.exitCode = 1;
   });
 }
