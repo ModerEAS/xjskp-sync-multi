@@ -57,3 +57,11 @@
 - 独立审阅六业务文件 diff：成功确认仅由 `claim.ok && result.value` 驱动；`automation-state`、`automation-config-cache`、`waterwheel-bucket-line` 是让同一 Map 到达 A/A+ 的必要接线，接受为本修复的组成部分；未改旧测试、持久账本、设置或默认。
 - 独立实跑新测+8个相邻文件：**85 项 / 85 通过 / 0 失败**；typecheck exit 0、致命 0；`_missing2` 新模块 0/可疑 0；`git diff --check` 通过。
 - 仍为离线验证：运行中的测试号进程仍加载旧代码，部署与实机验收需另行受控重启并记请求预算。
+
+## 7. 受控部署与实机观察（lead）
+
+- 2026-12-29 01:46 CST 首次尝试 POST stop 时因未带 JSON Content-Type 返回 HTTP 415；随后只读核对两号 startedAt 未变、均在运行，确认没有发生停止。
+- 带 `Content-Type: application/json` 与 `{}` 后：只对测试号 POST stop，HTTP 200；轮询至测试号从 activeTasks 消失，期间主号仍 active；随后只对测试号 POST start，HTTP 200，测试号新 `startedAt=2026-12-28T17:47:10.116Z`（旧进程为 `16:43:53.532Z`），主号 `startedAt=2026-12-28T15:52:06.104Z` 前后不变。
+- 新进程加载已提交 `75bcacc` 的修复代码。就绪后读到 cycle 1→3，`loginState=normal`、`cycleErrorCount=0`、`automationStopped=null`；期间唯一视频失败是 share14「还未加入公会」，没有再出现 share10 请求（当天额度已被旧进程用满，新进程没有加发）。
+- **仍缺的实机证明**：本次重启后 `videoShareConfirmedUsage` 是空 Map，而当天 share10 的 2 次额度此前已耗尽。新进程没有重复请求证明启动同步已识别已用额度；尚不能证明「同一新进程连续成功两次后第三次零请求」这条修复核心。需保持该进程到下一个本地日（2026-12-30 00:00 Asia/Shanghai）后观察：第1/2次成功→确认用量1→2→后续门控停发；在获得该证据前不把修复称为已完成实机验收，也不加发第3条验证拒绝。
+- 同日已实机确认的新事实：恢复后 cycle1 的普通日签调用 `gs.sign.sign{patchDay:null}` 返回 `reward.itemId=1002,count=80,err=null`；不将其作为修复证据，也不把还未验证的七日登录算成可领。
