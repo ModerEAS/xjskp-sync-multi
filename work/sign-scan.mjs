@@ -2,9 +2,18 @@
 // 账本口径复用 sign-state.summarizeSignStatus（真正来源 $usrTot.sign，回退 usrTot.sign /
 // $usrTot.usr.sign / usrTot.usr.sign）；本模块只取白名单标量与计数，不输出原始账本、路径或账号字段。
 // 缺账本或结构不完整一律 known=false / exists=false 且数值 null，绝不把缺失当成 0 或未签。
+// 七日登录只读字段同样 fail-closed：未知为 null，candidateCount 只在全部条件成立时为 1；不生成/发送任何动作。
+import fs from "node:fs";
+
+import { decodeConfigRows, findConfigTable } from "./flower-level-config.mjs";
+import { summarizeMainTaskStatus } from "./main-task-state.mjs";
 import { summarizeSignStatus } from "./sign-state.mjs";
+import { getDefaultStaticConfigPath } from "./static-config-path.mjs";
 
 export const SIGN_SCAN_AUTO_ONLY = "sign-scan";
+const SEVEN_SIGN_MAX_DAY = 7;
+const SEVEN_GATE_TASK_THRESHOLD = 260001;
+const SEVEN_GATE_OPEN_ID = "sys_loginSeven";
 
 function isPlainObject(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -39,6 +48,123 @@ function ledgerIssues(rawLedger, status) {
   }
   if (status.signedAtMs == null || status.signedToday == null) issues.push("l-time-invalid");
   return issues;
+}
+
+function parseSevenTimeMs(value) {
+  if (value == null || value === "") return null;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return null;
+    return value < 1_000_000_000_000 ? value * 1000 : value;
+  }
+  if (typeof value === "object") return parseSevenTimeMs(value.time ?? value.ms ?? null);
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function sameLocalDay(leftMs, rightMs) {
+  const left = new Date(leftMs);
+  const right = new Date(rightMs);
+  return left.getFullYear() === right.getFullYear()
+    && left.getMonth() === right.getMonth()
+    && left.getDate() === right.getDate();
+}
+
+function hasOwn(object, key) {
+  return Object.prototype.hasOwnProperty.call(object, key);
+}
+
+function readSevenGateRow(configPath) {
+  const key = configPath || getDefaultStaticConfigPath();
+  let row = null;
+  try {
+    if (fs.existsSync(key)) {
+      const raw = JSON.parse(fs.readFileSync(key, "utf8"));
+      const table = findConfigTable(raw, "c_open");
+      if (table) row = decodeConfigRows(table, "c_open").find((item) => item.id === SEVEN_GATE_OPEN_ID) || null;
+    }
+  } catch {
+    row = null;
+  }
+  return row;
+}
+
+function isNeutralOpenExt(ext) {
+  if (ext == null) return true;
+  let value = ext;
+  if (typeof value === "string") {
+    if (value.trim() === "") return true;
+    try { value = JSON.parse(value); } catch { return false; }
+  }
+  return isPlainObject(value) && Object.keys(value).length === 0;
+}
+
+function readMainTaskAboveSevenThreshold(syncValue, configPath) {
+  try {
+    const main = summarizeMainTaskStatus(syncValue, { configPath });
+    const taskId = main?.taskId;
+    if (!Number.isInteger(taskId) || taskId <= 0) return null;
+    return taskId > SEVEN_GATE_TASK_THRESHOLD;
+  } catch {
+    return null;
+  }
+}
+
+function readSevenGateOpen(syncValue, mainTaskAbove, configPath) {
+  const usrTot = syncValue?.$usrTot;
+  if (!isPlainObject(usrTot) || !isPlainObject(usrTot.openMap)) return null;
+  if (hasOwn(usrTot.openMap, SEVEN_GATE_OPEN_ID)) {
+    const entry = usrTot.openMap[SEVEN_GATE_OPEN_ID];
+    if (!isPlainObject(entry)) return null;
+    if (entry.closed) return false;
+    if (entry.lvl != null || entry.vip != null || entry.isOr || entry.isCndOr) return null;
+    if (entry.cnd != null && (!Array.isArray(entry.cnd) || entry.cnd.length > 0)) return null;
+    if (!isNeutralOpenExt(entry.ext)) return null;
+    return true;
+  }
+  const row = readSevenGateRow(configPath);
+  if (!row) return null;
+  if (row.closed) return false;
+  if (row.lvl != null || row.vip != null || row.isOr || row.isCndOr) return null;
+  if (!isNeutralOpenExt(row.ext)) return null;
+  const cnd = row.cnd;
+  const expectedCnd = Array.isArray(cnd) && cnd.length === 1
+    && Array.isArray(cnd[0]) && cnd[0].length === 2
+    && cnd[0][0] === "$mainTask" && Number(cnd[0][1]) === SEVEN_GATE_TASK_THRESHOLD;
+  if (!expectedCnd || mainTaskAbove == null) return null;
+  return mainTaskAbove;
+}
+
+function fillSevenSignFields(report, syncValue, status, rawLedger, options) {
+  report.signLedgerKnown = true;
+  const recordIdxPresent = hasOwn(rawLedger, "recordIdxOfSeven");
+  const rawRecordIdx = rawLedger.recordIdxOfSeven;
+  const recordIdxValid = recordIdxPresent && typeof rawRecordIdx === "number"
+    && Number.isInteger(rawRecordIdx) && rawRecordIdx >= 0 && rawRecordIdx <= SEVEN_SIGN_MAX_DAY;
+  report.recordIdxPresent = recordIdxPresent;
+  report.recordIdxValid = recordIdxValid;
+  report.recordIdxOfSeven = recordIdxValid ? rawRecordIdx : null;
+
+  if (status.timeTrusted === true && Number.isFinite(status.nowMs) && hasOwn(rawLedger, "lTime_seven")) {
+    if (rawLedger.lTime_seven == null) {
+      report.signedSevenToday = false;
+    } else {
+      const sevenTimeMs = parseSevenTimeMs(rawLedger.lTime_seven);
+      report.signedSevenToday = sevenTimeMs == null ? null : sameLocalDay(sevenTimeMs, status.nowMs);
+    }
+  }
+
+  report.mainTaskAbove260001 = readMainTaskAboveSevenThreshold(syncValue, options.configPath);
+  const sevenConfigAvailable = status.configAvailable === true
+    && Array.isArray(status.sevenDayNotice) && status.sevenDayNotice.length === SEVEN_SIGN_MAX_DAY;
+  report.sevenGateOpen = sevenConfigAvailable
+    ? readSevenGateOpen(syncValue, report.mainTaskAbove260001, options.configPath) : null;
+  const canOffer = sevenConfigAvailable && recordIdxValid && rawRecordIdx < SEVEN_SIGN_MAX_DAY
+    && report.signedSevenToday === false && report.mainTaskAbove260001 === true
+    && report.sevenGateOpen === true;
+  if (canOffer) {
+    report.expectedDay = rawRecordIdx + 1;
+    report.candidateCount = 1;
+  }
 }
 
 /**
@@ -97,6 +223,15 @@ export function buildSignScanReport(syncValue, options = {}) {
     gradeClaimedCount: null,
     gradeUnclaimedCount: null,
     gradeClaimableCount: null,
+    signLedgerKnown: known,
+    recordIdxPresent: false,
+    recordIdxValid: false,
+    recordIdxOfSeven: null,
+    signedSevenToday: null,
+    sevenGateOpen: null,
+    mainTaskAbove260001: null,
+    expectedDay: null,
+    candidateCount: 0,
   };
   if (!known) return report;
   report.signedToday = status.signedToday;
@@ -114,6 +249,7 @@ export function buildSignScanReport(syncValue, options = {}) {
     report.gradeClaimableCount = tiers.filter((tier) => tier.claimable === true).length;
     report.pendingActionCount = status.pendingCount;
   }
+  fillSevenSignFields(report, syncValue, status, rawLedger, options);
   return report;
 }
 
