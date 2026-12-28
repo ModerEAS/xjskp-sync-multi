@@ -21,6 +21,7 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "post-water-growth-line.mjs",
   "water-state-trace.mjs",
   "achievement-claim-gate.mjs",
   "achievement-scan.mjs",

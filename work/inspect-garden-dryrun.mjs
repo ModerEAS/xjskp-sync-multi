@@ -217,6 +217,7 @@ import {
   mergeAuthoritativeWaterDropSync,
 } from "./garden-waterdrop-authority.mjs";
 import { waterStateTrace } from "./water-state-trace.mjs";
+import { createPostWaterGrowthRunner } from "./post-water-growth-line.mjs";
 // 同步包增量刷新，逐字搬自本文件。
 import {
   refreshLazySync,
@@ -1138,37 +1139,16 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   const waterDropBeforeWater = decorateWaterDropStatus(getWaterDropStatus(syncValue));
   let postWaterSpeed = { syncValue, speedUp: false };
   let postWaterHarvested = { syncValue, harvestedCount: 0 };
-  const runGrowthAfterWater = async (phase, startSync) => {
-    let next = startSync;
-    let speedResult = await runCycleStep(
-      `${phase}SpeedUpFreeError`,
-      { syncValue: next, speedUp: false },
-      () => speedUpNearMature(ws, gsToken, next, options),
-    );
-    next = speedResult.syncValue;
-    if (speedResult.speedUp) {
-      next = await refreshCycleState(
-        `${phase}RefreshAfterSpeedUpError`,
-        next,
-        () => refreshLand(ws, gsToken, next, `${phase}RefreshAfterSpeedUp`),
-      );
-    }
-
-    let harvestResult = await runCycleStep(
-      `${phase}HarvestMatureError`,
-      { syncValue: next, harvestedCount: 0 },
-      () => harvestMatureLands(ws, gsToken, next, options),
-    );
-    next = harvestResult.syncValue;
-    if (harvestResult.harvestedCount) {
-      next = await refreshCycleState(
-        `${phase}RefreshAfterHarvestError`,
-        next,
-        () => refreshLand(ws, gsToken, next, `${phase}RefreshAfterHarvest`),
-      );
-    }
-    return { syncValue: next, speedUp: speedResult.speedUp, harvestedCount: harvestResult.harvestedCount };
-  };
+  const runGrowthAfterWater = createPostWaterGrowthRunner({
+    ws,
+    gsToken,
+    options,
+    runCycleStep,
+    refreshCycleState,
+    speedUpNearMature,
+    harvestMatureLands,
+    refreshLand,
+  });
   const mergePostWaterGrowth = (growth) => {
     postWaterSpeed = { syncValue: growth.syncValue, speedUp: postWaterSpeed.speedUp || growth.speedUp };
     postWaterHarvested = {
