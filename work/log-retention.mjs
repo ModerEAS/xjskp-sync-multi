@@ -1,6 +1,7 @@
 import { readdir, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { makeSafeOperatorError, projectOperatorError } from "./system/safe-operator-output.mjs";
 
 const AUTO_PLANT_LOG_RE = /^auto-plant-\d{8}-\d{6}\.log(?:\.gz)?$/;
 
@@ -29,7 +30,7 @@ async function getAutoPlantLogs(outputDir) {
 function normalizeKeep(value) {
   const keep = Number(value ?? 10);
   if (!Number.isInteger(keep) || keep < 0) {
-    throw new Error(`keep must be a non-negative integer, got ${value}`);
+    throw makeSafeOperatorError("input", "INVALID_INPUT");
   }
   return keep;
 }
@@ -72,7 +73,7 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(JSON.stringify(projectOperatorError(error)));
     process.exitCode = 1;
   });
 }

@@ -15,7 +15,7 @@ Status: Frozen
 - 所有测试只用临时合成数据和哨兵，不访问网络、不读取真实 runtime、不运行巡检或其他业务。
 
 ## 非目标
-不改健康判定阈值、检查项目、请求或控制协议、停止文件格式、账号/实机状态、默认开关、依赖。旧日志洗消、log-retention、利润分析和其它 CLI 后续另批处理。
+不改健康判定阈值、检查项目、请求或控制协议、停止文件格式、账号/实机状态、默认开关、依赖。本轮不实现日志内容洗消、真实日志清理和其它 CLI；log-retention、利润分析在第二批补充范围中单独授权。
 
 ## 输出契约
 - projectOperatorError(error) -> {ok:false,error:{category,code}}。category 为固定枚举；只识别本模块创建的安全错误、白名单文件 errno 与超时，其余为 unknown/UNKNOWN。不得读用 error.message、stack、cause、path。
@@ -28,3 +28,9 @@ Status: Frozen
 
 ## 风险与边界
 白名单是输出层保护，不替代权限隔离；代码所有者仍不得将真实原值放入测试、示例或文档。改写错误消息可能影响依赖原文案的调用方；仓库内已查仅测试断言原文案，需同步更新。
+
+## 第二批补充范围（task-255 rev18，2026-12-28）
+- 授权目标：work/log-retention.mjs 与 work/analyze-customer-order-profit.mjs 输出脱敏；复用现有安全模块，仅必要兼容扩展错误码白名单。
+- log-retention：成功 stdout 保持原有 JSON 结果字段（keep/total/keptCount/deletedCount/deleted，仅符合日志文件名规则的 basename，不含目录）；失败 stderr 只写安全错误投影 JSON，退出码 1 保持；非法 keep 映射为 input:INVALID_INPUT，失败不再输出原始 message/stack/路径。
+- analyze-customer-order-profit：成功 stdout 仅输出白名单报告，移除 outputPath 及 inputs.*.file，dataVersion 只保留短十六进制或 null；业务结果中的计算字段保持同一结构；失败 stderr 只写安全错误投影 JSON，退出码 1。不兼容配置映射为 input:INCOMPATIBLE_DATA_CONFIG。
+- 第二批边界：不改计算/检查/删除策略、默认阈值、输入格式或依赖；不联网、不读真实 runtime；不改首批已提交文件，除安全模块错误码白名单做向后兼容的追加。

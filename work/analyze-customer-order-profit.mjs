@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { makeSafeOperatorError, projectOperatorError } from "./system/safe-operator-output.mjs";
 
 import { loadOrderCustomerNpcConfig } from "./order-state.mjs";
 import {
@@ -169,8 +171,7 @@ async function writeJsonAtomic(filePath, value) {
   }
 }
 
-async function main() {
-  const args = process.argv.slice(2);
+async function runProfitAnalysis(args) {
   const baselinePath = path.resolve(getArgument(args, "--baseline", DEFAULT_BASELINE_PATH));
   const candidatePath = path.resolve(getArgument(args, "--candidate", DEFAULT_CANDIDATE_PATH));
   const outputPath = path.resolve(getArgument(
@@ -188,10 +189,7 @@ async function main() {
   const baselineConfig = loadExperienceSettlementConfig(baselinePath);
   const candidateConfig = loadExperienceSettlementConfig(candidatePath);
   if (!baselineConfig.compatible || !candidateConfig.compatible) {
-    throw new Error(JSON.stringify({
-      baselineReasons: baselineConfig.reasons,
-      candidateReasons: candidateConfig.reasons,
-    }));
+    throw makeSafeOperatorError("input", "INCOMPATIBLE_DATA_CONFIG");
   }
 
   const baselineNpc = loadOrderCustomerNpcConfig(baselinePath);
@@ -254,10 +252,70 @@ async function main() {
     },
   };
   await writeJsonAtomic(outputPath, result);
-  console.log(JSON.stringify({ outputPath, ...result }, null, 2));
+  return result;
 }
 
-main().catch((error) => {
-  console.error(error?.stack || error?.message || String(error));
-  process.exitCode = 1;
-});
+function isShortHexVersion(value) {
+  return typeof value === "string" && /^[0-9a-f]{3,16}$/i.test(value);
+}
+
+function safeByteCount(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function safeSha256(value) {
+  return typeof value === "string" && /^[0-9a-f]{64}$/i.test(value) ? value.toLowerCase() : null;
+}
+
+function projectEvidence(evidence) {
+  const source = evidence && typeof evidence === "object" ? evidence : {};
+  return {
+    dataVersion: isShortHexVersion(source.dataVersion) ? source.dataVersion.toLowerCase() : null,
+    bytes: safeByteCount(source.bytes),
+    sha256: safeSha256(source.sha256),
+  };
+}
+
+/** 成功报告白名单：去掉输出/输入路径、原始文件名及任意额外字段；计算字段保持原结构。 */
+export function projectProfitAnalysisOutput(result) {
+  const source = result && typeof result === "object" ? result : {};
+  const generatedAt = typeof source.generatedAt === "string"
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(source.generatedAt)
+    ? source.generatedAt
+    : null;
+  return {
+    schemaVersion: Number.isSafeInteger(source.schemaVersion) ? source.schemaVersion : null,
+    analysisKind: source.analysisKind === "offline-customer-order-profit" ? source.analysisKind : null,
+    generatedAt,
+    inputs: {
+      baseline: projectEvidence(source.inputs?.baseline),
+      candidate: projectEvidence(source.inputs?.candidate),
+    },
+    dataFacts: source.dataFacts ?? null,
+    officialFormula: source.officialFormula ?? null,
+    results: source.results ?? null,
+    failClosed: source.failClosed ?? null,
+  };
+}
+
+export async function runProfitAnalysisCli({
+  args = process.argv.slice(2),
+  stdout = process.stdout,
+  stderr = process.stderr,
+  run = runProfitAnalysis,
+} = {}) {
+  try {
+    const result = await run(args);
+    stdout.write(`${JSON.stringify(projectProfitAnalysisOutput(result), null, 2)}\n`);
+    return 0;
+  } catch (error) {
+    stderr.write(`${JSON.stringify(projectOperatorError(error))}\n`);
+    return 1;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  runProfitAnalysisCli().then((exitCode) => {
+    process.exitCode = exitCode;
+  });
+}
