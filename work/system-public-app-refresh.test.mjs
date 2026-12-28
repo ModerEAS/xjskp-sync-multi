@@ -269,9 +269,14 @@ test("full refresh clears the previous account flower rack when the replacement 
     select.children.map((option) => option.textContent),
     [
       "不自动上架",
-      "300307【双倍每架2万1600金币】(云纹瓶+红玫瑰)",
-      "305101【双倍每架4800金币】(青瓷瓶+红玫瑰)",
+      "云纹瓶+红玫瑰【双倍每架2万1600金币】",
+      "青瓷瓶+红玫瑰【双倍每架4800金币】",
     ],
+  );
+  // 显示文本改为真实名称在前，但 option value 仍是原 artId，选中项回显不变。
+  assert.deepEqual(
+    select.children.map((option) => option.getAttribute("value")),
+    ["", "300307", "305101"],
   );
 
   harness.document.getElementById("refreshButton").click();
@@ -282,6 +287,10 @@ test("full refresh clears the previous account flower rack when the replacement 
   assert.deepEqual(
     select.children.map((option) => option.textContent),
     ["不自动上架"],
+  );
+  assert.deepEqual(
+    select.children.map((option) => option.getAttribute("value")),
+    [""],
   );
   assert.equal(
     harness.requests.some((request) => request.method === "POST" && request.pathname.endsWith("/settings")),

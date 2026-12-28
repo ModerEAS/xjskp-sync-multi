@@ -345,10 +345,11 @@ function buildRetainedFlowerRackOption(targetArt, selectedArtId) {
   };
 }
 
+// 花架目标下拉的可见名称：花瓶/花材名来自后端 label（c_item 名称映射）或保留项的配方材料名。
+// 名称必须排在价格前面；只有编号/占位名时回退为诚实文案，不把裸数字当名字。
 function formatFlowerRackOptionLabel(artId, label, salePrice, rackGold) {
   const rawLabel = String(label || "").trim();
-  const recipeStart = rawLabel.indexOf("(");
-  const recipeText = recipeStart >= 0 ? rawLabel.slice(recipeStart) : `(${rawLabel || "配方待更新"})`;
+  const nameText = resolveFlowerRackRecipeName(artId, rawLabel);
   const normalizedSalePrice = Number(salePrice);
   const normalizedRackGold = Number(rackGold);
   const priceText = Number.isFinite(normalizedRackGold) && normalizedRackGold > 0
@@ -356,7 +357,43 @@ function formatFlowerRackOptionLabel(artId, label, salePrice, rackGold) {
     : Number.isFinite(normalizedSalePrice) && normalizedSalePrice > 0
       ? `单件${formatChineseInteger(normalizedSalePrice)}金币（旧状态）`
     : "无金币售价";
-  return `${artId}【${priceText}】${recipeText}`;
+  return `${nameText}【${priceText}】`;
+}
+
+function resolveFlowerRackRecipeName(artId, rawLabel) {
+  const label = String(rawLabel || "").trim();
+  const trailingGroup = /[（(]([^()（）]*)[)）]\s*$/.exec(label);
+  let name = "";
+  if (trailingGroup) {
+    const inner = trailingGroup[1].trim();
+    const prefix = label.slice(0, trailingGroup.index).trim();
+    // 后端推荐项是 “编号【价格】(花瓶+花材)”；targetArt.label 是 “名称 (编号)”。
+    name = inner && !/^\d+$/.test(inner) ? inner : stripFlowerRackNamePrefix(prefix);
+  } else {
+    name = stripFlowerRackNamePrefix(label);
+  }
+  return isFlowerRackPlaceholderName(name) ? `名称未收录（编号 ${artId}）` : name;
+}
+
+function stripFlowerRackNamePrefix(text) {
+  const stripped = String(text || "")
+    .trim()
+    .replace(/^\d+\s*【[^】]*】\s*/, "")
+    .replace(/^[（(]\s*|\s*[)）]$/g, "")
+    .trim();
+  return /^\d+$/.test(stripped) ? "" : stripped;
+}
+
+function isFlowerRackPlaceholderName(name) {
+  const normalized = String(name || "").trim();
+  if (!normalized || /^\d+$/.test(normalized)) return true;
+  if (/^(?:0|-|上次选择|配方待更新|待定)$/.test(normalized)) return true;
+  // 缺名花材会显示 “花-123”，缺名花瓶 “物品-123”，名称数字为 “0”；
+  // 只要有一个占位 token 就不把它当成真实名称。
+  return normalized.split("+").some((part) => {
+    const token = part.trim().replace(/[xX×]\d+$/, "").trim();
+    return !token || /^\d+$/.test(token) || /^(?:物品|花)-\d+$/.test(token) || token === "待定";
+  });
 }
 
 function formatChineseInteger(value) {
