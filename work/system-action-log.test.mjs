@@ -396,6 +396,15 @@ test("视频分享与等级奖励领取动作显示为普通人话条目", () =>
   assert.equal(entries[2].label, "领取任务等级奖励（1 级）：金币×10");
 });
 
+test("双倍金币active跳过显示等到期文案，不沿用旧提前量说法", () => {
+  const entries = entriesFor([
+    { step: "videoShareDoubleGoldSkipped", cycle: 218, remainingMs: 300000, reason: "buff-active-wait-expiry" },
+  ]);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].check, true);
+  assert.equal(entries[0].label, "双倍金币 buff 仍有效，等到期后再续，本轮跳过");
+});
+
 test("视频分享与等级奖励失败动作显示失败原因，而不是折叠成其他操作", () => {
   const entries = entriesFor([
     { step: "videoShareClaimFailed", shareId: 13, ext: { opType: 1, id: 0 }, ok: false, message: "share reward claim failed: $argErr", idSource: "default-candidate", cycle: 1 },

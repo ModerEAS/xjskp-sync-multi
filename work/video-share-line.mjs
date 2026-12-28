@@ -14,7 +14,6 @@
 import { loadShareConfigRows } from "./automation-config-cache.mjs";
 import { getMinutesUntilDailyReset } from "./garden-action-time.mjs";
 import { remainingMs } from "./automation-session-ws.mjs";
-import { DOUBLE_GOLD_RENEW_LEAD_MS } from "./automation-settings-defaults.mjs";
 import {
   getVideoShareMinIntervalMs,
   readVideoRewardAutomationSettings,
@@ -284,16 +283,16 @@ export async function claimConfiguredVideoShares(ws, gsToken, cycle, options = {
     for (const [settingKey, entry] of Object.entries(VIDEO_REWARD_SETTING_ENTRIES)) {
       if (entry.kind !== "share") continue;
       if (!enabled[settingKey]) continue;
-      // 双倍金币（share 11）是 buff，不是一次性道具：只在「未开启」或「剩余不足续期提前量」时补，
-      // 否则每 60s 无脑重发会烧穿 c_share[11].limit=999（约 16.6 小时就耗尽 → 当天剩余时段断档）。
-      if (entry.shareId === VIDEO_SHARE_IDS.doubleCoin && !shouldClaimDoubleGoldVideo(syncForGate)) {
-        const remaining = getDoubleGoldStatus(syncForGate, Date.now()).remainingMs;
+      // 双倍金币（share 11）是 buff，不是一次性道具：active 时即使只剩几秒也不提前续，
+      // 当前服务端对 active 期续期回 $dataErr；只在到期或状态未知时走后续有冷却的重试。
+      const decisionAtMs = Date.now();
+      if (entry.shareId === VIDEO_SHARE_IDS.doubleCoin && !shouldClaimDoubleGoldVideo(syncForGate, decisionAtMs)) {
+        const remaining = getDoubleGoldStatus(syncForGate, decisionAtMs).remainingMs;
         console.log(JSON.stringify({
           step: "videoShareDoubleGoldSkipped",
           cycle,
           remainingMs: remaining,
-          renewLeadMs: DOUBLE_GOLD_RENEW_LEAD_MS,
-          reason: "buff-remaining-above-renew-lead",
+          reason: "buff-active-wait-expiry",
         }));
         continue;
       }

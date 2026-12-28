@@ -6,6 +6,7 @@ import test from "node:test";
 import { createAutomationState } from "./automation-state.mjs";
 import { cShareRowsCache, checkVideoShareQuota } from "./automation-config-cache.mjs";
 import { buildShareQuotaPlan, parseShareTot, readShareDailyLimit } from "./share-quota.mjs";
+import { shouldClaimDoubleGoldVideo } from "./automation-settings-readers.mjs";
 import { isShareQuotaExhausted } from "./video-reward.mjs";
 import { claimConfiguredVideoShares, claimVideoShareWithThrottle } from "./video-share-line.mjs";
 
@@ -20,6 +21,10 @@ const CACHE_KEY = "__r79-confirmed-quota-test-cache__";
 const ENV_KEYS = ["STATIC_CONFIG_PATH", "AUTO_CLAIM_SHARE_INTERVAL_MS", "AUTO_CLAIM_VIDEO_SHARE", "AUTO_CLAIM_SHARE_IDS", "AUTO_CLAIM_SHARE_EXT_ID"];
 const PEARL_ONLY = { resolved: {}, enabled: { claimPearlVideoReward: true } };
 const WHEEL_ONLY = { resolved: {}, enabled: { claimWaterwheelVideoReward: true } };
+const DOUBLE_GOLD_ONLY = {
+  resolved: { claimDoubleGoldVideo: { source: "profile-setting" } },
+  enabled: { claimDoubleGoldVideo: true },
+};
 
 function localMs(y, m, d, h, min, s) { return new Date(y, m - 1, d, h, min, s, 0).getTime(); }
 
@@ -219,4 +224,74 @@ test("确认计数只写本进程内存表，不改旧同步对象，也不覆�
   assert.equal(promoted.allowed[0].quota.usageKnown, false);
   assert.equal(promoted.allowed[0].quota.reason, "unknown-usage");
   assert.equal(JSON.stringify(syncValue.shareTot), originalShareTot, "门控只读，不得改调用方同步数据");
+});
+
+
+test("双倍金币续期门控：仍有效（即使旧20分钟窗内）不续，到期/未知才允许", () => {
+  const nowMs = Date.parse("2026-12-29T05:00:00.000Z");
+  const at = (deltaMs) => ({ videoDouble: { eTime: new Date(nowMs + deltaMs).toISOString() } });
+  assert.equal(shouldClaimDoubleGoldVideo(at(3 * 60 * 60 * 1000), nowMs), false, "剩3小时仍active不续");
+  assert.equal(shouldClaimDoubleGoldVideo(at(5 * 60 * 1000), nowMs), false, "旧20分钟窗内也要等自然到期");
+  assert.equal(shouldClaimDoubleGoldVideo(at(1), nowMs), false, "剩1ms仍active不续");
+  assert.equal(shouldClaimDoubleGoldVideo(at(0), nowMs), true, "到期边界允许续");
+  assert.equal(shouldClaimDoubleGoldVideo(at(-1), nowMs), true, "已到期允许续");
+  assert.equal(shouldClaimDoubleGoldVideo(undefined, nowMs), true, "缺同步状态保留有界自愈尝试");
+  assert.equal(shouldClaimDoubleGoldVideo({}, nowMs), true, "无videoDouble字段仍视为未知而不是active");
+});
+
+test("A路径双倍金币active：即使只剩5分钟也0请求，skip原文不再声称提前量续期", async (t) => {
+  const startMs = localMs(2026, 12, 29, 5, 0, 0);
+  setupRuntime(t, startMs);
+  const state = createAutomationState();
+  const ws = acceptingRequest();
+  const syncValue = { videoDouble: { eTime: new Date(startMs + 5 * 60 * 1000).toISOString() } };
+  const logs = await captureLogs(() => claimConfiguredVideoShares(ws, "token", 218, {
+    videoRewardSettings: DOUBLE_GOLD_ONLY,
+    syncValue,
+  }, state));
+  assert.equal(ws.calls.length, 0, "active期间不再发必被$dataErr拒绝的提前续期");
+  const skipped = logs.find((entry) => entry.step === "videoShareDoubleGoldSkipped");
+  assert.ok(skipped, "仍应留下可观察的skip日志");
+  assert.equal(skipped.cycle, 218);
+  assert.equal(skipped.remainingMs, 5 * 60 * 1000);
+  assert.equal(skipped.reason, "buff-active-wait-expiry");
+  assert.equal(Object.hasOwn(skipped, "renewLeadMs"), false, "旧20分钟提前量字段必须删除");
+});
+
+test("A路径双倍金币到期后：允许发一次share11，响应保持原分享参数", async (t) => {
+  const startMs = localMs(2026, 12, 29, 5, 0, 0);
+  setupRuntime(t, startMs);
+  const state = createAutomationState();
+  const ws = acceptingRequest();
+  const syncValue = { videoDouble: { eTime: new Date(startMs - 1000).toISOString() } };
+  const logs = await captureLogs(() => claimConfiguredVideoShares(ws, "token", 248, {
+    videoRewardSettings: DOUBLE_GOLD_ONLY,
+    syncValue,
+  }, state));
+  assert.equal(ws.calls.length, 1, "已到期应恢复正常续期");
+  assert.equal(ws.calls[0].iface, "gs.usr.share");
+  assert.deepEqual(ws.calls[0].args, { shareId: 11, ext: { opType: 1 } });
+  assert.equal(logs.some((entry) => entry.step === "videoShareClaim" && entry.shareId === 11 && entry.ok === true), true);
+  assert.equal(logs.some((entry) => entry.step === "videoShareDoubleGoldSkipped"), false);
+});
+
+test("unknown状态仍有界：失败只打一次，10分钟冷却内零请求，冷却后才允许下一次", async (t) => {
+  const startMs = localMs(2026, 12, 29, 12, 0, 0);
+  const runtime = setupRuntime(t, startMs);
+  const state = createAutomationState();
+  const ws = rejectingRequest('{"code":"$dataErr","msg":"数据有误","args":[]}');
+  const options = { videoRewardSettings: DOUBLE_GOLD_ONLY, syncValue: undefined };
+  const logs1 = await captureLogs(() => claimConfiguredVideoShares(ws, "token", 301, options, state));
+  assert.equal(ws.calls.length, 1, "未知buff状态不能永久不续，允许一次首探");
+  assert.equal(logs1.some((entry) => entry.step === "videoShareClaimFailed" && entry.shareId === 11), true);
+  const until = state.videoShareClaimCooldownUntil.get(11);
+  assert.equal(until, startMs + 10 * 60 * 1000, "unknown失败仍归600000ms冷却");
+  runtime.nowMs += 61_000;
+  const logs2 = await captureLogs(() => claimConfiguredVideoShares(ws, "token", 302, options, state));
+  assert.equal(ws.calls.length, 1, "超过60秒最小间隔但仍在冷却：不发");
+  assert.equal(logs2.some((entry) => entry.step === "videoShareCooldownSkip" && entry.shareId === 11), true);
+  runtime.nowMs = until + 1;
+  await captureLogs(() => claimConfiguredVideoShares(ws, "token", 303, options, state));
+  assert.equal(ws.calls.length, 2, "冷却解除后最多再试一次，不能每轮无限重撞");
+  assert.ok(state.videoShareClaimCooldownUntil.get(11) > until, "再次失败重新进入600秒冷却");
 });

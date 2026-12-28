@@ -118,13 +118,8 @@ export const ACCOUNT_MODULE_INTERVAL_MS = Object.freeze({
   dailySign: 30 * 60 * 1000,
 });
 
-// 双倍金币续期提前量：buff 剩余时间低于该值时补一次 share(11) 续满 4 小时。
-// 默认 20 分钟：远大于一轮循环（30~58s）与请求超时，保证不会在"未续上"的窗口里掉 buff；
-// 又远小于 4 小时（$videoDoubleTime=14400s），一天最多约 12 次请求（vs c_share[11].limit=999）。
-export const DOUBLE_GOLD_RENEW_LEAD_MS = (() => {
-  const configured = Number(process.env.AUTO_DOUBLE_GOLD_RENEW_LEAD_SECONDS || 1200);
-  return Number.isFinite(configured) && configured > 0 ? configured * 1000 : 20 * 60 * 1000;
-})();
+// 双倍金币（share 11）不再使用提前续期阈值：buff 仍 active 时不发请求，等自然到期后再续。
+// 2026-12-29 R88 证据见 docs/specs/2026-12-29-doublegold-renewal-r88/findings.md。
 
 export const MAX_MATERIAL_SHOP_REFRESH_ATTEMPTS_PER_CYCLE = 16;
 

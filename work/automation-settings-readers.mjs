@@ -4,7 +4,6 @@
 // 依赖：defaults（默认值/常量）+ normalize（规范化读取）。
 
 import {
-  DOUBLE_GOLD_RENEW_LEAD_MS,
   ORDER_MILESTONE_MAX_ACTIONS_PER_CYCLE_DEFAULT,
 } from "./automation-settings-defaults.mjs";
 import {
@@ -1145,12 +1144,16 @@ export function getVideoShareMinIntervalMs() {
   return Number.isFinite(configured) && configured > 0 ? configured : 60000;
 }
 
-/** buff 未知（没有 videoDouble 同步数据）时保守补一次，避免永远不续。 */
-export function shouldClaimDoubleGoldVideo(syncValue) {
+/**
+ * 双倍金币只在没有生效中的 buff 时才尝试续期。
+ * active（remainingMs > 0）时提前续会被服务端 $dataErr 拒绝，任何剩余时间都不该发；
+ * 已到期则允许重试。没有 videoDouble/同步（unknown）时仍保守尝试一次，
+ * 失败沿用分享路径的 10 分钟冷却，成功带回新到期时间后下一轮即停，不会无冷却重发。
+ */
+export function shouldClaimDoubleGoldVideo(syncValue, nowMs = Date.now()) {
   if (!syncValue || typeof syncValue !== "object") return true;
-  const doubleGold = getDoubleGoldStatus(syncValue, Date.now());
-  if (!doubleGold.active) return true;
-  return Number(doubleGold.remainingMs) < DOUBLE_GOLD_RENEW_LEAD_MS;
+  const doubleGold = getDoubleGoldStatus(syncValue, nowMs);
+  return !doubleGold.active;
 }
 
 export function getSignClaimMaxPerRound() {
