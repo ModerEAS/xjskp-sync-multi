@@ -21,6 +21,7 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "customer-order-due-event-line.mjs",
   "cycle-step-runtime-line.mjs",
   "cycle-step-scheduler-line.mjs",
   "cycle-error-ledger-line.mjs",

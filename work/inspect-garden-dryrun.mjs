@@ -226,6 +226,7 @@ import {
 import { createWaterSeededUntilBlockedRunner } from "./water-seeded-loop-line.mjs";
 import { createCycleErrorRecorder } from "./cycle-error-ledger-line.mjs";
 import { createScheduledCycleStepRunner } from "./cycle-step-scheduler-line.mjs";
+import { createCustomerOrderDueEventHandler } from "./customer-order-due-event-line.mjs";
 import { createCycleStepRuntime } from "./cycle-step-runtime-line.mjs";
 // 同步包增量刷新，逐字搬自本文件。
 import {
@@ -595,79 +596,29 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     cycleErrors,
     moduleHealth,
   });
-  let customerOrderDueEventInFlight = false;
-  const processCustomerOrderDueEvent = async (trigger) => {
-    if (
-      customerOrderDueEventInFlight
-      || !isCustomerOrderGenerationDuringWaitEnabled()
-    ) return;
-    const timeContext = getCustomerOrderTimeContext(syncValue, options);
-    const currentNextGenTimeMs = getCustomerOrderNextGenTimeMs(syncValue);
-    customerOrderScheduler.observeSync({
-      nextGenTimeMs: Number.isFinite(currentNextGenTimeMs) ? currentNextGenTimeMs : null,
-      nextGenTimeInvalid: Number.isNaN(currentNextGenTimeMs),
-      nowMs: timeContext.nowMs,
-    });
-    const before = customerOrderScheduler.snapshot();
-    if (before.nextGenTimeMs == null || before.awaitingNextGenTime) return;
-    const dueInMs = customerOrderScheduler.dueInMs({
-      actionTime: timeContext,
-      nowMs: timeContext.nowMs,
-      clockSource: timeContext.clockSource,
-      timeTrusted: timeContext.timeTrusted,
-      allowInitialGeneration: false,
-    });
-    if (dueInMs > 0 || dueInMs === Infinity) return;
-
-    customerOrderDueEventInFlight = true;
-    try {
-      console.log(JSON.stringify({
-        step: "customerOrderDueEvent",
-        event: "customer-order-next-generation-due",
-        trigger,
-        dueInMs,
-        nowMs: timeContext.nowMs,
-        localNowMs: timeContext.localNowMs,
-        timeTrusted: timeContext.timeTrusted,
-        clockSource: timeContext.clockSource,
-        timeAuthorityReason: timeContext.timeAuthorityReason,
-        nextGenTimeMs: before.nextGenTimeMs,
-        dueAtMs: before.dueAtMs,
-        customerOrderScheduler: before,
-      }));
-      const processed = await autoSubmitCustomerOrders(
-        ws,
-        gsToken,
-        syncValue,
-        cycle,
-        teamOrderRuntime,
-        {
-          ...options,
-          flowerNames,
-          customerOrderScheduler,
-          recordCycleError,
-        },
-        automationState,
-      );
-      syncValue = processed?.syncValue || syncValue;
-      console.log(JSON.stringify({
-        step: "customerOrderDueEventHandled",
-        event: "customer-order-next-generation-processed",
-        trigger,
-        actionCount: processed?.actionCount || 0,
-        generationToFirstActionMs: customerOrderScheduler.snapshot().generationToFirstActionMs,
-        generationToFirstActionRequestStartMs: customerOrderScheduler.snapshot().generationToFirstActionMs,
-        latencyMetricBasis: customerOrderScheduler.snapshot().latencyMetricBasis,
-        customerOrderScheduler: customerOrderScheduler.snapshot(),
-      }));
-    } finally {
-      customerOrderDueEventInFlight = false;
-    }
-  };
   const cycleSyncAccess = {
     getSyncValue: () => syncValue,
     setSyncValue: (nextSyncValue) => { syncValue = nextSyncValue; },
   };
+  const teamOrderRuntime = options.teamOrderRuntime
+    || createTeamOrderSessionRuntime(syncValue, options);
+  const { processCustomerOrderDueEvent } = createCustomerOrderDueEventHandler({
+    ws,
+    gsToken,
+    cycle,
+    options,
+    flowerNames,
+    teamOrderRuntime,
+    customerOrderScheduler,
+    recordCycleError,
+    automationState,
+    getSyncValue: cycleSyncAccess.getSyncValue,
+    setSyncValue: cycleSyncAccess.setSyncValue,
+    isCustomerOrderGenerationDuringWaitEnabled,
+    getCustomerOrderTimeContext,
+    getCustomerOrderNextGenTimeMs,
+    autoSubmitCustomerOrders,
+  });
   const { runCycleStep } = createCycleStepRuntime({
     cycle,
     moduleHealth,
@@ -686,8 +637,6 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     currentSyncValue,
     fn,
   );
-  const teamOrderRuntime = options.teamOrderRuntime
-    || createTeamOrderSessionRuntime(syncValue, options);
   const singleSampleValidation =
     resolveOrdinaryResidentSingleSampleValidation();
 
