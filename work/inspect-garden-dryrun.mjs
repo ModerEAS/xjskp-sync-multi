@@ -217,7 +217,12 @@ import {
   mergeAuthoritativeWaterDropSync,
 } from "./garden-waterdrop-authority.mjs";
 import { waterStateTrace } from "./water-state-trace.mjs";
-import { createPostWaterGrowthRunner } from "./post-water-growth-line.mjs";
+import {
+  createPostWaterGrowthRunner,
+  createPostWaterGrowthTracker,
+  recordFillWaterGrowth,
+  recordPostWaterGrowth,
+} from "./post-water-growth-line.mjs";
 import { createWaterSeededUntilBlockedRunner } from "./water-seeded-loop-line.mjs";
 // 同步包增量刷新，逐字搬自本文件。
 import {
@@ -1138,8 +1143,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     },
   );
   const waterDropBeforeWater = decorateWaterDropStatus(getWaterDropStatus(syncValue));
-  let postWaterSpeed = { syncValue, speedUp: false };
-  let postWaterHarvested = { syncValue, harvestedCount: 0 };
+  let postWaterGrowth = createPostWaterGrowthTracker(syncValue);
   const runGrowthAfterWater = createPostWaterGrowthRunner({
     ws,
     gsToken,
@@ -1151,11 +1155,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     refreshLand,
   });
   const mergePostWaterGrowth = (growth) => {
-    postWaterSpeed = { syncValue: growth.syncValue, speedUp: postWaterSpeed.speedUp || growth.speedUp };
-    postWaterHarvested = {
-      syncValue: growth.syncValue,
-      harvestedCount: postWaterHarvested.harvestedCount + (growth.harvestedCount || 0),
-    };
+    postWaterGrowth = recordPostWaterGrowth(postWaterGrowth, growth);
     syncValue = growth.syncValue;
   };
   const waterSeededUntilBlocked = createWaterSeededUntilBlockedRunner({
@@ -1327,11 +1327,7 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
       syncValue = fillWatered.syncValue;
       waterStateTrace("fill-water-assigned", cycle, syncValue);
       postPlantWatered = { syncValue, wateredCount: fillWatered.wateredCount || 0 };
-      postWaterSpeed = { syncValue, speedUp: postWaterSpeed.speedUp || Boolean(fillWatered.speedUp) };
-      postWaterHarvested = {
-        syncValue,
-        harvestedCount: (postWaterHarvested.harvestedCount || 0) + (fillWatered.harvestedCount || 0),
-      };
+      postWaterGrowth = recordFillWaterGrowth(postWaterGrowth, fillWatered);
       waterStateTrace("after-fill-water-merge", cycle, syncValue);
     }
   } else {
@@ -1888,10 +1884,10 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     moduleHealth: moduleHealth?.snapshot?.() || null,
     accountScheduler: accountScheduler?.snapshot?.() || null,
     customerOrderScheduler: customerOrderScheduler.snapshot(),
-    speedUpFree: speed.speedUp || postWaterSpeed.speedUp,
-    harvestedCount: harvested.harvestedCount + postWaterHarvested.harvestedCount,
-    postWaterSpeedUpFree: postWaterSpeed.speedUp,
-    postWaterHarvestedCount: postWaterHarvested.harvestedCount,
+    speedUpFree: speed.speedUp || postWaterGrowth.speedUp,
+    harvestedCount: harvested.harvestedCount + postWaterGrowth.harvestedCount,
+    postWaterSpeedUpFree: postWaterGrowth.speedUp,
+    postWaterHarvestedCount: postWaterGrowth.harvestedCount,
     waterwheelActionCount: waterwheel.actionCount,
     waterwheelActions: waterwheel.actions,
     waterwheelReceivedCount: waterwheel.receivedCount,
