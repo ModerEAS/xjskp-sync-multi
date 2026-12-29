@@ -76,3 +76,11 @@ Status: In Progress（2026-12-30 00:05 已先验收后仅重启测试号；待�
 - shareId=10 反例：c1–c3 快照仍读 recvCnt=2，c4 却在 confirmed 内存计数为 0 且达到最小间隔后再次发出请求，服务端业务码 12 拒绝；随后日志记 `videoShareClaimCooldown kind=claimed` 并持久化终态，c4 之后到 c93 才改为冷却跳过。实际发生的是**重启后又发了一次已被服务端拒绝的请求**，不是零请求。
 - 重要线索：c3 当天有成功的 `specialOrderSubmitted`，其 iface 为 `gs.usr.share`、dsName 为 `G.ISyncData`。需检查它返回的 shareTot 是否经 `mergeGameSync` 的浅覆盖顶掉了先前 recvCnt=2；同时成功确认 Map 仅在同进程，重启后丢失，终态账本目前只兜住失败 claimed 而非成功消费。现由子代理 `share-quota-recovery`（task-52）独立确认并先红后绿修复，本轮未新增游戏请求、未再启停 worker。
 - 最新只读余额（01:09:50，c92）：ok、登录 normal、错误 0、healthy/unhealthy 0、21 级经验 42,780、金币 104,519、珍珠 24,690、花坊币 597、元宝 1,646、丝线 50、水滴 1/65。运行态活动列表 2 条，主号启动时间已变为 16:22:00.848Z（CST 00:22）；本会话未对主号发写请求、未启停它，不归因变化来源；加载时“主号 startedAt 未变”只陈述至 00:05 的操作窗。
+
+### 5. 02:12 受控加载 b999b5f 与早期观察（进行中）
+
+- 修复代码与7项测试已提交 b999b5f；lead复跑新7+固定9文件120/120、npm run check exit0、缺符号检查exit0。扩展相邻唯一红在git archive未改HEAD复跑同红，为既有夹具红。
+- 只重启测试号：旧 startedAt 16:05:42.766Z 的进程先 POST stop HTTP200，runtime确认其退出活动列表、desired/recovery stopped；主号 startedAt 16:22:00.848Z 未变。随后只对测试号POST start HTTP200；新 startedAt=18:12:25.605Z（CST 02:12:25），desired/recovery running，主号 startedAt 仍16:22:00.848Z。未改设置/开关/默认。
+- 新进程c1–c6：ok、登录normal、cycleError0、healthy/unhealthy0、未触发保护。c5状态：21级经验46,998；金币109,176、珍珠24,830、花坊币605、元宝1,652、水滴约0–2/65波动、双倍金币余约2小时34分（预计约04:49–04:50到期，尚未到自然续期窗）。
+- 新码已在真实运行：c1出现 videoShareConfirmedUsageLedger（shareId14失败后 clear-non-success，outcome=persisted），实际runtime/system/video-share-confirmed-usage下出现当日share-14.json，confirmedCount0/pending=false；失败未计成功。
+- c1–c6 share10每轮 videoShareQuotaExhausted usedCount2/recvCnt2/shareCnt2/confirmed0，无Claim10、无code12。**但c1–c6尚未发生一次带shareTot的成功gs.usr.share回包**，因此shareTot专并防回退尚未在实机触发；新确认账本的真实成功写入及随后跨重启停发也尚未发生。只可说新码已健康加载且早期读数保持，不称整项实机通过。待自然窗口观察成功回包后recvCnt、后续到期share11与重启持久恢复。
