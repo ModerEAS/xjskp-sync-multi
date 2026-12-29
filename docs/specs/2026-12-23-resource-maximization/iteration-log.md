@@ -738,3 +738,6 @@
 - 回合95：等待期只读核查moduleHealth.status=healthy/unhealthyCount0，cycleError0/login normal，L20经验76994（81.0%）。07:07 c450：地32块空30/生长2，水0/65，下一桶22为视频桶按策略保留到临期；免费水0/2待11:00–14:00窗；已领水车21/60、今日双倍金币仍active。没有新的可执行缺口，仍不重启不请求不push。
 
 - 回合96：同一测试号新进程已从01:56 c13连续运行到07:09 c452（约5小时13分），moduleHealth healthy/unhealthy0、cycleError0、login normal。首末账面余额：金币56092→63499(+7407)、珍珠21074→21625(+551)、花坊币497→513(+16)、元宝1562→1585(+23)、经验至77018；余额受同期购买/浇水等消耗影响，不是净收益归因。仍保持同进程等跨日share10验收。
+
+- 回合97（午夜关键窗口）：00:00 后先只读，旧测试进程（startedAt 2026-12-28T17:47:10.116Z）在 c1877、c1879 各一次 shareId=10 videoShareClaim ok:true；c1880–c1883 连续四轮 videoShareQuotaExhausted，usedCount=2、usedSource=confirmed-success、confirmedUsedCount=2、limit=2，无第三次尝试或 code12。珍珠权威余额 23,470→24,480（+1,010），同期两次500及一键领取10，支持视频两次实际到账；不把 ok 单独当到账。
+- 回合97（部署继续）：证据成立后才停测试号，runtime 确认测试不在活动列表、desired/recovery stopped；随后仅测试号 POST start HTTP200，新 startedAt 2026-12-29T16:05:42.766Z。主号 startedAt 2026-12-29T15:22:06.117Z 前后未变、未对其发写请求；未改设置/默认。新进程 c1 ok/登录normal/错误0/healthy、21级经验37354，初始余额金币99365、珍珠24490、花坊币589、元宝1644、水滴21/65；c2仍健康/错误0。c1、c2日志双倍金币只出现新原因 buff-active-wait-expiry、无share11请求；share10 两轮 QuotaExhausted usedCount2/recvCnt/confirmed0。至00:07仅早期观察，buff预计00:48:55到期；到期后成功、eTime约+14400秒及后续不再请求待下轮读日志，不先称完成。

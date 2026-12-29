@@ -1,6 +1,6 @@
 # 跨日额度验证与次日统一加载 Runbook（2026-12-29 制定）
 
-Status: Draft（等待 2026-12-30 00:00 Asia/Shanghai；不提前重启）
+Status: In Progress（2026-12-30 00:05 已先验收后仅重启测试号；待双倍金币自然到期与累计窗口观察）
 
 ## 目标与顺序
 
@@ -46,3 +46,27 @@ Status: Draft（等待 2026-12-30 00:00 Asia/Shanghai；不提前重启）
 - 有脱敏实证：测试号同一旧进程跨日后两次 share10 成功，之后第三次调度0请求；真实到账差分若可读则诚实记录，不可读标未知。
 - 加载后连续观察无新错/健康；Phase2A/B 到期分支与双倍金币续期若自然发生则记录结果，否则标“尚未实机发生”，不把静态/单测当实机通过。
 - 更新 timeline 及 iteration-log，分次提交只含各自证据的提交，不 push；目标完成判定仍以所有资源缺口与验收为准，本次只是其中一步。
+
+
+## 执行记录（2026-12-30，Asia/Shanghai，持续补充）
+
+### 1. 跨日 shareId=10：通过
+
+- 先只读：旧测试进程 startedAt 仍是 2026-12-28T17:47:10.116Z；00:00 后仍由同一进程推进。未先停止、重启或发任何业务请求。
+- 本地新日日志：c1877、c1879 各一次 `videoShareClaim shareId=10 ok:true`（两次独立调度；action-log 第二次时间 00:00:55.966）。c1880–c1883 连续四轮 `videoShareQuotaExhausted`，字段 `usedCount=2, usedSource=confirmed-success, confirmedUsedCount=2, limit=2, reason=quota-exhausted`。没有第三次 `videoShareClaim(10)`，没有 code12 拒绝。
+- 到账核对：00:00:10（首笔前）权威状态珍珠 23,470；c1882 刷新后 24,480，差 +1,010。同期可见珍珠来源恰为两次视频各 500 与一键领取 10；未见其它珍珠增减动作。据此支持两笔实际到账；未把 `ok:true` 单独当到账。
+- 该结果只证明 75bcacc 的同进程跨日行为；新进程内存计数不继承，后面由服务端 recvCnt 满额继续拦截。
+
+### 2. 受控加载：已完成（仅测试号）
+
+- 前提核对：main 分支、工作树仅原有 `%SystemDrive%/`；24071a4、3c05af5、0313eeb 均在 HEAD 历史；单 node。加载前两账号 desired/recovery 均 running/running，主号 startedAt 2026-12-29T15:22:06.117Z（用户侧运行，未读其内部作证据）。
+- 先 `POST /api/profiles/<测试号>/stop`，HTTP 200；runtime 再读测试号已不在 activeTasks（活动数 2→1），desired/recovery stopped/stopped；主号 startedAt 不变且仍活动。stop 返回前未 start。
+- 再 `POST /api/profiles/<测试号>/start`，HTTP 200；测试号新 startedAt=2026-12-29T16:05:42.766Z（CST 00:05:42），desired/recovery running/running；主号 startedAt 仍为 2026-12-29T15:22:06.117Z，全程未对其发写请求。鉴权标识、内部 ID 未写入日志或文档。
+- 没有改设置、开关、默认值或代码。
+
+### 3. 加载后观察：进行中
+
+- 新进程 c1：ok、登录 normal、cycleErrorCount=0、moduleHealth healthy/unhealthyCount=0，21 级 exp 37,354；金币 99,365、珍珠 24,490、花坊币 589、元宝 1,644、水滴 21/65。c2 仍健康、错误 0，经验 38,182。早期余额差含同期其它收入/消耗，不能归因修复。
+- 双倍金币：旧 buff 继续有效（c1 显示余约 42 分 53 秒，预计约 00:48:55 到期）。新进程 c1、c2 日志均为 `videoShareDoubleGoldSkipped reason=buff-active-wait-expiry`，无旧 `buff-remaining-above-renew-lead`，未见 shareId=11 请求。**尚未到期，成功续期未实机发生，不能称完成。** 到期后须查是否一次成功、eTime 是否约 +14,400 秒、随后是否再次 skip 且无请求。
+- shareId=10：新进程 c1、c2 均 `videoShareQuotaExhausted`，usedCount=2、usedSource=recvCnt、confirmedUsedCount=0、limit=2；这是重启后预期，尚无额外视频请求。
+- Phase2A/B：新进程启动与最初两轮无错误或模块异常；截至 c2 未见自然到期的 `customerOrderDueEvent`，到期分支尚未实机发生，不人工触发、不把单测当实机。
