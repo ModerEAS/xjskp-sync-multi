@@ -8,6 +8,7 @@ import { getPalaceOrderFlowerNeeds } from "./garden-state-palace.mjs";
 import { mergeUsrTot, mergeUsrLandTot, mergeOrderFlowerTot, mergeOrderTeam, mergeOrderTeamTot, mergeOrderCustomerTot, mergeOrderPalaceTot, mergeFlowerArtTot } from "./garden-state-merge-base.mjs";
 import { mergeActTot, mergePearlTot, mergeFlowerRackTot, mergeFmlTot, mergeShopCultivate, mergeCultivateTot, mergeWaterwheel, mergeTaskTot } from "./garden-state-merge-world.mjs";
 import { parseExperienceSettlementEvidence, applyResolvedExperience } from "./garden-state-experience.mjs";
+import { mergeShareTot } from "./share-quota.mjs";
 export { ITEM_IDS, GARDEN_RESOURCE_DEFS } from "./garden-state-shared.mjs";
 export { getItemCount, getGardenResourceStatus } from "./garden-state-items.mjs";
 export { summarizeLand, getBag };
@@ -88,6 +89,11 @@ export function mergeGameSync(base, update) {
       ...(base?.videoDouble || {}),
       ...(update?.videoDouble || {}),
     };
+  }
+
+  // shareTot 是「按 shareId 的稀疏记录表」：部分/空回包不能整段覆盖旧表（额度回退见 2026-12-30 回归）。
+  if (base?.shareTot || update?.shareTot) {
+    out.shareTot = mergeShareTot(base?.shareTot, update?.shareTot);
   }
 
   if (base?.waterwheel || update?.waterwheel) {

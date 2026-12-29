@@ -60,7 +60,7 @@ function toShareCount(value) {
 }
 
 /** 本地时区的「今天 0 点」（客户端 mo.DATE.today() 的等价物） */
-function startOfLocalDay(ms) {
+export function startOfLocalDay(ms) {
   const date = new Date(ms);
   date.setHours(0, 0, 0, 0);
   return date.getTime();
@@ -68,7 +68,7 @@ function startOfLocalDay(ms) {
 
 // 同进程已确认成功用量：只认服务端成功应答后的内存累计；不读余额、不写持久账本，重启即空。
 // key 用本地零点毫秒与 shareId，故跨本地日自然从0起算；旧日key留着也不会被下一日命中。
-function confirmedShareUsageKey(shareId, nowMs) {
+export function confirmedShareUsageKey(shareId, nowMs) {
   return `${startOfLocalDay(nowMs)}:${shareId}`;
 }
 
@@ -441,3 +441,129 @@ function parseTimeMs(value) {
 }
 
 export { parseTimeMs };
+
+// ── shareTot 专并：同步回包里的 shareTot 是「部分/稀疏快照」时，不能整段盖掉旧表 ──
+// 背景（2026-12-30 重启后额度回归）：mergeGameSync 以前的 {...base, ...update} 会用回包里只含一个
+// shareId 或空对象的 shareTot 整段替换旧 shareTot，导致 share10 的 recvCnt 被抹掉/变小；进程重启后
+// 内存确认表为空，额度门便把可预见的第 3 次请求放出去撞 code12。这里只做纯合并，不发请求。
+const SHARE_TOT_RECORD_FIELDS = ["tmpId", "shareCnt", "recvCnt", "recvTime", "totCnt", "uTime", "cTime"];
+const SHARE_TOT_COUNT_FIELDS = ["shareCnt", "recvCnt", "totCnt"];
+
+function isPlainShareTotObject(value) {
+  return value != null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** 把一条原始 share 记录（具名键或 1..7 迷你键）规整为具名键副本；不认识返回 null。 */
+function canonicalShareRecord(value) {
+  let raw = value;
+  if (typeof raw === "string") { try { raw = JSON.parse(raw); } catch { return null; } }
+  if (!isPlainShareTotObject(raw)) return null;
+  const out = {};
+  for (const [key, fieldValue] of Object.entries(raw)) {
+    if (!/^\d+$/.test(key)) out[key] = fieldValue;
+  }
+  let sawField = false;
+  for (const field of SHARE_TOT_RECORD_FIELDS) {
+    const rawValue = Object.prototype.hasOwnProperty.call(raw, field)
+      ? raw[field]
+      : raw[SHARE_RECORD_MINI_KEYS[field]];
+    if (rawValue !== undefined) { out[field] = rawValue; sawField = true; }
+  }
+  return sawField ? out : null;
+}
+
+function extractShareTotRecords(shareTot) {
+  let raw = shareTot;
+  if (typeof raw === "string") { try { raw = JSON.parse(raw); } catch { return null; } }
+  if (!isPlainShareTotObject(raw)) return null;
+  let kind = null;
+  let entries = [];
+  if (isPlainShareTotObject(raw.map)) {
+    kind = "map";
+    entries = Object.entries(raw.map);
+  } else if (Array.isArray(raw.list)) {
+    kind = "list";
+    entries = raw.list.map((record) => [null, record]);
+  } else {
+    const keys = Object.keys(raw);
+    if (keys.every((key) => /^\d+$/.test(key))) { kind = "flat"; entries = Object.entries(raw); }
+    if (!kind) return null;
+  }
+  const records = new Map();
+  for (const [key, value] of entries) {
+    const record = canonicalShareRecord(value);
+    if (!record) continue;
+    const tmpId = Number(record.tmpId);
+    const fallbackId = key != null && /^\d+$/.test(key) ? Number(key) : null;
+    const shareId = Number.isInteger(tmpId) && tmpId > 0 ? tmpId : fallbackId;
+    if (!Number.isInteger(shareId) || shareId <= 0) continue;
+    records.set(shareId, record);
+  }
+  return { kind, records };
+}
+
+function mergeShareRecord(baseRecord, updateRecord) {
+  const baseUTime = parseTimeMs(baseRecord.uTime);
+  const updateUTime = parseTimeMs(updateRecord.uTime);
+  const baseDay = baseUTime == null ? null : startOfLocalDay(baseUTime);
+  const updateDay = updateUTime == null ? null : startOfLocalDay(updateUTime);
+  if (baseDay != null && updateDay != null && updateDay > baseDay) {
+    // 明确进入新本地日：新回包的 recvCnt/shareCnt 即使更小也是合法的日重置，不能拿昨天的数取 max。
+    const out = { ...baseRecord, ...updateRecord };
+    for (const field of ["shareCnt", "recvCnt"]) {
+      const value = toShareCount(updateRecord[field]);
+      if (value == null) delete out[field]; else out[field] = value;
+    }
+    const baseTotal = toShareCount(baseRecord.totCnt);
+    const updateTotal = toShareCount(updateRecord.totCnt);
+    if (baseTotal != null || updateTotal != null) out.totCnt = Math.max(baseTotal ?? 0, updateTotal ?? 0);
+    return out;
+  }
+  if (baseDay != null && updateDay != null && updateDay < baseDay) {
+    // 迟到的旧日回包不能把今天已经更新的计数改回去。
+    return { ...baseRecord };
+  }
+  const out = { ...baseRecord, ...updateRecord };
+  for (const field of SHARE_TOT_COUNT_FIELDS) {
+    const baseValue = toShareCount(baseRecord[field]);
+    const updateValue = toShareCount(updateRecord[field]);
+    if (baseValue != null || updateValue != null) out[field] = Math.max(baseValue ?? 0, updateValue ?? 0);
+    else delete out[field];
+  }
+  if (baseUTime != null || updateUTime != null) {
+    out.uTime = baseUTime != null && (updateUTime == null || baseUTime >= updateUTime)
+      ? baseRecord.uTime : updateRecord.uTime;
+  }
+  return out;
+}
+
+/**
+ * 专并两份 shareTot：保留 base 中未被 update 提到的 shareId 与缺失字段；
+ * 同一本地日内 recvCnt/shareCnt/totCnt 取较大值，明确跨日的较新记录按新日计数，旧日迟到回包忽略；
+ * 时间未知时只做取 max（保守防倒退）。返回新对象，不原地改 base/update。
+ * @param {unknown} baseShareTot 旧同步快照的 shareTot
+ * @param {unknown} updateShareTot 新回包的 shareTot（可为部分 map/list/扁平对象）
+ * @returns {unknown}
+ */
+export function mergeShareTot(baseShareTot, updateShareTot) {
+  const baseInfo = extractShareTotRecords(baseShareTot);
+  const updateInfo = extractShareTotRecords(updateShareTot);
+  if (!updateInfo || updateInfo.records.size === 0) return baseShareTot ?? updateShareTot;
+  if (!baseInfo) return updateShareTot;
+  const records = new Map();
+  for (const [shareId, record] of baseInfo.records) records.set(shareId, { ...record });
+  for (const [shareId, record] of updateInfo.records) {
+    const previous = records.get(shareId);
+    records.set(shareId, previous ? mergeShareRecord(previous, record) : { ...record });
+  }
+  const kind = baseInfo.kind === "map" || updateInfo.kind === "map" ? "map" : baseInfo.kind;
+  if (kind === "map") {
+    const map = {};
+    for (const [shareId, record] of records) map[String(shareId)] = record;
+    return { ...baseShareTot, map };
+  }
+  if (kind === "list") return { ...baseShareTot, list: [...records.values()] };
+  const flat = {};
+  for (const [shareId, record] of records) flat[String(shareId)] = record;
+  return flat;
+}

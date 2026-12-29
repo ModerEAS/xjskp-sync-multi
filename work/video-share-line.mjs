@@ -23,13 +23,18 @@ import { requestSync } from "./game-protocol-gateway.mjs";
 import { createTerminalClaimStore } from "./claim-terminal-ledger.mjs";
 import { getDoubleGoldStatus } from "./garden-resource-status.mjs";
 import { getLegacyShareIdTargets } from "./garden-share-reward-line.mjs";
+import { isShareQuotaExhausted, readShareDailyLimit } from "./share-quota.mjs";
+import {
+  beginConfirmedShareAttempt,
+  finishConfirmedShareAttempt,
+  prepareConfirmedShareUsage,
+} from "./video-share-usage-ledger.mjs";
 import {
   VIDEO_REWARD_SETTING_ENTRIES,
   VIDEO_SHARE_IDS,
   buildShareExtVariants,
   buildShareQuotaPlan,
   claimShareReward,
-  recordConfirmedShareUsage,
   isVideoShareEnabled,
 } from "./video-reward.mjs";
 
@@ -114,6 +119,36 @@ function getLocalNextMidnightMs(nowMs) {
   return next.getTime();
 }
 
+function logConfirmedUsageBlocked(cycle, shareId, source, reason, nowMs) {
+  console.log(JSON.stringify({ step: "videoShareConfirmedUsageBlocked", cycle, shareId, source, reason, nowMs }));
+}
+
+function logVideoShareQuotaExhausted(cycle, shareId, source, quota, nowMs) {
+  console.log(JSON.stringify({
+    step: "videoShareQuotaExhausted", cycle, shareId, source,
+    reason: quota.reason, limit: quota.limit, limitKnown: quota.limitKnown, unlimited: quota.unlimited,
+    usageKnown: quota.usageKnown, usedCount: quota.usedCount, usedSource: quota.usedSource,
+    recvCnt: quota.recvCnt, shareCnt: quota.shareCnt, confirmedUsedCount: quota.confirmedUsedCount,
+    remaining: quota.remaining, crossDayReset: quota.crossDayReset, sameDay: quota.sameDay, nowMs,
+  }));
+}
+
+function checkConfirmedUsageQuota(shareId, state, nowMs) {
+  return isShareQuotaExhausted(shareId, {
+    limitInfo: readShareDailyLimit(shareId, { configRows: loadShareConfigRows() }),
+    nowMs,
+    confirmedUsage: state.videoShareConfirmedUsage,
+  });
+}
+
+function logConfirmedUsageLedger(cycle, shareId, operation, saved) {
+  console.log(JSON.stringify({
+    step: "videoShareConfirmedUsageLedger", cycle, shareId, operation,
+    outcome: saved.persisted ? "persisted" : (saved.configured ? "memory-only" : "unconfigured"),
+    reason: saved.ok ? "ok" : saved.reason,
+  }));
+}
+
 function createVideoShareTerminalStore({ statePath, settingsPath, profileId, env }) {
   if (statePath !== undefined) {
     return createTerminalClaimStore({ statePath, dirName: VIDEO_SHARE_TERMINAL_LEDGER_DIR });
@@ -144,6 +179,17 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
     throw new TypeError("state.videoShareConfirmedUsage Map is required");
   }
   const nowMs = clock();
+  const usagePrep = prepareConfirmedShareUsage(state, [shareId], nowMs, { env });
+  const usageBlockedReason = usagePrep.blocked.get(Number(shareId));
+  if (usageBlockedReason !== undefined) {
+    logConfirmedUsageBlocked(cycle, shareId, "video-share-throttle", usageBlockedReason, nowMs);
+    return { ok: false, skipped: true, blocked: true, reason: usageBlockedReason };
+  }
+  const confirmedQuota = checkConfirmedUsageQuota(shareId, state, nowMs);
+  if (confirmedQuota.exhausted) {
+    logVideoShareQuotaExhausted(cycle, shareId, "video-share-throttle", confirmedQuota, nowMs);
+    return { ok: false, skipped: true, exhausted: true };
+  }
   let terminalStore;
   let terminalStoreResolved = false;
   const terminalStoreForCall = () => {
@@ -195,24 +241,49 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
   let classifiedFailure = null;
   let classifiedAtMs = null;
   for (const { ext, idSource } of buildShareExtVariants(shareId, { id })) {
+    if (values.length > 0) {
+      // 同一 shareId 有多个 ext 档位（如 13）时，前一个已确认成功也可能刚好用满额度，不能继续撞。
+      const quotaCheckedAtMs = clock();
+      const afterSuccessQuota = checkConfirmedUsageQuota(shareId, state, quotaCheckedAtMs);
+      if (afterSuccessQuota.exhausted) {
+        logVideoShareQuotaExhausted(cycle, shareId, "video-share-throttle", afterSuccessQuota, quotaCheckedAtMs);
+        break;
+      }
+    }
+    const attemptAtMs = clock();
+    const permit = beginConfirmedShareAttempt(state, shareId, attemptAtMs, { env });
+    if (!permit.allowed) {
+      logConfirmedUsageBlocked(cycle, shareId, "video-share-throttle", permit.reason, attemptAtMs);
+      if (values.length === 0) return { ok: false, skipped: true, blocked: true, reason: permit.reason };
+      break;
+    }
     const claim = await claimShareReward({
       shareId,
       ext,
       request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
       log: (entry) => console.log(JSON.stringify({ ...entry, idSource, cycle, ...extra })),
     });
+    const outcomeAtMs = clock();
     if (claim?.ok && claim.result?.value) {
       values.push(claim.result.value);
-      // 只记服务端成功应答次数（不等于已核对到账余额）；失败/无value不计数。
-      // 用确认时的本地日期；同进程、本地日+shareId累计，A/A+都经此函数自然共享同一张表。
-      recordConfirmedShareUsage(videoShareConfirmedUsage, shareId, clock());
-    } else if (!claim?.ok) {
-      failure = claim?.error || new Error("share-claim-failed-unknown");
-      classifiedAtMs = clock();
-      classifiedFailure = classifyVideoShareFailure(failure, classifiedAtMs);
+      // 只有 claim.ok && result.value 才计数：finish 成功分支先加内存确认数，再立即把成功数落盘。
+      const saved = finishConfirmedShareAttempt(state, shareId, outcomeAtMs, { success: true, env });
+      logConfirmedUsageLedger(cycle, shareId, "record-success", saved);
+      // 落盘失败已设置该 shareId 的当日 guard；保持正常成功结果，不设失败冷却，只是不再尝试余下档位。
+      if (!saved.ok) break;
+    } else {
+      if (!claim?.ok) {
+        failure = claim?.error || new Error("share-claim-failed-unknown");
+        classifiedAtMs = outcomeAtMs;
+        classifiedFailure = classifyVideoShareFailure(failure, classifiedAtMs);
+      }
+      const cleared = finishConfirmedShareAttempt(state, shareId, outcomeAtMs, { success: false, env });
+      logConfirmedUsageLedger(cycle, shareId, "clear-non-success", cleared);
+      // 失败/未知只清 pending，绝不计成功；清 pending 写失败则停发，避免无账本就继续。
+      if (!cleared.ok) break;
       // 终态是 shareId 级：首个档位已判整天不可领时立即停止余下ext，不能让本循环再撞一次。
       // unknown 仍保留原有尝试余下变体的行为，循环结束后照旧写10分钟冷却。
-      if (classifiedFailure.kind !== "unknown") break;
+      if (classifiedFailure && classifiedFailure.kind !== "unknown") break;
     }
   }
   if (failure) {
@@ -328,7 +399,14 @@ export async function claimConfiguredVideoShares(ws, gsToken, cycle, options = {
     // 水车 6 次/天、珍珠 2 次/天用完后，旧实现仍每 60 秒重发一次（一天几百个无效请求，
     // 服务端持续回业务错误）。这里在发请求前读同步包 shareTot + 本进程已确认成功次数，
     // 与 c_share.limit 比较；用尽即跳过。商城礼包（8/15）不在本函数，见下面礼包门控。
-    const quotaPlan = buildShareQuotaPlan(targets, {
+    // 进程刚启动/跨轮前先恢复当日已确认成功数；坏账本/pending 只拦对应 shareId。
+    const quotaNowMs = Date.now();
+    const usagePrep = prepareConfirmedShareUsage(state, targets.map((target) => target.shareId), quotaNowMs, { env: process.env });
+    for (const [shareId, reason] of usagePrep.blocked) {
+      logConfirmedUsageBlocked(cycle, shareId, "configured-video-shares", reason, quotaNowMs);
+    }
+    const quotaTargets = targets.filter((target) => !usagePrep.blocked.has(Number(target.shareId)));
+    const quotaPlan = buildShareQuotaPlan(quotaTargets, {
       syncValue: syncForGate,
       configRows: loadShareConfigRows(),
       nowMs: Date.now(),

@@ -52,6 +52,7 @@ const WORK_FILES = [
   "heartbeat-line.mjs",
   "free-giftbag-line.mjs",
   "video-share-line.mjs",
+  "video-share-usage-ledger.mjs",
   "waterwheel-bucket-line.mjs",
   "customer-order-line.mjs",
   "special-order-submit-line.mjs",
