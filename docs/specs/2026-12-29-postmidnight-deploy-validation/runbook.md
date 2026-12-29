@@ -93,3 +93,9 @@ Status: In Progress（2026-12-30 00:05 已先验收后仅重启测试号；待�
 - 重登后startupReady即healthy/unhealthy0、error0、login normal。新日志前缀050341的c1、c2：未再出现5000，模块健康恢复；c1出现一次share11 claim ok:true、responseKeys含taskTot/shareTot/videoDouble，随即videoShareConfirmedUsageLedger record-success outcome=persisted。实际账本share-11.json：confirmedCount=1、pending=false、today=true；share-14仍count0。c2 share11因buff-active-wait-expiry跳过，buff余约3小时59分，说明真实一次续期成功且延长约4小时，不再是旧进程的多次提前失败。
 - 关键实机证据：share11成功回包包含shareTot后，c2的share10额度仍读recvCnt2/shareCnt2/usedCount2/confirmed0并跳过；这实际走过了成功share回包后的防回退路径（不同于此前仅假设）。新账本的成功计数写入路径也已实机；尚缺的是重启后真正把该成功计数恢复并用于拦截的自然验证，以及下一日share10两次成功后的跨重启。
 - c2状态：金币118,537、珍珠25,177、花坊币614、元宝1,677、经验60,479、21级，buff有效约3小时59分；unhealthyModules=0。仅有的拒绝是已知share14未入公会及freeGiftbag的$shop_overMax业务失败，不是5000；继续只读观察，不额外制造请求。
+
+### 6. 07:00 巡检发现业务码5000复发并再次止损（测试号已停）
+
+- 05:03:41恢复后的会话到06:00 c78仍healthy/error0；07:00查状态c160为 degraded、unhealthyCount9、cycleErrorCount7。聚合该会话日志：c1仅正常礼包限次失败；c113起多模块统一5000，持续到c160共至少48轮（palace/customer订单、水车、免费水、种植前后库存、免费礼包、收获、速度、状态刷新等）。说明一次官方重登只暂时恢复，未找到根因，不称稳定。
+- 立即经控制台仅POST /api/profiles/<测试号>/stop，HTTP200；等待后runtime activeTasks只剩主号1条，测试号 desired/recovery均stopped；主号 startedAt 16:22:00.848Z 前后未变。本轮未start、不再发业务请求、未改代码/设置/主号。
+- 后续：先保持测试号停止，避免每轮重复5000；需要独立调查会话反复失效与零额外请求熔断/受控恢复。自动恢复尚无证据，不可假定；也不再自动重登。

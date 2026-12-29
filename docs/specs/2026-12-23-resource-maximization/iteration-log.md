@@ -749,3 +749,5 @@
 - 回合98（02:12部署续）：b999b5f已通过仅测试号stop(200)/确认退出/start(200)加载，新进程18:12:25.605Z启动；主号16:22:00.848Z startedAt前后未变、未对其写。c1–c6健康/登录normal/错误0保护未触发。新账本确已配置：c1对share14 guild拒绝只清pending并持久化count0；share10以recvCnt2耗尽跳过、零Claim10/code12。此早期窗尚无带shareTot的成功分享回包，合并修复与成功确认跨重启仍待实机证明；双倍金币有效期内新码只skip，约04:49后到期待验。
 
 - 回合98（05:00–05:10故障恢复）：02:12进程于04:26:35后核心接口统一5000，04:00 c154健康→05:00 c236 degraded/unhealthy8/cycleError6，登录标记normal；04:49到期后share11 c222一次、10分钟后c236一次均失败5000，各写count0/pending=false。05:00:48仅测试号官方stop成功避免继续重试；首次start409 startup-not-ready且无活动/legacy残留，等待后仅测试号官方start一次05:03:41成功重登。c1/c2恢复healthy/0错/无5000；c1 share11 ok:true回包含shareTot，新账本record-success持久confirmedCount1，buff余约3h59m；c2 share10仍recvCnt2满额跳过，真实走过成功回包后的防回退，且share11续期成功落盘。仍未实机验证“重启读取成功计数拦截”与下一日share10跨重启。
+
+- 回合99（07:00巡检）：05:03:41重登恢复只持续到c112；c113–c160再次出现多模块业务码5000。07:00状态 degraded/unhealthy9/cycleError7；立即仅停测试号stop HTTP200，复查active只剩主号且desired/recovery stopped，主号startedAt16:22:00.848Z不变。未重复start，不保证自动恢复；测试号保持停止待会话失效调查。此为本次5000第二次复发，非新代码错误模块，离线门禁与上一轮同。
