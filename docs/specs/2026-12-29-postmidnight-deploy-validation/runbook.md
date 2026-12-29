@@ -50,12 +50,12 @@ Status: In Progress（2026-12-30 00:05 已先验收后仅重启测试号；待�
 
 ## 执行记录（2026-12-30，Asia/Shanghai，持续补充）
 
-### 1. 跨日 shareId=10：通过
+### 1. 同进程跨日 shareId=10：通过（重启恢复见第 4 节失败）
 
 - 先只读：旧测试进程 startedAt 仍是 2026-12-28T17:47:10.116Z；00:00 后仍由同一进程推进。未先停止、重启或发任何业务请求。
 - 本地新日日志：c1877、c1879 各一次 `videoShareClaim shareId=10 ok:true`（两次独立调度；action-log 第二次时间 00:00:55.966）。c1880–c1883 连续四轮 `videoShareQuotaExhausted`，字段 `usedCount=2, usedSource=confirmed-success, confirmedUsedCount=2, limit=2, reason=quota-exhausted`。没有第三次 `videoShareClaim(10)`，没有 code12 拒绝。
 - 到账核对：00:00:10（首笔前）权威状态珍珠 23,470；c1882 刷新后 24,480，差 +1,010。同期可见珍珠来源恰为两次视频各 500 与一键领取 10；未见其它珍珠增减动作。据此支持两笔实际到账；未把 `ok:true` 单独当到账。
-- 该结果只证明 75bcacc 的同进程跨日行为；新进程内存计数不继承，后面由服务端 recvCnt 满额继续拦截。
+- 该结果只证明 75bcacc 的同进程跨日行为。原先预期“新进程可由 recvCnt 继续拦截”已被后续实测推翻：重启后的 c4 仍发出第三次并被 code12 拒绝，详见第 4 节。
 
 ### 2. 受控加载：已完成（仅测试号）
 
@@ -68,5 +68,11 @@ Status: In Progress（2026-12-30 00:05 已先验收后仅重启测试号；待�
 
 - 新进程 c1：ok、登录 normal、cycleErrorCount=0、moduleHealth healthy/unhealthyCount=0，21 级 exp 37,354；金币 99,365、珍珠 24,490、花坊币 589、元宝 1,644、水滴 21/65。c2 仍健康、错误 0，经验 38,182。早期余额差含同期其它收入/消耗，不能归因修复。
 - 双倍金币：旧 buff 继续有效（c1 显示余约 42 分 53 秒，预计约 00:48:55 到期）。新进程 c1、c2 日志均为 `videoShareDoubleGoldSkipped reason=buff-active-wait-expiry`，无旧 `buff-remaining-above-renew-lead`，未见 shareId=11 请求。**尚未到期，成功续期未实机发生，不能称完成。** 到期后须查是否一次成功、eTime 是否约 +14,400 秒、随后是否再次 skip 且无请求。
-- shareId=10：新进程 c1、c2 均 `videoShareQuotaExhausted`，usedCount=2、usedSource=recvCnt、confirmedUsedCount=0、limit=2；这是重启后预期，尚无额外视频请求。
+- shareId=10：新进程 c1–c3 均为 `videoShareQuotaExhausted`，usedCount=2、usedSource=recvCnt、confirmedUsedCount=0、limit=2；但 c4 的后续回归推翻了重启后必然拦住的原预期，详见第 4 节。
 - Phase2A/B：新进程启动与最初两轮无错误或模块异常；截至 c2 未见自然到期的 `customerOrderDueEvent`，到期分支尚未实机发生，不人工触发、不把单测当实机。
+### 4. 01:10 复盘：双倍金币到期验收通过，但 shareId=10 重启恢复失败
+
+- 双倍金币：新进程日志 c1–c93 中，除 c62 外的 92 个周期全部 `videoShareDoubleGoldSkipped reason=buff-active-wait-expiry`；仅 c62 一次 `videoShareClaim shareId=11 ok:true`，无 share11 失败/额外请求。c5 时可见 buff 约余 39 分 52 秒（推算旧到期约 00:49:15），c92 时余额状态变为余 3 小时 39 分 18 秒（推算新到期约 04:49:08），相差约 14,393 秒（取整误差内接近 +14,400 秒）。这支持“有效期内零请求、到期一次成功、延长约4小时”，不永久外推到所有时钟边界。
+- shareId=10 反例：c1–c3 快照仍读 recvCnt=2，c4 却在 confirmed 内存计数为 0 且达到最小间隔后再次发出请求，服务端业务码 12 拒绝；随后日志记 `videoShareClaimCooldown kind=claimed` 并持久化终态，c4 之后到 c93 才改为冷却跳过。实际发生的是**重启后又发了一次已被服务端拒绝的请求**，不是零请求。
+- 重要线索：c3 当天有成功的 `specialOrderSubmitted`，其 iface 为 `gs.usr.share`、dsName 为 `G.ISyncData`。需检查它返回的 shareTot 是否经 `mergeGameSync` 的浅覆盖顶掉了先前 recvCnt=2；同时成功确认 Map 仅在同进程，重启后丢失，终态账本目前只兜住失败 claimed 而非成功消费。现由子代理 `share-quota-recovery`（task-52）独立确认并先红后绿修复，本轮未新增游戏请求、未再启停 worker。
+- 最新只读余额（01:09:50，c92）：ok、登录 normal、错误 0、healthy/unhealthy 0、21 级经验 42,780、金币 104,519、珍珠 24,690、花坊币 597、元宝 1,646、丝线 50、水滴 1/65。运行态活动列表 2 条，主号启动时间已变为 16:22:00.848Z（CST 00:22）；本会话未对主号发写请求、未启停它，不归因变化来源；加载时“主号 startedAt 未变”只陈述至 00:05 的操作窗。
