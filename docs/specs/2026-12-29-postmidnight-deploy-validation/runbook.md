@@ -84,3 +84,12 @@ Status: In Progress（2026-12-30 00:05 已先验收后仅重启测试号；待�
 - 新进程c1–c6：ok、登录normal、cycleError0、healthy/unhealthy0、未触发保护。c5状态：21级经验46,998；金币109,176、珍珠24,830、花坊币605、元宝1,652、水滴约0–2/65波动、双倍金币余约2小时34分（预计约04:49–04:50到期，尚未到自然续期窗）。
 - 新码已在真实运行：c1出现 videoShareConfirmedUsageLedger（shareId14失败后 clear-non-success，outcome=persisted），实际runtime/system/video-share-confirmed-usage下出现当日share-14.json，confirmedCount0/pending=false；失败未计成功。
 - c1–c6 share10每轮 videoShareQuotaExhausted usedCount2/recvCnt2/shareCnt2/confirmed0，无Claim10、无code12。**但c1–c6尚未发生一次带shareTot的成功gs.usr.share回包**，因此shareTot专并防回退尚未在实机触发；新确认账本的真实成功写入及随后跨重启停发也尚未发生。只可说新码已健康加载且早期读数保持，不称整项实机通过。待自然窗口观察成功回包后recvCnt、后续到期share11与重启持久恢复。
+
+### 6. 05:00 故障与受控重登恢复（真实运行，随后继续观察）
+
+- 04:00时新进程仍healthy、c154；之后04:26:35 CST起多接口统一返回游戏业务码5000/args空。最后成功业务动作04:26:32 CST为顾客订单；04:26:35先见等待顾客订单刷新失败5000，随后c191–236多轮八类模块降级（cycleRefreshStartError、palaceOrderSubmitError、customerOrderSubmitError、pearlHandleError、waterwheelHandleError、freeWaterHandleError、cycleInventoryRefreshBeforePlantError、customerOrderSchedulerEventError），05:00只读为degraded/unhealthy8、cycleErrorCount6；登录标记仍normal。04:49到期后share11在c222首次失败5000，清pending落盘count0，按原逻辑进10分钟冷却，c236再次失败5000；这期间没有提前续期，不把服务端故障当新码门控成功续期。
+- 05:00:48 CST仅对测试号POST stop HTTP200，runtime确认其退出活动列表，desired/recovery stopped，主号保持活动且启动时间未变。停止是为避免持续5000下每轮多接口重试；没有改设置、pin、代码或重启控制台。
+- 恢复先例是仅官方stop/start重登。第一次仅测试号start在约05:02返回HTTP409、desired恢复blocked、lastReason startup-not-ready；只读确认活动列表只有主号、legacy0；未立即重复。等待后再官方start一次HTTP200，新启动时间2026-12-29T21:03:41.475Z（CST05:03:41），主号启动时间仍16:22:00.848Z。
+- 重登后startupReady即healthy/unhealthy0、error0、login normal。新日志前缀050341的c1、c2：未再出现5000，模块健康恢复；c1出现一次share11 claim ok:true、responseKeys含taskTot/shareTot/videoDouble，随即videoShareConfirmedUsageLedger record-success outcome=persisted。实际账本share-11.json：confirmedCount=1、pending=false、today=true；share-14仍count0。c2 share11因buff-active-wait-expiry跳过，buff余约3小时59分，说明真实一次续期成功且延长约4小时，不再是旧进程的多次提前失败。
+- 关键实机证据：share11成功回包包含shareTot后，c2的share10额度仍读recvCnt2/shareCnt2/usedCount2/confirmed0并跳过；这实际走过了成功share回包后的防回退路径（不同于此前仅假设）。新账本的成功计数写入路径也已实机；尚缺的是重启后真正把该成功计数恢复并用于拦截的自然验证，以及下一日share10两次成功后的跨重启。
+- c2状态：金币118,537、珍珠25,177、花坊币614、元宝1,677、经验60,479、21级，buff有效约3小时59分；unhealthyModules=0。仅有的拒绝是已知share14未入公会及freeGiftbag的$shop_overMax业务失败，不是5000；继续只读观察，不额外制造请求。
