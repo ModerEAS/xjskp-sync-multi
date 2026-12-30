@@ -40,3 +40,5 @@
 - **主号手动停止/启动实机证据**：旧主号进程日志c60于17:05:21Z记`cycleError 用户停止`；主号设置于17:05:27Z保存（settingsRevision 26→32，布尔项新增显式`businessRejectionBreakerEnabled=false`，启用项名单与先前一致）。17:05:35Z官方手动start成功产生新主号进程（不经lead启动接口），ready后健康运行。证明用户侧重新扫码+验证后，现在可以从控制台手动启动；未再出现旧session-expired阻塞。
 - **补丁实机加载的时序要诚实说明**：新主号worker启动时，子代理刚完成但尚未提交的r102文件已在工作树，因此它加载了该版本；lead于启动后独立审查差异并复跑141/141与门禁通过，提交内容与该加载版本一致。这不是按原计划在停服窗口部署，存在将未验收改动带入新进程的时序风险；结果目前未见回归，但后续仍在主号实机完成退避到期档位核对。
 - **5201已连续停发**：新主号c1首次`specialOrderSubmitFailed kind=ordinary videoShareId=5 unknownCode=5201 consecutiveFailures=1 cooldownMs=600000 persisted=true untilMs=…17:15:45Z`，磁盘新写`share-5.json`同码count1；c2–c9无新失败请求。真实主号是否按10min到期只重试一次升1h，待17:15:45Z后只读核对；不把5201说成永久失效。
+
+- **到期一次重试实机通过（17:16:23Z）**：上一笔17:15:45.590Z到期后，主号自然c16于17:16:22Z只发一次，收到同5201，`consecutiveFailures=2`、`cooldownMs=3600000`、until约18:16:22Z、持久count2；17:15:41Z之前c1–c15与到期前c15只有1次失败。随后状态healthy/error0/login normal、仅主号running、测试号stopped。上一档10分钟与升到1小时档均实机，6h/24h更高档与随后成功/终态清账仍待自然发生，不冒充已验。
