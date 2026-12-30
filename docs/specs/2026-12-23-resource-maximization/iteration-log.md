@@ -751,3 +751,5 @@
 - 回合98（05:00–05:10故障恢复）：02:12进程于04:26:35后核心接口统一5000，04:00 c154健康→05:00 c236 degraded/unhealthy8/cycleError6，登录标记normal；04:49到期后share11 c222一次、10分钟后c236一次均失败5000，各写count0/pending=false。05:00:48仅测试号官方stop成功避免继续重试；首次start409 startup-not-ready且无活动/legacy残留，等待后仅测试号官方start一次05:03:41成功重登。c1/c2恢复healthy/0错/无5000；c1 share11 ok:true回包含shareTot，新账本record-success持久confirmedCount1，buff余约3h59m；c2 share10仍recvCnt2满额跳过，真实走过成功回包后的防回退，且share11续期成功落盘。仍未实机验证“重启读取成功计数拦截”与下一日share10跨重启。
 
 - 回合99（07:00巡检）：05:03:41重登恢复只持续到c112；c113–c160再次出现多模块业务码5000。07:00状态 degraded/unhealthy9/cycleError7；立即仅停测试号stop HTTP200，复查active只剩主号且desired/recovery stopped，主号startedAt16:22:00.848Z不变。未重复start，不保证自动恢复；测试号保持停止待会话失效调查。此为本次5000第二次复发，非新代码错误模块，离线门禁与上一轮同。
+
+- 回合99（用户直接要求继续查5000后恢复目标）：只读取证9e6b6be：两次复发1512条5000全同签，官方文案“角色数据异常/第三方工具”非会话过期；两次均无心跳先兆、非固定TTL；重登后恢复事实不等于重登因果。第一层opt-in熔断d9a3980：同轮≥3模块同签5000≥5时由响应观察器同步开guard，gateway发送前阻断排队与后续请求，不动已在途；按profile持久，默认关，需显式env开启，guard不自动清、仅人工reset。lead独立复跑新20/20、相关既有75/75＋lifecycle6/6、npm run check exit0、致命0。尚未实机启用（测试号仍stopped）；下一步仅测试号opt-in并自然复发观察，不自动重登、不人工造5000。
