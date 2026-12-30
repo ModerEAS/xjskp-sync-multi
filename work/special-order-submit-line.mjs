@@ -9,6 +9,9 @@
 // 原文件注释（原样保留）：
 // 视频单失败冷却：服务端拒绝（如 orderFlower_tips1 频率限制、每日分享次数用尽）后
 // 同一槽位/分享组合 5 分钟内不再重试，避免每轮刷失败日志，同时不影响其它动作。
+// r102：视频订单分享收到有界结构化的未知非终态数字码（如 5201）时，改用
+// state.videoShareUnknownBackoff 的 per-shareId 持久退避（与普通视频分享共用账本）；
+// 超时/非结构化错误与明确终态本身仍保留上面的每动作 5 分钟内存冷却。
 
 import {
   isExperienceActionBlockedError,
@@ -39,6 +42,13 @@ import {
 } from "./order-state.mjs";
 import { logOrderStatusParsed } from "./order-status-log.mjs";
 import { loadFlowerNameMap } from "./status-format.mjs";
+import { classifyVideoShareFailure } from "./video-share-line.mjs";
+import {
+  clearUnknownShareBackoff,
+  hydrateUnknownShareBackoff,
+  recordUnknownShareFailure,
+  resolveVideoShareUnknownBackoffDir,
+} from "./video-share-unknown-backoff.mjs";
 
 const VIDEO_ORDER_FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
 
@@ -46,11 +56,55 @@ export function videoOrderCooldownKey(action) {
   return `video:${action.videoShareId}:${action.boxId ?? action.kind}`;
 }
 
+function videoOrderShareId(action) {
+  const shareId = Number(action?.videoShareId);
+  return Number.isSafeInteger(shareId) && shareId > 0 ? shareId : null;
+}
+
+function hydrateVideoOrderUnknownBackoff(actions, state, { backoffDir, nowMs, cycle }) {
+  const shareIds = new Set();
+  for (const action of actions) {
+    if (!action.isVideoAction) continue;
+    const shareId = videoOrderShareId(action);
+    if (shareId !== null) shareIds.add(shareId);
+  }
+  for (const shareId of shareIds) {
+    const hydrated = hydrateUnknownShareBackoff({
+      map: state.videoShareUnknownBackoff, shareId, backoffDir, nowMs,
+    });
+    if (hydrated.loaded && hydrated.status === "unusable") {
+      console.warn(JSON.stringify({
+        step: "videoShareUnknownBackoffDegraded",
+        cycle,
+        shareId,
+        reason: hydrated.reason || "unreadable",
+      }));
+    }
+  }
+}
+
+function clearVideoOrderUnknownBackoff(state, shareId, backoffDir, cycle) {
+  const cleared = clearUnknownShareBackoff({
+    map: state.videoShareUnknownBackoff, shareId, backoffDir,
+  });
+  if (!cleared.ok) {
+    console.warn(JSON.stringify({
+      step: "videoShareUnknownBackoffClearFailed",
+      cycle,
+      shareId,
+      reason: cleared.error || "clear-failed",
+    }));
+  }
+}
+
 export function isVideoActionCoolingDown(action, state, nowMs = Date.now()) {
-  const { videoOrderFailureUntil } = state;
+  const { videoOrderFailureUntil, videoShareUnknownBackoff } = state;
   if (!action?.isVideoAction) return false;
   const until = videoOrderFailureUntil.get(videoOrderCooldownKey(action));
-  return Boolean(until && until > nowMs);
+  if (until && until > nowMs) return true;
+  const shareId = videoOrderShareId(action);
+  const unknownUntil = shareId === null ? null : videoShareUnknownBackoff?.get(shareId)?.untilMs;
+  return Boolean(unknownUntil && unknownUntil > nowMs);
 }
 
 export async function autoSubmitSpecialOrders(
@@ -73,6 +127,10 @@ export async function autoSubmitSpecialOrders(
     return { syncValue, submittedCount: 0, submittedActions: [], failedActions: [] };
   }
 
+  const unknownBackoffDir = resolveVideoShareUnknownBackoffDir({
+    backoffDir: options.unknownBackoffDir,
+    env: options.env || process.env,
+  });
   const flowerNames = options.flowerNames || loadFlowerNameMap();
   let next = await refreshSpecialOrdersWhenRequired(
     ws,
@@ -86,6 +144,8 @@ export async function autoSubmitSpecialOrders(
     ? options.residentOrderDailyTarget
     : getResidentOrderDailyTarget();
   const orderTimeOptions = { nowMs: actionTime.nowMs, residentOrderDailyTarget };
+  // 冷却读写默认仍用系统真实时钟（旧行为）；仅显式的 options.nowMs 供离线测试注入。
+  const orderCooldownNowMs = () => (Number.isFinite(options.nowMs) ? options.nowMs : Date.now());
   const teamOrderCapability = teamOrderRuntime?.capability(next) || {
     ready: false,
     teamOrderTriggerProtectionEnabled: true,
@@ -98,11 +158,16 @@ export async function autoSubmitSpecialOrders(
     flowerNames,
     ...orderTimeOptions,
   }, state);
-  const actions = getAutoSubmitOrderActions(orderStatus, {
+  const plannedActions = getAutoSubmitOrderActions(orderStatus, {
     teamOrderCapability,
     videoMaxCount: getVideoOrderMaxPerCycle(),
-  }).filter((action) => (action.isVideoAction ? videoOrdersEnabled : specialOrdersEnabled))
-    .filter((action) => !isVideoActionCoolingDown(action, state));
+  });
+  hydrateVideoOrderUnknownBackoff(plannedActions, state, {
+    backoffDir: unknownBackoffDir, nowMs: orderCooldownNowMs(), cycle,
+  });
+  const actions = plannedActions
+    .filter((action) => (action.isVideoAction ? videoOrdersEnabled : specialOrdersEnabled))
+    .filter((action) => !isVideoActionCoolingDown(action, state, orderCooldownNowMs()));
   console.log(JSON.stringify({
     step: "specialOrderSubmitPlan",
     cycle,
@@ -173,7 +238,7 @@ export async function autoSubmitSpecialOrders(
           videoMaxCount: getVideoOrderMaxPerCycle(),
         }).filter((candidate) => (
           candidate.isVideoAction ? videoOrdersEnabled : specialOrdersEnabled
-        )).filter((candidate) => !isVideoActionCoolingDown(candidate, state)),
+        )).filter((candidate) => !isVideoActionCoolingDown(candidate, state, orderCooldownNowMs())),
         status,
       ),
     };
@@ -256,7 +321,11 @@ export async function autoSubmitSpecialOrders(
       });
       next = checkpoint.syncValue;
       submittedActions.push(action);
-      if (action.isVideoAction) videoOrderFailureUntil.delete(videoOrderCooldownKey(action));
+      if (action.isVideoAction) {
+        videoOrderFailureUntil.delete(videoOrderCooldownKey(action));
+        const shareId = videoOrderShareId(action);
+        if (shareId !== null) clearVideoOrderUnknownBackoff(state, shareId, unknownBackoffDir, cycle);
+      }
       console.log(JSON.stringify({
         step: "specialOrderSubmitted",
         cycle,
@@ -342,11 +411,52 @@ export async function autoSubmitSpecialOrders(
         }
       }
       failedActions.push(failedAction);
+      let videoCooldownLog = null;
       if (action.isVideoAction) {
-        videoOrderFailureUntil.set(
-          videoOrderCooldownKey(action),
-          Date.now() + VIDEO_ORDER_FAILURE_COOLDOWN_MS,
-        );
+        const shareId = videoOrderShareId(action);
+        const failedAtMs = orderCooldownNowMs();
+        const classified = shareId === null
+          ? null
+          : classifyVideoShareFailure(err, failedAtMs);
+        if (!shortage && classified?.kind === "unknown" && classified.unknownCode) {
+          const recorded = recordUnknownShareFailure({
+            map: state.videoShareUnknownBackoff,
+            shareId,
+            code: classified.unknownCode,
+            nowMs: failedAtMs,
+            backoffDir: unknownBackoffDir,
+          });
+          if (recorded.persistence === "failed") {
+            console.warn(JSON.stringify({
+              step: "videoShareUnknownBackoffPersistenceFailed",
+              cycle,
+              shareId,
+              consecutiveFailures: recorded.record.count,
+              untilMs: recorded.record.untilMs,
+              reason: recorded.error || "write-failed",
+            }));
+          }
+          videoCooldownLog = {
+            videoShareId: shareId,
+            cooldownMs: Math.max(0, recorded.record.untilMs - failedAtMs),
+            unknownCode: classified.unknownCode,
+            consecutiveFailures: recorded.record.count,
+            untilMs: recorded.record.untilMs,
+            persisted: recorded.persistence === "persisted",
+            backoffPersistence: recorded.persistence,
+          };
+        } else {
+          if (classified && classified.kind !== "unknown") {
+            clearVideoOrderUnknownBackoff(state, shareId, unknownBackoffDir, cycle);
+          }
+          const untilMs = failedAtMs + VIDEO_ORDER_FAILURE_COOLDOWN_MS;
+          videoOrderFailureUntil.set(videoOrderCooldownKey(action), untilMs);
+          videoCooldownLog = {
+            videoShareId: shareId ?? action.videoShareId,
+            cooldownMs: VIDEO_ORDER_FAILURE_COOLDOWN_MS,
+            untilMs,
+          };
+        }
       }
       console.log(JSON.stringify({
         step: "specialOrderSubmitFailed",
@@ -354,9 +464,7 @@ export async function autoSubmitSpecialOrders(
         kind: action.kind,
         iface: action.iface,
         message: err.message,
-        ...(action.isVideoAction
-          ? { videoShareId: action.videoShareId, cooldownMs: VIDEO_ORDER_FAILURE_COOLDOWN_MS }
-          : {}),
+        ...(videoCooldownLog || {}),
       }));
       if (!submittedActions.length) {
         const fallbackActions = currentActionPlan([...attemptedKinds]).actions

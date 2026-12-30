@@ -1,3 +1,5 @@
+已读手册：AGENTS.md 路由；docs/guides/workflow.md、docs/guides/safety.md、docs/guides/code-gates.md、docs/guides/automation.md（开工前完整读取）。
+
 # 进度记录
 
 - 2026-12-30：已完整读手册并只读核对源码、测试；方案落盘。
@@ -17,3 +19,24 @@
 - 主号16:22:33 CST由正式手动启动，c19（00:36）与c26（00:41）均 healthy、unhealthy0、cycleError0、login normal；desired running，测试号保持 stopped。
 - 同一主号凭据下，部分启用的分享奖励仍收到结构化`5201`：主号日志c1、c13出现share9/10/13/14 ClaimFailed（share13同轮两次），随后新持久退避生效，在c19/c26的各轮只见CooldownSkip。余额/升级等高风险自动步骤在已审日志仍被安全环境阻断或skip，没有新消费证据。
 - **新发现的剩余风险**：`specialOrderSubmitFailed` c5/c11/c18各一次，`kind=ordinary`、`iface=gs.usr.share`、`videoShareId=5`、`cooldownMs=300000`，并非普通订单接口；这条订单类分享路径仍走旧5分钟内存冷却，没有吃刚才的持久未知码退避。到c26暂无第4次，主号仍健康；未临时改设置/停止或重启控制台，继续只读观察并在夜间收尾时评估是否补同码退避。
+
+## r102：视频订单分享结构化未知码接入 per-shareId 持久退避（2026-12-31）
+
+- 范围与依据：主号日志 `specialOrderSubmitFailed` 的 `gs.usr.share`、`videoShareId=5`、`cooldownMs=300000` 走 `state.videoOrderFailureUntil` 的每动作 5 分钟内存冷却；普通视频分享与礼包的 `{code:5201,args:[]}` 已走 `state.videoShareUnknownBackoff` 的 per-shareId 持久退避。两者共用同一 `gs.usr.share` 分享端点。
+- 方案（实现前落盘）：仅在视频订单分享失败且 `classifyVideoShareFailure` 判为 `unknown` 并带结构化正整数码时，复用 `recordUnknownShareFailure` 写同一个 `state.videoShareUnknownBackoff[shareId]` / `share-<shareId>.json`；开轮前 `hydrateUnknownShareBackoff` 载入，`isVideoActionCoolingDown` 同时认这个 shareId 级退避。成功（checkpoint 完成后）及明确终态用 `clearUnknownShareBackoff` 清共享 streak；超时/非结构化错误、明确终态本身及原每动作 5 分钟内存冷却保留。
+- 粒度结论：结构化未知码按整体 shareId 退避，即同 shareId=5 的其他视频订单动作也停发（5201 响应没有 boxId/动作维度，继续发另一动作会绕过冷却，且会破坏与普通分享路径的共享）。非结构化超时等旧内存冷却仍按 `video:shareId:boxId|kind` 隔离，不误伤不同订单动作；成功/终态只清共享未知 streak，不清其他动作自己的旧内存冷却。普通已配置分享路径本来硬过滤 5/19/34，本改动不改其过滤、去重、请求顺序或额度账。
+- 计划：新增专门离线回归（真实 `autoSubmitSpecialOrders` 调用点）先证旧实现红；实现后跑目标、直接相邻、typecheck/`node --check`/`npm run check`/`git diff --check`；不触碰主号/测试号、runtime 设置或控制台，不跑 once/loop，不提交。
+- 红测基线（实现前，假 ws，无网络/无真实运行）：`node --test --test-reporter=tap work/video-order-unknown-backoff.test.mjs` → tests 11 / pass 4 / fail 7 / exit 1；序号 1/2/3/4/6/7/8（5201 持久退避、跨重启、成功/终态清、checkpoint 顺序、共享入口）红；序号 5/9/10/11 的保留旧行为（动作级旧 5 分钟、非结构化、已识别 WS 超时直抛）先绿。
+- 实现结果：`work/special-order-submit-line.mjs` 复用现有 `state.videoShareUnknownBackoff` Map 与 `share-<shareId>.json` 持久模块，无新状态字段/格式；开轮前只对候选视频订单的 shareId 做 hydrate，计划与 preflight 的 `isVideoActionCoolingDown` 同时识别该 shareId 级记录；请求返回失败后，仅当分类为 `unknown` 且带结构化正整数码（并排除库存短缺分支）才记录，同码 10 分钟→1 小时→6 小时→24 小时封顶、到期一次、换码重计沿用原模块。成功仍在 checkpoint 返回之后清共享 streak；明确终态也清共享 streak，但该失败仍写自己的旧 5 分钟内存冷却；重发/动作隔离/checkpoint/不重放顺序未动。默认冷却时钟仍为 `Date.now()`，仅离线显式 `options.nowMs` 注入时使用它。
+- 测试结果（同一命令）：`node --test --test-reporter=tap work/video-order-unknown-backoff.test.mjs` → tests 11 / pass 11 / fail 0 / exit 0。覆盖：首次 5201 只写 shareId5 账本；窗口内停发；升级与 24h 封顶；到期恰好放行；新 state 跨重启读盘续档；checkpoint 前账本仍在、成功后内存/磁盘清；checkpoint 抛错不清；code 12 明确终态清共享账本且旧行为不变；401 普通失败的旧冷却不挡 402；5201 对同 shareId5 的 402 也停发、其他 shareId 不误伤；订单→普通分享与普通分享→订单双向共享/停发；未归类超时文案、非结构化网关文本仍只走旧 5 分钟；已识别 `WS request timeout` 仍原分支直抛不写冷却；上述过程确认 `videoShareConfirmedUsage`/`videoShareClaimCooldownUntil`/`videoShareClaimCache` 均未新增写入（不记额度）。
+- 相邻回归：目标新测 + 14 个订单/分享/权限类直接相邻测试文件（video-order-failure-cooldown、video-share-unknown-backoff、video-share-cooldown、video-share-claim-cache、video-share-confirmed-usage、video-share-confirmed-quota、order-actions、video-order、special-order、resident-board、account-command-gateway、time-authority-order-actions-cooldown、inspect-garden-cycle.special-orders、inspect-garden-cycle.special-order-explicit-task）一次命令 → tests 141 / pass 141 / fail 0 / exit 0。另把 `inspect-garden-cycle.experience-guard-atomicity`（3 项中 1 红）和 `inspect-garden-cycle.special-order-refresh`（3 项中 1 红）纳入原批时 tests 136 / pass 134 / fail 2；两红（active team order settle 少一次 lazySync；trigger-adjacent decorate）已用 `git show HEAD:work/special-order-submit-line.mjs` 临时还原基线后各自复现，确认是 HEAD 既有失败，与本次改动无关；随后已逐字节恢复本次实现。未改这两个既有红测。
+- 门禁：`npm run typecheck` exit 0（致命 0）；`npm run check` exit 0（`node --check` 783 个文件通过，类型致命 0 / 基线 0）；`git diff --check` exit 0。
+- 收尾边界：仅改 `work/special-order-submit-line.mjs`、`work/automation-state.mjs`（仅注释）、新增 `work/video-order-unknown-backoff.test.mjs` 与本进展文档；共 4 个文件，未改既有 spec/plan/acceptance 或状态格式。只共享 `videoShareUnknownBackoff` 的 shareId 级持久/内存账；普通分享路径自己的 `videoShareClaimCooldownUntil`、旧每动作 `videoOrderFailureUntil` 不合并互写，普通配置路径原本硬过滤 5/19/34，去重/取消/额度逻辑未动。仅离线单测，尚未实机验证，也未在运行中的主号旧控制台加载；未连接/启停账号、未跑 once/loop、未访问控制台、未改 runtime/账号设置、未 git add/commit/push。
+
+### r102 · lead独立复核与主号新进程首次实机证据（2026-12-31 01:12 CST）
+
+- lead 逐段审查 `special-order-submit-line.mjs` / `automation-state.mjs` 及新测试，确认复用现有共享账本和 `share-<id>.json`，无新状态结构；5201 未知码在 checkpoint 完成后成功才清共享 streak，普通超时/非结构化与明确终态仍保留原每动作5分钟内存冷却。
+- lead 独立复跑：目标11/11；目标+14个直接相邻文件141/141；`npm run typecheck`、`npm run check`、`git diff --check`均exit0、类型门禁致命0。
+- **主号手动停止/启动实机证据**：旧主号进程日志c60于17:05:21Z记`cycleError 用户停止`；主号设置于17:05:27Z保存（settingsRevision 26→32，布尔项新增显式`businessRejectionBreakerEnabled=false`，启用项名单与先前一致）。17:05:35Z官方手动start成功产生新主号进程（不经lead启动接口），ready后健康运行。证明用户侧重新扫码+验证后，现在可以从控制台手动启动；未再出现旧session-expired阻塞。
+- **补丁实机加载的时序要诚实说明**：新主号worker启动时，子代理刚完成但尚未提交的r102文件已在工作树，因此它加载了该版本；lead于启动后独立审查差异并复跑141/141与门禁通过，提交内容与该加载版本一致。这不是按原计划在停服窗口部署，存在将未验收改动带入新进程的时序风险；结果目前未见回归，但后续仍在主号实机完成退避到期档位核对。
+- **5201已连续停发**：新主号c1首次`specialOrderSubmitFailed kind=ordinary videoShareId=5 unknownCode=5201 consecutiveFailures=1 cooldownMs=600000 persisted=true untilMs=…17:15:45Z`，磁盘新写`share-5.json`同码count1；c2–c9无新失败请求。真实主号是否按10min到期只重试一次升1h，待17:15:45Z后只读核对；不把5201说成永久失效。
