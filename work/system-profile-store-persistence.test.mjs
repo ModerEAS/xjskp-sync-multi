@@ -622,6 +622,93 @@ test("profile store write queue recovers after one atomic rename failure", async
   }
 });
 
+test("profile store retries transient Windows rename failures with the same temp file", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-profile-rename-retry-"));
+  const failures = [];
+  const renameCalls = [];
+  const fsImpl = {
+    ...fsPromises,
+    async rename(from, to) {
+      renameCalls.push({ from, to });
+      const code = failures.shift();
+      if (code) throw Object.assign(new Error("rename busy"), { code });
+      return await fsPromises.rename(from, to);
+    },
+  };
+  try {
+    const store = createProfileStore({
+      accountsDir: dir,
+      protect: (value) => `p:${value}`,
+      unprotect: (value) => value.slice(2),
+      fs: fsImpl,
+    });
+    await store.importProfile({
+      ...makeCredentialProfile("main"),
+      settings: { flowerRackTargetArtId: 305101 },
+    });
+    renameCalls.length = 0;
+    failures.push("EPERM", "EBUSY", "EACCES");
+
+    await store.updateProfileSettings("main", { flowerRackTargetArtId: 302003 });
+
+    assert.equal(renameCalls.length, 4);
+    assert.equal(new Set(renameCalls.map((call) => call.from)).size, 1);
+    assert.match(renameCalls[0].from, /\.tmp$/);
+    assert.equal(new Set(renameCalls.map((call) => call.to)).size, 1);
+    const stored = JSON.parse(await fsPromises.readFile(path.join(dir, "main.json"), "utf8"));
+    assert.equal(stored.settings.flowerRackTargetArtId, 302003);
+    const entries = await fsPromises.readdir(dir);
+    assert.deepEqual(entries.filter((entry) => entry.includes(".tmp")), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("profile store rethrows the transient rename error after bounded retries without touching old data", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xjskp-profile-rename-exhausted-"));
+  const renameErrors = [];
+  let renameCalls = 0;
+  let armRenameFailures = false;
+  const fsImpl = {
+    ...fsPromises,
+    async rename(from, to) {
+      renameCalls += 1;
+      if (!armRenameFailures) return await fsPromises.rename(from, to);
+      const error = Object.assign(new Error("rename busy"), { code: "EPERM" });
+      renameErrors.push(error);
+      throw error;
+    },
+  };
+  try {
+    const store = createProfileStore({
+      accountsDir: dir,
+      protect: (value) => `p:${value}`,
+      unprotect: (value) => value.slice(2),
+      fs: fsImpl,
+    });
+    await store.importProfile({
+      ...makeCredentialProfile("main"),
+      settings: { flowerRackTargetArtId: 305101 },
+    });
+    const profilePath = path.join(dir, "main.json");
+    const before = await fsPromises.readFile(profilePath, "utf8");
+    renameCalls = 0;
+    armRenameFailures = true;
+
+    await assert.rejects(
+      () => store.updateProfileSettings("main", { flowerRackTargetArtId: 302003 }),
+      (error) => error === renameErrors.at(-1),
+    );
+
+    assert.equal(renameCalls, 5);
+    assert.equal(await fsPromises.readFile(profilePath, "utf8"), before);
+    const entries = await fsPromises.readdir(dir);
+    assert.deepEqual(entries.filter((entry) => entry.includes(".tmp")), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("profile store does not serialize writes for different profiles", async () => {
   const fixture = await createProfileStoreFixture({ blockMainWrite: true });
   try {

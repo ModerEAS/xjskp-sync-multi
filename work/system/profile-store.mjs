@@ -35,6 +35,9 @@ import {
 } from "./profile-store-protocol-state.mjs";
 
 const CREDENTIAL_FIELDS = new Set(["CTOKEN", "PC_USER_ID", "PC_TOKEN", "BABI_TOKEN", "OPEN_ID"]);
+// Windows 上杀毒/索引等短暂占用目标文件时，覆盖已有档案的 rename 可能返回这些错误；只做有界重试。
+const TRANSIENT_RENAME_ERROR_CODES = new Set(["EACCES", "EBUSY", "EPERM"]);
+const RENAME_RETRY_DELAYS_MS = Object.freeze([0, 25, 100, 250]);
 
 export function createProfileStore(options = {}) {
   const accountsDir = options.accountsDir || path.join(process.cwd(), "runtime", "accounts");
@@ -402,12 +405,26 @@ export function createProfileStore(options = {}) {
     return tracked;
   }
 
+  async function renameWithTransientRetry(fromPath, toPath) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await fileSystem.rename(fromPath, toPath);
+        return;
+      } catch (error) {
+        if (!TRANSIENT_RENAME_ERROR_CODES.has(error?.code) || attempt >= RENAME_RETRY_DELAYS_MS.length) {
+          throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, RENAME_RETRY_DELAYS_MS[attempt]));
+      }
+    }
+  }
+
   async function writeJsonAtomic(filePath, value) {
     await fileSystem.mkdir(path.dirname(filePath), { recursive: true });
     const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
     try {
       await fileSystem.writeFile(tmpPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-      await fileSystem.rename(tmpPath, filePath);
+      await renameWithTransientRetry(tmpPath, filePath);
     } finally {
       await fileSystem.rm(tmpPath, { force: true }).catch(() => {});
     }
