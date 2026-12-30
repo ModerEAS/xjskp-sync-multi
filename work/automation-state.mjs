@@ -45,7 +45,8 @@ import { createActionLedger } from "./action-executor.mjs";
  * @property {number} lastOnlineHeartTickAttemptAtMs 上一次在线心跳 attempt 时间戳(ms)；0 表示本进程还没打过
  * @property {number} lastFmlLandScanAttemptAtMs 上一次公会土地扫描时间戳(ms)；0 表示本进程还没扫过
  * @property {Map<number, number>} videoShareClaimCache 视频分享最小间隔去重表：shareId → 上次领取时间戳(ms)。**A（逐入口领）与 A+（水桶领桶前领）两条路径共用这一张表**，避免同一 shareId 在窗口内重复扣额度
- * @property {Map<number, number>} videoShareClaimCooldownUntil 视频分享「服务端拒绝」冷却表：shareId → 冷却结束时间戳(ms)。收到「已领取/额度用尽/未加入公会」等拒绝后记到当天零点，未知错误记 10 分钟；冷却内不再发请求（2026-12-15 9905 十五轮实测：曾每 60 秒重撞、15 轮白发 39 次）
+ * @property {Map<number, number>} videoShareClaimCooldownUntil 视频分享「服务端拒绝」冷却表：shareId → 冷却结束时间戳(ms)。收到「已领取/额度用尽/未加入公会」等拒绝后记到当天零点；非结构化未知错误/超时保留 10 分钟内存冷却；结构化未知数字码另写入 videoShareUnknownBackoff 递增并持久；冷却内不再发请求（2026-12-15 9905 十五轮实测：曾每 60 秒重撞、15 轮白发 39 次）
+ * @property {Map<number, {code: string|null, count: number, untilMs: number, degraded?: boolean, persistenceFailed?: boolean}>} videoShareUnknownBackoff 结构化未知错误码的连续退避表（含礼包8/15共用的gs.usr.share）；按shareId记最近同码次数/解禁时间，持久账本按profile隔离；非结构化unknown不进入此表
  * @property {Map<string, number>} videoShareConfirmedUsage 视频分享已确认成功用量：`本地日零点毫秒:shareId` → 服务端成功应答次数。仅供下一次额度门与同步计数取较大值；同进程由 A/A+ 共用并经 work/video-share-usage-ledger.mjs 持久化恢复（不代表实际到账）。
  * @property {Map<string, string>} videoShareConfirmedUsageGuard 视频分享确认用量账本的当日停发标记：`本地日零点毫秒:shareId` → 原因（坏账本/pending/写失败）；只拦对应 shareId 的后续请求
  * @property {Map<number, { lastAt: number }>} freeGiftbagCache 免费礼包进程内冷却表：shopId → { lastAt }，防止同一进程内重复领同一个礼包直到 cd 过去
@@ -82,6 +83,7 @@ export function createAutomationState() {
     lastFmlLandScanAttemptAtMs: 0,
     videoShareClaimCache: new Map(),
     videoShareClaimCooldownUntil: new Map(),
+    videoShareUnknownBackoff: new Map(),
     videoShareConfirmedUsage: new Map(),
     videoShareConfirmedUsageGuard: new Map(),
     freeGiftbagCache: new Map(),

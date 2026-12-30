@@ -30,6 +30,14 @@ import {
   prepareConfirmedShareUsage,
 } from "./video-share-usage-ledger.mjs";
 import {
+  VIDEO_SHARE_UNKNOWN_BACKOFF_DELAYS_MS,
+  clearUnknownShareBackoff,
+  extractStructuredUnknownShareCode,
+  hydrateUnknownShareBackoff,
+  recordUnknownShareFailure,
+  resolveVideoShareUnknownBackoffDir,
+} from "./video-share-unknown-backoff.mjs";
+import {
   VIDEO_REWARD_SETTING_ENTRIES,
   VIDEO_SHARE_IDS,
   buildShareExtVariants,
@@ -63,7 +71,9 @@ export function isWaterwheelVideoRewardEnabledForCycle() {
 // 服务端拒绝后的冷却：2026-12-15 9905 十五轮 loop 实测 shareId 9/10/13/14 共 39 次被拒
 // （已领取 / 额度用尽 / 未加入公会），而最小间隔只有 60 秒 ⇒ 每轮都再撞一次。
 // 用户铁律「发过了就不要再发一次」⇒ 按拒绝原因记长冷却，冷却内直接跳过且不发请求。
-export const VIDEO_SHARE_UNKNOWN_FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
+// 非结构化 unknown/timeout 仍是本文件原10分钟内存冷却；结构化未知数字码由
+// video-share-unknown-backoff.mjs 按shareId同码连续次数做10m→1h→6h→24h封顶的持久退避。
+export const VIDEO_SHARE_UNKNOWN_FAILURE_COOLDOWN_MS = VIDEO_SHARE_UNKNOWN_BACKOFF_DELAYS_MS[0];
 const VIDEO_SHARE_TERMINAL_LEDGER_DIR = "video-share-terminal-claims";
 const TERMINAL_LEDGER_FAILURE_REASONS = new Set([
   "invalid", "unreadable", "read-failed", "write-failed", "no-path", "path-invalid", "disabled",
@@ -72,7 +82,7 @@ const CLAIMED_FAILURE_PATTERN = /freeWater_tips1|freeWater_tips2|(?:^|[^A-Za-z0-
 const GUILD_NOT_JOINED_PATTERN = /\$fml_notJoined|未加入任何公会/;
 
 /**
- * 把一次 share 领奖失败分类：当天不再试（已领取 / 未加入公会）还是短冷却（未知错误）。
+ * 把一次 share 领奖失败分类：当天不再试（已领取 / 未加入公会）还是 unknown（非结构化默认短冷却；数字结构化码由调用方再套用递增持久退避）。
  * @param {unknown} error claimShareReward 返回的 error（message 里带服务端 code/msg）
  * @param {number} [nowMs]
  * @returns {{kind: "claimed"|"guild-not-joined"|"unknown", untilMs: number, cooldownMs: number, reason: string}}
@@ -93,6 +103,8 @@ export function classifyVideoShareFailure(error, nowMs = Date.now()) {
     untilMs: nowMs + VIDEO_SHARE_UNKNOWN_FAILURE_COOLDOWN_MS,
     cooldownMs: VIDEO_SHARE_UNKNOWN_FAILURE_COOLDOWN_MS,
     reason: text.slice(0, 160),
+    // 仅数字结构化码参与递增退避；文本/超时/非数字业务 token 仍为 null，走原10分钟内存语义。
+    unknownCode: extractStructuredUnknownShareCode(error),
   };
 }
 
@@ -172,12 +184,17 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
   settingsPath,
   profileId,
   env = process.env,
+  unknownBackoffDir: unknownBackoffDirOption,
 } = {}) {
-  const { videoShareClaimCache, videoShareClaimCooldownUntil } = state;
+  const { videoShareClaimCache, videoShareClaimCooldownUntil, videoShareUnknownBackoff } = state;
   const { videoShareConfirmedUsage } = state;
   if (!(videoShareConfirmedUsage instanceof Map)) {
     throw new TypeError("state.videoShareConfirmedUsage Map is required");
   }
+  if (!(videoShareUnknownBackoff instanceof Map)) {
+    throw new TypeError("state.videoShareUnknownBackoff Map is required");
+  }
+  const unknownBackoffDir = resolveVideoShareUnknownBackoffDir({ backoffDir: unknownBackoffDirOption, env });
   const nowMs = clock();
   const usagePrep = prepareConfirmedShareUsage(state, [shareId], nowMs, { env });
   const usageBlockedReason = usagePrep.blocked.get(Number(shareId));
@@ -201,11 +218,24 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
   };
   // 服务端拒绝冷却优先于最小间隔：冷却内既不发请求，也不刷新最小间隔时间戳。
   let cooldownUntil = Number(videoShareClaimCooldownUntil.get(shareId) || 0);
+  // 结构化未知码的持久递增退避先载入；损坏/不可读按封顶24h保守停发，到点仍允许恢复尝试。
+  const hydratedBackoff = hydrateUnknownShareBackoff({
+    map: videoShareUnknownBackoff, shareId, backoffDir: unknownBackoffDir, nowMs,
+  });
+  if (hydratedBackoff.loaded && hydratedBackoff.status === "unusable") {
+    console.warn(JSON.stringify({
+      step: "videoShareUnknownBackoffDegraded", cycle, shareId, reason: hydratedBackoff.reason || "unreadable",
+    }));
+  }
+  const unknownBackoffRecord = hydratedBackoff.record;
+  if (unknownBackoffRecord && nowMs < unknownBackoffRecord.untilMs) {
+    cooldownUntil = Math.max(cooldownUntil, unknownBackoffRecord.untilMs);
+  }
   // 跨进程终态只持久 claimed；命中当日本地日键时恢复内存冷却并走原跳过语义。
   if (!(nowMs < cooldownUntil)) {
     const store = terminalStoreForCall();
     if (store?.status === "ready" && store.has(getVideoShareTerminalKey(shareId, nowMs))) {
-      cooldownUntil = getLocalNextMidnightMs(nowMs);
+      cooldownUntil = Math.max(cooldownUntil, getLocalNextMidnightMs(nowMs));
       videoShareClaimCooldownUntil.set(shareId, cooldownUntil);
       console.log(JSON.stringify({
         step: "videoShareTerminalLedger",
@@ -216,6 +246,11 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
         reason: "persisted-claimed",
         cooldownUntil,
       }));
+      // 已确认终态不再是连续未知码序列；清掉过期streak，避免跨日恢复时无端跳档。
+      const clearedBackoff = clearUnknownShareBackoff({ map: videoShareUnknownBackoff, shareId, backoffDir: unknownBackoffDir });
+      if (!clearedBackoff.ok) {
+        console.warn(JSON.stringify({ step: "videoShareUnknownBackoffClearFailed", cycle, shareId, reason: clearedBackoff.error || "clear-failed" }));
+      }
     }
   }
   if (nowMs < cooldownUntil) {
@@ -225,6 +260,11 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
       cycle,
       cooldownUntil,
       remainingMs: cooldownUntil - nowMs,
+      ...(unknownBackoffRecord && nowMs < unknownBackoffRecord.untilMs ? {
+        reason: "structured-unknown-code-backoff",
+        unknownCode: unknownBackoffRecord.code,
+        consecutiveFailures: unknownBackoffRecord.count,
+      } : {}),
     }));
     return { ok: false, skipped: true, cooldown: true, cooldownUntil };
   }
@@ -269,6 +309,11 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
       // 只有 claim.ok && result.value 才计数：finish 成功分支先加内存确认数，再立即把成功数落盘。
       const saved = finishConfirmedShareAttempt(state, shareId, outcomeAtMs, { success: true, env });
       logConfirmedUsageLedger(cycle, shareId, "record-success", saved);
+      // 任一档位真正成功即清共享连续未知码streak；清盘失败只提示，不回滚已发生的成功结果。
+      const clearedBackoff = clearUnknownShareBackoff({ map: videoShareUnknownBackoff, shareId, backoffDir: unknownBackoffDir });
+      if (!clearedBackoff.ok) {
+        console.warn(JSON.stringify({ step: "videoShareUnknownBackoffClearFailed", cycle, shareId, reason: clearedBackoff.error || "clear-failed" }));
+      }
       // 落盘失败已设置该 shareId 的当日 guard；保持正常成功结果，不设失败冷却，只是不再尝试余下档位。
       if (!saved.ok) break;
     } else {
@@ -288,6 +333,31 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
   }
   if (failure) {
     const classified = classifiedFailure || classifyVideoShareFailure(failure, clock());
+    const unknownRecordedAtMs = classifiedAtMs ?? clock();
+    let unknownBackoff = null;
+    let unknownBackoffPersistence = null;
+    if (classified.kind === "unknown" && classified.unknownCode && values.length === 0) {
+      const recorded = recordUnknownShareFailure({
+        map: videoShareUnknownBackoff, shareId, code: classified.unknownCode, nowMs: unknownRecordedAtMs,
+        backoffDir: unknownBackoffDir,
+      });
+      unknownBackoff = recorded.record;
+      unknownBackoffPersistence = recorded.persistence;
+      // 只延长本次冷却；计数按 invocation 只加一次（share13 两个 ext 同码仍只一次）。
+      classified.untilMs = unknownBackoff.untilMs;
+      classified.cooldownMs = Math.max(0, unknownBackoff.untilMs - unknownRecordedAtMs);
+      if (unknownBackoffPersistence === "failed") {
+        console.warn(JSON.stringify({
+          step: "videoShareUnknownBackoffPersistenceFailed", cycle, shareId,
+          consecutiveFailures: unknownBackoff.count, untilMs: unknownBackoff.untilMs, reason: recorded.error || "write-failed",
+        }));
+      }
+    } else if (classified.kind !== "unknown" || values.length > 0) {
+      const clearedBackoff = clearUnknownShareBackoff({ map: videoShareUnknownBackoff, shareId, backoffDir: unknownBackoffDir });
+      if (!clearedBackoff.ok) {
+        console.warn(JSON.stringify({ step: "videoShareUnknownBackoffClearFailed", cycle, shareId, reason: clearedBackoff.error || "clear-failed" }));
+      }
+    }
     videoShareClaimCooldownUntil.set(shareId, classified.untilMs);
     console.log(JSON.stringify({
       step: "videoShareClaimCooldown",
@@ -297,6 +367,12 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
       cooldownMs: classified.cooldownMs,
       untilMs: classified.untilMs,
       reason: classified.reason,
+      ...(unknownBackoff ? {
+        unknownCode: classified.unknownCode,
+        consecutiveFailures: unknownBackoff.count,
+        persisted: unknownBackoffPersistence === "persisted",
+        backoffPersistence: unknownBackoffPersistence,
+      } : {}),
     }));
     if (classified.kind === "claimed") {
       const recordedAtMs = classifiedAtMs ?? clock();

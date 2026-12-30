@@ -1,0 +1,36 @@
+# 未知分享错误码的有界递增退避（r100）
+
+Status: Frozen（2026-12-30，lead 授权按已报方案落红测并实现；仅离线，不实机、不启停、不 commit）。
+
+## 实机证据与语义边界
+
+- lead 提供的本轮实机事实：per-profile opt-in 后，2026-12-30 21:57 测试号 worker c1 的 share11 / share14 / 礼包 share8 返回结构化 `{"code":5201,"args":[]}`；视频分享的未知错误原 10 分钟内存冷却到期后，约 22:07 的 c14 再次对 share11 / share14 得到 5201。
+- 官方 `c_msgCode` 表 1654 条中查无 5201，因此 **5201 没有官方文案、语义未知**。不得写成“活动结束”“永久失效”“账号异常”或根因已证；其它表里的数值 5201（如活动编号）不能拿来当本错误码的解释。
+- 不能把 5201 计作成功、不能当终态永久封禁、不能改变奖励默认/额度。它只是已观察到的结构化未知响应：本轮仅对“同一 shareId 连续同码”保守降频，并保留有界恢复尝试。
+
+## 范围与触发条件
+
+- 仅针对能从网关错误文本尾部解析出的结构化正整数错误码（数值或纯数字串，如 `5201`）。只出现在 `gs.usr.share` 分享领奖路径：`claimVideoShareWithThrottle` 覆盖的 11/14/13 等分享入口，以及 `claimFreeGiftbagsOnce` 的礼包 share8（代码也适用于同走该函数的 share15）。
+- 其他 claimed/额度/公会终态分类、正常成功路径、原奖励开关、最小间隔、额度计划、经验/请求预算均不改。非结构化 unknown、socket timeout、文本错误仍走原 10 分钟内存冷却，**不进入增长 streak、不写新账本**。
+- 5201 首次对视频分享仍为原 10 分钟；礼包原有 `freeGiftbagCache` 的 shop 级 cd 保留并作为下限（不缩短原冷却），见下。
+
+## 行为合同
+
+- 按 shareId 记住“最近结构化未知数字码 + 连续同码次数”。首次 10 分钟；同码再失败依次 1 小时、6 小时、24 小时，之后每次仍为 24 小时封顶（不是永久停发）。换码从首次 10 分钟重计。
+- streak 以一次 `claimVideoShareWithThrottle` invocation 为一次：share13 的两个 ext 档位在未知失败时仍按原行为各尝试一次，但同一 invocation 结束后只加一次；若其中任一档位真正成功，则不计增长并清 streak。普通成功也清 streak。已确认的 claimed / guild 终态（含持久终态账本命中）清掉过期 streak，避免跨日无端跳档。
+- 只在真实失败响应返回后更新。成功额度账仍只由原有 `claim.ok && result.value` 成功分支写；5201 走原失败分支 `finishConfirmedShareAttempt(...success:false)`，只清 pending、不增加确认成功数。礼包路径不写视频确认额度账本。
+- 退避门只跳过请求，不把失败变成成功，不改请求参数/顺序/时间间隔原规则；到期仍允许尝试，所以恢复机会保留。
+
+## 状态、持久化与降级
+
+- 新增纯调度/持久层 `work/video-share-unknown-backoff.mjs`；显式 `state.videoShareUnknownBackoff: Map` 由 `createAutomationState()` 创建，无模块级可变状态。状态记录 `{ code, count, untilMs }`；共享给视频分享与礼包8/15，均按 shareId 键。
+- 默认目录由 worker 自有 `PROFILE_SETTINGS_PATH` + `PROFILE_ID` 推导：`runtime/system/video-share-unknown-backoff/<profileId>/share-<shareId>.json`；可用 `VIDEO_SHARE_UNKNOWN_BACKOFF_DIR` 或调用参数覆盖。没有配置路径时仅进程内退避（不写默认目录）。
+- 文件只存 `{version:1, shareId, code, count, untilMs}`；JSON 原子写临时文件再 rename，不存错误原文、token、账号标识或请求参数。新进程/新 state 读到未到期的持久记录同样零请求；到期或成功后按上面规则继续/清除。
+- 账本损坏/不可读：对该 shareId 在当前进程按封顶 24 小时保守停发、不覆盖坏文件；到期仍给一次恢复尝试，成功后清文件，若仍结构化未知则按首次 10 分钟重写有效记录。坏文件仍在时每次新进程重新按 24 小时保守处理。
+- 写失败（如目录不可写）：该次失败响应已发生；本进程内存立即按至少 24 小时（并与原更晚的 untilMs 取较大值）保守停发并标 `persistenceFailed:true`，后续失败不降档；成功仍清内存。磁盘未落下的状态无法跨立即崩溃保存，这是残余风险，不伪称已持久化。
+
+## 礼包 share8 专项
+
+- 原 `claimFreeGiftbagsOnce` 调 `claimFreeGiftbag`，后者失败返回 `{ok:false,error}` 不抛，原调用方忽略返回值；原保护只有发请求前写入的进程内 `freeGiftbagCache`（shopId → lastAt，持续 `(bag.cdSeconds || 7200) * 1000`）。所以同进程旧缓存会挡住后续 share8 直到 cd（不会按 10 分钟重撞），但重启缓存清空可立即再试；且原 `gs.shopGiftbag.enter` 在查该缓存前仍每轮（启用且额度未耗尽）发送。
+- 现在在旧缓存检查之后、发送 share8 之前再查同一 shareId 持久退避；只有 `claimFreeGiftbag` 返回成功才清 streak，返回结构化未知码才记失败，effective until 取增长档位与该次 shop cd 到期时间的较大值，**不缩短旧冷却**。
+- 原 shop 级缓存、enter 请求节奏、额度门、只启用指定礼包开关均未改；即使 share8 claim 被退避挡住，`enter` 仍每轮发送（原行为，残余请求需另评估）。同一 shareId8 若对应多个 shop，本退避按 shareId 一并降频（保守）。

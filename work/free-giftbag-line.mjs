@@ -3,6 +3,8 @@
 // 来源：从 work/inspect-garden-dryrun.mjs 逐字搬出（DI-5 批），除一个局部变量改名外逻辑零改动。
 // ⚠️ 本模块不含模块级可变状态：进程内冷却表 freeGiftbagCache 与「enter 结构只打一次」标志
 //    freeGiftbagEnterKeysLogged 都由调用方通过 state 注入（见 docs/specs/2026-12-09-dryrun-state-di/spec.md）。
+//    结构化未知数字码（如无官方文案的5201）另经 video-share-unknown-backoff.mjs 的按shareId持久退避；
+//    原shop级 freeGiftbagCache 冷却保留并作为下限，enter请求节奏不变。
 //    state 不给默认值，漏传当场 TypeError；解构写在 try 之前（第 6 条硬规矩），否则会被本函数的 catch 吞掉。
 //
 // 改名说明：函数体内原本有个局部变量存 gs.shopGiftbag.enter 的返回体，与本模块新加的 state 形参同名会直接语法错，
@@ -21,6 +23,13 @@ import {
   claimFreeGiftbag,
   collectFreeGiftbags,
 } from "./video-reward.mjs";
+import {
+  clearUnknownShareBackoff,
+  extractStructuredUnknownShareCode,
+  hydrateUnknownShareBackoff,
+  recordUnknownShareFailure,
+  resolveVideoShareUnknownBackoffDir,
+} from "./video-share-unknown-backoff.mjs";
 
 /**
  * C：免费元宝/水滴礼包。
@@ -38,15 +47,27 @@ import {
  */
 export async function claimFreeGiftbagsOnce(ws, gsToken, cycle, options = {}, state) {
   const { freeGiftbagCache, freeGiftbagEnterKeysLogged } = state;
+  if (!(state.videoShareUnknownBackoff instanceof Map)) {
+    throw new TypeError("state.videoShareUnknownBackoff Map is required");
+  }
+  const env = options.env || process.env;
+  const clock = options.clock || Date.now;
+  const requestSyncImpl = options.requestSync || requestSync;
+  // 测试可注入临时目录，生产默认由该worker的PROFILE_SETTINGS_PATH/PROFILE_ID派生；都没有则仅内存退避。
+  const unknownBackoffDir = resolveVideoShareUnknownBackoffDir({
+    backoffDir: options.unknownBackoffDir, env,
+  });
   try {
     const { resolved, enabled } = options.videoRewardSettings
       || readVideoRewardAutomationSettings();
+    const shareConfigRows = options.shareConfigRows || loadShareConfigRows();
+    const shopGiftbagConfigRows = options.shopGiftbagConfigRows || loadShopGiftbagConfigRows();
     // 商城礼包按 shareId 分流：8=元宝（claimShopGiftbagYuanbaoVideo）、15=水滴（claimShopGiftbagWaterVideo）。
     // 两者都没开且没有 env 兜底时直接跳过，连 enter 请求都不发（默认关闭 => 零请求）。
     const enabledGiftbagShareIds = new Set();
     if (enabled.claimShopGiftbagYuanbaoVideo) enabledGiftbagShareIds.add(8);
     if (enabled.claimShopGiftbagWaterVideo) enabledGiftbagShareIds.add(15);
-    const legacyFreeGiftbagMode = String(process.env.AUTO_CLAIM_FREE_GIFTBAG || "") === "1";
+    const legacyFreeGiftbagMode = String(env.AUTO_CLAIM_FREE_GIFTBAG || "") === "1";
     if (!enabledGiftbagShareIds.size && !legacyFreeGiftbagMode) {
       return;
     }
@@ -54,7 +75,7 @@ export async function claimFreeGiftbagsOnce(ws, gsToken, cycle, options = {}, st
     // 两个都用尽时连 gs.shopGiftbag.enter 都不发（enter 本身也是一次请求）。
     const giftbagQuotaPlan = buildShareQuotaPlan(
       [...enabledGiftbagShareIds].map((shareId) => ({ shareId })),
-      { syncValue: options.syncValue || null, configRows: loadShareConfigRows(), nowMs: Date.now() },
+      { syncValue: options.syncValue || null, configRows: shareConfigRows, nowMs: clock() },
     );
     for (const entry of giftbagQuotaPlan.logs) {
       console.log(JSON.stringify({ ...entry, cycle, source: "shop-giftbag-share" }));
@@ -63,7 +84,7 @@ export async function claimFreeGiftbagsOnce(ws, gsToken, cycle, options = {}, st
     if (!enabledGiftbagShareIds.size && !legacyFreeGiftbagMode) return;
     let enterState;
     try {
-      const enter = await requestSync(ws, gsToken, SHOP_GIFTBAG_IFACES.enter, {}, "shop giftbag enter failed");
+      const enter = await requestSyncImpl(ws, gsToken, SHOP_GIFTBAG_IFACES.enter, {}, "shop giftbag enter failed");
       enterState = enter.value || {};
     } catch (error) {
       console.warn(JSON.stringify({
@@ -85,7 +106,7 @@ export async function claimFreeGiftbagsOnce(ws, gsToken, cycle, options = {}, st
         rTime: enterState.rTime ?? null,
       }));
     }
-    const configRows = loadShopGiftbagConfigRows();
+    const configRows = shopGiftbagConfigRows;
     if (!configRows.length) {
       console.warn(JSON.stringify({
         step: "freeGiftbagConfigMissing",
@@ -94,11 +115,11 @@ export async function claimFreeGiftbagsOnce(ws, gsToken, cycle, options = {}, st
       }));
       return;
     }
-    const nowMs = Date.now();
+    const nowMs = clock();
     const bags = collectFreeGiftbags(enterState, { configRows, nowMs });
     // 只有本轮开启的分支才领：8 元宝走 claimShopGiftbagYuanbaoVideo、15 水滴走 claimShopGiftbagWaterVideo。
     // env 兜底（AUTO_CLAIM_FREE_GIFTBAG=1）保持旧行为：不限 shareId，全部可领礼包都试。
-    const legacyGiftbagEnabled = String(process.env.AUTO_CLAIM_FREE_GIFTBAG || "") === "1";
+    const legacyGiftbagEnabled = String(env.AUTO_CLAIM_FREE_GIFTBAG || "") === "1";
     const freeBags = bags.filter((bag) => (
       bag.claimable
       && (legacyGiftbagEnabled || enabledGiftbagShareIds.has(Number(bag.shareId)))
@@ -144,11 +165,30 @@ export async function claimFreeGiftbagsOnce(ws, gsToken, cycle, options = {}, st
       const rec = freeGiftbagCache.get(bag.shopId) || { lastAt: 0 };
       const cdMs = (bag.cdSeconds || 7200) * 1000;
       if (nowMs - rec.lastAt < cdMs) continue;
+      // 礼包8/15的失败此前只靠进程内shop级缓存；结构化未知码叠加共享shareId级持久退避（现有cd为下限）。
+      const hydratedBackoff = hydrateUnknownShareBackoff({
+        map: state.videoShareUnknownBackoff, shareId: bag.shareId, backoffDir: unknownBackoffDir, nowMs,
+      });
+      if (hydratedBackoff.loaded && hydratedBackoff.status === "unusable") {
+        console.warn(JSON.stringify({
+          step: "videoShareUnknownBackoffDegraded", cycle, shareId: bag.shareId, shopId: bag.shopId,
+          reason: hydratedBackoff.reason || "unreadable",
+        }));
+      }
+      const unknownBackoff = hydratedBackoff.record;
+      if (unknownBackoff && nowMs < unknownBackoff.untilMs) {
+        console.log(JSON.stringify({
+          step: "videoShareUnknownBackoffSkip", cycle, shareId: bag.shareId, shopId: bag.shopId,
+          untilMs: unknownBackoff.untilMs, remainingMs: unknownBackoff.untilMs - nowMs,
+          consecutiveFailures: unknownBackoff.count, reason: "structured-unknown-code-backoff",
+        }));
+        continue;
+      }
       freeGiftbagCache.set(bag.shopId, { lastAt: nowMs });
-      await claimFreeGiftbag({
+      const claimResult = await claimFreeGiftbag({
         shopId: bag.shopId,
         shareId: bag.shareId,
-        request: (iface, args, message) => requestSync(ws, gsToken, iface, args, message),
+        request: (iface, args, message) => requestSyncImpl(ws, gsToken, iface, args, message),
         log: (entry) => console.log(JSON.stringify({
           ...entry,
           yuanbao: bag.yuanbao,
@@ -157,6 +197,34 @@ export async function claimFreeGiftbagsOnce(ws, gsToken, cycle, options = {}, st
           cycle,
         })),
       });
+      if (claimResult?.ok) {
+        const cleared = clearUnknownShareBackoff({
+          map: state.videoShareUnknownBackoff, shareId: bag.shareId, backoffDir: unknownBackoffDir,
+        });
+        if (!cleared.ok) {
+          console.warn(JSON.stringify({ step: "videoShareUnknownBackoffClearFailed", cycle, shareId: bag.shareId, shopId: bag.shopId, reason: cleared.error || "clear-failed" }));
+        }
+      } else if (claimResult?.ok === false) {
+        const unknownCode = extractStructuredUnknownShareCode(claimResult.error);
+        if (unknownCode) {
+          const recorded = recordUnknownShareFailure({
+            map: state.videoShareUnknownBackoff, shareId: bag.shareId, code: unknownCode, nowMs,
+            backoffDir: unknownBackoffDir, minimumUntilMs: nowMs + cdMs,
+          });
+          if (recorded.persistence === "failed") {
+            console.warn(JSON.stringify({
+              step: "videoShareUnknownBackoffPersistenceFailed", cycle, shareId: bag.shareId, shopId: bag.shopId,
+              consecutiveFailures: recorded.record.count, untilMs: recorded.record.untilMs, reason: recorded.error || "write-failed",
+            }));
+          }
+          console.log(JSON.stringify({
+            step: "videoShareUnknownBackoff", cycle, shareId: bag.shareId, shopId: bag.shopId,
+            unknownCode, consecutiveFailures: recorded.record.count, untilMs: recorded.record.untilMs,
+            cooldownMs: recorded.record.untilMs - nowMs, persisted: recorded.persistence === "persisted",
+            backoffPersistence: recorded.persistence,
+          }));
+        }
+      }
     }
   } catch (error) {
     console.warn(JSON.stringify({
