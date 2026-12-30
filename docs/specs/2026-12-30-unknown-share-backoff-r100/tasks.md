@@ -9,3 +9,6 @@
 - [x] T7 读 lead 实机 enter 残留与当前礼包路径，限定补丁仅 enter 前门控：启用且额度过滤后的剩余 shareIds 全部处于未到期/不可用结构化未知退避才跳过；不把普通 shop cd/普通额度/非结构化失败当依据。
 - [x] T8 先更新旧 enter 期望并追加红测：全启用活跃、部分可行动、额度 blocked 与启用集合、legacy 保守、坏账本24h不可用/到期恢复；13 tests / 9 pass / 4 fail / exit1。
 - [x] T9 实现最小前门控与脱敏 skip 日志，13/13 转绿；跑相关回归90/90、typecheck/check/diff，并更新同 spec/acceptance/progress/notes；不 live 不 commit。
+- [x] T10 复核 lead 对 77fd7f9 的实机反证：8/15开关都true但静态只有share8真实候选，首版误等永不存在的15退避；确认只修候选集合、不靠增请求或放宽安全。
+- [x] T11 先红：新增2项真实默认设置复现（8/15启用、付费/无效15诱饵、实际仅8→skip0；配置加真实free15→enter1只试15），以及零实际启用候选不空集全退避、保留旧enter不越权；在77fd7f9上15 tests/13 pass/2 fail/exit1。
+- [x] T12 用已加载 shopGiftbagConfigRows + isFreeGiftbag/id正整数按真实静态候选∩剩余enabled判定；修正后15/15、相关92/92、typecheck/check/diff绿，更新五份文档；修正版未live未commit。

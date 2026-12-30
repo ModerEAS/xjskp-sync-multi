@@ -22,6 +22,7 @@ import {
   buildShareQuotaPlan,
   claimFreeGiftbag,
   collectFreeGiftbags,
+  isFreeGiftbag,
 } from "./video-reward.mjs";
 import {
   clearUnknownShareBackoff,
@@ -82,13 +83,25 @@ export async function claimFreeGiftbagsOnce(ws, gsToken, cycle, options = {}, st
     }
     for (const blocked of giftbagQuotaPlan.blocked) enabledGiftbagShareIds.delete(blocked.shareId);
     if (!enabledGiftbagShareIds.size && !legacyFreeGiftbagMode) return;
-    // enter 前只看新持久未知退避：本轮启用且未被额度门控的 shareIds 必须全部有“未到期/不可用”记录才跳过。
+    // enter 前只看新持久未知退避：本轮启用且未被额度门控的 shareIds 中，只有静态配置里确实存在免费礼包候选的才进入判定。
+    // 仅有账户开关、却从未有对应真实候选的share（如实机15只有开关无礼包行）不能要求它“可行动”；候选集合来自已读取配置、不发请求。
     // 普通shop缓存、普通额度门控、非结构化网络失败都不能单独作为跳过enter的依据；legacy env可扩大候选范围，保守不套用。
-    if (!legacyFreeGiftbagMode && enabledGiftbagShareIds.size > 0) {
+    const configuredFreeGiftbagShareIds = new Set();
+    for (const row of Array.isArray(shopGiftbagConfigRows) ? shopGiftbagConfigRows : []) {
+      if (!isFreeGiftbag(row)) continue;
+      const shopId = Number(row?.id);
+      if (!Number.isInteger(shopId) || shopId <= 0) continue;
+      configuredFreeGiftbagShareIds.add(Number(row.shareId));
+    }
+    const actualGiftbagShareIds = [...enabledGiftbagShareIds]
+      .filter((shareId) => configuredFreeGiftbagShareIds.has(shareId))
+      .sort((left, right) => left - right);
+    // 零个实际启用候选不构成“全部退避”的证明（缺配置/只有未启用候选时保留旧enter探测，且绝不越权领取）。
+    if (!legacyFreeGiftbagMode && actualGiftbagShareIds.length > 0) {
       const enterGateAtMs = clock();
       const backoffEntries = [];
       let allEnabledSharesBackedOff = true;
-      for (const shareId of [...enabledGiftbagShareIds].sort((left, right) => left - right)) {
+      for (const shareId of actualGiftbagShareIds) {
         const hydrated = hydrateUnknownShareBackoff({
           map: state.videoShareUnknownBackoff, shareId, backoffDir: unknownBackoffDir, nowMs: enterGateAtMs,
         });

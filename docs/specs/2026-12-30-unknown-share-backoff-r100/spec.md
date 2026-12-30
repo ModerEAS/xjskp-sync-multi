@@ -1,6 +1,6 @@
 # 未知分享错误码的有界递增退避（r100）
 
-Status: Frozen（2026-12-30，lead 授权按已报方案落红测并实现；仅离线，不实机、不启停、不 commit。同日晚追加授权最小 enter 前门控补丁：只有新持久未知退避证明本轮启用且未被额度门控的礼包 shareId 全部不可行动时才跳过 enter）。
+Status: Frozen（2026-12-30，lead 授权按已报方案落红测并实现；仅离线，不实机、不启停、不 commit。同日晚追加授权最小 enter 前门控补丁；77fd7f9 首版实机发现把“仅有开关、无真实静态候选”的15误当必须可行动成员，lead 再授权按实际静态候选交集修正，当前工作树修正版仍仅离线）。
 
 ## 实机证据与语义边界
 
@@ -37,8 +37,8 @@ Status: Frozen（2026-12-30，lead 授权按已报方案落红测并实现；仅
 
 ## enter 前门控（2026-12-30 追加授权）
 
-- 位置与条件：在原有额度计划完成、已从本轮启用集合移除额度用尽/无效 `blocked.shareId` 之后，发送 `gs.shopGiftbag.enter` 之前。仅当本轮账户设置已启用且未被额度门控的礼包 shareIds 非空、全部都有同一 `state.videoShareUnknownBackoff` 的**未到期结构化未知退避**时，写一条固定字段 `freeGiftbagEnterSkipped` 并 `return`，不调用 enter/不写 shop 缓存。
+- 位置与条件：在原有额度计划完成、已从本轮启用集合移除额度用尽/无效 `blocked.shareId` 之后，发送 `gs.shopGiftbag.enter` 之前。本轮“实际应行动的真实候选 shareIds”＝剩余 enabled shareIds ∩ 已读取 `shopGiftbagConfigRows` 中符合免费礼包静态候选筛选的 shareIds（与 `collectFreeGiftbags` 一致：`isFreeGiftbag(row)` 即 type=1 且 shareId>0，并且 `Number(row.id)` 为正整数）。集合只用已加载配置纯计算出，不调用请求、不读生产档案。仅当该交集**非空且其中每个 shareId** 都有同一 `state.videoShareUnknownBackoff` 的**未到期结构化未知退避**时，写固定字段 `freeGiftbagEnterSkipped` 并 `return`，不调用 enter/不写 shop 缓存。仅有账户开关而静态无真实候选的shareId（如实机15）不进入“必须可行动”集合。
 - “可证明不可行动”只限：有效持久退避 `nowMs < untilMs`，或损坏/不可读账本按上节规则生成的 24h 内存 fail-closed `degraded` 记录仍 `nowMs < untilMs`；内存中因写失败保守升档的记录同样有效。普通 shop `freeGiftbagCache` 到期、普通额度耗尽、普通业务失败、非结构化 timeout/unknown 均不得作为 enter 跳过依据；它们保留原 enter 行为。
-- 启用集合中有任一在退避外/已到期，就照常发 enter；enter 后每个实际 free bag 仍按原额度门、shop 缓存及逐 shareId 持久退避处理，只对可行动 share 发领取。额度门控只负责缩小“本轮剩余已启用集合”，额度本身不是跳过 enter 的新理由：例如 15 被额度门控、8 无退避仍为 8 探测；只有剩余的 8 也全部处于未知退避时才跳过。
+- 实际启用候选集合中有任一在退避外/已到期，就照常发 enter；enter 后每个实际 free bag 仍按原额度门、shop 缓存及逐 shareId 持久退避处理，只对可行动 share 发领取。额度门控只负责缩小“本轮剩余已启用集合”，之后才与静态候选交集；额度本身不是跳过 enter 的新理由：例如15被额度门控、8无退避仍为8探测；只有剩余实际候选也全部处于未知退避才跳过。若静态候选新增真实可领share15而8仍在活跃退避，交集{8,15}因15不在退避内而照常enter，enter后8仍被逐bag退避挡住、只尝试15。若交集为空（例如缺配置、候选均未启用、只剩type2付费或无效id行），不把空集当“全部退避”的证明，保留旧enter探测但不越权领取；这不基于普通shop cd或普通额度耗尽新增skip。
 - 到期必须恢复：持久退避到 `untilMs` 边界即不满足 `nowMs < untilMs`，正常发一次 enter；之后原逐 share claim 至多尝试一次（同入口不做内部重试循环）。若仍同码未知则 count 增长；若成功则按原逻辑清 streak。坏账本到 24h 边界亦恢复一次 enter/重试，结构化失败会原子重写有效账本，成功清除。
-- legacy `AUTO_CLAIM_FREE_GIFTBAG=1` 可扩大候选到账户设置之外，无法由启用集合证明全部不可行动，故该模式不套用新 enter 门控，保留旧探测；非 legacy 的普通启用 8/15 或两者适配。门控不新增任何请求、不改成功路径/参数/计划额度；skip 日志只含固定 reason、shareIds、最早到期时间与剩余毫秒，不含原始消息/路径/token。补丁仍仅离线验证，尚未用新代码实机复测。
+- legacy `AUTO_CLAIM_FREE_GIFTBAG=1` 可扩大候选到账户设置之外，无法由启用集合证明全部不可行动，故该模式不套用新 enter 门控，保留旧探测；非 legacy 的普通启用 8/15 或两者适配。门控不新增任何请求、不改成功路径/参数/计划额度；skip 日志只含固定 reason、shareIds、最早到期时间与剩余毫秒，不含原始消息/路径/token。补丁首版77fd7f9经lead实机确认未生效（见progress.md）；当前按实际静态候选交集修正版仅离线验证，尚未部署/实机复测。

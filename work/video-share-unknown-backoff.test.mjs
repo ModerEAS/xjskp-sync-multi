@@ -502,3 +502,70 @@ test("礼包enter门控：坏退避账本按不可用24h保守停发，到期恢
   assert.equal(state.videoShareUnknownBackoff.get(8).count, 1);
   assert.equal(state.freeGiftbagCache.get(1).lastAt, BASE + DAY);
 });
+
+const GIFT_ROWS_WITH_NONCANDIDATE_15 = [
+  ...GIFT_ROWS,
+  { type: 2, name: "合成付费礼包", icon: "2", items: [[2, 99]], shareId: 15, cd: 7200, sort: 2, id: 2 },
+  { type: 1, name: "合成无效礼包", icon: "2", items: [[2, 10]], shareId: 15, dLimit: ["4"], cd: 7200, sort: 3, id: 0 },
+];
+const GIFT_ROWS_ONLY_FREE_15 = [GIFT_ROWS_BOTH[1]];
+
+test("复现真实默认设置：8/15都启用但实际静态候选仅share8时，8活跃退避应跳过enter；新增真实share15候选才恢复探测", async (t) => {
+  const dir = path.join(tempDir(t), "backoff");
+  const clock = makeClock();
+  const state1 = createAutomationState();
+  const first = giftStub();
+  // 付费type2/无效id0的share15行不是可领免费礼包候选，不能算作必须可行动的share。
+  await claimFreeGiftbagsOnce(null, "token", 1, giftOptionsBoth(dir, clock, first.requestSync, {
+    shopGiftbagConfigRows: GIFT_ROWS_WITH_NONCANDIDATE_15,
+  }), state1);
+  assert.equal(giftEnterCalls(first).length, 1, "首次无退避照常探测");
+  assert.deepEqual(giftShareCalls(first).map((call) => call.args.shareId), [8], "实际只发真实候选share8");
+  assert.equal(state1.videoShareUnknownBackoff.has(8), true);
+  assert.equal(state1.videoShareUnknownBackoff.has(15), false, "从未存在的真实候选15不产生退避记录");
+
+  clock.set(BASE + 10 * MINUTE);
+  const skippedStub = giftStub({ success: true });
+  const state2 = createAutomationState();
+  const lines = await captureStdout(() => claimFreeGiftbagsOnce(
+    null, "token", 2, giftOptionsBoth(dir, clock, skippedStub.requestSync, {
+      shopGiftbagConfigRows: GIFT_ROWS_WITH_NONCANDIDATE_15,
+    }), state2,
+  ));
+  assert.equal(skippedStub.calls.length, 0, "全部实际候选shareId(仅8)都已活跃退避：enter与share均不发");
+  const skips = lines.map((line) => { try { return JSON.parse(line); } catch { return null; } })
+    .filter((entry) => entry?.step === "freeGiftbagEnterSkipped");
+  assert.equal(skips.length, 1);
+  assert.deepEqual(skips[0].shareIds, [8], "判定集合只含真实可领候选，不含从未可领的15");
+  assert.equal(skips[0].earliestUntilMs, BASE + 2 * HOUR);
+  assert.equal(skips[0].remainingMs, BASE + 2 * HOUR - (BASE + 10 * MINUTE));
+  assert.equal(state2.videoShareUnknownBackoff.has(15), false);
+
+  // 不重启、不改8的退避，只在静态配置中新增真实可领share15候选：必须恢复enter并尝试15。
+  const fresh = giftStub();
+  const state3 = createAutomationState();
+  await claimFreeGiftbagsOnce(null, "token", 3, giftOptionsBoth(dir, clock, fresh.requestSync), state3);
+  assert.equal(giftEnterCalls(fresh).length, 1, "新增真实候选15后不能继续跳过enter");
+  assert.deepEqual(giftShareCalls(fresh).map((call) => call.args.shareId), [15], "8仍被活跃退避挡住，只尝试新增可行动的15");
+  assert.equal(state3.videoShareUnknownBackoff.get(8).count, 1, "8未被重复尝试/计数");
+  assert.deepEqual(state3.videoShareUnknownBackoff.get(15), {
+    code: "5201", count: 1, untilMs: BASE + 10 * MINUTE + 2 * HOUR,
+  }, "15真实失败后独立记录自己的退避，原shop cd为下限");
+  assert.equal(confirmedTotal(state3), 0);
+});
+
+test("enter门控：启用share8有活跃退避但静态已无任何真实启用候选时，不把缺配置当全退避，保留旧enter探测且不发share", async (t) => {
+  const dir = path.join(tempDir(t), "backoff");
+  const clock = makeClock();
+  const seed = giftStub();
+  await claimFreeGiftbagsOnce(null, "token", 1, giftOptions(dir, clock, seed.requestSync), createAutomationState());
+  assert.equal(giftShareCalls(seed).length, 1);
+  clock.set(BASE + 10 * MINUTE);
+  const stub = giftStub({ success: true });
+  const state = createAutomationState();
+  await claimFreeGiftbagsOnce(null, "token", 2, giftOptions(dir, clock, stub.requestSync, {
+    shopGiftbagConfigRows: GIFT_ROWS_ONLY_FREE_15, shareConfigRows: GIFT_SHARE_ROWS_BOTH,
+  }), state);
+  assert.equal(giftEnterCalls(stub).length, 1, "启用8在退避但0个实际启用候选，不满足非空全受阻证明，按旧行为探测");
+  assert.equal(giftShareCalls(stub).length, 0, "静态仅有未启用的15，不会越权发share15");
+});
