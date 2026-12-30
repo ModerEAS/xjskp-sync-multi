@@ -760,3 +760,4 @@
 
 - 回合100续（23:04–23:05）：77fd7f9首版enter门控实机失败（enabled15无真实候选导致gate永假）已停；按真实静态候选交集修e732e3a，92/92、check即过并仅start测试号。新进程c1/c2实际 `freeGiftbagEnterSkipped shareIds=[8]`、freeGiftbagPlan0、无enter/share8重发；share11/14跨重启仍从持久退避count2 skip约2161秒，到期23:40:33待验6h档。状态healthy/error0，金币5599未再异常消费。
 - 回合110（2026-12-31 07:33–07:35 CST）：夜间主号任务正式结束、两号均停后，仅正式start测试号（23:33:57Z新进程），主号保持停止。新进程c1 healthy/error0；因上次停号已跨过多个到期点，仅c1各重试一次：share5 count1/10m至23:44:21Z，share8 count2/2h至01:34:05Z，share9/10/13 count2/1h至00:34:05Z，share11/14 count4/24h封顶至23:34:05Z，均5201；c2只剩CooldownSkip×5和freeGiftbagEnterSkipped，无新Claim，健康持续。另回看凌晨跨日旧测试号：c76（15:59:43Z）仍额度耗尽，c77（本地跨日后）自然恢复一次Claim尝试但5201，随后c78起持久退避到停号，未取得第三次成功，不把未知码写成永久失效。
+- 回合111（07:44:39 CST）：测试号新进程自然c14 share5到期，仅发一次request→5201，count1→2、cooldown_1h、until 08:44:39 CST、persisted=true；c1成功后所有 expire前周期无重试。主号全日停止；test c15 healthy/unhealthy0/error0/login normal。记录r80旧Phase2A阻塞转为done（新进程c4前自然出现2次customerOrderDueEvent且无错）。
