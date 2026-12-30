@@ -12,3 +12,8 @@
 - lead 实机与部署边界：00:14 CST 用户扫码已捕获主号 CTOKEN/PC_USER_ID/PC_TOKEN；正在运行的旧控制台写回遇 EPERM，磁盘探针后目标可独占打开且无 tmp。lead 用正式档案导入接口对原有主号 ID 重试写回三项（旧 BABI_TOKEN/OPEN_ID 保留），随后官方 validate 于 00:22:06 完成 exit 0，00:22:33 正式 start 成功；00:32 c12 healthy/error0/login normal，超过旧约42秒失效点。测试号保持用户停止，只主号 running；已安排 07:30 CST 单次正式 stop。
 - **本批 `confirmFreshLogin` 与 rename 重试尚未在运行中的旧控制台加载**，今晚不为了部署重启。上面的实机恢复走了旧的正式 import→validate→start 链路（validate 清除了旧退出记录），不是新代码路径实机通过；新代码路径目前证据为离线单测与端到端假 runner 回归，待明早关闭主号后再按需重启加载验证。
 
+## lead 夜间只读观察（截至 2026-12-31 00:41 CST）
+
+- 主号16:22:33 CST由正式手动启动，c19（00:36）与c26（00:41）均 healthy、unhealthy0、cycleError0、login normal；desired running，测试号保持 stopped。
+- 同一主号凭据下，部分启用的分享奖励仍收到结构化`5201`：主号日志c1、c13出现share9/10/13/14 ClaimFailed（share13同轮两次），随后新持久退避生效，在c19/c26的各轮只见CooldownSkip。余额/升级等高风险自动步骤在已审日志仍被安全环境阻断或skip，没有新消费证据。
+- **新发现的剩余风险**：`specialOrderSubmitFailed` c5/c11/c18各一次，`kind=ordinary`、`iface=gs.usr.share`、`videoShareId=5`、`cooldownMs=300000`，并非普通订单接口；这条订单类分享路径仍走旧5分钟内存冷却，没有吃刚才的持久未知码退避。到c26暂无第4次，主号仍健康；未临时改设置/停止或重启控制台，继续只读观察并在夜间收尾时评估是否补同码退避。
