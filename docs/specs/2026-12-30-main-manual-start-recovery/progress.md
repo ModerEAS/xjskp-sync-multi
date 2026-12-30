@@ -47,3 +47,10 @@
 
 - 同一主号worker（17:05:35Z启动）自然运行到c103；到期前事件核对仅有c1与c16两次失败，c17–c102无提前重试。到until约18:16:22Z后的c103只发一次`specialOrderSubmitFailed`，仍为`gs.usr.share`同5201，`consecutiveFailures=3`、`cooldownMs=21600000`、untilMs=`1798676219624`（2026-12-31T00:16:59.624Z，即08:16:59 CST），`persisted=true`；磁盘`share-5.json` count3/code5201/until一致。
 - 02:17:27 CST只读：主号c103 `ok=true`、healthy、unhealthy0、cycleError0、login normal；仅主号运行（同一startedAt），测试号用户停止，未出现5000或新异常消费。**10分钟→1小时→6小时三档均完成主号自然实机**；下一到期08:16已晚于07:30停号计划，因此24小时档和成功/终态清账未自然发生，仍仅离线测试，不称实机。
+
+## 通宵运行与早晨关闭结果（2026-12-31 07:30:55 CST）
+
+- 用户于01:05:21停止旧主号进程，01:05:27正式保存设置，01:05:35手动启动成功，新进程加载了最新提交（包括完整扫码写回清旧阻塞、rename重试、share5退避）；到07:30前一直为同一进程。
+- 07:30单次停止日程已投递；随后lead用正式stop API只停主号：HTTP200 stopped=true、耗时625ms。最终 `activeCount=0`，主号/测试号desired/recovery均stopped。主号退出记录 startedAt=17:05:35.821Z、exitedAt=23:30:55.151Z、exitCode=0、signal=null、reason=user-stopped、category=operator、startupState=ready。
+- 停后状态：主号最后cycle 548、step userStopped、ok=true、health=healthy、unhealthy0、cycleError0、login normal。整夜只读巡检未见5000，主号未再自动重启或异常退出；测试号整夜保持用户停止。
+- 实机边界：新的手动重启与share5三档退避已经真实运行；`confirmFreshLogin` 的第二次真实扫码触发路径仍只离线回归通过，rename瞬时重试仍只注入测试验证。不能把这两条改写为已自然触发。

@@ -18,3 +18,9 @@
 - lead 独立复核补充：直接三文件 53/53、相邻 7 文件 94/94、类型门禁致命 0、npm run check 与 diff check exit 0。
 - 实机恢复已由 lead 完成（2026-12-31 00:24–00:32 CST）：用正式 import 重试扫码所捕获三字段 → 官方 validate exit 0 → 正式 start 后 active/ready/healthy/error0，随后持续到 c12。此链路是旧控制台+validate 清旧记录，**没有宣称新增 `confirmFreshLogin`/重试路径已实机加载**；新增代码在下次重启才启用，当前证据为离线回归。主号已安排 07:30 单次自动 stop，明早结果待回填。
 
+
+## 最终夜间验收（lead）
+
+- 手动停止/重新启动成功：2026-12-31 01:05:35 CST新进程 ready，后续同一进程运行至07:30，最终548轮，health healthy、cycleError0。
+- 用户要求落实：07:30:55 CST通过正式API只停主号，exit0/user-stopped；activeCount0，主号和测试号desired/recovery皆stopped，单次日程ended。
+- 诚实边界：确认旧退出清除的新代码和rename重试已随新worker加载，但前者尚未经第二次真实扫码路径自然触发，后者仅注入测试；share5退避独立验收见921aaae及220093e。
