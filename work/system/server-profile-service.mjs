@@ -173,6 +173,10 @@ export function createProfileService(ctx) {
         });
         // importProfile 的返回值只按本次传入的字段判定完整性，这里重新读一次完整档案
         const profile = await profileStore.getProfile(imported.id).catch(() => imported);
+        if (profile.hasCredentials && Array.isArray(profile.missingFields) && profile.missingFields.length === 0) {
+          // 完整新登录凭据已落盘：确认后清除同一账号旧的会话过期阻塞，不自动启动。
+          await runner.confirmFreshLogin(imported.id);
+        }
         return { profile, credentialSummary };
       },
     );

@@ -8,7 +8,9 @@ import test from "node:test";
 
 import { pickAlipayQrClip } from "./alipay-login-clip.mjs";
 import { createAlipayLoginService, resolveEgoBrowserPath } from "./system/alipay-login-service.mjs";
+import { createDesiredRunStore } from "./system/automation-recovery.mjs";
 import { createProfileStore } from "./system/profile-store.mjs";
+import { readLastTaskExits, writeLastTaskExit } from "./system/runtime-lock.mjs";
 import { createSystemServer } from "./system/server.mjs";
 
 const VIEWPORT = { width: 1920, height: 922 };
@@ -64,6 +66,7 @@ function createStubRunner() {
     stop: async () => ({ stopped: false }),
     startLoop: async () => ({ started: true }),
     runOnce: async () => ({ exitCode: 0 }),
+    confirmFreshLogin: async () => false,
     // createProfileStartCoordination 在装配阶段就会校验这个方法存在
     beginAutomationAlreadyCoordinated: async () => ({
       confirmStartup: async () => ({ started: true }),
@@ -520,3 +523,225 @@ test("resolveEgoBrowserPath prefers the EGO_BROWSER_PATH override", () => {
   assert.equal(resolveEgoBrowserPath({ EGO_BROWSER_PATH: "D:/ego/ego-browser.exe" }), "D:/ego/ego-browser.exe");
 });
 
+test("完整扫码写回清除同账号旧会话过期退出，且扫码不自动启动、手动启动覆盖 blocked", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "alipay-fresh-login-"));
+  const runtimeDir = path.join(dir, "runtime");
+  const profileStore = createProfileStore({
+    accountsDir: path.join(runtimeDir, "accounts"),
+    protect: (value) => `p:${value}`,
+    unprotect: (value) => value.slice(2),
+  });
+  await profileStore.importProfile({
+    id: "main",
+    credentials: {
+      CTOKEN: "ct-old",
+      PC_USER_ID: "9000000000000001",
+      PC_TOKEN: "pc-old",
+      BABI_TOKEN: "babi-old",
+      OPEN_ID: "open-old",
+    },
+  });
+  await profileStore.markValidated("main", undefined, { serverIdx: 726 });
+  await writeLastTaskExit(runtimeDir, {
+    profileId: "main",
+    mode: "loop",
+    reason: "session-expired",
+    category: "login-state",
+    exitCode: 42,
+  });
+  await writeLastTaskExit(runtimeDir, {
+    profileId: "other",
+    mode: "loop",
+    reason: "session-expired",
+    category: "login-state",
+    exitCode: 42,
+  });
+
+  const workers = [];
+  const worker = new EventEmitter();
+  worker.threadId = 91;
+  worker.pid = 9002;
+  worker.terminate = async () => {
+    setImmediate(() => worker.emit("exit", 0));
+    return 0;
+  };
+  const server = createSystemServer({
+    rootDir: dir,
+    runtimeDir,
+    profileStore,
+    localRequestToken: "test-token",
+    startupConfirmMs: 0,
+    alipayLoginSpawn: () => createFakeChild(),
+    runnerOptions: {
+      processProvider: async () => [],
+      watchdogIntervalMs: 0,
+      workerFactory: () => {
+        workers.push(worker);
+        return worker;
+      },
+    },
+  });
+  await server.listen(0);
+  t.after(async () => {
+    await server.close().catch(() => {});
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const headers = {
+    "content-type": "application/json",
+    "x-xjskp-session-token": "test-token",
+  };
+  const base = `http://127.0.0.1:${server.port}`;
+  const blockedStart = await fetch(`${base}/api/profiles/main/start`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(blockedStart.status, 422);
+  assert.equal((await blockedStart.json()).reason, "session-expired");
+  assert.equal(workers.length, 0);
+
+  const desiredStore = createDesiredRunStore({ runtimeDir });
+  const settingsState = await profileStore.readSettingsStateForProtocol("main");
+  await desiredStore.write("main", {
+    desiredState: "stopped",
+    restartAttempt: 0,
+    recoveryStatus: "blocked",
+    nextRetryAt: null,
+    lastReason: "session-expired",
+    settingsEpoch: settingsState.snapshot.settingsEpoch,
+  });
+
+  const startRsp = await fetch(`${base}/api/alipay-login/start`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ profileId: "main", force: true }),
+  });
+  assert.equal(startRsp.status, 200);
+  const started = await startRsp.json();
+  const sessionDir = path.join(runtimeDir, "tmp", "alipay-login", started.sessionId);
+  await fs.writeFile(path.join(sessionDir, "captured.json"), JSON.stringify({
+    pcToken: "pc-new",
+    pcUserId: "9000000000000001",
+    ctoken: "ct-new",
+  }), "utf8");
+  await fs.writeFile(path.join(sessionDir, "state.json"), JSON.stringify({ phase: "captured" }), "utf8");
+  const statusRsp = await fetch(`${base}/api/alipay-login/status?session=${started.sessionId}`, { headers });
+  const status = await statusRsp.json();
+  assert.equal(statusRsp.status, 200);
+  assert.equal(status.phase, "success");
+  assert.deepEqual(status.credentialSummary.missingFields, []);
+
+  assert.equal(workers.length, 0);
+  const blockedDesired = await desiredStore.read("main");
+  assert.equal(blockedDesired.desiredState, "stopped");
+  assert.equal(blockedDesired.recoveryStatus, "blocked");
+
+  const runtimeRsp = await fetch(`${base}/api/runtime`, { headers });
+  assert.equal(runtimeRsp.status, 200);
+  const runtime = await runtimeRsp.json();
+  assert.equal(runtime.lastTaskExits?.main, undefined);
+  assert.equal(runtime.lastTaskExits?.other?.reason, "session-expired");
+  assert.notEqual(runtime.lastExit?.profileId, "main");
+  assert.equal((await readLastTaskExits(runtimeDir)).main, undefined);
+  assert.equal((await readLastTaskExits(runtimeDir)).other?.reason, "session-expired");
+
+  const startedLoop = await fetch(`${base}/api/profiles/main/start`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(startedLoop.status, 200);
+  assert.equal(workers.length, 1);
+  const runningDesired = await desiredStore.read("main");
+  assert.equal(runningDesired.desiredState, "running");
+  assert.equal(runningDesired.recoveryStatus, "running");
+  assert.equal(runningDesired.lastReason, null);
+});
+
+test("扫码写回后仍缺凭据字段时不会清除会话过期退出，也不会放行手动启动", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "alipay-incomplete-relogin-"));
+  const runtimeDir = path.join(dir, "runtime");
+  const profileStore = createProfileStore({
+    accountsDir: path.join(runtimeDir, "accounts"),
+    protect: (value) => `p:${value}`,
+    unprotect: (value) => value.slice(2),
+  });
+  await profileStore.importProfile({
+    id: "main",
+    credentials: {
+      CTOKEN: "ct-old",
+      PC_USER_ID: "9000000000000001",
+      PC_TOKEN: "pc-old",
+    },
+  });
+  await writeLastTaskExit(runtimeDir, {
+    profileId: "main",
+    mode: "loop",
+    reason: "session-expired",
+    category: "login-state",
+    exitCode: 42,
+  });
+  const server = createSystemServer({
+    rootDir: dir,
+    runtimeDir,
+    profileStore,
+    localRequestToken: "test-token",
+    startupConfirmMs: 0,
+    alipayLoginSpawn: () => createFakeChild(),
+    deriveBabiCredentials: async () => {
+      throw Object.assign(new Error("支付宝未返回 authCode"), { code: "PC_AUTH_FAILED" });
+    },
+    runnerOptions: {
+      processProvider: async () => [],
+      watchdogIntervalMs: 0,
+      workerFactory: () => {
+        throw new Error("不应启动 worker");
+      },
+    },
+  });
+  await server.listen(0);
+  t.after(async () => {
+    await server.close().catch(() => {});
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const headers = {
+    "content-type": "application/json",
+    "x-xjskp-session-token": "test-token",
+  };
+  const base = `http://127.0.0.1:${server.port}`;
+  const startRsp = await fetch(`${base}/api/alipay-login/start`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ profileId: "main", force: true }),
+  });
+  assert.equal(startRsp.status, 200);
+  const started = await startRsp.json();
+  const sessionDir = path.join(runtimeDir, "tmp", "alipay-login", started.sessionId);
+  await fs.writeFile(path.join(sessionDir, "captured.json"), JSON.stringify({
+    pcToken: "pc-new",
+    pcUserId: "9000000000000001",
+    ctoken: "ct-new",
+  }), "utf8");
+  await fs.writeFile(path.join(sessionDir, "state.json"), JSON.stringify({ phase: "captured" }), "utf8");
+
+  const statusRsp = await fetch(`${base}/api/alipay-login/status?session=${started.sessionId}`, { headers });
+  const status = await statusRsp.json();
+  assert.equal(statusRsp.status, 200);
+  assert.equal(status.phase, "success");
+  assert.deepEqual(status.credentialSummary.missingFields, ["BABI_TOKEN", "OPEN_ID"]);
+
+  const runtimeRsp = await fetch(`${base}/api/runtime`, { headers });
+  const runtime = await runtimeRsp.json();
+  assert.equal(runtime.lastTaskExits?.main?.reason, "session-expired");
+  assert.equal((await readLastTaskExits(runtimeDir)).main?.reason, "session-expired");
+
+  const blockedStart = await fetch(`${base}/api/profiles/main/start`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(blockedStart.status, 422);
+  assert.equal((await blockedStart.json()).reason, "session-expired");
+});

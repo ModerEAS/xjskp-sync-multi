@@ -19,6 +19,7 @@ import {
   readLastTaskExit,
   readLastTaskExits,
   writeActiveTask,
+  writeLastTaskExit,
 } from "./system/runtime-lock.mjs";
 import {
   readAutomationStopRequest,
@@ -659,6 +660,61 @@ test("createAutomationRunner keeps a process fallback managed when active-task p
     assert.equal(stopped.stopped, true);
     const afterStop = await fixture.runner.runtime();
     assert.equal(afterStop.runningCount, 0);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("confirmFreshLogin 仅清除目标账号的旧 session-expired 内存与持久退出", async () => {
+  const fixture = await createRecoveryRunnerFixture();
+  try {
+    const target = "fresh-login-target";
+    await fixture.runner.startLoop(makeProfile(target));
+    fixture.workers[0].emit("message", {
+      type: "automationExit",
+      classification: {
+        reason: "session-expired",
+        category: "login-state",
+        message: "session expired",
+        exitCode: 42,
+      },
+    });
+    fixture.workers[0].exit(42);
+    await fixture.runner.runtime();
+    await writeLastTaskExit(fixture.runtimeDir, {
+      profileId: "other-expired",
+      mode: "loop",
+      reason: "session-expired",
+      category: "login-state",
+      exitCode: 42,
+    });
+    await writeLastTaskExit(fixture.runtimeDir, {
+      profileId: "worker-failed",
+      mode: "loop",
+      reason: "worker-error",
+      category: "worker",
+      exitCode: 1,
+    });
+
+    const before = await fixture.runner.runtime();
+    assert.equal(before.lastTaskExits[target]?.reason, "session-expired");
+    assert.equal(before.lastTaskExits["other-expired"]?.reason, "session-expired");
+    assert.equal((await readLastTaskExit(fixture.runtimeDir, target))?.reason, "session-expired");
+
+    assert.equal(await fixture.runner.confirmFreshLogin(target), true);
+
+    const after = await fixture.runner.runtime();
+    assert.equal(after.lastTaskExits[target], undefined);
+    assert.notEqual(after.lastExit?.profileId, target);
+    assert.equal(after.lastTaskExits["other-expired"]?.reason, "session-expired");
+    assert.equal(after.lastTaskExits["worker-failed"]?.reason, "worker-error");
+    assert.equal(await readLastTaskExit(fixture.runtimeDir, target), null);
+    assert.equal((await readLastTaskExits(fixture.runtimeDir))[target], undefined);
+    assert.equal((await readLastTaskExits(fixture.runtimeDir))["other-expired"]?.reason, "session-expired");
+
+    assert.equal(await fixture.runner.confirmFreshLogin(target), false);
+    assert.equal(await fixture.runner.confirmFreshLogin("worker-failed"), false);
+    assert.equal((await fixture.runner.runtime()).lastTaskExits["worker-failed"]?.reason, "worker-error");
   } finally {
     await fixture.close();
   }

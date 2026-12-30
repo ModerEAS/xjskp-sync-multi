@@ -3,7 +3,7 @@ import path from "node:path";
 import { DEFAULT_STARTUP_CONFIRM_MS, SESSION_EXPIRED_EXIT_CODE, buildAutomationEnv, getWindowsProcessSnapshot, normalizeMaxParallelTasks } from "./process-manager-env.mjs";
 import { Worker } from "node:worker_threads";
 import { buildStartupPersistenceCleanupError, createAutomationReadyParser, defaultKillProcess, defaultWarn, formatTimestamp, normalizeNonNegativeInteger, normalizeRuntimeMode, sanitizeExitClassification, waitForExit } from "./process-manager-helpers.mjs";
-import { clearActiveTask, clearLastTaskExit, writeActiveTask, writeLastTaskExit } from "./runtime-lock.mjs";
+import { clearActiveTask, clearLastTaskExit, readLastTaskExits, writeActiveTask, writeLastTaskExit } from "./runtime-lock.mjs";
 import { clearAutomationStopRequest } from "../automation-stop.mjs";
 import { createDesiredRunStore } from "./automation-recovery.mjs";
 import { createProgress } from "./process-manager-progress.mjs";
@@ -151,6 +151,24 @@ export function createAutomationRunner(options = {}) {
     set recoveryPaused(value) { recoveryPaused = value; },
   };
   Object.assign(ctx, createStartup(ctx), createStop(ctx), createRecovery(ctx), createReconcile(ctx), createProgress(ctx));
+
+  // 仅在调用方确认同一账号已成功写回完整的新登录凭据后调用。
+  // 只清除旧的会话过期退出记录（内存优先视图 + 持久记录），其他原因或其他账号不动。
+  async function confirmFreshLogin(profileId) {
+    if (!profileId) return false;
+    await ctx.settlePendingExits();
+    let cleared = false;
+    if (recentExits.get(profileId)?.reason === "session-expired") {
+      recentExits.delete(profileId);
+      cleared = true;
+    }
+    const persistedExit = (await readLastTaskExits(runtimeDir))[profileId];
+    if (persistedExit?.reason === "session-expired") {
+      await clearLastTaskExit(runtimeDir, profileId);
+      cleared = true;
+    }
+    return cleared;
+  }
 
   async function spawnAutomation(profile, mode, spawnOptions = {}) {
     const profileId = profile.id;
@@ -345,5 +363,6 @@ export function createAutomationRunner(options = {}) {
     checkWatchdogs: ctx.checkWatchdogs,
     restoreDesiredLoops: ctx.restoreDesiredLoops,
     shutdown: ctx.shutdown,
+    confirmFreshLogin,
   };
 }
