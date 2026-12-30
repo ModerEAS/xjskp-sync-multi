@@ -308,6 +308,57 @@ test("auditGameDataCompatibility treats an empty baseline string as absent when 
   assert.equal(lostResult.reasons.includes("missing-field:c_item.name1:23001"), true);
 });
 
+test("auditGameDataCompatibility accepts reviewed 550.0.7 retirement of obsolete fashion/cumulative items but not unknown removals or dangling refs", async (t) => {
+  const withRetiredItems = () => {
+    const baseline = baseConfig();
+    baseline.c_item.list[0].v[11030102] = { name: "套装10102发型", bType: 0, type: 2 };
+    baseline.c_item.list[0].v[402009] = { name: "累充·驿站", type: 2 };
+    return baseline;
+  };
+  const retired = await writePair(t, withRetiredItems(), (candidate) => {
+    delete candidate.c_item.list[0].v[11030102];
+    delete candidate.c_item.list[0].v[402009];
+  });
+  const retiredResult = audit(retired);
+  assert.equal(retiredResult.status, "compatible");
+  assert.equal(retiredResult.reasons.includes("row-removed:c_item:11030102"), false);
+  assert.equal(retiredResult.reasons.includes("row-removed:c_item:402009"), false);
+
+  const dangling = baseConfig();
+  dangling.c_item.list[0].v[11030102] = { name: "套装10102发型", bType: 0, type: 2 };
+  dangling.c_fashionSuit = table({ 1001: { unitId: [11030102] } });
+  const danglingPair = await writePair(t, dangling, (candidate) => {
+    delete candidate.c_item.list[0].v[11030102];
+  });
+  const danglingResult = audit(danglingPair);
+  assert.equal(danglingResult.status, "incompatible");
+  assert.equal(danglingResult.reasons.includes("missing-item-reference:c_fashionSuit.unitId:11030102"), true);
+});
+
+test("auditGameDataCompatibility allows 550.0.7 omission of optional c_flowerVase.coordinate but still flags other missing vase fields", async (t) => {
+  // 真实案例（541.0.24 -> 550.0.7）：c_flowerVase 3144 旧值 coordinate=[0,20]，新数据省略该字段；
+  // 新加入的若干花瓶同样没有 coordinate，它是可选外观坐标，生产加载器不读取它。
+  // 只允许这一个外观字段被省略，其它字段缺失（如 scale）或真值丢失仍必须报 missing-field。
+  const withVase = () => {
+    const baseline = baseConfig();
+    baseline.c_flowerVase = table({ 40001: { flowers: [23001], coordinate: [0, 20], scale: 1 } });
+    return baseline;
+  };
+  const omitted = await writePair(t, withVase(), (candidate) => {
+    delete candidate.c_flowerVase.list[0].v[40001].coordinate;
+  });
+  const omittedResult = audit(omitted);
+  assert.equal(omittedResult.status, "compatible");
+  assert.equal(omittedResult.reasons.includes("missing-field:c_flowerVase.coordinate:40001"), false);
+
+  const lostScale = await writePair(t, withVase(), (candidate) => {
+    delete candidate.c_flowerVase.list[0].v[40001].scale;
+  });
+  const lostScaleResult = audit(lostScale);
+  assert.equal(lostScaleResult.status, "incompatible");
+  assert.equal(lostScaleResult.reasons.includes("missing-field:c_flowerVase.scale:40001"), true);
+});
+
 function audit(pair) {
   return auditGameDataCompatibility({
     ...pair,

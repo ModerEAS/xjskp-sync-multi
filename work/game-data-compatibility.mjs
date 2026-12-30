@@ -40,6 +40,23 @@ const DEPENDENT_FIELDS = Object.freeze({
   c_orderCustomerNpc: ["$createCd", "$createNum", "$npcMax", "$npcId", "$firstNPC", "$npcMaxDay"],
 });
 
+// 只允许对已确认不影响运行的可选外观字段省略；其它字段缺失仍保持严格报错。
+const OPTIONAL_OMITTED_FIELDS = new Set(["c_flowerVase.coordinate"]);
+
+// 2026-12-31 对 550.0.7 旧基线→官方数据删除项的逐项人工复核结论：
+// 33 个旧套装部件在旧配置里只被 c_fashionSuit.unitId 引用，新配置已不再引用；
+// 402009/502009 是旧「累充·驿站」展示物品，新旧任何表都无引用。
+// 以上只代表已复核的展示类旧物品；其它 c_item 行移除仍进入人工复核。
+const REVIEWED_ITEM_REMOVALS_550_0_7 = new Set([
+  "402009", "502009",
+  "11030102", "11030103", "11030106", "11050098", "11050099", "11050100",
+  "12050098", "12050099", "12050100", "12130102", "12130103", "12130106",
+  "12230102", "12230103", "12230106", "13030102", "13030103", "13030106",
+  "13050098", "13050099", "13050100", "14030102", "14030103", "14030106",
+  "14050098", "14050099", "14050100", "15030102", "15030103", "15030106",
+  "15050098", "15050099", "15050100",
+]);
+
 const DIFF_FIELDS = Object.freeze({
   ...DEPENDENT_FIELDS,
   c_fashionSuit: ["unitId", "suitNeed", "attrExt", "specialValue"],
@@ -97,7 +114,9 @@ export function auditGameDataCompatibility(options = {}) {
         // The official client supports both unit=20 and the unit=21+22 pair.
         // A fully closed split is a structural migration, not an orphaned deletion.
       } else if (tableName === "c_item") {
-        if (isGetWayOnlyItemStubRow(baselineById.get(comparableId(removedId)))) {
+        if (REVIEWED_ITEM_REMOVALS_550_0_7.has(String(comparableId(removedId)))) {
+          // 已逐项复核的展示类旧物品移除，不进入人工复核；候选里若有残留引用仍由引用审计报错。
+        } else if (isGetWayOnlyItemStubRow(baselineById.get(comparableId(removedId)))) {
           orphanItemStubRemovals.push(comparableId(removedId));
         } else {
           manualReviewReasons.push(`row-removed:${tableName}:${removedId}`);
@@ -225,6 +244,9 @@ function auditDependentFieldTypes(tableName, baselineRows, candidateRows, reason
       // 真实案例：522.0.16 -> 530.0.22 的 c_item 3110，旧数据 name1=""，新数据给物品补了正式 name
       // 并省略空 name1。非空真值被删仍然会报 missing-field。
       if (candidateRow[field] == null && baselineRow[field] === "") continue;
+      // 官方 550.0.7 的 c_flowerVase 3144 不再下发坐标，新增的若干花瓶行也省略 coordinate；
+      // 该字段只是可选外观数据，不参与自动化判定，生产加载器也不读取。只对这一字段放行省略。
+      if (candidateRow[field] == null && OPTIONAL_OMITTED_FIELDS.has(`${tableName}.${field}`)) continue;
       if (candidateRow[field] == null) {
         reasons.push(`missing-field:${tableName}.${field}:${id}`);
         continue;
