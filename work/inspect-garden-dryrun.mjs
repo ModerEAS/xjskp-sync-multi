@@ -171,6 +171,7 @@ import {
   readVideoRewardAutomationSettings,
   getCustomerOrderGenerationDuringWaitRetryIntervalMs,
   isCustomerOrderGenerationDuringWaitEnabled,
+  isBusinessRejectionBreakerEnabledForProfile,
 } from "./automation-settings-readers.mjs";
 // 静态配置表读取（c_shop_giftbag / c_share / c_lvl），逐字搬自本文件。
 import {
@@ -433,7 +434,6 @@ import {
 import { runRegularAutoLoopDriver } from "./regular-auto-loop-line.mjs";
 import {
   createRepeatedBusinessRejectionBreaker,
-  isRepeatedBusinessRejectionBreakerEnabled,
   resolveRepeatedBusinessRejectionBreakerStatePath,
 } from "./repeated-business-rejection-breaker.mjs";
 import {
@@ -451,9 +451,10 @@ import {
 
 // 周期状态宿主（DI 化）：实例只在主文件创建一次，逐批把搬出去的状态字段交给它持有。
 const automationState = createAutomationState();
-// 第一层持续业务拒绝熔断：独立显式 opt-in，默认关；已落盘的 open guard 即使配置关也保持停发。
+// 第一层持续业务拒绝熔断：仅本账号 settings 的严格布尔 true 才启用，旧全局 env 不启用。
+// 正式控制台启动的新 worker 在这里读取 PROFILE_SETTINGS_PATH 的已保存设置；已落盘的 open guard 即使配置关也保持停发。
 const repeatedBusinessRejectionBreaker = createRepeatedBusinessRejectionBreaker({
-  enabled: isRepeatedBusinessRejectionBreakerEnabled(process.env),
+  enabled: isBusinessRejectionBreakerEnabledForProfile(),
   statePath: resolveRepeatedBusinessRejectionBreakerStatePath({
     statePath: process.env.AUTO_BUSINESS_REJECTION_BREAKER_STATE_PATH || null,
     settingsPath: process.env.PROFILE_SETTINGS_PATH || null,

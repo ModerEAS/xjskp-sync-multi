@@ -36,6 +36,9 @@ export const DEFAULT_PROFILE_SETTINGS = {
   // 自动选择只消耗本来也不会用的花材（口径见 work/flower-rack-target-art.mjs），
   // 不花任何货币、不绕过广告；用户显式设置了花艺则完全尊重、绝不覆盖。
   flowerRackAutoSelectTargetArt: false,
+  // 持续结构化业务拒绝熔断（第一层）：独立 opt-in，默认关；仅本账号显式 JSON true 才开启。
+  // 旧全局 env AUTO_BUSINESS_REJECTION_BREAKER 不再启用任何账号。
+  businessRejectionBreakerEnabled: false,
   materialShopMidnightRefreshEnabled: false,
   materialShopRefreshWindowStart: "23:50",
   materialShopRefreshMaxCostYuanbao: 4,
@@ -174,6 +177,7 @@ export const PROFILE_SETTING_INPUT_KEYS = Object.freeze([
   "experienceGuardMode",
   "flowerRackTargetArtId",
   "flowerRackAutoSelectTargetArt",
+  "businessRejectionBreakerEnabled",
   "materialShopMidnightRefreshEnabled",
   "materialShopRefreshWindowStart",
   "materialShopRefreshMaxCostYuanbao",

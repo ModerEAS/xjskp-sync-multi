@@ -52,6 +52,9 @@ export const DEFAULT_PROFILE_SETTINGS = {
   // 关闭时行为与旧版本完全一致：不上架、不制作、零副作用。
   // 挑选手册见 work/flower-rack-target-art.mjs（净收益 = 售价 - 花材机会成本）。
   flowerRackAutoSelectTargetArt: false,
+  // 持续结构化业务拒绝熔断：独立 opt-in，仅本账号设置为严格布尔 true 才启用；默认关。
+  // 该值由控制台 settings JSON 落盘、正式控制台启动的新 worker 读取，旧全局 env 不再启用。
+  businessRejectionBreakerEnabled: false,
   // 看视频奖励 7 个入口：**默认开启**（用户 2026-12-08 决定），控制台可逐项关闭。
   // 注意：真正的开关解析走 video-reward.mjs resolveVideoRewardSettings（账号设置优先、env 兜底、
   // 缺省开启）；这里只是规范化投影，必须与它保持一致，否则状态文档会显示"关"而实际在发请求。

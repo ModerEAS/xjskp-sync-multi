@@ -72,6 +72,7 @@ export function normalizeProfileSettings(settings = {}) {
     flowerRackTargetArtId: normalizeFlowerRackTargetArtId(settings?.flowerRackTargetArtId),
     // 默认关闭（未实机验证）：只有显式 true 才开启，缺省/非法值一律回落到 false（fail-closed）。
     flowerRackAutoSelectTargetArt: settings?.flowerRackAutoSelectTargetArt === true,
+    businessRejectionBreakerEnabled: settings?.businessRejectionBreakerEnabled === true,
     materialShopMidnightRefreshEnabled:
       settings?.materialShopMidnightRefreshEnabled === true,
     materialShopRefreshWindowStart: normalizeMaterialShopRefreshWindowStart(
@@ -278,6 +279,16 @@ export function mergeProfileSettings(existing = {}, input = {}) {
       throw err;
     }
     settings.flowerRackAutoSelectTargetArt = input.flowerRackAutoSelectTargetArt;
+  }
+  if (Object.hasOwn(input || {}, "businessRejectionBreakerEnabled")) {
+    // 独立账号级 opt-in：只接受 JSON 布尔，拒绝 "true"/1 之类隐式开启。
+    if (typeof input.businessRejectionBreakerEnabled !== "boolean") {
+      const err = new Error("Invalid businessRejectionBreakerEnabled");
+      err.code = "INVALID_PROFILE_SETTINGS";
+      err.statusCode = 400;
+      throw err;
+    }
+    settings.businessRejectionBreakerEnabled = input.businessRejectionBreakerEnabled;
   }
   if (Object.hasOwn(input || {}, "pearlHireItemReserveCount")) {
     const value = input.pearlHireItemReserveCount;

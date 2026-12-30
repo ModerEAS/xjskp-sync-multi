@@ -34,6 +34,12 @@ import { DEFAULT_MAX_CLAIMS_PER_ROUND as DEFAULT_TASK_EXTRA_MAX_PER_ROUND } from
 import { resolveVideoRewardSettings } from "./video-reward.mjs";
 import { isVipTimingEnabled } from "./vip-timing-state.mjs";
 
+// 持续业务拒绝熔断的 per-profile opt-in：每次由当前 worker 的 PROFILE_SETTINGS_PATH 读取归一化值。
+// 仅严格布尔 true 才返回 true；缺失/非法/旧全局 env 均为 false。主文件在启动时取一次固定控制器 enabled。
+export function isBusinessRejectionBreakerEnabledForProfile() {
+  return readProfileAutomationSettings().businessRejectionBreakerEnabled === true;
+}
+
 export function getOrdinaryResidentAutoSubmitSetting() {
   const singleSampleValidation = resolveOrdinaryResidentSingleSampleValidation();
   if (singleSampleValidation.enabled) {

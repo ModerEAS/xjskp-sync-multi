@@ -14,7 +14,6 @@ import {
   createRepeatedBusinessRejectionBreaker,
   evaluateHeartbeatCorroboration,
   getRepeatedBusinessRejectionSignature,
-  isRepeatedBusinessRejectionBreakerEnabled,
   isRepeatedBusinessRejectionCircuitOpenError,
   resetRepeatedBusinessRejectionBreaker,
   resolveRepeatedBusinessRejectionBreakerStatePath,
@@ -35,17 +34,6 @@ function tmpStatePath(t) {
 function feed(breaker, cycle, module, error = rejected(), extra = {}) {
   return breaker.observeBusinessRejection({ cycle, module, error, nowMs: extra.nowMs ?? 10_000, timeAuthority: extra.timeAuthority ?? null });
 }
-
-test("默认关且只有显式 true/1 才启用独立开关", () => {
-  assert.equal(isRepeatedBusinessRejectionBreakerEnabled(undefined), false);
-  assert.equal(isRepeatedBusinessRejectionBreakerEnabled({}), false);
-  for (const value of ["", "0", "false", "yes", "on", "enabled"]) {
-    assert.equal(isRepeatedBusinessRejectionBreakerEnabled({ AUTO_BUSINESS_REJECTION_BREAKER: value }), false);
-  }
-  for (const value of ["1", "true", "TRUE", " true "]) {
-    assert.equal(isRepeatedBusinessRejectionBreakerEnabled({ AUTO_BUSINESS_REJECTION_BREAKER: value }), true);
-  }
-});
 
 test("只识别结构化的业务码5000，短签不包含原文且拒绝码不混签", () => {
   const a = getRepeatedBusinessRejectionSignature(rejected(5000));

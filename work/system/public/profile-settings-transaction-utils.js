@@ -13,6 +13,8 @@ export const PROFILE_SETTINGS_CANONICAL_KEYS = Object.freeze([
   "experienceGuardMode",
   "flowerRackTargetArtId",
   "flowerRackAutoSelectTargetArt",
+  // 持续业务拒绝熔断（默认关，仅本账号显式 true 才启用；旧全局 env 不再启用）。
+  "businessRejectionBreakerEnabled",
   "materialShopMidnightRefreshEnabled",
   "materialShopRefreshWindowStart",
   "materialShopRefreshMaxCostYuanbao",

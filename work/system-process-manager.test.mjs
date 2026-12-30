@@ -633,6 +633,7 @@ test("createAutomationRunner writes active-task lock and excludes managed child 
       experienceGuardMode: "protect",
       flowerRackTargetArtId: 302003,
       flowerRackAutoSelectTargetArt: false,
+      businessRejectionBreakerEnabled: false,
       materialShopMidnightRefreshEnabled: false,
       materialShopRefreshWindowStart: "23:50",
       materialShopRefreshMaxCostYuanbao: 4,

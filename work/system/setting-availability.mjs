@@ -124,6 +124,13 @@ const AVAILABILITY_ENTRIES = [
     reason: "已接线：自动化主循环读取该设置决定是否自动挑选上架花艺",
   },
   {
+    key: "businessRejectionBreakerEnabled",
+    label: "持续业务拒绝熔断（实验）",
+    wired: true,
+    probe: "isBusinessRejectionBreakerEnabledForProfile",
+    reason: "已接线：仅本账号设置为 true 的 worker 才会在创建熔断器时读取并启用；默认关，旧全局 env 不再启用",
+  },
+  {
     key: "materialShopMidnightRefreshEnabled",
     label: "材料商城午夜前主动刷新",
     wired: true,

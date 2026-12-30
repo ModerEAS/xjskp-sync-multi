@@ -121,6 +121,8 @@ export function normalizeProfileSettings(settings = {}) {
     flowerRackTargetArtId: normalizeFlowerRackTargetArtId(settings?.flowerRackTargetArtId),
     // 自动挑花艺：**fail-closed**，只有显式 true 才开启（默认 false）。
     flowerRackAutoSelectTargetArt: settings?.flowerRackAutoSelectTargetArt === true,
+    // 持续业务拒绝熔断：独立 per-profile opt-in，仅严格布尔 true；旧全局 env 不参与。
+    businessRejectionBreakerEnabled: settings?.businessRejectionBreakerEnabled === true,
   };
 }
 

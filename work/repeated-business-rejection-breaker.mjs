@@ -31,13 +31,6 @@ export function isRepeatedBusinessRejectionCircuitOpenError(value) {
     || (value?.reason === REPEATED_BUSINESS_REJECTION_CIRCUIT_OPEN_REASON && value?.circuitOpen === true);
 }
 
-export function isRepeatedBusinessRejectionBreakerEnabled(env = process.env) {
-  const raw = env?.AUTO_BUSINESS_REJECTION_BREAKER;
-  if (typeof raw !== "string") return false;
-  const value = raw.trim().toLowerCase();
-  return value === "1" || value === "true";
-}
-
 function normalizedCode(error, eligibleCodes) {
   try {
     const classification = error?.automationClassification?.category;
