@@ -432,6 +432,11 @@ import {
 // 主文件只做一次带 context + 状态宿主的调用，命中即 return；函数内 3 处 return 已布尔化为 true/false。
 import { runRegularAutoLoopDriver } from "./regular-auto-loop-line.mjs";
 import {
+  createRepeatedBusinessRejectionBreaker,
+  isRepeatedBusinessRejectionBreakerEnabled,
+  resolveRepeatedBusinessRejectionBreakerStatePath,
+} from "./repeated-business-rejection-breaker.mjs";
+import {
   autoReceiveBenefitBox,
 } from "./benefit-box-line.mjs";
 // 等待/收尾共享线（2026-12-26）：4 个生命周期共享函数的实现已搬进 ./cycle-wait-finish-line.mjs；
@@ -446,6 +451,15 @@ import {
 
 // 周期状态宿主（DI 化）：实例只在主文件创建一次，逐批把搬出去的状态字段交给它持有。
 const automationState = createAutomationState();
+// 第一层持续业务拒绝熔断：独立显式 opt-in，默认关；已落盘的 open guard 即使配置关也保持停发。
+const repeatedBusinessRejectionBreaker = createRepeatedBusinessRejectionBreaker({
+  enabled: isRepeatedBusinessRejectionBreakerEnabled(process.env),
+  statePath: resolveRepeatedBusinessRejectionBreakerStatePath({
+    statePath: process.env.AUTO_BUSINESS_REJECTION_BREAKER_STATE_PATH || null,
+    settingsPath: process.env.PROFILE_SETTINGS_PATH || null,
+    profileId: process.env.PROFILE_ID || "default",
+  }),
+});
 
 installDirectLogTee();
 
@@ -498,6 +512,11 @@ async function runPearlDailyFreeOnlyAutoLoop(ws, gsToken, syncValue, options = {
 
 async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
   assertRegularGardenCycleAllowed();
+  repeatedBusinessRejectionBreaker.beginCycle(cycle);
+  if (repeatedBusinessRejectionBreaker.isOpen()) {
+    console.log(JSON.stringify({ step: "businessRejectionBreakerHeld", cycle, ...repeatedBusinessRejectionBreaker.snapshot() }));
+    return syncValue;
+  }
   options = {
     ...options,
     signal: options.signal || options.teamOrderRuntime?.signal || null,
@@ -595,6 +614,8 @@ async function runGardenCycle(ws, gsToken, syncValue, cycle, options = {}) {
     cycle,
     cycleErrors,
     moduleHealth,
+    businessRejectionBreaker: repeatedBusinessRejectionBreaker,
+    getTimeAuthority: () => syncValue?.$timeAuthority,
   });
   const cycleSyncAccess = {
     getSyncValue: () => syncValue,
@@ -1914,6 +1935,14 @@ async function main(options = {}) {
 
 async function mainInternal(options = {}) {
   await throwIfAutomationStopped(options);
+  if (repeatedBusinessRejectionBreaker.isOpen()) {
+    console.log(JSON.stringify({ step: "businessRejectionBreakerStartupHeld", cycle: "startup", ...repeatedBusinessRejectionBreaker.snapshot() }));
+    if (["auto-loop", "loop", "watch"].includes(process.env.ACTION)) {
+      // 已持久化打开的guard跨重启仍保持停发：进程不退出、不登录、不请求、不自行重启/重登。
+      while (true) await waitForAutomationDelay(60_000, options);
+    }
+    return;
+  }
   assertAutoOnlyValueKnown();
   const pearlOnlyRoute = resolvePearlOnlyAutoLoop();
   const flowerRackOnlyRoute = resolveFlowerRackOnlyAutoLoop();
@@ -2230,6 +2259,7 @@ async function mainInternal(options = {}) {
   syncValue = attachFlowerRackRecommendations(syncValue);
   ws = createAutomationAccountCommandGateway(ws, gsToken, syncValue, {
     ...options,
+    repeatedBusinessRejectionBreaker,
     experienceLevelGuard: startupExperienceLevelGuard,
     initialAuthorityEligibleRearmRequestId,
   });
@@ -2261,6 +2291,7 @@ async function mainInternal(options = {}) {
   if (await runRegularAutoLoopDriver({
     ws, gsToken, syncValue, options, gsInfo, gsLoginArg,
     runGardenCycle, waitWithOnlineHeartTick, finalizeUserStopped,
+    repeatedBusinessRejectionBreaker,
   }, automationState)) return;
 
   let land = summarizeLand(syncValue);

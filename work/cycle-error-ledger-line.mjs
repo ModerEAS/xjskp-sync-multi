@@ -10,8 +10,18 @@ import {
 import {
   customerOrderActionFailureCategory,
 } from "./customer-order-state.mjs";
+import {
+  REPEATED_BUSINESS_REJECTION_CIRCUIT_OPEN_REASON,
+  isRepeatedBusinessRejectionCircuitOpenError,
+} from "./repeated-business-rejection-breaker.mjs";
 
-export function createCycleErrorRecorder({ cycle, cycleErrors, moduleHealth }) {
+export function createCycleErrorRecorder({
+  cycle,
+  cycleErrors,
+  moduleHealth,
+  businessRejectionBreaker = null,
+  getTimeAuthority = null,
+}) {
   return (step, err) => {
     if (isExperienceActionBlockedError(err)) {
       const entry = {
@@ -46,6 +56,28 @@ export function createCycleErrorRecorder({ cycle, cycleErrors, moduleHealth }) {
       }));
       return entry;
     }
+    if (isRepeatedBusinessRejectionCircuitOpenError(err)) {
+      const entry = {
+        step,
+        category: "request-blocked",
+        skipped: true,
+        reason: REPEATED_BUSINESS_REJECTION_CIRCUIT_OPEN_REASON,
+        message: err.message,
+        iface: err.iface || null,
+      };
+      cycleErrors.push(entry);
+      moduleHealth?.failure?.(step, err, { cycle, fingerprint: entry.reason });
+      console.log(JSON.stringify({
+        step,
+        cycle,
+        category: entry.category,
+        skipped: true,
+        reason: entry.reason,
+        iface: entry.iface,
+        message: entry.message,
+      }));
+      return entry;
+    }
     if (isSessionExpiredError(err) || isWsRequestTimeoutError(err) || isExperienceGuardError(err) || isUserStoppedError(err)) throw err;
     const entry = {
       step,
@@ -69,6 +101,27 @@ export function createCycleErrorRecorder({ cycle, cycleErrors, moduleHealth }) {
         submitErrorCategory: entry.submitErrorCategory,
         experienceEstimateSource: entry.experienceEstimateSource,
     }));
+    if (businessRejectionBreaker && typeof businessRejectionBreaker.observeBusinessRejection === "function") {
+      let timeAuthority = null;
+      try {
+        timeAuthority = typeof getTimeAuthority === "function" ? getTimeAuthority() : null;
+      } catch {}
+      const verdict = businessRejectionBreaker.observeBusinessRejection({
+        cycle,
+        module: step,
+        error: err,
+        timeAuthority,
+        nowMs: Date.now(),
+      });
+      if (verdict?.opened) {
+        console.log(JSON.stringify({
+          step: "businessRejectionBreakerOpened",
+          cycle,
+          ...verdict.snapshot,
+          corroborated: verdict.snapshot?.heartbeat?.corroborated === true,
+        }));
+      }
+    }
     return entry;
   };
 }

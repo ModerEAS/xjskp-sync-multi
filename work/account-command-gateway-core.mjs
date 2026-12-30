@@ -41,6 +41,7 @@ export function createAccountCommandGateway({
   rateLimitMaxBackoffMs,
   onRateLimited,
   onFlowerOrderSyncTrace,
+  requestGate = null,
 } = {}) {
   assertTransport(initialTransport);
   assertFactory(createExperienceClient, "createExperienceClient");
@@ -66,6 +67,10 @@ export function createAccountCommandGateway({
     });
   const notifyRateLimited = typeof onRateLimited === "function"
     ? onRateLimited
+    : null;
+  // 可选发送闸门：只由调用方注入；未注入时本文件的行为逐字保持原样。
+  const sendGate = requestGate && typeof requestGate.assertCanSend === "function"
+    ? requestGate
     : null;
   const emitFlowerOrderSyncTrace = typeof onFlowerOrderSyncTrace === "function"
     ? onFlowerOrderSyncTrace
@@ -127,6 +132,9 @@ export function createAccountCommandGateway({
           error.iface = iface;
           throw error;
         }
+        // 在队列内、真正拿限流预算/进请求边界之前判定。已入队的下一请求也会在此被截停，
+        // 已在途的当前 Promise 不受影响；闸门不得发请求。
+        if (sendGate) sendGate.assertCanSend(iface);
         const boundaryContext = {
           ...contextRef,
           ...requestContext,

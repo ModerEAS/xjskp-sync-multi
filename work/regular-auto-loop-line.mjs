@@ -47,6 +47,7 @@ export async function runRegularAutoLoopDriver(context, state) {
     waitWithOnlineHeartTick,
     finalizeUserStopped,
   } = context;
+  const repeatedBusinessRejectionBreaker = context.repeatedBusinessRejectionBreaker || null;
   if (["auto-loop", "loop", "watch"].includes(process.env.ACTION)) {
     const intervalConfig = getLoopIntervalConfig(process.env);
     const maxCycles = Math.max(0, Number(process.env.MAX_CYCLES || 0));
@@ -69,17 +70,23 @@ export async function runRegularAutoLoopDriver(context, state) {
         cycle++;
         // RQ-3：每轮开始清零单轮发送计数/预算（否则跨轮累计）；策略本身默认 0 不改行为。
         getActiveRequestQueue()?.beginCycle();
+        const heldBeforeCycle = repeatedBusinessRejectionBreaker?.isOpen?.() === true;
+        if (heldBeforeCycle) {
+          console.log(JSON.stringify({ step: "businessRejectionBreakerHeld", cycle, ...repeatedBusinessRejectionBreaker.snapshot() }));
+        }
         let retryAfterReconnect = false;
         try {
-          // 邮件列表不在登录同步包里：每轮开始前补拉一次（10 分钟最多一次）。
-          // 放在周期外，runGardenCycle 本身不多发请求；拉到 mailTot 后周期内只读账本。
-          syncValue = await ensureMailList(ws, gsToken, syncValue, cycle, {}, state);
-          syncValue = await runGardenCycle(ws, gsToken, syncValue, cycle, {
-            teamOrderRuntime,
-            accountScheduler,
-            customerOrderScheduler,
-            specialOrderRefreshState,
-          });
+          if (!heldBeforeCycle) {
+            // 邮件列表不在登录同步包里：每轮开始前补拉一次（10 分钟最多一次）。
+            // 放在周期外，runGardenCycle 本身不多发请求；拉到 mailTot 后周期内只读账本。
+            syncValue = await ensureMailList(ws, gsToken, syncValue, cycle, {}, state);
+            syncValue = await runGardenCycle(ws, gsToken, syncValue, cycle, {
+              teamOrderRuntime,
+              accountScheduler,
+              customerOrderScheduler,
+              specialOrderRefreshState,
+            });
+          }
         } catch (err) {
           console.log(JSON.stringify({ step: "cycleError", cycle, message: err.message }));
           if (isUserStoppedError(err)) {
@@ -133,12 +140,17 @@ export async function runRegularAutoLoopDriver(context, state) {
         const sleepSeconds = getLoopSleepSeconds(process.env);
         console.log(JSON.stringify({ step: "loopSleep", cycle, seconds: sleepSeconds, intervalMode: intervalConfig.mode }));
         try {
-          syncValue = await waitWithOnlineHeartTick(ws, gsToken, syncValue, sleepSeconds * 1000, {
-            ...options,
-            cycle,
-            accountScheduler,
-            customerOrderScheduler,
-          });
+          if (repeatedBusinessRejectionBreaker?.isOpen?.() === true) {
+            // 已打开的熔断期间不调用在线心跳/资产刷新：只做既有纯等待，绝不为观察再发探测。
+            await waitForAutomationDelay(sleepSeconds * 1000, options);
+          } else {
+            syncValue = await waitWithOnlineHeartTick(ws, gsToken, syncValue, sleepSeconds * 1000, {
+              ...options,
+              cycle,
+              accountScheduler,
+              customerOrderScheduler,
+            });
+          }
         } catch (err) {
           console.log(JSON.stringify({ step: "loopWaitError", cycle, message: err.message }));
           if (isUserStoppedError(err)) {

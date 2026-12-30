@@ -119,6 +119,7 @@ export function createAutomationAccountCommandGateway(
         message: String(message).slice(0, 500),
       }));
     },
+    requestGate: options.repeatedBusinessRejectionBreaker || null,
   });
 }
 
