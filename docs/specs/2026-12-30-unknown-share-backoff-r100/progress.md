@@ -56,3 +56,11 @@
 - 复现红测（`runtime/tmp/r100-candidates-red.tap`）：在已提交77fd7f9上新增2项——①账户同时启用8/15，但静态配置仅share8免费候选（另加type2及id0的share15诱饵，均不是真实候选），先以该真实组合让8留下5201退避；10min后新state期望enter与share皆0且skip.shareIds仅[8]，旧版因等15而错误enter；随后不改8退避、仅在配置中新增真实免费share15，期望enter1并只尝试15（8仍被挡）。②启用8活跃退避但静态只剩未启用15的真实候选（交集为空），期望不把缺配置/空交集当全退避证明，仍旧enter1但share0；旧版错误按enabled8跳过。结果：**15 tests / 13 pass / 2 fail / exit1**，两项均按预期红。
 - 修正后：**15/15 pass / exit0**（`runtime/tmp/r100-candidates-green.tap`）。新增测试还断言新增15失败后只写15独立退避（count1, until=now+shop cd2h）、8 count仍1、确认成功额度总和0；诱饵付费/无效id行不使15成为必须可行动；skip字段无原文。此前13项（含全8/15真实静态候选全活跃、部分可行动、额度、legacy、坏账本）继续全绿。
 - 相关回归（新15 + 原7文件77）：**92/92 pass / exit0**（`runtime/tmp/r100-candidates-related-green.tap`）。`npm run typecheck` exit0：4118诊断，忽略4112+6查询串，致命0/基线0（`r100-candidates-typecheck.txt`）；`npm run check` exit0：语法782文件通过，fatal0/基线0（`r100-candidates-check.txt`）；`git diff --check` exit0。修正版本仍是未提交工作树改动，仅离线绿色，未部署/未实机；77fd7f9实机失败证据仅说明首版失效，不可当修正版验证。
+
+## lead 候选交集修正实机结果（2026-12-30 23:04–23:05 CST）
+
+- 77fd7f9首版实机反证：22:54:44新进程c1仍出现 `freeGiftbagEnterKeys`、`freeGiftbagPlan`（share8）及`videoShareUnknownBackoffSkip`；因测试号同时开8/15，而真实静态候选仅8。立即stop止损，未继续旧版。
+- 修正e732e3a：lead独立新测+相邻共92/92、npm run check exit0/致命0；确认全停且两号stopped后，23:04:25 CST仅官方start测试号（前次23:04前为stopped、主号未动）。
+- **实机通过enter门控与跨重启**：新进程c1、c2每轮只出现 `freeGiftbagEnterSkipped reason=all-enabled-shares-structured-unknown-backoff shareIds=[8] earliestUntilMs=…`；`freeGiftbagPlan`次数0，无enter、无share8重发。share11/14均 `videoShareCooldownSkip reason=structured-unknown-code-backoff unknownCode=5201 consecutiveFailures=2`，remaining约2161秒（到期约23:40:33）；即新进程已从持久账本读取先前同码失败次数并跳过，证明跨重启继承生效（不只是旧进程内存）。
+- c2最后只读（23:05:42 CST）：ok、healthy/unhealthy0、cycleError0、login normal、guardBlocked false；21级经验67613、金币5599、珍珠25660、花坊币629、元宝1727、水滴0/65，无购物/升级、无新业务请求。
+- 尚未到23:40:33，所以下一档6小时实际到期重试、之后24h及礼包00:30恢复一次enter仍待下轮/后续只读。

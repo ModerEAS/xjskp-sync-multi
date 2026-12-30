@@ -757,3 +757,5 @@
 - 回合99事故（21:49，事故已止损）：为加载per-profile opt-in重启控制台时lead漏带旧安全env，测试号新进程c1自动买8笔材料共38,123金币并升级花朵4次（成本账本未记），还有FML扫描；金币119,315→4,541（净−114,774，混合同期收入）。发现后立刻只停测试号并恢复控制台四安全env；21:57重启的测试号c1/c2三者均skip、金币不再减少、健康。详见 docs/specs/2026-12-30-session-rejection-forensics/rollout-incident.md。
 
 - 回合100（22:29–22:41，b6f6ef0实机早期验证）：仅测试号opt-in true且安全env保持，官方start新进程；c1收到5201后share11/14首次10m、礼包8按shop下限2h并持久；c15到期只各重试一次，均5201且consecutiveFailures=2/cooldownMs=3600000/persisted true，until约23:40:33；c16无立即重发，healthy/error0，金币维持5183（无新购物/升级）。验证前两级退避及跳过；6h/24h与跨重启继承仍待自然到期。
+
+- 回合100续（23:04–23:05）：77fd7f9首版enter门控实机失败（enabled15无真实候选导致gate永假）已停；按真实静态候选交集修e732e3a，92/92、check即过并仅start测试号。新进程c1/c2实际 `freeGiftbagEnterSkipped shareIds=[8]`、freeGiftbagPlan0、无enter/share8重发；share11/14跨重启仍从持久退避count2 skip约2161秒，到期23:40:33待验6h档。状态healthy/error0，金币5599未再异常消费。
