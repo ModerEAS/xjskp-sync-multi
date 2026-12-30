@@ -6,3 +6,6 @@
 - [x] T4 礼包路径最小接线：用返回值区分成功/结构化失败，旧缓存作下限、追加持久gate与安全枚举日志；只增最小注入点供确定性离线测试，不改正常默认路径。
 - [x] T5 跑新测、原视频/额度/水轮/礼包相关回归、package-green、typecheck/check/diff；修回归并记录数字。
 - [x] T6 写五份文档：实机证据标为 lead 提供、5201语义未知、方案/降级/残余风险/未实机声明。
+- [x] T7 读 lead 实机 enter 残留与当前礼包路径，限定补丁仅 enter 前门控：启用且额度过滤后的剩余 shareIds 全部处于未到期/不可用结构化未知退避才跳过；不把普通 shop cd/普通额度/非结构化失败当依据。
+- [x] T8 先更新旧 enter 期望并追加红测：全启用活跃、部分可行动、额度 blocked 与启用集合、legacy 保守、坏账本24h不可用/到期恢复；13 tests / 9 pass / 4 fail / exit1。
+- [x] T9 实现最小前门控与脱敏 skip 日志，13/13 转绿；跑相关回归90/90、typecheck/check/diff，并更新同 spec/acceptance/progress/notes；不 live 不 commit。

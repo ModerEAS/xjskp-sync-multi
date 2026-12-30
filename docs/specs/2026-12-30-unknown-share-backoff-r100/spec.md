@@ -1,6 +1,6 @@
 # 未知分享错误码的有界递增退避（r100）
 
-Status: Frozen（2026-12-30，lead 授权按已报方案落红测并实现；仅离线，不实机、不启停、不 commit）。
+Status: Frozen（2026-12-30，lead 授权按已报方案落红测并实现；仅离线，不实机、不启停、不 commit。同日晚追加授权最小 enter 前门控补丁：只有新持久未知退避证明本轮启用且未被额度门控的礼包 shareId 全部不可行动时才跳过 enter）。
 
 ## 实机证据与语义边界
 
@@ -31,6 +31,14 @@ Status: Frozen（2026-12-30，lead 授权按已报方案落红测并实现；仅
 
 ## 礼包 share8 专项
 
-- 原 `claimFreeGiftbagsOnce` 调 `claimFreeGiftbag`，后者失败返回 `{ok:false,error}` 不抛，原调用方忽略返回值；原保护只有发请求前写入的进程内 `freeGiftbagCache`（shopId → lastAt，持续 `(bag.cdSeconds || 7200) * 1000`）。所以同进程旧缓存会挡住后续 share8 直到 cd（不会按 10 分钟重撞），但重启缓存清空可立即再试；且原 `gs.shopGiftbag.enter` 在查该缓存前仍每轮（启用且额度未耗尽）发送。
-- 现在在旧缓存检查之后、发送 share8 之前再查同一 shareId 持久退避；只有 `claimFreeGiftbag` 返回成功才清 streak，返回结构化未知码才记失败，effective until 取增长档位与该次 shop cd 到期时间的较大值，**不缩短旧冷却**。
-- 原 shop 级缓存、enter 请求节奏、额度门、只启用指定礼包开关均未改；即使 share8 claim 被退避挡住，`enter` 仍每轮发送（原行为，残余请求需另评估）。同一 shareId8 若对应多个 shop，本退避按 shareId 一并降频（保守）。
+- 原 `claimFreeGiftbagsOnce` 调 `claimFreeGiftbag`，后者失败返回 `{ok:false,error}` 不抛，原调用方忽略返回值；shop 级保护只有发请求前写入的进程内 `freeGiftbagCache`（shopId → lastAt，持续 `(bag.cdSeconds || 7200) * 1000`）。所以同进程旧缓存会挡住后续 share8 直到 cd（不会按 10 分钟重撞），但重启缓存清空可立即再试。
+- 旧缓存检查之后、发送 share8 之前再查同一 shareId 持久退避；只有 `claimFreeGiftbag` 返回成功才清 streak，返回结构化未知码才记失败，effective until 取增长档位与该次 shop cd 到期时间的较大值，**不缩短旧冷却**。
+- 补丁前原 `gs.shopGiftbag.enter` 在查 shop 缓存/逐 bag 退避前仍每轮发送；lead 实机 c1–c18 日志确认 share8 已被持久退避挡住时 enter 仍每轮发生。补丁后按下一节的 enter 前门控处理；原 shop 级缓存、普通额度门和只启用指定礼包开关不改。同一 shareId8 若对应多个 shop，本退避按 shareId 一并降频（保守）。
+
+## enter 前门控（2026-12-30 追加授权）
+
+- 位置与条件：在原有额度计划完成、已从本轮启用集合移除额度用尽/无效 `blocked.shareId` 之后，发送 `gs.shopGiftbag.enter` 之前。仅当本轮账户设置已启用且未被额度门控的礼包 shareIds 非空、全部都有同一 `state.videoShareUnknownBackoff` 的**未到期结构化未知退避**时，写一条固定字段 `freeGiftbagEnterSkipped` 并 `return`，不调用 enter/不写 shop 缓存。
+- “可证明不可行动”只限：有效持久退避 `nowMs < untilMs`，或损坏/不可读账本按上节规则生成的 24h 内存 fail-closed `degraded` 记录仍 `nowMs < untilMs`；内存中因写失败保守升档的记录同样有效。普通 shop `freeGiftbagCache` 到期、普通额度耗尽、普通业务失败、非结构化 timeout/unknown 均不得作为 enter 跳过依据；它们保留原 enter 行为。
+- 启用集合中有任一在退避外/已到期，就照常发 enter；enter 后每个实际 free bag 仍按原额度门、shop 缓存及逐 shareId 持久退避处理，只对可行动 share 发领取。额度门控只负责缩小“本轮剩余已启用集合”，额度本身不是跳过 enter 的新理由：例如 15 被额度门控、8 无退避仍为 8 探测；只有剩余的 8 也全部处于未知退避时才跳过。
+- 到期必须恢复：持久退避到 `untilMs` 边界即不满足 `nowMs < untilMs`，正常发一次 enter；之后原逐 share claim 至多尝试一次（同入口不做内部重试循环）。若仍同码未知则 count 增长；若成功则按原逻辑清 streak。坏账本到 24h 边界亦恢复一次 enter/重试，结构化失败会原子重写有效账本，成功清除。
+- legacy `AUTO_CLAIM_FREE_GIFTBAG=1` 可扩大候选到账户设置之外，无法由启用集合证明全部不可行动，故该模式不套用新 enter 门控，保留旧探测；非 legacy 的普通启用 8/15 或两者适配。门控不新增任何请求、不改成功路径/参数/计划额度；skip 日志只含固定 reason、shareIds、最早到期时间与剩余毫秒，不含原始消息/路径/token。补丁仍仅离线验证，尚未用新代码实机复测。

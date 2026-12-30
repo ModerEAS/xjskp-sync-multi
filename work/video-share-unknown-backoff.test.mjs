@@ -271,7 +271,7 @@ test("退避账本写失败时本次内存保守升到24h且带失败标记，�
   assert.equal(fs.existsSync(badDir), false);
 });
 
-test("礼包8实走失败：现有shop冷却作下限并持久，重启在10分钟时仍不再撞share8（仅enter继续）", async (t) => {
+test("礼包8实走失败：现有shop冷却作下限并持久，活跃未知退避连enter也跳过，到点恢复探测", async (t) => {
   const dir = path.join(tempDir(t), "backoff");
   const clock = makeClock();
   const state1 = createAutomationState();
@@ -290,17 +290,18 @@ test("礼包8实走失败：现有shop冷却作下限并持久，重启在10分�
   const stubSame = giftStub();
   await claimFreeGiftbagsOnce(null, "token", 2, giftOptions(dir, clock, stubSame.requestSync), state1);
   assert.equal(giftShareCalls(stubSame).length, 0, "同进程旧shop缓存仍阻止重撞");
-  assert.equal(giftEnterCalls(stubSame).length, 1, "enter原逻辑保留：冷却中仍只发enter");
+  assert.equal(giftEnterCalls(stubSame).length, 0, "新持久未知退避未到期时连enter也不发");
 
   const stubRestart = giftStub();
   await claimFreeGiftbagsOnce(null, "token", 3, giftOptions(dir, clock, stubRestart.requestSync), createAutomationState());
   assert.equal(giftShareCalls(stubRestart).length, 0, "模拟重启的新state被持久退避拦截");
-  assert.equal(giftEnterCalls(stubRestart).length, 1);
+  assert.equal(giftEnterCalls(stubRestart).length, 0, "重启后活跃退避同样在enter前跳过");
 
   clock.set(firstUntil);
   const stub2 = giftStub();
   const state2 = createAutomationState();
   await claimFreeGiftbagsOnce(null, "token", 4, giftOptions(dir, clock, stub2.requestSync), state2);
+  assert.equal(giftEnterCalls(stub2).length, 1, "退避到期恢复一次enter探测");
   assert.equal(giftShareCalls(stub2).length, 1, "到点允许恢复尝试");
   assert.deepEqual(state2.videoShareUnknownBackoff.get(8), { code: "5201", count: 2, untilMs: firstUntil + 2 * HOUR }, "第二次count增长，原shop cd仍为下限");
   assert.equal(confirmedTotal(state2), 0);
@@ -355,8 +356,149 @@ test("礼包8非结构化失败仍只保留原shop内存冷却，不进入共享
   const same = giftStub({ raw: "socket hang up" });
   await claimFreeGiftbagsOnce(null, "token", 2, giftOptions(dir, clock, same.requestSync), state1);
   assert.equal(giftShareCalls(same).length, 0, "同进程原shop缓存照旧挡住");
+  assert.equal(giftEnterCalls(same).length, 1, "普通shop缓存不能作为跳过enter的依据");
   const restarted = giftStub({ raw: "socket timeout" });
   await claimFreeGiftbagsOnce(null, "token", 3, giftOptions(dir, clock, restarted.requestSync), createAutomationState());
   assert.equal(giftShareCalls(restarted).length, 1, "非结构化unknown不新增跨进程持久语义");
+  assert.equal(giftEnterCalls(restarted).length, 1, "非结构化unknown新进程仍照旧探测enter");
   assert.equal(fs.existsSync(dir), false);
+});
+
+const GIFT_ROWS_BOTH = [
+  ...GIFT_ROWS,
+  { type: 1, name: "合成免费水滴礼包", icon: "2", items: [[2, 10]], shareId: 15, dLimit: ["4"], cd: 7200, sort: 2, id: 2 },
+];
+const GIFT_SHARE_ROWS_BOTH = [
+  ...GIFT_SHARE_ROWS,
+  { id: 15, limit: 10, limitType: 1 },
+];
+const GIFT_ENABLED_BOTH = {
+  resolved: {},
+  enabled: { claimShopGiftbagYuanbaoVideo: true, claimShopGiftbagWaterVideo: true },
+};
+function giftOptionsBoth(dir, clock, requestSync, overrides = {}) {
+  return giftOptions(dir, clock, requestSync, {
+    videoRewardSettings: GIFT_ENABLED_BOTH,
+    shopGiftbagConfigRows: GIFT_ROWS_BOTH,
+    shareConfigRows: GIFT_SHARE_ROWS_BOTH,
+    ...overrides,
+  });
+}
+async function captureStdout(action) {
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => lines.push(args.join(" "));
+  try { await action(); } finally { console.log = original; }
+  return lines;
+}
+
+test("礼包enter门控：启用的8/15全部处于未到期结构未知退避时连enter也零请求，只打固定枚举；legacy模式保守照旧探测", async (t) => {
+  const dir = path.join(tempDir(t), "backoff");
+  const clock = makeClock();
+  const state1 = createAutomationState();
+  const first = giftStub();
+  await claimFreeGiftbagsOnce(null, "token", 1, giftOptionsBoth(dir, clock, first.requestSync), state1);
+  assert.equal(giftEnterCalls(first).length, 1, "首次无退避仍探测enter");
+  assert.deepEqual(giftShareCalls(first).map((call) => call.args.shareId), [8, 15]);
+  const bothUntil = BASE + 2 * HOUR;
+  assert.equal(state1.videoShareUnknownBackoff.get(8).untilMs, bothUntil);
+  assert.equal(state1.videoShareUnknownBackoff.get(15).untilMs, bothUntil);
+
+  clock.set(BASE + 10 * MINUTE);
+  const restartedState = createAutomationState();
+  const skipped = giftStub({ success: true });
+  const lines = await captureStdout(() => claimFreeGiftbagsOnce(
+    null, "token", 2, giftOptionsBoth(dir, clock, skipped.requestSync), restartedState,
+  ));
+  assert.equal(skipped.calls.length, 0, "全部启用shareId都有未到期退避：enter与share都不发");
+  assert.equal(restartedState.freeGiftbagCache.size, 0, "跳过发生在进入shop缓存之前");
+  const parsed = lines.map((line) => { try { return JSON.parse(line); } catch { return null; } });
+  const skips = parsed.filter((entry) => entry?.step === "freeGiftbagEnterSkipped");
+  assert.equal(skips.length, 1);
+  assert.deepEqual(skips[0], {
+    step: "freeGiftbagEnterSkipped",
+    cycle: 2,
+    reason: "all-enabled-shares-structured-unknown-backoff",
+    shareIds: [8, 15],
+    earliestUntilMs: bothUntil,
+    remainingMs: bothUntil - (BASE + 10 * MINUTE),
+  });
+  assert.equal(lines.join("\n").includes("5201"), false, "skip日志不写原始错误码文本/消息/路径");
+  assert.equal(restartedState.videoShareUnknownBackoff.get(8).count, 1);
+  assert.equal(restartedState.videoShareUnknownBackoff.get(15).count, 1);
+
+  const legacyStub = giftStub({ success: true });
+  const legacyState = createAutomationState();
+  await claimFreeGiftbagsOnce(null, "token", 3, giftOptionsBoth(dir, clock, legacyStub.requestSync, {
+    env: { AUTO_CLAIM_FREE_GIFTBAG: "1" },
+  }), legacyState);
+  assert.equal(giftEnterCalls(legacyStub).length, 1, "legacy env可扩大候选范围，不能按启用集合推定全部受阻");
+  assert.equal(giftShareCalls(legacyStub).length, 0, "enter后各share仍由原逐bag退避守住");
+});
+
+test("礼包enter门控：启用集合中只要还有不在退避内的share15，就照常探测并只尝试share15", async (t) => {
+  const dir = path.join(tempDir(t), "backoff");
+  const clock = makeClock();
+  const seed = giftStub();
+  await claimFreeGiftbagsOnce(null, "token", 1, giftOptions(dir, clock, seed.requestSync), createAutomationState());
+  assert.equal(giftShareCalls(seed).length, 1, "先只让share8留下5201未知退避");
+  clock.set(BASE + 10 * MINUTE);
+  const stub = giftStub({ success: true });
+  const state = createAutomationState();
+  await claimFreeGiftbagsOnce(null, "token", 2, giftOptionsBoth(dir, clock, stub.requestSync), state);
+  assert.equal(giftEnterCalls(stub).length, 1, "不是所有启用share都受阻，必须保留enter探测");
+  assert.deepEqual(giftShareCalls(stub).map((call) => call.args.shareId), [15], "只尝试可行动的15，8仍被持久退避挡住");
+  assert.equal(state.videoShareUnknownBackoff.get(8).count, 1);
+  assert.equal(state.videoShareUnknownBackoff.has(15), false, "15成功不留下streak");
+});
+
+test("礼包enter门控：配额已挡的share15不算剩余启用集合；剩余8全在未知退避才跳过，无未知退避时额度门控本身不阻止为剩余8探测", async (t) => {
+  const root = tempDir(t);
+  const clock = makeClock();
+  const backedDir = path.join(root, "backed");
+  const seed = giftStub();
+  await claimFreeGiftbagsOnce(null, "token", 1, giftOptions(backedDir, clock, seed.requestSync), createAutomationState());
+  assert.equal(giftShareCalls(seed).length, 1);
+  clock.set(BASE + 10 * MINUTE);
+  const syncValue = { shareTot: { map: { 15: { tmpId: 15, recvCnt: 10, shareCnt: 10, uTime: BASE } } } };
+  const skippedStub = giftStub({ success: true });
+  const skippedState = createAutomationState();
+  await claimFreeGiftbagsOnce(null, "token", 2, giftOptionsBoth(backedDir, clock, skippedStub.requestSync, { syncValue }), skippedState);
+  assert.equal(skippedStub.calls.length, 0, "15已被额度门控移出，剩余仅8且8在未到期退避内");
+  assert.equal(skippedState.freeGiftbagCache.size, 0);
+
+  const plainDir = path.join(root, "plain");
+  const probeStub = giftStub({ success: true });
+  const probeState = createAutomationState();
+  await claimFreeGiftbagsOnce(null, "token", 3, giftOptionsBoth(plainDir, clock, probeStub.requestSync, { syncValue }), probeState);
+  assert.equal(giftEnterCalls(probeStub).length, 1, "普通额度耗尽不是跳过enter的依据");
+  assert.deepEqual(giftShareCalls(probeStub).map((call) => call.args.shareId), [8], "15由原额度门控跳过，只为剩余可行动8发请求");
+  assert.equal(fs.existsSync(plainDir), false, "没有结构化未知失败不创建退避账本");
+});
+
+test("礼包enter门控：坏退避账本按不可用24h保守停发，到期恢复enter与一次重试并修复账本", async (t) => {
+  const dir = path.join(tempDir(t), "backoff");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "share-8.json");
+  fs.writeFileSync(file, "{broken");
+  const clock = makeClock();
+  const state = createAutomationState();
+  const blocked = giftStub();
+  await claimFreeGiftbagsOnce(null, "token", 1, giftOptions(dir, clock, blocked.requestSync), state);
+  assert.equal(blocked.calls.length, 0, "不可用退避在enter前就保守停发");
+  assert.equal(state.videoShareUnknownBackoff.get(8).degraded, true);
+  assert.equal(state.videoShareUnknownBackoff.get(8).untilMs, BASE + DAY);
+  assert.equal(fs.readFileSync(file, "utf8"), "{broken", "坏文件不覆盖");
+  clock.set(BASE + DAY - 1);
+  const before = giftStub();
+  await claimFreeGiftbagsOnce(null, "token", 2, giftOptions(dir, clock, before.requestSync), state);
+  assert.equal(before.calls.length, 0);
+  clock.set(BASE + DAY);
+  const retry = giftStub();
+  await claimFreeGiftbagsOnce(null, "token", 3, giftOptions(dir, clock, retry.requestSync), state);
+  assert.equal(giftEnterCalls(retry).length, 1, "封顶到期恢复enter探测");
+  assert.deepEqual(giftShareCalls(retry).map((call) => call.args.shareId), [8], "只为原启用8重试一次");
+  assert.deepEqual(payload(dir, 8), { version: 1, shareId: 8, code: "5201", count: 1, untilMs: BASE + DAY + 2 * HOUR });
+  assert.equal(state.videoShareUnknownBackoff.get(8).count, 1);
+  assert.equal(state.freeGiftbagCache.get(1).lastAt, BASE + DAY);
 });

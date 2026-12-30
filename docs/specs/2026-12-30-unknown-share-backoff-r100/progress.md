@@ -40,3 +40,11 @@
 - 22:35 c7中途：健康/错误0，金币仍5183（没有再次购物/升级），exp66581、珍珠25540。
 - **到期验证**：22:40约c15，share11、14各只再尝试1次，均5201；日志 `consecutiveFailures=2 cooldownMs=3600000 persisted=true`，持久until约23:40:33。礼包8仍在2h下限内未重试。22:41:33 c16：share11/14均仅冷却跳过，无立即重试；健康/错误0，exp66695，金币5183、珍珠25580，未再异常消费。
 - 结论：已实机验证“首次10分钟→同码第二次升1h→后续轮跳过并更新磁盘”，未验证6h/24h及跨重启继承（留给后续自然到期或受控重启）；5201仍语义未知，不计成功、不判终态。
+
+## 补丁：enter 前门控（2026-12-30 晚，仍仅离线）
+
+- 新实机缺口（lead 提供）：新进程 c1–c18 每轮仍出现 `freeGiftbagPlan`，说明虽然 share8 已有未到期持久退避，`gs.shopGiftbag.enter` 仍每轮发到约 00:30。该流量不能再称为必要恢复探测；本轮只补这个最小缺口，不实机、不启停、不commit、不改 settings/runtime。
+- 补丁范围：仅 `work/free-giftbag-line.mjs` 与 `work/video-share-unknown-backoff.test.mjs`（另更新本目录文档）；未新增模块、未改调度/账本格式、未改 `video-share-line`/reward/quota/usage/成功路径。门控在原有 `enabledGiftbagShareIds` 经过额度计划 blocked 删除后、首次 enter 前；只有非 legacy、剩余启用集合非空且**每个** shareId 都有未到期的结构化未知退避（含坏账本24h内存degraded、写失败保守记录）才 `return`，只写固定字段 `freeGiftbagEnterSkipped`（reason/shareIds/earliestUntilMs/remainingMs，无原文/路径/token）。
+- 红测：在原测试文件更新两处旧“活跃退避仍会 enter”的期望为0，并新增4项（启用8/15全部活跃零enter且legacy保守照旧、仅8活跃而15可行动仍enter并只试15、额度挡住15后仅剩活跃8才可跳过且无退避时额度不挡为剩余8探测、坏账本不可用24h零enter且到期恢复并修复）。实现前 `node --test work/video-share-unknown-backoff.test.mjs` → **13 tests / 9 pass / 4 fail / exit1**（`runtime/tmp/r100-enter-red.tap`）：旧礼包主测在enter断言失败；新的全活跃、额度剩余活跃、坏账本三项失败；部分可行动一项作为旧行为对照当时即过。
+- 实现后首跑：**13/13 pass / exit0**（`runtime/tmp/r100-enter-green-attempt1.tap`）。覆盖有效退避未到期/到期边界（基座 exp/新 state 与坏账本24h）、启用集合8+15全部或部分活跃、额度 blocked 移除、legacy env、普通shop缓存、非结构化 unknown/timeout 不参与跳过。
+- 相关回归（新测试13 + 原7文件77）：**90/90 pass / exit0**（`runtime/tmp/r100-enter-related-green.tap`）。最终 `npm run typecheck` exit0（4116诊断=忽略4110+6查询串，致命0/基线0；`r100-enter-typecheck.txt`）；`npm run check` exit0（语法782文件通过，fatal0/基线0；`r100-enter-check.txt`）；修正新增测试EOF空行后 `git diff --check` exit0。补丁尚未部署/实机；之前 lead 的实机验证只属于基础退避版本，不可当补丁实机证据。
