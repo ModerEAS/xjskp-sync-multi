@@ -42,3 +42,8 @@
 - **5201已连续停发**：新主号c1首次`specialOrderSubmitFailed kind=ordinary videoShareId=5 unknownCode=5201 consecutiveFailures=1 cooldownMs=600000 persisted=true untilMs=…17:15:45Z`，磁盘新写`share-5.json`同码count1；c2–c9无新失败请求。真实主号是否按10min到期只重试一次升1h，待17:15:45Z后只读核对；不把5201说成永久失效。
 
 - **到期一次重试实机通过（17:16:23Z）**：上一笔17:15:45.590Z到期后，主号自然c16于17:16:22Z只发一次，收到同5201，`consecutiveFailures=2`、`cooldownMs=3600000`、until约18:16:22Z、持久count2；17:15:41Z之前c1–c15与到期前c15只有1次失败。随后状态healthy/error0/login normal、仅主号running、测试号stopped。上一档10分钟与升到1小时档均实机，6h/24h更高档与随后成功/终态清账仍待自然发生，不冒充已验。
+
+### r102 · lead 6小时档实机验证（2026-12-31 02:17 CST）
+
+- 同一主号worker（17:05:35Z启动）自然运行到c103；到期前事件核对仅有c1与c16两次失败，c17–c102无提前重试。到until约18:16:22Z后的c103只发一次`specialOrderSubmitFailed`，仍为`gs.usr.share`同5201，`consecutiveFailures=3`、`cooldownMs=21600000`、untilMs=`1798676219624`（2026-12-31T00:16:59.624Z，即08:16:59 CST），`persisted=true`；磁盘`share-5.json` count3/code5201/until一致。
+- 02:17:27 CST只读：主号c103 `ok=true`、healthy、unhealthy0、cycleError0、login normal；仅主号运行（同一startedAt），测试号用户停止，未出现5000或新异常消费。**10分钟→1小时→6小时三档均完成主号自然实机**；下一到期08:16已晚于07:30停号计划，因此24小时档和成功/终态清账未自然发生，仍仅离线测试，不称实机。
