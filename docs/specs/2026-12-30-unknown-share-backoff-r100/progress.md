@@ -32,3 +32,11 @@
 ## 残余验证
 
 - 新代码未部署/未实机重跑，无法声称下个实机窗口请求数下降；本轮只证明离线真实函数路径。lead 后续需评估是否/何时部署与观察，禁止再在固定10分钟窗口重撞的旧代码上等。
+
+## lead 受控部署与实机验证（2026-12-30 22:29–22:41 CST）
+
+- 先 commit b6f6ef0；两号均 stopped、只测试号 settings `businessRejectionBreakerEnabled=true`、主号 false/未动且旧控制台安全 env 保持；22:29:54 CST 官方 start 仅重启测试号，新进程 tag222954。
+- c1（22:30）：安全日志仍 `materialShopHandleSkip disabled`、`flowerUpgradeGuardSkip no-candidates`、无升级/购物。share11、14、礼包8各收到5201后：视频 share11/14 写 `videoShareClaimCooldown kind=unknown unknownCode=5201 consecutiveFailures=1 cooldownMs=600000 persisted=true`；礼包 share8 写 `videoShareUnknownBackoff consecutiveFailures=1 cooldownMs=7200000 persisted=true`。实际持久账本3份：share11与14 count1 until约22:40:01；share8 count1 until约00:30:02（原shop cd下限2h）。
+- 22:35 c7中途：健康/错误0，金币仍5183（没有再次购物/升级），exp66581、珍珠25540。
+- **到期验证**：22:40约c15，share11、14各只再尝试1次，均5201；日志 `consecutiveFailures=2 cooldownMs=3600000 persisted=true`，持久until约23:40:33。礼包8仍在2h下限内未重试。22:41:33 c16：share11/14均仅冷却跳过，无立即重试；健康/错误0，exp66695，金币5183、珍珠25580，未再异常消费。
+- 结论：已实机验证“首次10分钟→同码第二次升1h→后续轮跳过并更新磁盘”，未验证6h/24h及跨重启继承（留给后续自然到期或受控重启）；5201仍语义未知，不计成功、不判终态。
