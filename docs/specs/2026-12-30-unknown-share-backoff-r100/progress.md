@@ -112,3 +112,4 @@
 
 - lead 独立跑 share13/冷却/缓存三文件 45/45、exit0；`npm run check` exit0（致命0）、`git diff --check` exit0。核心diff仅 `video-share-line.mjs` 的一个break条件与注释；非结构化未知旧case断言未改。按授权同步修订 r100 spec/acceptance 的旧句，notes 记录理由。
 - 提交时当前测试worker（07:33:57 CST启动）仍是旧内存代码；下一步仅停/启测试号一次加载本补丁，主号保持停止。实机验收要到下一自然share13到期窗口，不能提前称通过。
+- lead 已受控部署（08:53:42–08:54:42 CST）：旧测试worker正式stop 200、耗时398ms、exit0 reason=user-stopped exitedAt00:53:43.307Z；确认active0且两号desired stopped后，仅官方start测试号200，startedAt=00:53:47.814Z、主号desired仍stopped。新进程c1/c2 health healthy/unhealthy0/login normal/error0；新日志仅videoShareCooldownSkip 10条+c1/c2 freeGiftbagEnterSkipped，无videoShareClaimFailed、无specialOrderSubmitFailed、无videoShareUnknownBackoff，说明持久退避跨重启仍生效。share13自然到期约14:34:14 CST尚待只读验证是否只1次。
