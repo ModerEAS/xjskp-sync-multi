@@ -207,7 +207,11 @@ test("trusted corrected time controls resident cooldown and palace double-gold s
     [],
   );
 
-  const fastLocalFlower = summarizeOrderFlowerStatus(sync, {
+  // r128：原 sync 在 LOCAL_FAST 只剩 30s 双倍，普通单应等待；本断言只验冷却边界，故单独把 buff 延到余量足够。
+  const fastLocalFlower = summarizeOrderFlowerStatus({
+    ...sync,
+    videoDouble: { eTime: new Date(LOCAL_FAST + 120_000).toISOString() },
+  }, {
     nowMs: LOCAL_FAST,
     residentOrderDailyTarget: 0,
   });
@@ -217,6 +221,8 @@ test("trusted corrected time controls resident cooldown and palace double-gold s
 
   const ordinaryActionSync = {
     ...sync,
+    // 同上：到 LOCAL_FAST 时原 eTime 只剩 30s；为了让「冷却结束→普通单可提交」仍被覆盖，单独延长这里的 buff。
+    videoDouble: { eTime: new Date(LOCAL_FAST + 120_000).toISOString() },
     $usrTot: {
       ...sync.$usrTot,
       cntMap: {
@@ -270,11 +276,10 @@ test("trusted corrected time controls resident cooldown and palace double-gold s
     nowMs: LOCAL_FAST,
     flowerArtConfig,
   });
+  // r128：LOCAL_FAST 下双倍只剩 30s（<60s 余量），即使库存足够也必须等，不得按 1 倍完成。
   assert.equal(fastLocalCustomer.doubleGoldGate.remainingMs, 30_000);
-  assert.deepEqual(
-    getAutoSubmitCustomerOrderActions(fastLocalCustomer).map((action) => action.npcId),
-    [8],
-  );
+  assert.equal(fastLocalCustomer.orders[0].status, "waiting-double-gold");
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(fastLocalCustomer), []);
 });
 
 test("missing or expired time authority falls back locally and never submits palace early", () => {

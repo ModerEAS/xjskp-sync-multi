@@ -11,6 +11,7 @@ import {
   setLocalItemCount,
 } from "./garden-item-utils.mjs";
 import { summarizeFlowerRackStatus } from "./flower-rack-state.mjs";
+import { buildDoubleGoldSkipLog } from "./double-gold-gate-log.mjs";
 import { mergeGameSync as mergeLandSync } from "./garden-state.mjs";
 
 export function flowerRackActionLocalDeltas(action) {
@@ -43,7 +44,7 @@ export async function autoHandleFlowerRack(ws, gsToken, syncValue, cycle, option
   console.log(JSON.stringify({
     step: "flowerRackActionPlan",
     cycle,
-    rule: "collect every mature rack gold one by one at whatever gold multiplier is active (double gold / ad-free card = 2x, otherwise 1x); craft up to the target shortfall when it reaches at least one whole group, then shelf every whole group that has a free rack; double gold or ad-free card only changes the amount settled at recv time",
+    rule: "recvSellMoney only while double gold is active with remaining > one minute; while waiting still craft up to the target shortfall and shelf into really empty racks; double gold or ad-free card only changes the amount settled at recv time",
     doubleGoldGate: status.doubleGoldGate,
     targetArt: status.targetArt,
     collectableCount: status.collectableCount,
@@ -59,6 +60,13 @@ export async function autoHandleFlowerRack(ws, gsToken, syncValue, cycle, option
       outcomeText: action.outcomeText,
     })),
   }, null, 2));
+
+  const doubleGoldSkip = buildDoubleGoldSkipLog("flowerRack", {
+    cycle,
+    gate: status.doubleGoldGate,
+    skippedCount: status.blockedCollectableCount || 0,
+  });
+  if (doubleGoldSkip) console.log(JSON.stringify(doubleGoldSkip));
 
   const plannedActions = status.actions;
   if (!plannedActions.length) {

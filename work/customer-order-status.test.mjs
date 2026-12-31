@@ -9,7 +9,7 @@ import {
 } from "./order-state.mjs";
 import { NOW, customerArt, historicalCustomerOrderHistory } from "./order-state-test-helpers.mjs";
 
-test("summarizeOrderCustomerStatus submits stocked customer art without double gold gate", () => {
+test("summarizeOrderCustomerStatus waits with stocked customer art below the double gold margin", () => {
   const sync = {
     $usrTot: {
       data: { bag: { 300101: 1 } },
@@ -37,25 +37,12 @@ test("summarizeOrderCustomerStatus submits stocked customer art without double g
   });
 
   assert.equal(status.doubleGoldGate.ready, false);
-  assert.equal(status.orders[0].status, "ready");
-  assert.equal(status.orders[0].statusText, "可提交");
-  assert.equal(status.orders[0].actionText, "会提交");
-  assert.equal(status.orders[0].canFinish, true);
-  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), [
-    {
-      kind: "customer",
-      npcId: 8,
-      artId: 300101,
-      reason: "customer-art-stock-ready",
-      steps: [
-        {
-          type: "finishCustomerOrder",
-          iface: "gs.orderCustomer.finishOrder",
-          args: { npcId: 8 },
-        },
-      ],
-    },
-  ]);
+  assert.equal(status.orders[0].status, "waiting-double-gold");
+  assert.equal(status.orders[0].statusText, "等待双倍金币");
+  assert.equal(status.orders[0].actionText, "跳过：双倍金币剩余不足1分钟");
+  assert.equal(status.orders[0].canFinish, false);
+  assert.equal(status.waitingDoubleGoldCount, 1);
+  assert.deepEqual(getAutoSubmitCustomerOrderActions(status), []);
 });
 
 test("summarizeOrderCustomerStatus makes customer art without double gold gate when flowers are enough", () => {
@@ -207,6 +194,7 @@ test("customer order priority rejects a non-highest order with confirmed flower 
         },
       },
     },
+    videoDouble: { eTime: new Date(NOW + 5 * 60 * 1000).toISOString() },
     flowerArtTot: { flowerArt: { makeList: [300101, 300102] } },
     orderCustomerTot: {
       orderCustomer: {
@@ -253,6 +241,7 @@ test("customer order priority rejects a non-highest inactive art before making o
         },
       },
     },
+    videoDouble: { eTime: new Date(NOW + 5 * 60 * 1000).toISOString() },
     flowerArtTot: { flowerArt: { makeList: [300102] } },
     orderCustomerTot: {
       orderCustomer: {
@@ -290,6 +279,7 @@ test("customer order priority rejects a non-highest inactive art before making o
 test("customer order priority preserves selected actions and fails closed for unknown data", () => {
   const readyStatus = summarizeOrderCustomerStatus({
     $usrTot: { data: { bag: { 300101: 2, 300102: 1 } } },
+    videoDouble: { eTime: new Date(NOW + 5 * 60 * 1000).toISOString() },
     flowerArtTot: { flowerArt: { makeList: [300101, 300102] } },
     orderCustomerTot: {
       orderCustomer: {
@@ -350,6 +340,7 @@ test("customer order priority preserves selected actions and fails closed for un
 
   const tiedStatus = summarizeOrderCustomerStatus({
     $usrTot: { data: { bag: { 300101: 1, 300102: 1, 3001: 2, 23001: 0 } } },
+    videoDouble: { eTime: new Date(NOW + 5 * 60 * 1000).toISOString() },
     flowerArtTot: { flowerArt: { makeList: [300101, 300102] } },
     orderCustomerTot: {
       orderCustomer: {

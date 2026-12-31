@@ -425,6 +425,8 @@ test("gateway validates ordinary resident orders after lazySync without a Refere
     },
   }, "token", {
     $usrTot: { data: { lvl: 19, lvlExp: 1, nextExp: 100_000, bag: { 23001: 1 } } },
+    // r128：该用例验 lazySync 后的权威校验，不代表无 buff 也要放行；补一个覆盖 nowMs 的有效双倍。
+    videoDouble: { eTime: "2026-09-01T18:58:00.000+08:00" },
     orderFlowerTot: { orderFlower: { orderMap: { 8: order } } },
   }, {
     experienceConfig: {

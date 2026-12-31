@@ -104,7 +104,9 @@ export function summarizeFlowerRackStatus(sync, options = {}) {
   };
   const rackRows = summarizeFlowerRackRows(sync, options);
   const collectableRows = rackRows.filter((row) => row.collectable);
-  const emptyOrCollectedRows = rackRows.filter((row) => row.empty || row.collectable);
+  // r128：双倍金币未生效或余量不足时，到期花架不能收；也不能把它当空位安排上架。
+  // 只有「本来为空」的架子还能继续准备（制作/上架不产生金币结算）。
+  const emptyOrCollectedRows = rackRows.filter((row) => row.empty || (doubleGoldReady && row.collectable));
   const targetArt = getTargetArt(sync, options);
   const groupSize = targetArt.groupSize;
   const targetGroups = targetArt.targetGroups;
@@ -113,42 +115,44 @@ export function summarizeFlowerRackStatus(sync, options = {}) {
     ? `${targetArt.name}(${targetArt.artId})`
     : targetArt.name;
 
-  // 「2 倍优先」——双倍金币只决定「金币到手多少」，不是「该不该收/该不该上架」的开关。
+  // r128：用户明确要求花艺（花架）也只在双倍金币有效且余量足够时结算，双倍不再只影响展示金额。
   //
   // 【事实 1·结算口径】客户端 getGldAdd()（game.js @8291286）= isAdCard() || videoDoubleCtrl.isExist()。
-  //   花架行只有 iid/num/sellStartTime，没有任何「已存金额」字段 ⇒ 金币是「收」的那一刻才按当时倍率结算。
-  //   ⇒ 双倍窗口内收 = 自动 2 倍；窗口外收 = 1 倍；晚点收也不会更多（金额只跟收取时刻的倍率有关）。
+  //   花架行只有 iid/num/sellStartTime，没有任何「已存金额」字段 ⇒ 金币是 recvSellMoney 那一刻按当时倍率结算。
+  //   ⇒ 双倍未生效/余量不足时收会按 1 倍（或免广告卡 2 倍），本轮按用户要求双倍金币未 ready 一律不收。
+  //   注：免广告卡也能让 getFlowerRackGoldAddRate 为 2 倍，但用户点名的是双倍金币 buff；闸门只看 getDoubleGoldStatus。
   //
   // 【事实 2·售卖是定额售罄，不是等买家】客户端唯一上架入口 _fillSellData（game.js @2054153）只把
   //   getRackState()==0 的花架放进 sellMap；getRackState 是纯本地时间推算：elapsed >= num × $sellTime
-  //   才是 2=已售待收，否则 1=售卖中；它不接受任何「玩家购买」事件，也不存在「卖不掉」状态。
+  //   才是 2=已售待收，否则 1=售卖中；不接受玩家购买事件，也不存在卖不掉状态。上架不产生金币结算，只是准备。
   //
-  // 【事实 3·一批 48 分钟】c_flowerRack: $sellNum=12（每格单次最多 12 件）、$sellTime=240（每件 240s）、
-  //   $lockTime=240（仅限制 cancelSell，不影响收款）⇒ 一批 = 12×240s = 48min。
-  //   实测：runtime/status/2088000000000002 快照里 elapsed+remaining 恒等于 2880000ms；
-  //   runtime/logs 里 20261203-231907 上架 → 20261204-001500 全部 collectable（57min，含轮询开销）；
-  //   全量日志 recvSellMoney 成功 26 / 失败 0，sellOneKey 成功 5 / 失败 0。
+  // 【事实 3·一批 48 分钟】c_flowerRack: $sellNum=12、$sellTime=240、$lockTime=240 ⇒ 一批 = 48min。
+  //   （历史实测见 2026-12-23 resource-maximization 文档与旧日志；旧实现为不挂起 48 分钟/批产能而「能收就立刻收」，
+  //   该机会成本策略现已按用户新的双倍金币要求让位于等待有效窗口。）
   //
-  // 【推论·为什么不「挂着等双倍」】待收金币的格子（state==2）不会进上架池 ⇒ 金币躺在格子上期间该格
-  //   无法开始下一批，等于把 48 分钟/批的产能挂起（机会成本，不是金币会消失）。因此能收就立刻收；
-  //   双倍窗口在时（share 11 或免广告卡）收，自然拿 2 倍。
+  // 【准备动作】制作只消耗花材/花瓶，上架不花货币也不结算金币；等待期间只要存在真正空位，两者继续生成。
+  //   被门拦住的 collectable 花架仍装着待收金币，不能进入 sellPlanRows/emptyOrCollectedRows。
   //
-  // 【顺序保证】share(11) 由 dryrun 每轮开头 claim（inspect-garden-dryrun.mjs runGardenCycle：
-  //   claimConfiguredVideoShares 早于 autoHandleFlowerRack）⇒ 同一轮收取时窗口已在，仍是 2 倍。
+  // 【顺序保证】share(11) 由 dryrun 每轮开头 claim（claimConfiguredVideoShares 早于 autoHandleFlowerRack）
+  //   ⇒ 同一轮计划看到的是已更新的 videoDouble；若仍不 ready，本轮不生成收取动作。
   const collectGoldAddRate = getFlowerRackGoldAddRate(sync, safeLoadFlowerLevelConfig(options), options);
   const collectGoldMultiplier = 1 + Math.max(0, collectGoldAddRate);
   const adCardActive = isAdCardActive(sync, nowMs);
-  const collectRateNote = collectGoldMultiplier > 1
+  const collectRateNote = doubleGoldReady
     ? `（${adCardActive ? "免广告卡" : "双倍金币"}生效中，收取按 ${collectGoldMultiplier} 倍结算）`
-    : `（${doubleGoldGate.reasonText}，按 1 倍收取）`;
+    : `（${doubleGoldGate.reasonText}，等待双倍金币，到期花架暂不收取）`;
   let sellPlanRows = [];
   let reasonText = "";
   if (!targetArt.enabled) {
     reasonText = collectableRows.length
-      ? "当前账号未设置上架花艺，只收取到期花架金币"
+      ? (doubleGoldReady
+        ? "当前账号未设置上架花艺，只收取到期花架金币"
+        : "当前账号未设置上架花艺，等待双倍金币再收取到期花架金币")
       : "当前账号未设置上架花艺，不自动制作或上架花艺";
   } else if (!emptyOrCollectedRows.length) {
-    reasonText = "没有空花架或到期金币可收";
+    reasonText = !doubleGoldReady && collectableRows.length
+      ? `等待双倍金币：${collectableRows.length}个到期花架暂不收取，没有可上架空位`
+      : "没有空花架或到期金币可收";
   } else {
     // 【B7】按整组推进：库存+可制作凑满的整组一律上架（再受空花架数量限制），凑不满一组的余数不动。
     const maxGroupsByStock = Math.floor(targetArt.availableAfterMake / groupSize);
@@ -174,21 +178,22 @@ export function summarizeFlowerRackStatus(sync, options = {}) {
   }
   reasonText += collectRateNote;
 
-  // 收取花架金币：逐件判定，每个到期花架各自一条动作。
-  // 这里不做任何「整批放行/整批放弃」聚合（旧写法 collectActions = doubleGoldReady ? rows.map(...) : []
-  // 就是审计里的「全有全无放大器」）：一件不可收或一件收取失败只影响它自己，不连累其它花架。
-  const collectActions = collectableRows.map((row) => ({
-    type: "recvSellMoney",
-    iface: FLOWER_RACK_IFACES.recvSellMoney,
-    args: { rackId: row.rackId },
-    rackId: row.rackId,
-    goldMultiplier: collectGoldMultiplier,
-    outcomeText: `收取花架${row.rackId}金币（${collectGoldMultiplier} 倍）`,
-  }));
-  // 制作/上架同样不阻塞在双倍金币上：制作只消耗花材/花瓶，上架不花任何货币，
-  // 只是让花艺开始 240s/件 售卖；等双倍窗口 = 等一个默认不会自己出现的 buff，
-  // 收益从「当前倍率 × 62784 金币/轮」变成 0（审计 B5/A6）。双倍窗口真出现时，
-  // 收取仍按当时的倍率结算，不会因为提前上架而少拿。
+  // r128：先过全局双倍门——仅当 doubleGoldGate.ready（有效且剩余 > 既有 60s 余量）才生成收取；
+  // 未生效/将到期时一条 recvSellMoney 都不生成，避免 1 倍或临界点结算（这里的统一拦住是有意的）。
+  // 门 ready 后按花架逐件生成独立动作：一件不可收或一次收取失败只影响它自己，不连累其它花架。
+  const collectActions = doubleGoldReady
+    ? collectableRows.map((row) => ({
+      type: "recvSellMoney",
+      iface: FLOWER_RACK_IFACES.recvSellMoney,
+      args: { rackId: row.rackId },
+      rackId: row.rackId,
+      goldMultiplier: collectGoldMultiplier,
+      outcomeText: `收取花架${row.rackId}金币（${collectGoldMultiplier} 倍）`,
+    }))
+    : [];
+  const blockedCollectableCount = collectableRows.length - collectActions.length;
+  // 制作/上架不产生金币结算，不受双倍门直接阻塞；只有真正可用的空位（empty 或本可收且已 ready）
+  // 才进入 sellPlanRows。等待期间实际空位仍可制作/上架，被拦的 collectable 不再进 sellMap。
   const makeActions = targetArt.enabled && sellPlanRows.length && targetArt.makeNeededCount > 0
     ? [{
       type: "makeFlowerArt",
@@ -241,6 +246,7 @@ export function summarizeFlowerRackStatus(sync, options = {}) {
         ? sync.$flowerRackRecommendations
         : [],
     collectableCount: collectableRows.length,
+    blockedCollectableCount,
     emptyCount: rackRows.filter((row) => row.empty).length,
     sellingCount: rackRows.filter((row) => row.selling).length,
     sellPlanCount: sellPlanRows.length,

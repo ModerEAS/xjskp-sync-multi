@@ -59,6 +59,7 @@ const WORK_FILES = [
   "customer-order-line.mjs",
   "special-order-submit-line.mjs",
   "order-status-log.mjs",
+  "double-gold-gate-log.mjs",
   "ordinary-resident-order-line.mjs",
   "collection-line.mjs",
   "level-reward-line.mjs",

@@ -60,6 +60,7 @@ test("runGardenCycle submits ordinary resident orders with the switch on regardl
       const base = makeSync({}, 99);
       return {
       ...base,
+      videoDouble: { eTime: "2026-06-16T03:00:00.000Z" },
       $usrTot: {
         ...base.$usrTot,
         cntMap: {
@@ -175,6 +176,7 @@ test("runGardenCycle stops ordinary resident orders at the account daily target 
       const base = makeSync({}, 99);
       return {
         ...base,
+        videoDouble: { eTime: "2026-06-16T03:00:00.000Z" },
         $usrTot: {
           ...base.$usrTot,
           cntMap: {
@@ -306,6 +308,7 @@ test("runGardenCycle records an ordinary order failure and stops the remaining o
     const base = makeSync({}, 99);
     const sync = {
       ...base,
+      videoDouble: { eTime: "2026-06-16T03:00:00.000Z" },
       $usrTot: {
         ...base.$usrTot,
         cntMap: {

@@ -6,9 +6,18 @@ import assert from "node:assert/strict";
 import {
   FLOWER_CURRENCY_ITEM_ID,
   getAutoSubmitCustomerOrderActions,
-  summarizeOrderCustomerStatus,
+  summarizeOrderCustomerStatus as summarizeOrderCustomerStatusBase,
 } from "./order-state.mjs";
 import { NOW, customerArt, historicalCustomerOrderHistory } from "./order-state-test-helpers.mjs";
+
+// r128：本文件旧用例只测奖励选择/释放名单，不是双倍门控测试；给旧夹具统一补有效双倍，避免
+// 「无 buff 只能 waiting」的新规则盖住原测试目标。新门控行为由 double-gold-only-four-flows.test.mjs 覆盖。
+function summarizeOrderCustomerStatus(sync, options = {}) {
+  return summarizeOrderCustomerStatusBase({
+    ...sync,
+    videoDouble: sync.videoDouble ?? { eTime: new Date((options.nowMs ?? NOW) + 5 * 60 * 1000).toISOString() },
+  }, options);
+}
 
 test("customer order reward release mask defaults to all three values and allows exact multi-select", () => {
   const sync = {

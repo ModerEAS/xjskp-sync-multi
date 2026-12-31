@@ -3,7 +3,7 @@
 
 import { getBag } from "./garden-state.mjs";
 import { formatDateTime, formatDuration, formatFlowerLabel, flowerName } from "./status-format.mjs";
-import { normalizeFlowerRequirement, parseTimeMs, toNumber, validateResidentOrderAuthority } from "./order-shared.mjs";
+import { customerDoubleGoldGate, normalizeFlowerRequirement, parseTimeMs, toNumber, validateResidentOrderAuthority } from "./order-shared.mjs";
 import { ORDINARY_ORDER_STAT_FIELD, ORDER_VIDEO_SHARE_IDS, RESIDENT_BOARD_COUNT_TYPE } from "./order-constants.mjs";
 import { getSpecialOrderCompletionCounts } from "./resident-board.mjs";
 import { summarizeSpecialOrder } from "./special-order.mjs";
@@ -140,6 +140,11 @@ function summarizeOrdinaryResidentOrder(entry, options = {}) {
     status = "missing-items";
     statusText = "缺少材料";
     canFinish = false;
+  } else if (options.doubleGoldGate?.ready !== true) {
+    // r128：条件都够，但双倍金币未生效或余量不足；订单保留，等有效窗口再交。
+    status = "waiting-double-gold";
+    statusText = "等待双倍金币";
+    canFinish = false;
   }
   // 冷却结束后（remainingMs <= 0）refillPending 标记失效：
   // 服务端未在该 boxId 补位时，该槽位恢复为按订单数据判断（空位/可交付），
@@ -188,6 +193,7 @@ function summarizeOrdinaryResidentOrders(orderMap, options = {}) {
     exists: orders.length > 0,
     total: orders.length,
     readyCount: readyOrders.length,
+    waitingDoubleGoldCount: orders.filter((order) => order.status === "waiting-double-gold").length,
     blockedCount: orders.length - readyOrders.length,
     completedCount: completion.completedCount ?? null,
     completedCountSource: completion.completedCountSource ?? "panel-missing",
@@ -203,11 +209,15 @@ function summarizeOrdinaryResidentOrders(orderMap, options = {}) {
 export function summarizeOrderFlowerStatus(sync, options = {}) {
   const orderFlower = sync?.orderFlowerTot?.orderFlower || sync?.orderFlower || {};
   const bag = options.bag || getBag(sync);
-  const shared = { ...options, bag };
-  const completionCounts = getSpecialOrderCompletionCounts(sync, options);
+  const nowMs = options.nowMs ?? Date.now();
+  // r128：与顾客/宫廷复用同一闸门与 60s 阈值；只用于普通非视频居民订单，特殊单/视频单语义不变。
+  const doubleGoldGate = customerDoubleGoldGate(sync, { ...options, nowMs });
+  const shared = { ...options, bag, nowMs, doubleGoldGate };
+  const completionCounts = getSpecialOrderCompletionCounts(sync, shared);
 
   return {
     sourcePath: "orderFlowerTot.orderFlower",
+    doubleGoldGate,
     completionCounts,
     residentBoard: completionCounts.residentBoard,
     satin: summarizeSpecialOrder(orderFlower.orderSatin, "satin", {

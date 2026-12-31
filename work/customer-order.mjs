@@ -274,11 +274,18 @@ function normalizeCustomerOrder(entry, npcId, options = {}) {
     statusText = "花艺未激活";
     actionText = "跳过：花艺未激活";
     canFinish = false;
-  } else if (hasEnoughArt) {
+  } else if (hasEnoughArt && gate.ready === true) {
     status = "ready";
     statusText = "可提交";
     actionText = "会提交";
     canFinish = true;
+  } else if (hasEnoughArt) {
+    // r128：有花艺库存可以完成，但双倍金币未生效或余量不足时不提交（只等，不丢单）。
+    // 制作花艺（make-art-ready）不走此分支，等待期间仍允许制作。
+    status = "waiting-double-gold";
+    statusText = "等待双倍金币";
+    actionText = `跳过：${gate.reasonText || "等待双倍金币"}`;
+    canFinish = false;
   } else if (waitingForArtSync) {
     status = "waiting-art-sync";
     statusText = "等待花艺库存同步";
@@ -436,6 +443,7 @@ export function summarizeOrderCustomerStatus(sync, options = {}) {
     readyCount: orders.filter((order) => order.status === "ready").length,
     makeArtReadyCount: orders.filter((order) => order.status === "make-art-ready").length,
     waitingArtSyncCount: orders.filter((order) => order.status === "waiting-art-sync").length,
+    waitingDoubleGoldCount: orders.filter((order) => order.status === "waiting-double-gold").length,
     temporaryOutOfStockCount: orders.filter((order) => order.status === "temporary-out-of-stock").length,
     inactiveArtCount: orders.filter((order) => order.status === "inactive-art").length,
     pendingWaitCount,

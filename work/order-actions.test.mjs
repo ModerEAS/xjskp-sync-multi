@@ -64,6 +64,7 @@ test("getAutoSubmitOrderActions keeps ordinary resident order protections withou
         },
       },
     },
+    videoDouble: { eTime: new Date(NOW + 5 * 60 * 1000).toISOString() },
   }, {
     nowMs: NOW,
     nameMap: { 23001: "白百合" },
@@ -445,6 +446,7 @@ test("getAutoSubmitOrderActions submits ordinary resident orders only when the t
         },
       },
     },
+    videoDouble: { eTime: new Date(NOW + 5 * 60 * 1000).toISOString() },
   }, {
     nowMs: NOW,
     nameMap: { 23001: "白百合" },

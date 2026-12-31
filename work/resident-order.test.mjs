@@ -161,6 +161,7 @@ test("ordinary resident submission keeps a config-backed refill countdown placeh
 
 test("ordinary resident refill marker expires after its countdown when the server has not refilled", () => {
   const marked = markOrdinaryResidentOrderRefill({
+    videoDouble: { eTime: new Date(NOW + 3 * 60 * 1000).toISOString() },
     orderFlower: {
       orderMap: {
         1: { boxId: 1, npcId: 3, flowers: [[23001, 2]] },
@@ -301,6 +302,7 @@ test("summarizeOrderFlowerStatus handles missing orders", () => {
 
 test("summarizeOrderFlowerStatus parses ordinary resident orderMap entries", () => {
   const status = summarizeOrderFlowerStatus({
+    videoDouble: { eTime: new Date(NOW + 5 * 60 * 1000).toISOString() },
     $usrTot: {
       data: {
         bag: {
@@ -365,6 +367,7 @@ test("ordinary resident orders without finishCnt stay trustworthy", () => {
   // 该区服的 orderMap 整份都不带 finishCnt：缺失要按 0 处理，否则所有居民单都会被判
   // stateKnown=false，动作被过滤掉，表现为居民单永不提交。
   const status = summarizeOrderFlowerStatus({
+    videoDouble: { eTime: new Date(NOW + 5 * 60 * 1000).toISOString() },
     $usrTot: { data: { bag: { 23001: 9 } } },
     orderFlowerTot: {
       orderFlower: {

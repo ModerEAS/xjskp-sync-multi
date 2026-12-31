@@ -352,7 +352,7 @@ test("summarizeFlowerRackStatus reads selected flower rack art from runtime sett
   }
 });
 
-test("summarizeFlowerRackStatus keeps collecting and shelving when double gold has one minute or less", () => {
+test("summarizeFlowerRackStatus blocks collection when double gold has one minute or less", () => {
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
   const sync = makeSync({
     nowMs,
@@ -363,19 +363,19 @@ test("summarizeFlowerRackStatus keeps collecting and shelving when double gold h
 
   const status = summarizeFlowerRackStatus(sync, { nowMs, targetArtId: EXPECTED_DEFAULT_RACK_ART_ID });
 
-  // 双倍金币剩余不足 1 分钟只作为状态展示；收取/上架不再等它（修前 actionCount = 0，整轮 0 动作）。
-  // 注意倍率口径：客户端 getGldAdd() 用的是 videoDoubleCtrl.isExist()（eTime > now），
-  // 所以剩 1 分钟也仍然是 2 倍 —— 这里必须收，不能因为 ready(>60s) 判假就放弃这 2 倍。
+  // r128：剩余正好 60 秒不满足既有 >60s 的余量（保留原严格语义）；即使倍率仍是 2 倍也不收。
   assert.equal(status.doubleGoldGate.ready, false);
   assert.equal(status.doubleGoldGate.remainingMs, 60 * 1000);
   assert.equal(status.collectGoldMultiplier, 2);
-  assert.equal(status.receivedCount, 6);
-  assert.equal(status.sellPlanCount, 6);
+  assert.equal(status.collectableCount, 6);
+  assert.equal(status.blockedCollectableCount, 6);
+  assert.equal(status.receivedCount, 0);
+  assert.equal(status.sellPlanCount, 0);
   assert.deepEqual(
     status.actions.filter((action) => action.type === "recvSellMoney").map((action) => action.goldMultiplier),
-    [2, 2, 2, 2, 2, 2],
+    [],
   );
-  assert.match(status.reasonText, /双倍金币生效中，收取按 2 倍结算/);
+  assert.match(status.reasonText, /双倍金币剩余不足1分钟，等待双倍金币/);
 });
 
 test("summarizeFlowerRackStatus collects and shelves whole groups even when target stock is below 72", () => {

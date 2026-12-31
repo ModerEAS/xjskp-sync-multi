@@ -718,7 +718,7 @@ test("collect phase sends only recvSellMoney for both mature racks with auto-sel
   await withIsolatedFlowerRackTest(async (outDir) => {
     const { settingsPath } = configureFlowerRackOnlyEnv(outDir, {
       settings: { flowerRackAutoSelectTargetArt: false },
-      env: { FLOWER_RACK_ONLY_PHASE: "collect", AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "6" },
+      env: { FLOWER_RACK_ONLY_PHASE: "collect", AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "6", FLOWER_RACK_ALLOW_DOUBLE_GOLD: "1" },
     });
     const beforeSettings = fs.readFileSync(settingsPath, "utf8");
     const runFlowerRackOnlyAutoLoop = await loadFlowerRackRunner();
@@ -730,7 +730,7 @@ test("collect phase sends only recvSellMoney for both mature racks with auto-sel
         throw new Error(`unexpected iface ${iface}`);
       },
     };
-    const sync = flowerRackSync({
+    const sync = doubleGoldActiveFlowerRackSync({
       bag: { ...MAKING_FLOWERS, 300206: 0 },
       rackMap: collectableRackMap(),
     });
@@ -753,7 +753,7 @@ test("collect phase stops on the first error and never sends the second rack req
   await withIsolatedFlowerRackTest(async (outDir) => {
     configureFlowerRackOnlyEnv(outDir, {
       settings: { flowerRackAutoSelectTargetArt: false },
-      env: { FLOWER_RACK_ONLY_PHASE: "collect", AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "6" },
+      env: { FLOWER_RACK_ONLY_PHASE: "collect", AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "6", FLOWER_RACK_ALLOW_DOUBLE_GOLD: "1" },
     });
     const runFlowerRackOnlyAutoLoop = await loadFlowerRackRunner();
     const requestLog = [];
@@ -767,7 +767,7 @@ test("collect phase stops on the first error and never sends the second rack req
       () => runFlowerRackOnlyAutoLoop(
         ws,
         "test-token",
-        flowerRackSync({ rackMap: collectableRackMap() }),
+        doubleGoldActiveFlowerRackSync({ rackMap: collectableRackMap() }),
         {},
       ),
       /simulated timeout/,
@@ -783,7 +783,7 @@ test("collect phase refuses to send when remaining queue budget cannot cover bot
   await withIsolatedFlowerRackTest(async (outDir) => {
     configureFlowerRackOnlyEnv(outDir, {
       settings: { flowerRackAutoSelectTargetArt: false },
-      env: { FLOWER_RACK_ONLY_PHASE: "collect", AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "6" },
+      env: { FLOWER_RACK_ONLY_PHASE: "collect", AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "6", FLOWER_RACK_ALLOW_DOUBLE_GOLD: "1" },
     });
     const runFlowerRackOnlyAutoLoop = await loadFlowerRackRunner();
     const sent = [];
@@ -808,7 +808,7 @@ test("collect phase refuses to send when remaining queue budget cannot cover bot
       () => runWithRequestQueue(queue, () => runFlowerRackOnlyAutoLoop(
         ws,
         "test-token",
-        flowerRackSync({ rackMap: collectableRackMap() }),
+        doubleGoldActiveFlowerRackSync({ rackMap: collectableRackMap() }),
         {},
       )),
       (error) => error.code === "REQUEST_QUEUE_BUDGET_EXCEEDED",
@@ -975,8 +975,9 @@ test("flower-rack plan assertion accepts exact single-rack 1x12 make/sell/collec
     requiredArtCount: 12,
     settings: offSettings,
   };
+  const collectOkEnv = { FLOWER_RACK_ALLOW_DOUBLE_GOLD: "1" };
   const oneRackStatus = summarizeFlowerRackStatus(
-    flowerRackSync({
+    doubleGoldActiveFlowerRackSync({
       bag: { ...MAKING_FLOWERS, 300206: 0 },
       rackMap: singleCollectableRackMap(),
     }),
@@ -984,13 +985,13 @@ test("flower-rack plan assertion accepts exact single-rack 1x12 make/sell/collec
   );
   assert.equal(oneRackStatus.rows[0].collectable, true);
   assert.equal(oneRackStatus.rows[1].empty, true);
-  const oneRackActions = assertFlowerRackOnlyPlan(oneRackStatus, "collect", mode);
+  const oneRackActions = assertFlowerRackOnlyPlan(oneRackStatus, "collect", mode, collectOkEnv);
   assert.equal(oneRackActions.length, 1);
   assert.equal(oneRackActions[0].iface, "gs.flowerRack.recvSellMoney");
   assert.deepEqual(oneRackActions[0].args, { rackId: 1 });
 
   const secondRackOnlyStatus = summarizeFlowerRackStatus(
-    flowerRackSync({
+    doubleGoldActiveFlowerRackSync({
       bag: { ...MAKING_FLOWERS, 300206: 0 },
       rackMap: {
         1: { rackId: 1 },
@@ -1004,18 +1005,18 @@ test("flower-rack plan assertion accepts exact single-rack 1x12 make/sell/collec
     }),
     collectOptions,
   );
-  const secondRackOnlyActions = assertFlowerRackOnlyPlan(secondRackOnlyStatus, "collect", mode);
+  const secondRackOnlyActions = assertFlowerRackOnlyPlan(secondRackOnlyStatus, "collect", mode, collectOkEnv);
   assert.equal(secondRackOnlyActions.length, 1);
   assert.deepEqual(secondRackOnlyActions[0].args, { rackId: 2 });
 
   const twoRackStatus = summarizeFlowerRackStatus(
-    flowerRackSync({
+    doubleGoldActiveFlowerRackSync({
       bag: { ...MAKING_FLOWERS, 300206: 0 },
       rackMap: collectableRackMap(),
     }),
     collectOptions,
   );
-  const twoRackActions = assertFlowerRackOnlyPlan(twoRackStatus, "collect", mode);
+  const twoRackActions = assertFlowerRackOnlyPlan(twoRackStatus, "collect", mode, collectOkEnv);
   assert.equal(twoRackActions.length, 2);
   assert.deepEqual(
     twoRackActions.map((action) => action.args),
@@ -1145,7 +1146,7 @@ test("single-rack collect plan still rejects wrong rack or iface, bad rows, miss
     settings: { flowerRackTargetArtId: null, flowerRackAutoSelectTargetArt: false },
   };
   const oneStatus = summarizeFlowerRackStatus(
-    flowerRackSync({
+    doubleGoldActiveFlowerRackSync({
       bag: { ...MAKING_FLOWERS, 300206: 0 },
       rackMap: singleCollectableRackMap(),
     }),
@@ -1154,7 +1155,7 @@ test("single-rack collect plan still rejects wrong rack or iface, bad rows, miss
   const oneAction = oneStatus.actions.find((item) => item.type === "recvSellMoney");
   assert.ok(oneAction);
   const twoStatus = summarizeFlowerRackStatus(
-    flowerRackSync({
+    doubleGoldActiveFlowerRackSync({
       bag: { ...MAKING_FLOWERS, 300206: 0 },
       rackMap: collectableRackMap(),
     }),
@@ -1195,7 +1196,7 @@ test("single-rack collect plan still rejects wrong rack or iface, bad rows, miss
   ];
   for (const candidate of tampered) {
     assert.throws(
-      () => assertFlowerRackOnlyPlan(candidate, "collect", mode),
+      () => assertFlowerRackOnlyPlan(candidate, "collect", mode, { FLOWER_RACK_ALLOW_DOUBLE_GOLD: "1" }),
       (error) => error.code === "AUTO_ONLY_FLOWER_RACK_PLAN_UNSAFE" && error.reasons.length > 0,
     );
   }
@@ -1284,6 +1285,7 @@ test("single-rack collect phase sends only recvSellMoney for one actual collecta
         FLOWER_RACK_TARGET_GROUPS: "1",
         FLOWER_RACK_REQUIRED_ART_COUNT: "12",
         AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "6",
+        FLOWER_RACK_ALLOW_DOUBLE_GOLD: "1",
       },
     });
     const beforeSettings = fs.readFileSync(settingsPath, "utf8");
@@ -1296,7 +1298,7 @@ test("single-rack collect phase sends only recvSellMoney for one actual collecta
         throw new Error("unexpected iface");
       },
     };
-    const sync = flowerRackSync({
+    const sync = doubleGoldActiveFlowerRackSync({
       bag: { ...MAKING_FLOWERS, 300206: 0 },
       rackMap: singleCollectableRackMap(),
     });
@@ -1324,6 +1326,7 @@ test("single-rack collect phase sends only recvSellMoney for two actual collecta
         FLOWER_RACK_TARGET_GROUPS: "1",
         FLOWER_RACK_REQUIRED_ART_COUNT: "12",
         AUTO_REQUEST_QUEUE_MAX_PER_CYCLE: "6",
+        FLOWER_RACK_ALLOW_DOUBLE_GOLD: "1",
       },
     });
     const beforeSettings = fs.readFileSync(settingsPath, "utf8");
@@ -1336,7 +1339,7 @@ test("single-rack collect phase sends only recvSellMoney for two actual collecta
         throw new Error("unexpected iface");
       },
     };
-    const sync = flowerRackSync({
+    const sync = doubleGoldActiveFlowerRackSync({
       bag: { ...MAKING_FLOWERS, 300206: 0 },
       rackMap: collectableRackMap(),
     });

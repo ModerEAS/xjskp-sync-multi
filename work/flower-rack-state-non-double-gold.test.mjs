@@ -11,21 +11,20 @@ import {
   matureRackMap,
 } from "./flower-rack-state-test-support.mjs";
 
-test("summarizeFlowerRackStatus collects every mature rack gold while double gold is off", () => {
+test("summarizeFlowerRackStatus blocks every mature rack collect while double gold is off", () => {
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
   const sync = makeNonDoubleGoldSync({ rackMap: matureRackMap(nowMs, 6) });
 
   const status = summarizeFlowerRackStatus(sync, { nowMs, flowerArtConfig: { arts: {} } });
 
-  // 金币已经卖出，收取与倍率无关：非双倍期也必须逐件收取（修前 receivedCount = 0，整批丢掉）
+  // r128：金币在 recv 时按当时倍率结算；无 buff 时虽然 6 架都可收，但一条 recvSellMoney 都不生成。
   assert.equal(status.doubleGoldGate.ready, false);
   assert.equal(status.doubleGoldGate.active, false);
   assert.equal(status.collectableCount, 6);
-  assert.equal(status.receivedCount, 6);
-  assert.equal(status.actionCount, 6);
-  assert.deepEqual(status.actions.map((action) => action.type), Array(6).fill("recvSellMoney"));
-  assert.deepEqual(status.actions.map((action) => action.args.rackId), [1, 2, 3, 4, 5, 6]);
-  assert.equal(status.actions[0].iface, FLOWER_RACK_IFACES.recvSellMoney);
+  assert.equal(status.blockedCollectableCount, 6);
+  assert.equal(status.receivedCount, 0);
+  assert.equal(status.actionCount, 0);
+  assert.deepEqual(status.actions, []);
   assert.match(status.reasonText, /双倍金币未开启/);
 });
 
@@ -41,21 +40,33 @@ test("summarizeFlowerRackStatus collects healthy racks one by one when other rac
 
   const status = summarizeFlowerRackStatus(sync, { nowMs, flowerArtConfig: { arts: {} } });
 
-  // 逐件判定：不可收的 5/6 号只影响它们自己，1~4 号照常各出一条收取动作（修前整批为 0 条）
+  // 无 buff：1~4 号逐件识别为可收但全被门挡住；仍不能把它们当空位。
   assert.equal(status.doubleGoldGate.ready, false);
   assert.equal(status.collectableCount, 4);
-  assert.equal(status.receivedCount, 4);
+  assert.equal(status.blockedCollectableCount, 4);
+  assert.equal(status.receivedCount, 0);
   assert.deepEqual(
     status.actions.filter((action) => action.type === "recvSellMoney").map((action) => action.args.rackId),
+    [],
+  );
+  // 有有效 buff 时仍逐架收取、不因个别不可收架丢掉其它架。
+  const buffed = summarizeFlowerRackStatus({
+    ...sync,
+    videoDouble: { eTime: new Date(nowMs + 5 * 60 * 1000).toISOString() },
+  }, { nowMs, flowerArtConfig: { arts: {} } });
+  assert.equal(buffed.doubleGoldGate.ready, true);
+  assert.equal(buffed.receivedCount, 4);
+  assert.deepEqual(
+    buffed.actions.filter((action) => action.type === "recvSellMoney").map((action) => action.args.rackId),
     [1, 2, 3, 4],
   );
 });
 
-test("summarizeFlowerRackStatus shelves the configured art at current gold rate while double gold is off", () => {
+test("summarizeFlowerRackStatus still shelves into genuinely empty racks while double gold is off", () => {
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
   const sync = makeNonDoubleGoldSync({
     targetArtCount: 72,
-    rackMap: matureRackMap(nowMs, 6),
+    rackMap: Object.fromEntries(Array.from({ length: 6 }, (_, index) => [index + 1, { rackId: index + 1 }])),
   });
 
   const status = summarizeFlowerRackStatus(sync, {
@@ -73,10 +84,11 @@ test("summarizeFlowerRackStatus shelves the configured art at current gold rate 
     },
   });
 
-  // 上架不花金币，只是让花艺开始 240s/件售卖；等双倍 = 永远等不到（share 11 默认关）→ 不阻塞
+  // 上架不产生金币结算，只是让花艺开始 240s/件售卖；等待期间真正空位仍可准备上架。
   assert.equal(status.doubleGoldGate.ready, false);
   assert.equal(status.targetArt.salePrice, 872);
-  assert.equal(status.receivedCount, 6);
+  assert.equal(status.receivedCount, 0);
+  assert.equal(status.blockedCollectableCount, 0);
   assert.equal(status.sellPlanCount, 6);
   const sell = status.actions.find((action) => action.type === "sell");
   assert.equal(sell.iface, FLOWER_RACK_IFACES.sellOneKey);
@@ -100,7 +112,7 @@ test("summarizeFlowerRackStatus crafts missing art while double gold is off", ()
       },
     },
     flowerRackTot: {
-      flowerRackMap: matureRackMap(nowMs, 6),
+      flowerRackMap: Object.fromEntries(Array.from({ length: 6 }, (_, index) => [index + 1, { rackId: index + 1 }])),
     },
   };
 
@@ -117,30 +129,22 @@ test("summarizeFlowerRackStatus crafts missing art while double gold is off", ()
   assert.equal(status.doubleGoldGate.ready, false);
   assert.equal(status.targetArt.makeNeededCount, 12);
   assert.equal(status.sellPlanCount, 6);
-  // 制作只消耗花材/花瓶，与金币倍率无关；非双倍期也必须补齐（修前制作+上架都是 0 条）
-  assert.deepEqual(status.actions.map((action) => action.type), [
-    "recvSellMoney",
-    "recvSellMoney",
-    "recvSellMoney",
-    "recvSellMoney",
-    "recvSellMoney",
-    "recvSellMoney",
-    "makeFlowerArt",
-    "sell",
-  ]);
-  assert.deepEqual(status.actions[6].args, {
+  // 制作只消耗花材/花瓶，不产生金币结算；等待期间真实空位仍应先制作再上架，不生成任何 recv。
+  assert.equal(status.receivedCount, 0);
+  assert.equal(status.blockedCollectableCount, 0);
+  assert.deepEqual(status.actions.map((action) => action.type), ["makeFlowerArt", "sell"]);
+  assert.deepEqual(status.actions[0].args, {
     vaseId: 3001,
     flowersIds: [23001, 23002, 23003],
     num: 12,
   });
-  assert.equal(status.actions[7].iface, FLOWER_RACK_IFACES.sellOneKey);
+  assert.equal(status.actions[1].iface, FLOWER_RACK_IFACES.sellOneKey);
 });
 
 
-test("summarizeFlowerRackStatus collects at 2x while the ad-free card is active even without double gold", () => {
-  // 客户端 getGldAdd() = isAdCard() || videoDoubleCtrl.isExist()；
-  // isAdCard() = rchgCardMgr.isValid(6)，isValid = data.isMain || invalidTime > now（game.js @8291133 / @8240710）。
-  // 免广告卡有效 = 永久 2 倍金币（不需要看视频、不需要 share 11）⇒ 这类账号「等双倍」毫无意义。
+test("summarizeFlowerRackStatus does not let the ad-free card bypass the double gold gate", () => {
+  // r128：客户端 getGldAdd() = isAdCard() || videoDoubleCtrl.isExist()，免广告卡仍算 2 倍金额；
+  // 但用户明确要求做的是「双倍金币」buff，闸门只看 getDoubleGoldStatus，不用免广告卡替代。
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
   const sync = {
     // 没有任何 videoDouble；只有 rchgTot.cardMap[6] 有效
@@ -157,19 +161,18 @@ test("summarizeFlowerRackStatus collects at 2x while the ad-free card is active 
   });
 
   assert.equal(status.doubleGoldGate.ready, false);
+  assert.equal(status.doubleGoldGate.active, false);
   assert.equal(status.collectGoldMultiplier, 2);
-  assert.equal(status.receivedCount, 2);
-  assert.deepEqual(
-    status.actions.filter((action) => action.type === "recvSellMoney").map((action) => action.goldMultiplier),
-    [2, 2],
-  );
-  assert.match(status.reasonText, /免广告卡生效中，收取按 2 倍结算/);
+  assert.equal(status.collectableCount, 2);
+  assert.equal(status.blockedCollectableCount, 2);
+  assert.equal(status.receivedCount, 0);
+  assert.deepEqual(status.actions.filter((action) => action.type === "recvSellMoney"), []);
+  assert.match(status.reasonText, /双倍金币未开启，等待双倍金币/);
 });
 
-test("summarizeFlowerRackStatus collects at 1x and never waits when double gold is unavailable", () => {
-  // 「拿不到双倍就 1 倍收，绝不留着挂在格子上」：
-  // 客户端唯一上架入口 _fillSellData 只收 getRackState()==0 的花架（game.js @2054153），
-  // 待收金币的格子不能上架 ⇒ 挂着等 = 停产（每格 12 件 × 240s = 48min 一批）。
+test("summarizeFlowerRackStatus waits instead of settling at 1x when double gold is unavailable", () => {
+  // r128：用户明确要求做双倍金币，旧「拿不到双倍就 1 倍收，绝不留着挂在格子上」被新需求取代。
+  // 待收金币的格子仍不能上架（_fillSellData 只收 getRackState()==0）；等待会占用槽位，但不产生 1 倍入账。
   const nowMs = Date.parse("2026-06-16T02:00:00.000Z");
   const sync = {
     rchgTot: { cardMap: {} },
@@ -185,17 +188,13 @@ test("summarizeFlowerRackStatus collects at 1x and never waits when double gold 
 
   assert.equal(status.doubleGoldGate.ready, false);
   assert.equal(status.collectGoldMultiplier, 1);
-  // 关键：拿不到 2 倍也必须立刻收，不允许出现「等待/延迟收取」
+  // r128 关键：未开启双倍金币时 3 个到期架子全部暂缓收取，不得按 1 倍落袋。
   assert.equal(status.collectableCount, 3);
-  assert.equal(status.receivedCount, 3);
-  assert.deepEqual(
-    status.actions.filter((action) => action.type === "recvSellMoney").map((action) => action.goldMultiplier),
-    [1, 1, 1],
-  );
-  // 断言只锁定「可验证事实」：未开启双倍 → 1 倍收取；收得到就逐件收。
-  // 不断言「挂着等双倍一定亏」这类推算性结论（售出模型已验证为定额 48min，但措辞不应写进断言）。
-  assert.match(status.reasonText, /双倍金币未开启，按 1 倍收取/);
-  assert.doesNotMatch(status.reasonText, /绝不为等双倍/);
+  assert.equal(status.blockedCollectableCount, 3);
+  assert.equal(status.receivedCount, 0);
+  assert.deepEqual(status.actions, []);
+  assert.match(status.reasonText, /双倍金币未开启，等待双倍金币/);
+  assert.doesNotMatch(status.reasonText, /按 1 倍收取/);
 });
 
 test("summarizeFlowerRackStatus crafts only enough to fill whole groups and shelves them all", () => {

@@ -96,6 +96,8 @@ test("real team runtime stops per-order fatal checkpoints before resync or later
           // id / $loginServerIdx 是真实同步包里就有的字段，这里按真实形状补齐。
           id: "cycle-real-fatal-account",
           $loginServerIdx: 1,
+          // r128：本用例验致命错误传播与普通单致命停手；旧夹具无 buff 会让普通单先被双倍门等待，永远等不到致命错误响应。
+          videoDouble: { eTime: "2026-07-24T03:00:00.000Z" },
           $usrTot: {
             data: {
               id: "cycle-real-fatal-account",

@@ -73,6 +73,7 @@ test("runGardenCycle single-sample validation submits exactly one ordinary order
           harvestCnt: 0,
         },
       }, 0),
+      videoDouble: { eTime: "2026-06-16T03:00:00.000Z" },
       $usrTot: {
         data: {
           lvl: 40,

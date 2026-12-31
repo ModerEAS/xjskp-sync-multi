@@ -24,7 +24,7 @@ import {
 // 只搬位置：测试名、断言与夹具调用逐字未改（改测试名会让验收基准对不上）。
 // 共用夹具在 work/fixtures/cycle-test-helpers.mjs。
 
-test("runGardenCycle claims the double gold buff (shareId 11) before rack gold is collected", async () => {
+test("runGardenCycle skips active double gold renewal and still collects rack gold in the same cycle", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "garden-cycle-double-gold-order-"));
   const oldEnv = { ...process.env };
   const oldNow = Date.now;
@@ -62,6 +62,7 @@ test("runGardenCycle claims the double gold buff (shareId 11) before rack gold i
     ]));
     const sync = {
       ...makeSync({}, 0),
+      // r128：active 时不再提前续期（旧用例的 active 续期已按新规则改为跳过）；仍验同轮收取花架金币。
       videoDouble: { eTime: new Date(nowMs + 10 * 60 * 1000).toISOString() },
       flowerRackTot: { flowerRackMap: rackMap },
     };
@@ -94,13 +95,10 @@ test("runGardenCycle claims the double gold buff (shareId 11) before rack gold i
     const firstRecvIndex = requestLog.findIndex(
       (entry) => entry.iface === "gs.flowerRack.recvSellMoney",
     );
-    assert.notEqual(shareIndex, -1, "expected shareId 11 to be claimed this cycle");
+    assert.equal(shareIndex, -1, "active double gold must not be renewed early");
     assert.notEqual(firstRecvIndex, -1, "expected rack gold collection this cycle");
-    // 顺序护栏：双倍金币 buff 必须先于花架收取，否则同一轮收取会从 2 倍掉到 1 倍。
-    assert.ok(
-      shareIndex < firstRecvIndex,
-      `shareId 11 (${shareIndex}) must be claimed before rack recvSellMoney (${firstRecvIndex})`,
-    );
+    // r128：本用例现在锁定「buff 有效时不再写 share11，但同轮花架仍按有效 2 倍收取」。
+    // （到期后领取的视频续期 5201 证据与限制见 r128 spec；本测试不声称到期 claim 一定成功。）
   } finally {
     Date.now = oldNow;
     process.env = oldEnv;

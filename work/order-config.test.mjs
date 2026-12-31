@@ -53,6 +53,7 @@ test("loadOrderCustomerNpcConfig decodes the optional global npcMaxDay field", a
 
 test("getCustomerOrderDailyLimitStatus exposes the official client generation boundary without inventing a finish limit", () => {
   const sync = {
+    videoDouble: { eTime: new Date(NOW + 5 * 60 * 1000).toISOString() },
     $usrTot: {
       cntMap: {
         107: { tdyCnt: 349, rTime: "2026-06-16T01:00:00.000Z" },

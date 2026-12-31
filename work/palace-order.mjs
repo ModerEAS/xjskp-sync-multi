@@ -94,9 +94,9 @@ export function summarizeOrderPalaceStatus(sync, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
   const nameMap = options.nameMap || {};
   const bag = options.bag || getBag(sync);
-  // 默认不等双倍金币：宫廷订单每天只有固定几次，等到双倍往往就作废了。
-  // 需要恢复旧行为时设 PALACE_ORDER_REQUIRE_DOUBLE_GOLD=1，由调用方传 ignoreDoubleGold:false。
-  const ignoreDoubleGold = options.ignoreDoubleGold !== false;
+  // r128：用户要求宫廷订单也只在双倍金币有效且剩余至少 1 分钟时提交，故默认强制。
+  // 旧「凑齐花就交」仅在显式 options.ignoreDoubleGold:true 或调用方设 PALACE_ORDER_REQUIRE_DOUBLE_GOLD=0 时保留。
+  const ignoreDoubleGold = options.ignoreDoubleGold === true;
   const doubleGoldGate = {
     ...customerDoubleGoldGate(sync, {
       ...options,
@@ -168,7 +168,7 @@ export function summarizeOrderPalaceStatus(sync, options = {}) {
     actionText = `跳过：${doubleGoldGate.reasonText}`;
     canFinish = false;
   } else if (ignoreDoubleGold === true && !doubleGoldGate.ready) {
-    // 宫廷订单按日限量，错过就作废；默认不等双倍金币，凑齐花就交。
+    // 显式应急出口：仅在调用方明确 ignoreDoubleGold:true（或 env=0）时不等双倍金币。
     actionText = "会提交（不等双倍金币）";
   }
 

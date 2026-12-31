@@ -1661,7 +1661,7 @@ ${landMd || "| - | - | - | - | - | - | - | - |"}
     },
     runHistory,
     flowerRack: {
-      autoHandleRule: "collect every mature rack gold one by one at whatever gold multiplier is active (double gold / ad-free card = 2x, otherwise 1x); craft up to the target shortfall when it reaches at least one whole group, then shelf every whole group that has a free rack; double gold or ad-free card only changes the amount settled at recv time",
+      autoHandleRule: "recvSellMoney only while double gold is active with remaining > one minute; while waiting still craft up to the target shortfall and shelf into really empty racks; double gold or ad-free card only changes the amount settled at recv time",
       pendingFlowerRackActions: flowerRackActions,
       ...flowerRackStatus,
     },

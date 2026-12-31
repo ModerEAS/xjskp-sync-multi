@@ -7,6 +7,7 @@
 
 import fs from "node:fs";
 import { logStructured } from "./automation-session-ws.mjs";
+import { buildDoubleGoldSkipLog } from "./double-gold-gate-log.mjs";
 import { getResidentOrderDailyTarget } from "./automation-settings-readers.mjs";
 import {
   getCustomerOrderFlowerCurrencyRewardReleaseSetting,
@@ -82,7 +83,8 @@ export function logOrderStatusParsed(syncValue, context = {}, state) {
   };
   // 宫廷订单优先：未完成的宫廷订单还没凑够的花，先从普通/丝绸/装饰单的可用库存里扣掉，
   // 否则这些订单会持续吃掉攒给宫廷的花，宫廷单永远凑不齐。
-  const palaceIgnoreDoubleGold = process.env.PALACE_ORDER_REQUIRE_DOUBLE_GOLD !== "1";
+  // r128：默认强制等双倍金币；仅 env=0 显式恢复旧「凑齐花就交」应急出口（=1 与未设都强制）。
+  const palaceIgnoreDoubleGold = process.env.PALACE_ORDER_REQUIRE_DOUBLE_GOLD === "0";
   const palaceFlowerReservationEnabled = process.env.PALACE_ORDER_RESERVE_FLOWERS !== "0";
   const flowerOrderStatus = summarizeOrderFlowerStatus(syncValue, {
     nameMap: flowerNames,
@@ -109,6 +111,21 @@ export function logOrderStatusParsed(syncValue, context = {}, state) {
     ignoreDoubleGold: palaceIgnoreDoubleGold,
     ...orderTime,
   });
+  const customerDoubleGoldSkip = buildDoubleGoldSkipLog("customer", {
+    cycle: context.cycle ?? null,
+    gate: customerStatus.doubleGoldGate,
+    skippedCount: customerStatus.waitingDoubleGoldCount || 0,
+    extra: { phase: context.phase ?? null, waitingCount: customerStatus.waitingDoubleGoldCount || 0 },
+  });
+  if (customerDoubleGoldSkip) console.log(JSON.stringify(customerDoubleGoldSkip));
+  const ordinaryWaiting = flowerOrderStatus.ordinary?.waitingDoubleGoldCount || 0;
+  const ordinaryDoubleGoldSkip = buildDoubleGoldSkipLog("ordinaryResident", {
+    cycle: context.cycle ?? null,
+    gate: flowerOrderStatus.doubleGoldGate,
+    skippedCount: ordinaryWaiting,
+    extra: { phase: context.phase ?? null, waitingCount: ordinaryWaiting },
+  });
+  if (ordinaryDoubleGoldSkip) console.log(JSON.stringify(ordinaryDoubleGoldSkip));
   const orderStatus = {
     ...flowerOrderStatus,
     customer: customerStatus,

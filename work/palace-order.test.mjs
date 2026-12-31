@@ -55,7 +55,7 @@ test("summarizeOrderPalaceStatus submits when double gold and flower stock are e
   ]);
 });
 
-test("summarizeOrderPalaceStatus submits without double gold by default", () => {
+test("summarizeOrderPalaceStatus waits for double gold by default", () => {
   const sync = {
     $usrTot: {
       data: {
@@ -80,11 +80,11 @@ test("summarizeOrderPalaceStatus submits without double gold by default", () => 
     nameMap: { 23002: "Palace Flower" },
   });
 
-  // 宫廷订单每日限量，等双倍金币容易等到作废：默认凑齐花就交
-  assert.equal(status.status, "ready");
-  assert.equal(status.canFinish, true);
-  assert.equal(status.doubleGoldGate.enforced, false);
-  assert.equal(getAutoSubmitPalaceOrderActions(status).length, 1);
+  // r128：用户明确要求宫廷订单也做双倍金币；默认不再忽略，剩余 30s < 60s 余量必须等。
+  assert.equal(status.status, "waiting-double-gold");
+  assert.equal(status.canFinish, false);
+  assert.equal(status.doubleGoldGate.enforced, true);
+  assert.equal(getAutoSubmitPalaceOrderActions(status).length, 0);
 });
 
 test("summarizeOrderPalaceStatus keeps the double gold gate when explicitly required", () => {

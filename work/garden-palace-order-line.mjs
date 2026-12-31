@@ -28,6 +28,7 @@ import {
   summarizeOrderPalaceStatus,
 } from "./order-state.mjs";
 import { loadFlowerNameMap } from "./status-format.mjs";
+import { buildDoubleGoldSkipLog } from "./double-gold-gate-log.mjs";
 
 export async function refreshPalaceOrder(ws, gsToken, syncValue, label = "palaceOrderRefresh") {
   const rsp = await requestSync(ws, gsToken, ORDER_PALACE_IFACES.enter, {}, `${label} failed`);
@@ -76,9 +77,9 @@ export async function autoSubmitPalaceOrders(ws, gsToken, syncValue, cycle = nul
   let next = await refreshPalaceOrder(ws, gsToken, syncValue, "palaceOrderRefreshBeforeSubmit");
   const actionTime = resolveResourceActionTime(next, options);
   const orderTimeOptions = { nowMs: actionTime.nowMs };
-  // 宫廷订单按日限量，等双倍金币经常等到作废，因此默认凑齐花就交；
-  // PALACE_ORDER_REQUIRE_DOUBLE_GOLD=1 可恢复「只在双倍金币期间提交」。
-  const ignoreDoubleGold = process.env.PALACE_ORDER_REQUIRE_DOUBLE_GOLD !== "1";
+  // r128：默认只在双倍金币有效且余量至少 1 分钟时提交（用户明确要求）。
+  // 旧的「凑齐花就交」仅在显式 PALACE_ORDER_REQUIRE_DOUBLE_GOLD=0 时保留为应急出口；未设/=1 都强制。
+  const ignoreDoubleGold = process.env.PALACE_ORDER_REQUIRE_DOUBLE_GOLD === "0";
   let palaceStatus = summarizeOrderPalaceStatus(next, {
     nameMap: flowerNames,
     ignoreDoubleGold,
@@ -106,6 +107,12 @@ export async function autoSubmitPalaceOrders(ws, gsToken, syncValue, cycle = nul
     },
     actions,
   }, null, 2));
+  const doubleGoldSkip = buildDoubleGoldSkipLog("palace", {
+    cycle,
+    gate: palaceStatus.doubleGoldGate,
+    skippedCount: palaceStatus.status === "waiting-double-gold" ? 1 : 0,
+  });
+  if (doubleGoldSkip) console.log(JSON.stringify(doubleGoldSkip));
 
   const submittedActions = [];
   const failedActions = [];

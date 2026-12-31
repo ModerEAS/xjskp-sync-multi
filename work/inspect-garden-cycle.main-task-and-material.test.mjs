@@ -284,6 +284,7 @@ test("runGardenCycle submits ordinary resident orders with an unfinished level-u
     const targetValue = Number(task.value);
     const currentSync = {
       ...makeSync({}, 0),
+      videoDouble: { eTime: "2026-06-16T03:00:00.000Z" },
       $usrTot: {
         data: {
           bag: {
