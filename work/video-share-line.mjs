@@ -327,8 +327,10 @@ export async function claimVideoShareWithThrottle(ws, gsToken, shareId, cycle, s
       // 失败/未知只清 pending，绝不计成功；清 pending 写失败则停发，避免无账本就继续。
       if (!cleared.ok) break;
       // 终态是 shareId 级：首个档位已判整天不可领时立即停止余下ext，不能让本循环再撞一次。
-      // unknown 仍保留原有尝试余下变体的行为，循环结束后照旧写10分钟冷却。
-      if (classifiedFailure && classifiedFailure.kind !== "unknown") break;
+      // 结构化未知数字码同样是 shareId 级冷却依据：首档收到后立即停发余下ext，
+      // 不能等循环结束才记退避（2026-12-31 share13 实机同调用 id0/id1 各一次5201，账本只+1）。
+      // 非结构化 unknown/timeout 仍保留原行为：尝试余下变体后照旧写10分钟内存冷却。
+      if (classifiedFailure && (classifiedFailure.kind !== "unknown" || classifiedFailure.unknownCode)) break;
     }
   }
   if (failure) {

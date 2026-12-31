@@ -17,7 +17,7 @@ Status: Frozen（2026-12-30，lead 授权按已报方案落红测并实现；仅
 ## 行为合同
 
 - 按 shareId 记住“最近结构化未知数字码 + 连续同码次数”。首次 10 分钟；同码再失败依次 1 小时、6 小时、24 小时，之后每次仍为 24 小时封顶（不是永久停发）。换码从首次 10 分钟重计。
-- streak 以一次 `claimVideoShareWithThrottle` invocation 为一次：share13 的两个 ext 档位在未知失败时仍按原行为各尝试一次，但同一 invocation 结束后只加一次；若其中任一档位真正成功，则不计增长并清 streak。普通成功也清 streak。已确认的 claimed / guild 终态（含持久终态账本命中）清掉过期 streak，避免跨日无端跳档。
+- streak 以一次 `claimVideoShareWithThrottle` invocation 为一次：share13 的两个 ext 档位遇到**结构化数字未知码**时，首档失败即停止余下 ext，不再补发（2026-12-31 实机 c1/c86 均同轮双发 5201 后由 lead 授权修订；非结构化 unknown/timeout 仍保留原多档尝试行为），同一 invocation 只加一次；若其中任一档位真正成功，则不计增长并清 streak。普通成功也清 streak。已确认的 claimed / guild 终态（含持久终态账本命中）清掉过期 streak，避免跨日无端跳档。
 - 只在真实失败响应返回后更新。成功额度账仍只由原有 `claim.ok && result.value` 成功分支写；5201 走原失败分支 `finishConfirmedShareAttempt(...success:false)`，只清 pending、不增加确认成功数。礼包路径不写视频确认额度账本。
 - 退避门只跳过请求，不把失败变成成功，不改请求参数/顺序/时间间隔原规则；到期仍允许尝试，所以恢复机会保留。
 

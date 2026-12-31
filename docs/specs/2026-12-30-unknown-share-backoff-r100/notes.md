@@ -9,3 +9,9 @@
 - 降级：损坏/不可读→当前进程按该share 24h封顶保守挡，不覆盖坏文件，到点给一次恢复尝试（若仍坏文件存在，新进程仍按新now再24h）；写失败→内存至少24h且标记persistenceFailed，之后不降档，但立即崩掉时磁盘未写成，无法跨崩溃记住，残余风险。成功收到但清盘失败→业务成功不回滚，旧记录可能使后续偏保守（不会多请求）。
 - 旧 `VIDEO_SHARE_UNKNOWN_FAILURE_COOLDOWN_MS` 导出仍为10分钟；新增的是数字结构化未知码路径，文本/timeout/非数字业务码（包括原测试里的waterwheel_tips10等）原10m内存、不持久、新state可立即试均保留。
 - 测试只用 stub/tmp；未调用settings/未启停/未发真实请求/未部署/未commit。基础退避b6f6ef0及首版门控77fd7f9已由lead提交并做过实机；77fd7f9实机失败见progress（22:54:44 c1仍有freeGiftbagPlan），修正版是当前未提交工作树改动，需lead复核决定提交、部署和批准后的极窄观察窗口。观察优先看 `videoShareCooldown`（未知数字码/count/persisted/cooldownMs）、`videoShareUnknownBackoff`（礼包失败）、`freeGiftbagEnterSkipped`（真实启用候选全部受阻时固定reason/shareIds/最早到期/剩余ms）、`videoShareUnknownBackoffSkip`、降级/写失败告警；若仍每轮 `freeGiftbagPlan`，核对当前部署是否含候选交集修正、退避是否到期、是否legacy模式或新进程坏账本。不要打印原始错误message或账号标识。
+
+
+## 2026-12-31 行为合同修订（lead 授权）
+
+- 实机新反证：测试号新进程 07:34 c1 与 08:34 c86，share13 首档收到结构化未知 5201 后仍在同轮补发 id=1，产生2次请求/只记1次 streak；share9/10各只1次。原 Frozen 句“未知失败仍各尝试一次”因此废止，改为首档结构化数字未知码即停余下 ext；非结构化 unknown/timeout 仍保持原行为。
+- 这是有依据的最小行为变更：修在 `work/video-share-line.mjs` 循环终止条件，退避档位/存储/额度/开关不变；用户持续迭代授权下由子代理实现，lead独立复核测试后提交。

@@ -64,3 +64,51 @@
 - **实机通过enter门控与跨重启**：新进程c1、c2每轮只出现 `freeGiftbagEnterSkipped reason=all-enabled-shares-structured-unknown-backoff shareIds=[8] earliestUntilMs=…`；`freeGiftbagPlan`次数0，无enter、无share8重发。share11/14均 `videoShareCooldownSkip reason=structured-unknown-code-backoff unknownCode=5201 consecutiveFailures=2`，remaining约2161秒（到期约23:40:33）；即新进程已从持久账本读取先前同码失败次数并跳过，证明跨重启继承生效（不只是旧进程内存）。
 - c2最后只读（23:05:42 CST）：ok、healthy/unhealthy0、cycleError0、login normal、guardBlocked false；21级经验67613、金币5599、珍珠25660、花坊币629、元宝1727、水滴0/65，无购物/升级、无新业务请求。
 - 尚未到23:40:33，所以下一档6小时实际到期重试、之后24h及礼包00:30恢复一次enter仍待下轮/后续只读。
+
+## 2026-12-31 缺陷修复：share13 同周期结构化未知双请求（task=share13-same-cycle-double-failure-r55，tree=tree-4d8edd577e4b1db5）
+
+已读手册：`AGENTS.md`、`docs/guides/workflow.md`、`docs/guides/safety.md`、`docs/guides/code-gates.md`、`docs/guides/automation.md`（2026-12-31 本轮完整重读）。
+
+### 实机证据（lead 提供，本代理仅对 `runtime/` 日志只读聚合）
+
+- 两轮到期窗口（2026-12-31 07:34、08:34 CST，测试号新进程）：share9、share10 每轮各 1 条 `videoShareClaimFailed`（5201）后 1 条 `videoShareClaimCooldown`；share13 每轮却是 2 条 `videoShareClaimFailed`（ext id=0、id=1，`idSource=default-candidate`，均 code 5201）后才有 1 条 cooldown。
+- 两个到期批次聚合：cycle1 的 share13 先 FAIL id0→FAIL id1→COOL（unknownCode=5201，count=2，600000ms，until 08:34:05 CST）；cycle86 同样 FAIL id0→FAIL id1→COOL（count=3，6h，until 14:34:14 CST）。即请求确为同周期 2 次，退避计数只加 1（不是 double count）；未输出任何账号标识或原始日志原文。
+
+### 根因
+
+- `claimVideoShareWithThrottle` 对 share13 走 `buildShareExtVariants(13)` → id0、id1 两个 ext，按 `for…of` + `await claimShareReward` 串行尝试。
+- 首档失败后 `classifiedFailure.kind` 仍是 `unknown`（5201 是结构化数字未知码，`unknownCode="5201"`），b31bd92 新增的 `kind !== "unknown"` 只对明确终态 break；它让循环继续发 id1，直到循环结束才在第 339 行起记录一次未知退避/冷却。因此第二个请求发生在首个 5201 已经拿到之后、冷却写入之前。`videoShareClaimCooldownUntil` 在循环内不再检查，且记录本来也在循环之后。
+- 同期日志没有出现第三个调用点/并发第二入口的迹象；这是同一 invocation 内两档位的继发尝试，不是两条路径同时发出，也不是计数重复。
+
+### 最小修复（仅 `work/video-share-line.mjs` 一个条件 + 注释）
+
+- 在循环尾部把 break 条件改为：`classifiedFailure && (classifiedFailure.kind !== "unknown" || classifiedFailure.unknownCode)`。即首档收到任意结构化数字未知码（不特判 5201，换码同样成立）立即停止余下 ext，随后照旧在循环外按 invocation 只记一次未知退避、写共享冷却、清 pending、不计成功额度。
+- 未改：`work/video-share-unknown-backoff.mjs` 解析/10m→1h→6h→24h 封顶/持久/坏账本降级/成功清除；state 结构；free-giftbag-line 的 enter 门控/逐礼包 hook；额度/账本/开关/间隔/重试顺序。非结构化 unknown/timeout 仍按原语义尝试余下 ext 后记 10 分钟；claimed/guild 终态仍首档即停；成功仍可两档。5201 仍只是语义未知的结构化未知码，不是永久失效。
+
+### 并发 / 串行与两入口审计
+
+- 实际链路：A = `claimConfiguredVideoShares`（按设置逐个 target 串行）→ `claimVideoShareWithThrottle`；A+ = `autoReceiveWaterwheelBuckets` 领桶前 → 同一个 `claimVideoShareWithThrottle`，两处都传同一份 `automationState`。生产单轮先 await A/礼包等步骤，到水车步骤才 await A+，二者串行；throttle 在发请求前同时读内存 `videoShareClaimCooldownUntil` 与 hydrate 后的 `videoShareUnknownBackoff` 记录。修复后 A 收到首个结构化未知即停并先写入共享记录再返回，A+ 到点（即便已越过 60s 最小间隔）也会在发前跳过，新增测试锁定。
+- 同 shareId 并发调用的既有保护：发请求前已同步 `videoShareClaimCache.set(shareId, nowMs)`，第二个调用在首个 `await claimShareReward` 未返回时读同一 state 就被最小间隔挡下（新增并发测试：首请求挂起时第二次调用 skipped，实际请求仅 1 次；首个 5201 返回后旧代码还会补发 id1，故并发用例在修复前也红）。默认最小间隔下限 60s、默认 WS 请求超时 20s，且两入口当前串行；**未新增显式 in-flight 锁**：若未来把超时/排队拉长到 >60s 或改为并行入口，仍存在首个请求未返回前第二个发出的理论窗口，列为待评估边界，不作为本次实机原因。
+- 礼包线 `claimFreeGiftbagsOnce`：按 shop 串行，每个 bag 发 share 前先看同 shop 旧缓存、再 hydrate/读共享未知退避 Map；若同 shareId 有多家店，首店 5201 后第二店会命中共享记录零请求（新增测试：两店同 shareId8 仅 id1 一次请求、第二店未写缓存）。它不读 video 内存 `videoShareClaimCooldownUntil`（这是既有结构）；正常启用集合 share8/15 与 throttle 的 9/10/11/13/14 不重叠，且共享结构化未知持久 Map 双向可见。本次不改其结构。`special-order-submit-line` 每轮动作也重新按共享未知 Map 过滤，未改；相关回归绿。
+
+### 红→绿与门禁（均离线桩/临时目录，未实机、未写 runtime、未动设置/控制台/账号）
+
+- 改前基线：`node --test --test-reporter=spec work/video-share-unknown-backoff.test.mjs work/video-share-cooldown.test.mjs work/video-share-claim-cache.test.mjs work/video-share-confirmed-quota.test.mjs` → **50 tests / 50 pass / 0 fail / exit0**。
+- 先改测试（更新旧的“share13 两个 ext 都5201=2次请求”期望为 1，并新增：非5201结构化码同停、不同shareId独立、A→A+共享冷却越过最小间隔仍0请求、同shareId并发首在途第二不发出且首失败不补发、礼包同shareId两店仅首店请求）；修复前在同一未改生产代码跑目标文件 → **20 tests / 16 pass / 4 fail / exit1**，红项为「share13 同invocation首档5201后不再发第二ext」「非5201结构化未知码同停」「不同shareId互不连带（该用例内 share13 首调用 actual 2 vs expected 1）」「同shareId并发…首个5201后不再补发第二ext（actual 2 vs expected 1）」；其余两项审计用例（A/A+共享冷却、礼包多店）当轮即绿。另将 `video-share-cooldown.test.mjs` 中既有非结构化 unknown 用例标题明确为「首档非结构化unknown仍继续id1」（断言未改）。
+- 修复后目标：同一命令 → **20 tests / 20 pass / 0 fail / exit0**。
+- 目标+直接相邻 10 文件（`video-share-unknown-backoff/cooldown/claim-cache/confirmed-quota/confirmed-usage`、`video-reward`、`video-order-unknown-backoff`、`video-order-failure-cooldown`、`inspect-garden-cycle.waterwheel-video`、`system-package-plan` 的 .test.mjs）→ **124 tests / 124 pass / 0 fail / exit0**。
+- 补充相邻 3 文件（`special-order`、`inspect-garden-cycle.waterwheel-bucket`、`inspect-garden-cycle.waterwheel-switches`）→ **14 tests / 14 pass / 0 fail / exit0**。
+- `node --check` 三个改动 mjs 文件 → 各 exit0；`npm run typecheck` → exit0（4153 诊断，忽略 4147 非致命 + 6 查询串误报，致命 0/基线 0）；`npm run check` → exit0（语法 783 文件通过、类型致命 0/基线 0）；`git diff --check` → exit0。
+- 没有运行全仓所有慢测试；未 live、未 commit。
+
+### 改动文件、边界与待验
+
+- 改动：`work/video-share-line.mjs`（唯一业务代码，+4/-2 行）；`work/video-share-unknown-backoff.test.mjs`（旧期望随新授权更新 + 5 个新回归测试）；`work/video-share-cooldown.test.mjs`（1 处标题字面澄清，无断言变化）；本 `progress.md` 追加。无新增依赖/模块/文件。
+- 口径冲突记录：Frozen 的 `spec.md` 行为合同旧句“share13 的两个 ext 档位在未知失败时仍按原行为各尝试一次”已被 2026-12-31 lead 新实机要求推翻；按 lead 指示本轮只改本 progress（不改 `spec.md`/`tasks.md`/`acceptance.md`/`notes.md`）。后续需 lead 决定是否另立授权修订正式 spec/acceptance 文字；当前实现与测试以本追加授权为准。
+- 未实机、未部署，不可宣称线上请求数已下降；待 lead 受控部署后，在下一个自然到期窗口只读核对：share13 同周期只出现 1 条 `videoShareClaimFailed`（应为 ext id=0）、随后 1 条 `videoShareClaimCooldown` 且 count 仅按原规则 +1，不再出现同周期 ext id=1 尝试；同时确认 share9/10 等不受影响、无新增错误。若届时仍双发，先查是否进程未载新代码或另有并发入口，不归咎于本修复。
+- 5201 语义仍未知；本修复只阻止同一 invocation 在冷却落地前多撞一档，不改变 10m/1h/6h/24h 封顶、换码重置、成功/终态清除、重启读盘或到点恢复。若首个结构化码出现在已有成功值之后，仍按既有逻辑走成功/清退避分支；若升级返回非结构化文本/超时，仍保留原两档尝试。
+
+## lead 独立复核与部署前状态（2026-12-31 08:55 CST）
+
+- lead 独立跑 share13/冷却/缓存三文件 45/45、exit0；`npm run check` exit0（致命0）、`git diff --check` exit0。核心diff仅 `video-share-line.mjs` 的一个break条件与注释；非结构化未知旧case断言未改。按授权同步修订 r100 spec/acceptance 的旧句，notes 记录理由。
+- 提交时当前测试worker（07:33:57 CST启动）仍是旧内存代码；下一步仅停/启测试号一次加载本补丁，主号保持停止。实机验收要到下一自然share13到期窗口，不能提前称通过。

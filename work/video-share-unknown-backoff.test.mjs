@@ -171,27 +171,157 @@ test("share11/14 实走节流：首次5201仍10分钟，之后同码递增且新
   }
 });
 
-test("share13 同一invocation两个ext都5201只增加一次连续次数", async (t) => {
+test("share13 同一invocation首档5201后不再发第二ext，只计一次且冷却内零请求", async (t) => {
   const dir = tempDir(t);
   const clock = makeClock();
   const firstStub = reject5201();
   const state1 = createAutomationState();
-  await claimVideoShareWithThrottle(firstStub, "token", 13, 1, state1, {}, { clock, unknownBackoffDir: dir, env: {} });
-  assert.equal(firstStub.calls.length, 2, "原有两档位尝试保留");
+  const first = await claimVideoShareWithThrottle(firstStub, "token", 13, 1, state1, {}, { clock, unknownBackoffDir: dir, env: {} });
+  assert.equal(firstStub.calls.length, 1, "首档5201已拿到冷却依据，不得再发id1");
+  assert.deepEqual(firstStub.calls.map((call) => call.args), [{ shareId: 13, ext: { opType: 1, id: 0 } }]);
+  assert.ok(first.failure instanceof Error, "5201 仍是失败事实，不能当成功");
   assert.deepEqual(state1.videoShareUnknownBackoff.get(13), { code: "5201", count: 1, untilMs: BASE + 10 * MINUTE });
   assert.deepEqual(payload(dir, 13), { version: 1, shareId: 13, code: "5201", count: 1, untilMs: BASE + 10 * MINUTE });
   assert.equal(confirmedTotal(state1), 0);
+
+  clock.set(BASE + 2 * MINUTE);
+  const early = reject5201();
+  const earlyResult = await claimVideoShareWithThrottle(early, "token", 13, 2, state1, {}, { clock, unknownBackoffDir: dir, env: {} });
+  assert.equal(early.calls.length, 0, "冷却内后续同shareId调用零请求（已过60秒最小间隔仍挡住）");
+  assert.equal(earlyResult.skipped, true);
+  assert.equal(earlyResult.cooldown, true);
+  assert.equal(state1.videoShareUnknownBackoff.get(13).count, 1, "被挡下的调用不得增加连续次数");
+
   clock.set(BASE + 10 * MINUTE);
   const secondStub = reject5201();
   const state2 = createAutomationState();
-  await claimVideoShareWithThrottle(secondStub, "token", 13, 2, state2, {}, { clock, unknownBackoffDir: dir, env: {} });
-  assert.equal(secondStub.calls.length, 2);
+  await claimVideoShareWithThrottle(secondStub, "token", 13, 3, state2, {}, { clock, unknownBackoffDir: dir, env: {} });
+  assert.equal(secondStub.calls.length, 1, "到期恢复也只试首档一次");
+  assert.deepEqual(secondStub.calls[0].args, { shareId: 13, ext: { opType: 1, id: 0 } });
   assert.deepEqual(state2.videoShareUnknownBackoff.get(13), { code: "5201", count: 2, untilMs: BASE + 10 * MINUTE + HOUR });
   const after = reject5201();
   clock.set(BASE + 10 * MINUTE + HOUR - 1);
-  const skipped = await claimVideoShareWithThrottle(after, "token", 13, 3, createAutomationState(), {}, { clock, unknownBackoffDir: dir, env: {} });
+  const skipped = await claimVideoShareWithThrottle(after, "token", 13, 4, createAutomationState(), {}, { clock, unknownBackoffDir: dir, env: {} });
   assert.equal(after.calls.length, 0);
   assert.equal(skipped.cooldown, true);
+});
+
+test("非5201的结构化未知码同样在首档后停止余下ext并只记一次", async (t) => {
+  const dir = tempDir(t);
+  const clock = makeClock();
+  const state = createAutomationState();
+  const stub5301 = stub(() => { throw failure(5301); });
+  const result = await claimVideoShareWithThrottle(stub5301, "token", 13, 1, state, {}, { clock, unknownBackoffDir: dir, env: {} });
+  assert.equal(stub5301.calls.length, 1, "不依赖5201这个具体数值：任意结构化未知数字码首档后都不得重撞");
+  assert.deepEqual(stub5301.calls[0].args, { shareId: 13, ext: { opType: 1, id: 0 } });
+  assert.ok(result.failure instanceof Error);
+  assert.deepEqual(state.videoShareUnknownBackoff.get(13), { code: "5301", count: 1, untilMs: BASE + 10 * MINUTE });
+  assert.deepEqual(payload(dir, 13), { version: 1, shareId: 13, code: "5301", count: 1, untilMs: BASE + 10 * MINUTE });
+  assert.equal(confirmedTotal(state), 0);
+});
+
+test("不同shareId互不连带：share13首档5201后share11仍仅自身失败一次、share10仍成功一次", async (t) => {
+  const dir = tempDir(t);
+  const clock = makeClock();
+  const state = createAutomationState();
+  const s13 = reject5201();
+  await claimVideoShareWithThrottle(s13, "token", 13, 1, state, {}, { clock, unknownBackoffDir: dir, env: {} });
+  assert.equal(s13.calls.length, 1);
+  const s11 = reject5201();
+  await claimVideoShareWithThrottle(s11, "token", 11, 1, state, {}, { clock, unknownBackoffDir: dir, env: {} });
+  assert.equal(s11.calls.length, 1, "share11 有自己的冷却与计数，不受 share13 影响");
+  const s10 = accept();
+  const r10 = await claimVideoShareWithThrottle(s10, "token", 10, 1, state, {}, { clock, unknownBackoffDir: dir, env: {} });
+  assert.equal(s10.calls.length, 1, "不同 shareId 的成功路径仍可尝试");
+  assert.equal(r10.ok, true);
+  assert.equal(r10.values.length, 1);
+
+  assert.deepEqual(state.videoShareUnknownBackoff.get(13), { code: "5201", count: 1, untilMs: BASE + 10 * MINUTE });
+  assert.deepEqual(state.videoShareUnknownBackoff.get(11), { code: "5201", count: 1, untilMs: BASE + 10 * MINUTE });
+  assert.equal(state.videoShareUnknownBackoff.has(10), false, "成功 share10 不留下退避");
+  assert.equal(payload(dir, 13).count, 1);
+  assert.equal(payload(dir, 11).count, 1);
+  assert.equal(fs.existsSync(path.join(dir, "share-10.json")), false);
+  assert.equal(confirmedTotal(state), 1, "只有 share10 的确认成功计数，13/11失败绝不增加成功额度");
+
+  clock.set(BASE + 2 * MINUTE);
+  const s13again = reject5201();
+  await claimVideoShareWithThrottle(s13again, "token", 13, 2, state, {}, { clock, unknownBackoffDir: dir, env: {} });
+  assert.equal(s13again.calls.length, 0);
+  assert.deepEqual(state.videoShareUnknownBackoff.get(13), { code: "5201", count: 1, untilMs: BASE + 10 * MINUTE });
+});
+
+test("A 与 A+ 两入口发前共用冷却：A 路径收到5201后，同轮 A+ 越过最小间隔仍0请求", async (t) => {
+  const dir = tempDir(t);
+  const clock = makeClock();
+  const state = createAutomationState();
+  const sharedStub = reject5201();
+  const a = await claimVideoShareWithThrottle(sharedStub, "token", 9, 1, state,
+    { settingKey: "claimWaterwheelVideoReward", settingSource: "settings" },
+    { clock, unknownBackoffDir: dir, env: {} });
+  assert.equal(sharedStub.calls.length, 1, "A 路径 share9 首轮只发一次");
+  assert.ok(a.failure instanceof Error);
+  assert.equal(state.videoShareClaimCooldownUntil.get(9), BASE + 10 * MINUTE);
+  assert.equal(state.videoShareUnknownBackoff.get(9).count, 1);
+
+  clock.set(BASE + 2 * MINUTE); // 已越过默认60秒最小间隔，只有共享冷却能挡住
+  const aplus = await claimVideoShareWithThrottle(sharedStub, "token", 9, 1, state,
+    { bucketNo: 3 }, { clock, unknownBackoffDir: dir, env: {} });
+  assert.equal(sharedStub.calls.length, 1, "A+ 水车领桶前入口必须查同一份冷却，不得再发同shareId请求");
+  assert.equal(aplus.skipped, true);
+  assert.equal(aplus.cooldown, true);
+  assert.equal(aplus.cooldownUntil, BASE + 10 * MINUTE);
+  assert.equal(state.videoShareUnknownBackoff.get(9).count, 1, "被挡下的 A+ 调用不增加次数");
+});
+
+test("同shareId并发第二次调用在首个请求未返回时也不发出；首个5201后不再补发第二ext", async (t) => {
+  const dir = tempDir(t);
+  const clock = makeClock();
+  const state = createAutomationState();
+  const calls = [];
+  let rejectFirst;
+  const pendingStub = {
+    calls,
+    request(iface, args) {
+      calls.push({ iface, args });
+      if (calls.length === 1) {
+        return new Promise((_resolve, reject) => { rejectFirst = () => reject(failure(5201)); });
+      }
+      throw failure(5201);
+    },
+  };
+  const pending = claimVideoShareWithThrottle(pendingStub, "token", 13, 1, state, {}, { clock, unknownBackoffDir: dir, env: {} });
+  assert.equal(calls.length, 1, "首个请求已发出且尚未返回");
+  const overlapping = await claimVideoShareWithThrottle(pendingStub, "token", 13, 1, state, {}, { clock, unknownBackoffDir: dir, env: {} });
+  assert.equal(overlapping.skipped, true);
+  assert.equal(calls.length, 1, "并发第二调用在发前就被既有占位/最小间隔挡住，未发请求");
+  rejectFirst();
+  const first = await pending;
+  assert.equal(first.values.length, 0);
+  assert.ok(first.failure instanceof Error);
+  assert.equal(calls.length, 1, "首个结构化未知失败返回后，不得再补发余下ext");
+  assert.deepEqual(state.videoShareUnknownBackoff.get(13), { code: "5201", count: 1, untilMs: BASE + 10 * MINUTE });
+  assert.equal(confirmedTotal(state), 0);
+});
+
+test("礼包同shareId多个候选顺次调用：首店5201落共享退避后，次店发前查到同记录而零请求", async (t) => {
+  const dir = path.join(tempDir(t), "backoff");
+  const clock = makeClock();
+  const state = createAutomationState();
+  const rows = [
+    { ...GIFT_ROWS[0], id: 1 },
+    { ...GIFT_ROWS[0], id: 2 },
+  ];
+  const st = giftStub();
+  await claimFreeGiftbagsOnce(null, "token", 1,
+    giftOptions(dir, clock, st.requestSync, { shopGiftbagConfigRows: rows }), state);
+  assert.equal(giftEnterCalls(st).length, 1);
+  assert.deepEqual(giftShareCalls(st).map((call) => call.args), [{ shareId: 8, ext: { opType: 1, id: 1 } }],
+    "同shareId第二家店不应在共享退避记录落盘后再发请求");
+  assert.deepEqual(state.videoShareUnknownBackoff.get(8), { code: "5201", count: 1, untilMs: BASE + 2 * HOUR });
+  assert.deepEqual(payload(dir, 8), { version: 1, shareId: 8, code: "5201", count: 1, untilMs: BASE + 2 * HOUR });
+  assert.equal(state.freeGiftbagCache.has(2), false, "被挡的第二家店不发请求也不写自己的shop缓存");
+  assert.equal(confirmedTotal(state), 0);
 });
 
 test("不同未知码重置为首次10分钟并覆盖旧账本；非结构化失败保持原10分钟且不落盘", async (t) => {

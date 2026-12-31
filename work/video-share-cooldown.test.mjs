@@ -227,7 +227,7 @@ test("share13 首档终态拒绝后不再发余下ext：claimed/guild均立即�
   }
 });
 
-test("share13 首档unknown仍继续id1；成功则仍尝试余下ext，不误停", async () => {
+test("share13 首档非结构化unknown仍继续id1；成功则仍尝试余下ext，不误停", async () => {
   const stateUnknown = createAutomationState();
   const unknownStub = sequencedShareRequest(["socket hang up", null]);
   const originalNow = Date.now;
