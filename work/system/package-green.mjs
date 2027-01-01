@@ -21,6 +21,7 @@ const ROOT_FILES = [
 ];
 
 const WORK_FILES = [
+  "automation-game-login-line.mjs",
   "repeated-business-rejection-breaker.mjs",
   "customer-order-due-event-line.mjs",
   "cycle-step-runtime-line.mjs",

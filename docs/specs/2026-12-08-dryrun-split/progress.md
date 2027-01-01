@@ -1,3 +1,5 @@
+已读手册：docs/guides/workflow.md、docs/guides/automation.md、docs/guides/safety.md、docs/guides/code-gates.md、docs/guides/splitting.md（2027-01-01 第31批完整重读；另读 dryrun-split progress/notes 及 phase-one-batch-history §18.14–§18.22）。
+
 # 进度
 
 ## 2026-12-09
@@ -1168,3 +1170,17 @@ lead 批准整体搬进 `work/cycle-wait-finish-line.mjs`；不搬 `runGardenCyc
 - **门禁与回归**：agent搬前/搬后固定集均122/121/1且名单一致；lead独立复跑同集122/121/1、失败名一致。新模块与主文件 node --check exit0；`_missing2` 0可疑；typecheck致命0；`npm run check` exit0（语法754文件）；git diff --check exit0。新模块路径实跑日志已出现step:waterStateTrace。
 - **未做**：不改业务行为、请求/预算、默认值或测试，不拆分 `runGardenCycle`/`mainInternal` 或超大测试；实机加载健康见下条。
 - **实机加载与运行**：bdcf765提交06:44:05Z后，旧thread65自然loopSleep06:45:17停，仅官方start新thread66 started06:45:31.542Z（晚1m26.5s）加载新代码，PID15204，主号stopped。验证期普通线程66–74实测waterStateTrace共**5445条**、每条21字段，无err/fail/fatal/exception/stack键；8次受控once stdout=0条；R21末快照健康正常guard无挂起/settings rev194/hash基线。新代码无异常，但纯搬迁不增加业务收入；其实机加载同时为继续逐轮花架实收提供健康运行环境，收益另按到账计。
+
+## 第 31 批：mainInternal 游戏登录握手整段搬出（2027-01-01，task-82 rev6 / tree-4d8edd577e4b1db5）
+
+- **已读手册**：`docs/guides/workflow.md`（348 行）、`docs/guides/automation.md`（98 行）、`docs/guides/safety.md`（184 行）、`docs/guides/code-gates.md`（85 行）、`docs/guides/splitting.md`（115 行）全文；另完整读本轮 progress 最新停点、notes 与 `docs/specs/2026-12-09-project-slim-modules/phase-one-batch-history.md` §18.14–§18.22 的 18 条硬规矩，并核对 2026-12-28/29 后继拆批记录。
+- **先确认最新代码**：工作树基线 HEAD `97a53a1`；`git log --since=2026-12-27 -- work/inspect-garden-dryrun.mjs` 显示第 28–30 批后另有 7b4a280、bdcf765、1796afe、ab9c298、a76cb42、4791ec4、d1b0878、24071a4、3c05af5、d9a3980、9202832 等改动（水滴 trace、浇水后生长、补水循环、错误账本、调度包装、cycle step runtime、到期事件、拒绝熔断 opt-in 等）。这些已先被其它任务搬出或接入，本轮不按旧行号、未重复搬；`97a53a1` 只改订单/配置文件。
+- **判据与切口**：改前主文件 2456 内容行（`split("\n").length`=2457）仍混有两个可分离域：`runGardenCycle` 的周期编排/水与种植/奖励顺序（Phase2C 已评估其活状态，暂不拆）与 `mainInternal` 的**游戏登录握手**。后者原 golden 第 1988–2152 行，165 行 / 5827 字节：PC 授权 → 包初始化 → YXT 渠道登录 → 游戏登录 → 网关登录 → 取区服，并生成 `gsLoginArg`。它是独立的一次性会话建立前业务块（不是按行数切）：输入仅 `options`，输出 `gsInfo`/`gsLoginArg`/`serverIdx`，不读不写 `automationState`、无模块级可变状态；原处 `let { ws, gsToken, syncValue } = await openGameWsSession(gsInfo, gsLoginArg, null, options);` 与之后所有编排原样保留。
+- **新模块**：`work/automation-game-login-line.mjs`，204 内容行 / 7090 字节 / SHA-256 `b68b2dbebc2ff4fd8897c1f9a4922988e211a6252d68db5b62f2850459579d8e`；只导出 `prepareAutomationGameLogin(options)`；直接 import 原依赖（含 `cfg`），无模块级状态、无默认实参、无新增请求/日志/分支。
+- **逐字对拍**：新函数体（去 export 签名与唯一 return 行后）与原 golden 块逐字节一致：165 行 / 5827 字节 / SHA-256 `7f58057ff4d40149cc7b5817f25b1596d3975e2d096ce3cb1e7b47a2cbeee2af`；`export { ... }` 块原文逐字节未改，动态 import 仍 85 个导出。主文件在调用处只把原块替换为 `const { gsInfo, gsLoginArg, serverIdx } = await prepareAutomationGameLogin(options);`，并把只被该块使用的 14 个 import 绑定移回新模块；`mainInternal` 后续行和 `runGardenCycle` 未动。
+- **规模**：主文件 **2456 → 2280 内容行**（`split("\n").length` 2457→2281；git numstat +3/−179），字节 104442→98722，SHA-256 `e09b20d660112f28aa6bdc1d3629e55273804610dac00b77c1dc48669bf80c88` → `d01aab90308ca7baaea7648d469002236a256278dc9d6c89808c09239e148662`。`merge-pkg.mjs`：closure additions(1) 登记 `work/system/package-green.mjs` WORK_FILES +1；package.json 不改。
+- **测试（同组搬前/搬后）**：31 个固定文件（source-bundle / callsite-arity / system-package-plan、11 个带 `await openGameWsSession(` 主文件锚点的 auto-only/route/flower-upgrade 守护测试、startup-guards、safe-operator-output、log-write-redaction、request-queue-activation、team-runtime-session，以及 cycle-step-runtime、customer-order-due、loop-measurements、customer-order-*、cyclic-note-experience、runtime-context-and-error-classes、water-and-wait-errors、experience-guard-actions/atomicity）。搬前 **256 tests / 247 pass / 9 fail / exit1**；搬后同 **256 / 247 / 9 / exit1**；256 个测试名顺序与通过/失败名单逐项一致（TAP 对拍，`sameSet=true sameOrder=true`）。
+- **既有 9 红（搬前已在，只记录不改）**：runGardenCycle customer-order due event 1 条；customer-order generation/partial flower art 3 条；experience action blocking 1 条；experience regression team order 1 条；waitWithOnlineHeartTick customer-order generation/status refresh 3 条。
+- **门禁**：`node --check` 主文件/新模块 exit0；`npm run typecheck` 致命0（4161 诊断）；`npm run check` exit0（语法787文件，致命0）；`git diff --check` exit0；`runtime/tmp/_missing2.mjs` checked 1 new module，3 个命中 `automationState`/`mainInternal`/`openGameWsSession` 均在文件头注释（1、4、5 行），代码无外部宿主名依赖；首次搬后类型门禁曾报 `cfg` 漏 import（TS2304），补齐后重跑致命0。
+- **回滚点**：搬前 HEAD `97a53a1`，主文件 golden `runtime/tmp/task82-golden-main.mjs`（SHA `e09b…`）；本轮只改 `work/inspect-garden-dryrun.mjs`、新增 `work/automation-game-login-line.mjs`、`work/system/package-green.mjs` 1 行登记与本进度文档。无 git add/commit/push，无 worktree/分支，无实机/账号/worker/43722/once/网络请求。
+- **未验证/剩余**：未跑全量慢测试；登录握手无专门网络单测（保持逐字，仅做结构+回归）；9 条既有红未处理。剩余主文件 2280 内容行为状态宿主/薄壳、`runGardenCycle` 周期编排（Phase2C 证明其 37 个可重赋值 let 与 syncValue 活绑定不宜纯搬迁）和 `mainInternal` 启动/分支接线；后续如要动 runGardenCycle 所有权，须另行获批架构级任务并做更广行为对拍。
