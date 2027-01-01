@@ -19,7 +19,12 @@ export function getCustomerOrderDailyLimitStatus(sync, options = {}) {
   const userCount = getUsrCountInfo(sync, CUSTOMER_ORDER_DAILY_COUNT_TYPE, nowMs, {
     officialRefreshZero: true,
   });
-  const dailyLimit = toNumber(config.npcMaxDay, null);
+  // 用户 2027-01-01 明确给定当前有效顾客单日上限 352（高于静态基础值 350）。
+  // 仅接受显式正整数覆盖；未设/非法时继续读官方静态配置，不能把未知或0当上限。
+  const overriddenDailyLimit = toNumber(process.env.CUSTOMER_ORDER_DAILY_LIMIT, null);
+  const dailyLimit = Number.isInteger(overriddenDailyLimit) && overriddenDailyLimit > 0
+    ? overriddenDailyLimit
+    : toNumber(config.npcMaxDay, null);
   const dailyCountKnown = userCount.countKnown === true && userCount.tdyCnt != null;
   const clientGenerationLimitReached = dailyLimit != null
     && dailyCountKnown

@@ -140,3 +140,20 @@ test("customer order daily count treats a missing official record as zero", () =
   assert.equal(status.tdyCompletedCount, 0);
   assert.equal(status.dailyCountKnown, true);
 });
+
+test("CUSTOMER_ORDER_DAILY_LIMIT accepts an explicit positive integer override for the effective customer cap", () => {
+  const sync = { $usrTot: { cntMap: { 107: { tdyCnt: 351, rTime: "2026-06-16T01:00:00.000Z" } } } };
+  const previous = process.env.CUSTOMER_ORDER_DAILY_LIMIT;
+  try {
+    process.env.CUSTOMER_ORDER_DAILY_LIMIT = "352";
+    const at351 = getCustomerOrderDailyLimitStatus(sync, { nowMs: NOW, orderCustomerNpcConfig: { npcMaxDay: 350 } });
+    assert.equal(at351.dailyLimit, 352);
+    assert.equal(at351.clientGenerationLimitReached, false);
+    process.env.CUSTOMER_ORDER_DAILY_LIMIT = "0";
+    const invalid = getCustomerOrderDailyLimitStatus(sync, { nowMs: NOW, orderCustomerNpcConfig: { npcMaxDay: 350 } });
+    assert.equal(invalid.dailyLimit, 350);
+  } finally {
+    if (previous === undefined) delete process.env.CUSTOMER_ORDER_DAILY_LIMIT;
+    else process.env.CUSTOMER_ORDER_DAILY_LIMIT = previous;
+  }
+});
