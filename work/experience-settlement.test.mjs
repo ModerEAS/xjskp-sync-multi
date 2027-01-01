@@ -127,9 +127,10 @@ test("loadExperienceSettlementConfig decodes the current experience contract", (
   assert.equal(config.compatible, true);
   assert.equal(config.flowers.size > 500, true);
   assert.equal(config.flowers.has(23_603), true);
-  // 基线口径：work/g-data.<token>.text 由当前本地包的 resources-config 解析（522.0.8 → 7eb77）。
-  // 旧断言钉的是陈旧数据 fe15e（522.0.8 之前若干版本）的 1,446 行，属于数据漂移不是契约变化。
-  assert.equal(config.flowerArts.size, 1_724);
+  // 基线口径（2027-01-01）：当前活动发布 550.0.14 的 dataVersion=690eb；默认路径与活动包
+  // resources-config 都解析到 g-data.690eb.text，其中 c_flowerArt 的 1,879 行数字 id 全部唯一。
+  // 旧值 1,724 是 7eb77/f950a 时的行数；官方配置新增花艺后基线随包漂移，并非经验契约变化。
+  assert.equal(config.flowerArts.size, 1_879);
   assert.equal(config.monthCardExpAdd, 0.25);
   assert.equal(config.flowerLevelCfg.get(1).harvestExp, 20);
   assert.equal(config.flowerLevelExact.get("2310801").harvestExp, 20);

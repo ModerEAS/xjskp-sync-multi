@@ -209,6 +209,12 @@ test("system API supports selected-profile bulk start and stop with multi-accoun
   let concurrentStarts = 0;
   let maxConcurrentStarts = 0;
   let nextPid = 9000;
+  const expectedStartLoops = 4;
+  let arrivedStartLoops = 0;
+  let releaseStartLoops;
+  const allStartLoopsArrived = new Promise((resolve) => {
+    releaseStartLoops = resolve;
+  });
   try {
     const profileStore = createProfileStore({
       accountsDir: path.join(dir, "accounts"),
@@ -241,11 +247,18 @@ test("system API supports selected-profile bulk start and stop with multi-accoun
         calls.push(["startLoop", profile.id]);
         concurrentStarts += 1;
         maxConcurrentStarts = Math.max(maxConcurrentStarts, concurrentStarts);
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        const task = { pid: nextPid++, profileId: profile.id, mode: "loop" };
-        active.set(profile.id, task);
-        concurrentStarts -= 1;
-        return task;
+        arrivedStartLoops += 1;
+        if (arrivedStartLoops >= expectedStartLoops) releaseStartLoops();
+        try {
+          // 四个账号的启动包含独立的异步文件操作，固定 10ms 不能证明四路都已到达。
+          // 等四路真正进入 startLoop 再一起放行；超时只防回归时无限挂起，不参与成功判定。
+          await withDeadline(allStartLoopsArrived, 5_000, "批量启动并发屏障");
+          const task = { pid: nextPid++, profileId: profile.id, mode: "loop" };
+          active.set(profile.id, task);
+          return task;
+        } finally {
+          concurrentStarts -= 1;
+        }
       },
       stop: async (profileId = null) => {
         calls.push(["stop", profileId]);
