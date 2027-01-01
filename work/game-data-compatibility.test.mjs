@@ -308,21 +308,24 @@ test("auditGameDataCompatibility treats an empty baseline string as absent when 
   assert.equal(lostResult.reasons.includes("missing-field:c_item.name1:23001"), true);
 });
 
-test("auditGameDataCompatibility accepts reviewed 550.0.7 retirement of obsolete fashion/cumulative items but not unknown removals or dangling refs", async (t) => {
+test("auditGameDataCompatibility accepts reviewed retirements of obsolete items but not unknown removals or dangling refs", async (t) => {
   const withRetiredItems = () => {
     const baseline = baseConfig();
     baseline.c_item.list[0].v[11030102] = { name: "套装10102发型", bType: 0, type: 2 };
     baseline.c_item.list[0].v[402009] = { name: "累充·驿站", type: 2 };
+    baseline.c_item.list[0].v[1242] = { name: "豪华出师礼", type: 2, bType: 0 };
     return baseline;
   };
   const retired = await writePair(t, withRetiredItems(), (candidate) => {
     delete candidate.c_item.list[0].v[11030102];
     delete candidate.c_item.list[0].v[402009];
+    delete candidate.c_item.list[0].v[1242];
   });
   const retiredResult = audit(retired);
   assert.equal(retiredResult.status, "compatible");
   assert.equal(retiredResult.reasons.includes("row-removed:c_item:11030102"), false);
   assert.equal(retiredResult.reasons.includes("row-removed:c_item:402009"), false);
+  assert.equal(retiredResult.reasons.includes("row-removed:c_item:1242"), false);
 
   const dangling = baseConfig();
   dangling.c_item.list[0].v[11030102] = { name: "套装10102发型", bType: 0, type: 2 };

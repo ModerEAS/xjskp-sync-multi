@@ -43,12 +43,14 @@ const DEPENDENT_FIELDS = Object.freeze({
 // 只允许对已确认不影响运行的可选外观字段省略；其它字段缺失仍保持严格报错。
 const OPTIONAL_OMITTED_FIELDS = new Set(["c_flowerVase.coordinate"]);
 
-// 2026-12-31 对 550.0.7 旧基线→官方数据删除项的逐项人工复核结论：
-// 33 个旧套装部件在旧配置里只被 c_fashionSuit.unitId 引用，新配置已不再引用；
+// 对 550.0.7 / 550.0.14 官方数据清理的旧 c_item 行逐项人工复核结论：
+// 550.0.7：33 个旧套装部件在旧配置里只被 c_fashionSuit.unitId 引用，新配置已不再引用；
 // 402009/502009 是旧「累充·驿站」展示物品，新旧任何表都无引用。
-// 以上只代表已复核的展示类旧物品；其它 c_item 行移除仍进入人工复核。
-const REVIEWED_ITEM_REMOVALS_550_0_7 = new Set([
-  "402009", "502009",
+// 550.0.14：1242「豪华出师礼」、1243「名师点」是已关闭师徒系统相关旧物品，新版相关配置已清理，
+// 它们不再被有效业务字段引用；两行均带名称/类型，不是通用可领取奖励。
+// 以上只代表已复核的旧展示/活动物品；其它 c_item 行移除仍进入人工复核。
+const REVIEWED_ITEM_REMOVALS = new Set([
+  "402009", "502009", "1242", "1243",
   "11030102", "11030103", "11030106", "11050098", "11050099", "11050100",
   "12050098", "12050099", "12050100", "12130102", "12130103", "12130106",
   "12230102", "12230103", "12230106", "13030102", "13030103", "13030106",
@@ -114,7 +116,7 @@ export function auditGameDataCompatibility(options = {}) {
         // The official client supports both unit=20 and the unit=21+22 pair.
         // A fully closed split is a structural migration, not an orphaned deletion.
       } else if (tableName === "c_item") {
-        if (REVIEWED_ITEM_REMOVALS_550_0_7.has(String(comparableId(removedId)))) {
+        if (REVIEWED_ITEM_REMOVALS.has(String(comparableId(removedId)))) {
           // 已逐项复核的展示类旧物品移除，不进入人工复核；候选里若有残留引用仍由引用审计报错。
         } else if (isGetWayOnlyItemStubRow(baselineById.get(comparableId(removedId)))) {
           orphanItemStubRemovals.push(comparableId(removedId));
